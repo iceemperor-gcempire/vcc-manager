@@ -26,7 +26,8 @@ export function chunkIds(ids, size = JOB_BULK_DELETE_MAX) {
  * @param {string[]} ids
  * @param {(chunk: string[]) => Promise<{ data?: object }>} sendChunk 한 묶음을 지우는 요청
  * @returns {Promise<object>} 합친 결과 (deleted · skipped · 콘텐츠 건수 · results)
- * @throws 중간에 실패하면 원래 오류에 `partial`(그때까지의 합계)과 `remaining`(안 보낸 건수)을 붙여 던진다
+ * @throws 중간에 실패하면 원래 오류에 `partial`(확인된 합계) · `unknown`(실패한 묶음 — 지워졌는지 모르는 건수) ·
+ *   `remaining`(보내지 않은 건수)을 붙여 던진다
  */
 export async function bulkDeleteInChunks(ids, sendChunk) {
   const chunks = chunkIds(ids);
@@ -36,8 +37,11 @@ export async function bulkDeleteInChunks(ids, sendChunk) {
     try {
       response = await sendChunk(chunks[i]);
     } catch (error) {
+      // 실패한 묶음은 결과를 모른다 — 서버가 몇 건을 지운 뒤에 오류가 났거나 응답만 못 받았을 수 있다.
+      // "안 지워졌다"고 세지 않는다
       error.partial = totals;
-      error.remaining = chunks.slice(i).reduce((n, c) => n + c.length, 0);
+      error.unknown = chunks[i].length;
+      error.remaining = chunks.slice(i + 1).reduce((n, c) => n + c.length, 0);
       throw error;
     }
     const data = response?.data || {};
@@ -45,4 +49,21 @@ export async function bulkDeleteInChunks(ids, sendChunk) {
     if (Array.isArray(data.results)) totals.results.push(...data.results);
   }
   return totals;
+}
+
+/**
+ * 중간에 멈춘 삭제를 사람에게 알리는 한 줄. 지워진 것은 되돌릴 수 없으므로 세 가지를 나눠 말한다:
+ * 지워진 것이 확인된 수 · 결과를 모르는 수 · 보내지 않은 수.
+ */
+export function describeInterruptedDelete(error, reason) {
+  const done = error?.partial?.deleted || 0;
+  const skipped = error?.partial?.skipped || 0;
+  const unknown = error?.unknown || 0;
+  const remaining = error?.remaining || 0;
+  const parts = [];
+  if (done) parts.push(`${done}개는 지워졌습니다`);
+  if (skipped) parts.push(`${skipped}개는 건너뛰었습니다`);
+  if (unknown) parts.push(`${unknown}개는 지워졌는지 확인하지 못했습니다`);
+  if (remaining) parts.push(`${remaining}개는 보내지 않았습니다`);
+  return `선택 삭제가 중간에 멈췄습니다 — ${parts.join(', ')}${reason ? ` (${reason})` : ''}. 목록을 다시 읽었으니 확인해 주세요`;
 }

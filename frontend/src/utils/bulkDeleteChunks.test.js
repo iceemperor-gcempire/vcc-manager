@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import fs from 'fs';
 import path from 'path';
-import { chunkIds, bulkDeleteInChunks, JOB_BULK_DELETE_MAX } from './bulkDeleteChunks';
+import { chunkIds, bulkDeleteInChunks, describeInterruptedDelete, JOB_BULK_DELETE_MAX } from './bulkDeleteChunks';
 
 const ids = (n, prefix = 'j') => Array.from({ length: n }, (_, i) => `${prefix}${i}`);
 const ok = (chunk) => ({ data: { deleted: chunk.length, skipped: 0, deletedImagesCount: chunk.length, deletedVideosCount: 0, deletedAudiosCount: 0, results: chunk.map((id) => ({ id, status: 'deleted' })) } });
@@ -90,13 +90,25 @@ describe('bulkDeleteInChunks', () => {
     expect(err.message).toBe('network');
     expect(send).toHaveBeenCalledTimes(2);          // 세 번째 묶음은 보내지 않는다
     expect(err.partial.deleted).toBe(200);
-    expect(err.remaining).toBe(250);
+    // 실패한 둘째 묶음(200건)은 지워졌는지 모른다. 셋째 묶음(50건)은 보내지 않았다
+    expect(err.unknown).toBe(200);
+    expect(err.remaining).toBe(50);
+  });
+
+  it('확인된 수 + 모르는 수 + 안 보낸 수 = 고른 수 (앞 묶음에 건너뜀이 있어도)', async () => {
+    const send = vi.fn()
+      .mockResolvedValueOnce({ data: { deleted: 198, skipped: 2 } })
+      .mockRejectedValueOnce(new Error('network'));
+    const err = await bulkDeleteInChunks(ids(450), send).catch((e) => e);
+    expect(err.partial.deleted + err.partial.skipped + err.unknown + err.remaining).toBe(450);
+    expect(err.partial).toMatchObject({ deleted: 198, skipped: 2 });
   });
 
   it('첫 묶음에서 실패하면 지운 것 0, 남은 것 전부', async () => {
     const err = await bulkDeleteInChunks(ids(250), async () => { throw new Error('boom'); }).catch((e) => e);
     expect(err.partial.deleted).toBe(0);
-    expect(err.remaining).toBe(250);
+    expect(err.unknown).toBe(200);     // 첫 묶음도 서버에서 일부가 지워졌을 수 있다
+    expect(err.remaining).toBe(50);
   });
 
   it('지울 것이 없으면 요청을 보내지 않는다', async () => {
@@ -109,5 +121,28 @@ describe('bulkDeleteInChunks', () => {
     const r = await bulkDeleteInChunks(ids(2), async () => ({ data: { deleted: 'x' } }));
     expect(r.deleted).toBe(0);
     expect(await bulkDeleteInChunks(ids(2), async () => undefined)).toMatchObject({ deleted: 0, skipped: 0 });
+  });
+});
+
+describe('describeInterruptedDelete — 무엇이 지워졌고 무엇을 모르는지 나눠 말한다', () => {
+  it('지워진 것 · 모르는 것 · 안 보낸 것을 모두 적는다', () => {
+    const msg = describeInterruptedDelete({ partial: { deleted: 198, skipped: 2 }, unknown: 200, remaining: 50 }, 'network');
+    expect(msg).toContain('198개는 지워졌습니다');
+    expect(msg).toContain('2개는 건너뛰었습니다');
+    expect(msg).toContain('200개는 지워졌는지 확인하지 못했습니다');
+    expect(msg).toContain('50개는 보내지 않았습니다');
+    expect(msg).toContain('(network)');
+  });
+
+  it('첫 묶음에서 실패해도 "안 지워졌다"고 말하지 않는다', () => {
+    const msg = describeInterruptedDelete({ partial: { deleted: 0, skipped: 0 }, unknown: 37, remaining: 0 }, 'boom');
+    expect(msg).toContain('37개는 지워졌는지 확인하지 못했습니다');
+    expect(msg).not.toContain('지워졌습니다,');
+    expect(msg).not.toContain('보내지 않았습니다');
+  });
+
+  it('값이 비어 있어도 던지지 않는다', () => {
+    expect(describeInterruptedDelete(undefined)).toContain('선택 삭제가 중간에 멈췄습니다');
+    expect(describeInterruptedDelete({})).toContain('목록을 다시 읽었으니');
   });
 });
