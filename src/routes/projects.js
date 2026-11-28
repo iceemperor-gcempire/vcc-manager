@@ -19,6 +19,7 @@ const { escapeRegex } = require('../utils/escapeRegex');
 const { validateBody, projectCreateSchema, projectUpdateSchema } = require('../utils/validation');
 const { WORKBOARD_EXPORT_VERSION, APP_VERSION, buildWorkboardExportEntry } = require('../utils/workboardExport');
 const { normalizePromptEnhance } = require('../utils/promptEnhance');
+const { removeTagFromOwnedItems } = require('../services/tagCleanup');
 const router = express.Router();
 
 // 아직 끝나지 않은 파이프라인 실행의 상태
@@ -342,28 +343,7 @@ router.delete('/:id', requireAuth, async (req, res) => {
     const tagId = project.tagId;
 
     // 관련 아이템에서 태그 제거 — 태그가 없는 옛 프로젝트는 건너뛴다 (빈 값으로 조건을 만들지 않는다)
-    if (tagId) await Promise.all([
-      GeneratedImage.updateMany(
-        { userId: req.user._id, tags: tagId },
-        { $pull: { tags: tagId } }
-      ),
-      GeneratedVideo.updateMany(
-        { userId: req.user._id, tags: tagId },
-        { $pull: { tags: tagId } }
-      ),
-      GeneratedAudio.updateMany(   // #838 — 오디오도 같은 규칙으로 태그 해제
-        { userId: req.user._id, tags: tagId },
-        { $pull: { tags: tagId } }
-      ),
-      PromptData.updateMany(
-        { createdBy: req.user._id, tags: tagId },
-        { $pull: { tags: tagId } }
-      ),
-      ImageGenerationJob.updateMany(
-        { userId: req.user._id, 'inputData.tags': tagId },
-        { $pull: { 'inputData.tags': tagId } }
-      )
-    ]);
+    if (tagId) await removeTagFromOwnedItems(req.user._id, tagId);
 
     // 즐겨찾기에서 제거
     await User.updateMany(

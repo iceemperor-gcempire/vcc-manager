@@ -74,6 +74,13 @@ jest.mock('../models/GeneratedAudio', () => mockStore());
 jest.mock('../models/PromptData', () => mockStore());
 jest.mock('../models/ImageGenerationJob', () => mockStore());
 jest.mock('../models/Workboard', () => mockStore());
+// 태그를 뗄 때 태그를 달 수 있는 모든 종류를 훑는다 (#1316)
+jest.mock('../models/UploadedImage', () => mockStore());
+jest.mock('../models/UploadedVideo', () => mockStore());
+jest.mock('../models/UploadedAudio', () => mockStore());
+jest.mock('../models/GeneratedText', () => mockStore());
+jest.mock('../models/UploadedText', () => mockStore());
+jest.mock('../models/ConversationJob', () => mockStore());
 
 const Project = require('../models/Project');
 const Tag = require('../models/Tag');
