@@ -121,7 +121,11 @@ const initializeQueues = async () => {
         onRefused: async (currentStatus) => {
           if (currentStatus !== 'cancelled' && currentStatus !== null) return;
           const { discardJobResults } = require('./jobDeletionService');
-          await discardJobResults(job.data.jobId, { images: result.images, videos: result.videos, audios: result.audios });
+          await discardJobResults(
+            job.data.jobId,
+            { images: result.images, videos: result.videos, audios: result.audios },
+            { userId: job.data.inputData?.userId }
+          );
         },
       });
     });

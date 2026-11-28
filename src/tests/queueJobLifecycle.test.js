@@ -209,11 +209,12 @@ describe('워커 이벤트 — 조건부 갱신으로만 쓴다 (#1328)', () => 
     beforeEach(() => { discard = jest.spyOn(jobDeletion, 'discardJobResults').mockResolvedValue({ deleted: 0 }); });
     afterEach(() => discard.mockRestore());
     const result = { images: ['i1', 'i2'], videos: ['v1'], audios: [] };
+    const bullJob = { id: '7', data: { jobId: 'job-1', inputData: { userId: 'user-9' } } };   // 이 묶음은 사용자가 든 작업으로 본다
 
     test('그 사이 취소됐으면 저장된 결과를 버린다', async () => {
       refusedWith('cancelled');
       await mockQueue.handlers.completed(bullJob, result);
-      expect(discard.mock.calls).toEqual([['job-1', { images: ['i1', 'i2'], videos: ['v1'], audios: [] }]]);
+      expect(discard.mock.calls).toEqual([['job-1', { images: ['i1', 'i2'], videos: ['v1'], audios: [] }, { userId: 'user-9' }]]);
     });
 
     test('그 사이 작업 기록이 지워졌으면 저장된 결과를 버린다', async () => {
