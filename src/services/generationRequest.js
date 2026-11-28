@@ -19,6 +19,7 @@ const { findSilentVideoViolation } = require('./videoAudioGuard');
 const { findOrientationViolation } = require('./imageOrientationGuard');
 const { findModelFolderViolation } = require('./modelFolderGuard');
 const { findLoraFolderViolation, findLoraFieldViolation } = require('./loraFolderGuard');
+const { findFieldValueViolation } = require('./fieldValueGuard');
 const { findUnusableAttachments, describeUnusableAttachments } = require('./attachmentOwnership');
 
 class GenerationRequestError extends Error {
@@ -149,6 +150,11 @@ async function submitGenerationRequest({ user, body }) {
     throw new GenerationRequestError(400, loraViolation);
   }
 
+  // 선택지 밖 값 · 범위 밖 숫자를 막는다 (#1163) — API·MCP·채팅 도구는 화면의 선택 칸을 거치지 않는다
+  const valueViolation = findFieldValueViolation(wb, lookupInput);
+  if (valueViolation) {
+    throw new GenerationRequestError(400, valueViolation);
+  }
 
   const inputData = {
     prompt: prompt.trim(),

@@ -26,8 +26,10 @@ const { findSilentVideoViolation } = require('../services/videoAudioGuard');
 const { findOrientationViolation } = require('../services/imageOrientationGuard');
 const { findModelFolderViolation } = require('../services/modelFolderGuard');
 const { findLoraFolderViolation, findLoraFieldViolation } = require('../services/loraFolderGuard');
+const { findFieldValueViolation } = require('../services/fieldValueGuard');
 const { normalizeJobMemo } = require('../constants/jobMemo');
-const { deleteJobRecord, checkDeletable } = require('../services/jobDeletionService');
+const { deleteJobRecord, checkDeletable, dequeueIfPending } = require('../services/jobDeletionService');
+const { readBodyFlag, readQueryFlag, misplacedFlag } = require('../utils/booleanFlag');
 const { excludeSequenceStepJobs } = require('../utils/historyFilters');
 const { submitGenerationRequest, GenerationRequestError } = require('../services/generationRequest');
 const { findUnusableAttachments, describeUnusableAttachments } = require('../services/attachmentOwnership');
@@ -147,13 +149,21 @@ router.get('/:id', requireAuth, async (req, res) => {
 
 router.delete('/:id', requireAuth, async (req, res) => {
   try {
-    const shouldDeleteContent = req.query.deleteContent === 'true';
+    const misplaced = misplacedFlag(req.body, 'deleteContent', '쿼리');
+    if (misplaced) return res.status(400).json({ message: misplaced });
+    const flag = readQueryFlag(req.query.deleteContent, 'deleteContent');
+    if (!flag.ok) return res.status(400).json({ message: flag.message });
+    const shouldDeleteContent = flag.value;
 
     const job = await ImageGenerationJob.findById(req.params.id).populate('resultImages').populate('resultVideos').populate('resultAudios');
     const check = checkDeletable(job, req.user);
     if (!check.ok) {
       return res.status(check.status).json({ message: check.reason });
     }
+
+    // 대기 중이면 대기열에서 먼저 뺀다. 워커가 이미 가져갔으면 처리 중으로 보고 지우지 않는다 (#1325)
+    const dequeued = await dequeueIfPending(job);
+    if (!dequeued.ok) return res.status(dequeued.status).json({ message: dequeued.reason });
 
     // 삭제 규칙은 jobDeletionService 로 통일 (#902) — bulk-delete 와 같은 코드
     const { deletedImagesCount, deletedVideosCount, deletedAudiosCount } = await deleteJobRecord(job, { deleteContent: shouldDeleteContent });
@@ -174,11 +184,20 @@ router.delete('/:id', requireAuth, async (req, res) => {
 const BULK_DELETE_MAX = 200;
 router.post('/bulk-delete', requireAuth, async (req, res) => {
   try {
-    const ids = Array.isArray(req.body && req.body.ids) ? req.body.ids.filter((x) => typeof x === 'string') : [];
-    const deleteContent = !!(req.body && req.body.deleteContent);
-    if (ids.length === 0) {
+    // 형식이 틀린 값은 조용히 걸러 내거나 느슨하게 읽지 않고 거절한다 — 아무것도 지우지 않는다 (#1323)
+    const rawIds = req.body && req.body.ids;
+    if (!Array.isArray(rawIds) || rawIds.length === 0) {
       return res.status(400).json({ message: 'ids 가 비어 있습니다.' });
     }
+    if (!rawIds.every((x) => typeof x === 'string' && /^[0-9a-fA-F]{24}$/.test(x))) {
+      return res.status(400).json({ message: 'ids 에 id 형식이 아닌 값이 있습니다.' });
+    }
+    const misplaced = misplacedFlag(req.query, 'deleteContent', '본문');
+    if (misplaced) return res.status(400).json({ message: misplaced });
+    const contentFlag = readBodyFlag(req.body.deleteContent, 'deleteContent');
+    if (!contentFlag.ok) return res.status(400).json({ message: contentFlag.message });
+    const ids = rawIds.map((x) => x.toLowerCase());
+    const deleteContent = contentFlag.value;
     if (ids.length > BULK_DELETE_MAX) {
       return res.status(400).json({ message: `한 번에 ${BULK_DELETE_MAX}개까지 삭제할 수 있습니다. (요청 ${ids.length}개)` });
     }
@@ -197,6 +216,12 @@ router.post('/bulk-delete', requireAuth, async (req, res) => {
       const check = checkDeletable(job, req.user);
       if (!check.ok) {
         results.push({ id, status: 'skipped', reason: check.reason });
+        totals.skipped++;
+        continue;
+      }
+      const dequeued = await dequeueIfPending(job);
+      if (!dequeued.ok) {
+        results.push({ id, status: 'skipped', reason: dequeued.reason });
         totals.skipped++;
         continue;
       }
@@ -263,6 +288,11 @@ router.post('/:id/retry', requireAuth, async (req, res) => {
         || findLoraFieldViolation(retryWb, job.inputData || {});
       if (loraViolation) {
         return res.status(400).json({ message: loraViolation });
+      }
+      // 판의 선택지가 나중에 줄었으면 예전 작업의 값이 밖일 수 있다 (#1163)
+      const valueViolation = findFieldValueViolation(retryWb, job.inputData || {});
+      if (valueViolation) {
+        return res.status(400).json({ message: valueViolation });
       }
     }
 
@@ -340,10 +370,10 @@ router.post('/:id/cancel', requireAuth, async (req, res) => {
     // DB 상태를 먼저 cancelled 로 — active 잡은 worker 체크포인트가 이 상태를 보고 중단 (#521)
     await job.updateStatus('cancelled');
 
-    // 큐에서 제거 (waiting/delayed 면 실행 자체를 차단)
-    const { removed, state } = await cancelQueueJob(job.queueJobId);
+    // 큐에서 제거 (waiting/delayed 면 실행 자체를 차단). 그 대기열 항목이 이 작업의 것일 때만 뺀다 (#1325)
+    const { removed, state } = await cancelQueueJob(job.queueJobId, { expectedJobId: job._id });
 
-    // active 잡의 진행 중 외부 API HTTP 호출 즉시 중단 (Gemini/GPT — ComfyUI 는 비대상) (#539)
+    // active 잡 중단 — 외부 API 는 HTTP 호출을 끊고, ComfyUI 는 넘겨 둔 prompt 만 취소한다 (#539, #1327)
     const aborted = abortActiveJob(job._id);
     console.log(`🚫 Job ${job._id} cancelled (queue: ${removed ? 'removed' : state || 'not found'}, http aborted: ${aborted})`);
 

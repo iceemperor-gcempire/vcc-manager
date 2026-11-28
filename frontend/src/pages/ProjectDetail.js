@@ -296,7 +296,9 @@ function ImagesTab({ projectId }) {
             선택 모드 종료
           </Button>
           <Chip label={`${totalSelected}개 선택됨`} color="primary" variant="outlined" />
-          <Button startIcon={<SelectAll />} onClick={() => {
+          <Button startIcon={<SelectAll />} disabled={!!imageMediaState.isStale || !!videoMediaState.isStale} onClick={() => {
+            // 페이지를 넘긴 직후에는 예전 목록이 잠깐 남는다 — 그걸 고르지 않는다 (#1314)
+            if (imageMediaState.isStale || videoMediaState.isStale) return;
             const nextImg = new Set(imageSelectedIds);
             imageMediaState.items.forEach(item => nextImg.add(item._id));
             setImageSelectedIds(nextImg);
@@ -1108,7 +1110,8 @@ function ProjectDetail() {
             "<strong>{project.name}</strong>" 프로젝트를 삭제하시겠습니까?
           </Typography>
           <Typography variant="body2" color="error" sx={{ mt: 2 }}>
-            프로젝트 전용 태그도 함께 삭제되며, 관련 콘텐츠에서 태그가 해제됩니다.
+            이 프로젝트의 파이프라인과 실행 기록, 프로젝트 전용 태그가 함께 사라집니다. 되돌릴 수 없습니다.
+            이미지 · 영상 · 음악 · 글 같은 콘텐츠는 지워지지 않고, 프로젝트 태그만 떼어집니다.
           </Typography>
         </DialogContent>
         <DialogActions>
