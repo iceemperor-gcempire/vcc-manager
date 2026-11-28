@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import toast from 'react-hot-toast';
 import { conversationAPI, jobAPI, userAPI } from '../services/api';
 import { useConfirm } from '../components/common/ConfirmDialog';
+import { bulkDeleteInChunks, describeInterruptedDelete } from '../utils/bulkDeleteChunks';
 
 // 작업(job) 공통 액션 — 재시도 / 취소 / 삭제 (#728).
 //
@@ -59,9 +60,10 @@ export function useJobActions({ invalidateKeys }) {
 
   // 선택 삭제 (#902) — 단건 remove 와 같은 설정(deleteContentWithHistory)·같은 확인 문구 체계
   const bulkDeleteMutation = useMutation({
-    mutationFn: ({ ids, deleteContent }) => jobAPI.bulkDelete(ids, deleteContent),
-    onSuccess: (response) => {
-      const { deleted = 0, skipped = 0, deletedImagesCount = 0, deletedVideosCount = 0, deletedAudiosCount = 0 } = response.data || {};
+    // 서버는 한 번에 200건까지만 받는다 — 나눠서 차례로 보내고 결과를 합친다 (#1345)
+    mutationFn: ({ ids, deleteContent }) => bulkDeleteInChunks(ids, (chunk) => jobAPI.bulkDelete(chunk, deleteContent)),
+    onSuccess: (totals) => {
+      const { deleted = 0, skipped = 0, deletedImagesCount = 0, deletedVideosCount = 0, deletedAudiosCount = 0 } = totals || {};
       const content = deletedImagesCount + deletedVideosCount + deletedAudiosCount;
       toast.success(`${deleted}개 작업 삭제${content ? ` (콘텐츠 ${content}개 포함)` : ''}${skipped ? ` · ${skipped}개 건너뜀` : ''}`);
       if (content) {
@@ -70,7 +72,14 @@ export function useJobActions({ invalidateKeys }) {
       }
       invalidate();
     },
-    onError: (error) => toast.error('선택 삭제 실패: ' + (error.response?.data?.message || error.message)),
+    onError: (error) => {
+      const reason = error.response?.data?.message || error.message;
+      // 실패한 묶음에서도 일부가 지워졌을 수 있다 — 언제나 목록을 다시 읽는다 (지워진 행과 체크가 남지 않게)
+      toast.error(describeInterruptedDelete(error, reason));
+      invalidate();
+      queryClient.invalidateQueries({ queryKey: ['generatedImages'] });
+      queryClient.invalidateQueries({ queryKey: ['generatedVideos'] });
+    },
   });
 
   // 작업 메모 (#879) — 다이얼로그(JobMemoDialog)는 화면이 띄우고, 저장은 여기로 모은다.
@@ -151,10 +160,14 @@ export function useJobActions({ invalidateKeys }) {
     if (deleted > 0) toast.success(`${deleted}개 대화 삭제${failed ? ` · ${failed}개 실패` : ''}`);
     else toast.error(`대화 ${failed}개를 삭제하지 못했습니다`);
     invalidateConversations();
+    return { deleted, failed };
   };
 
   /**
-   * 여러 항목 삭제 — 확인 후 실행. 성공/취소 여부를 돌려준다 (화면이 선택 상태를 정리하도록).
+   * 여러 항목 삭제 — 확인 후 실행.
+   * **고른 것이 전부 지워졌을 때만 true** 를 돌려준다 (화면이 선택 모드를 끝내도록).
+   * 취소했거나, 일부가 건너뛰어졌거나, 중간에 실패했으면 false — 화면은 선택 모드를 유지하고,
+   * 지워진 행은 목록을 다시 읽으며 선택에서 빠진다. 남은 것은 체크된 채로 보인다 (#1345).
    * conversations: 함께 지울 대화 (#1188). 작업과 한 번에 확인받는다.
    */
   const removeMany = async (jobs, conversations = []) => {
@@ -178,9 +191,21 @@ export function useJobActions({ invalidateKeys }) {
         }
     );
     if (!ok) return false;
-    if (list.length) await bulkDeleteMutation.mutateAsync({ ids: list.map((j) => j._id), deleteContent: withContent });
-    if (convs.length) await deleteConversations(convs);
-    return true;
+    let allDeleted = true;
+    if (list.length) {
+      try {
+        const totals = await bulkDeleteMutation.mutateAsync({ ids: list.map((j) => j._id), deleteContent: withContent });
+        if ((totals?.skipped || 0) > 0 || (totals?.deleted || 0) < list.length) allDeleted = false;
+      } catch (error) {
+        // 알림은 onError 가 띄웠다. 작업 삭제가 멈췄으면 대화도 지우지 않는다 — 무엇이 남았는지 사람이 먼저 본다
+        return false;
+      }
+    }
+    if (convs.length) {
+      const result = await deleteConversations(convs);
+      if (result.failed > 0) allDeleted = false;
+    }
+    return allDeleted;
   };
 
   return {

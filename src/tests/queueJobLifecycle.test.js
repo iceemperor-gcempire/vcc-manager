@@ -199,6 +199,72 @@ describe('워커 이벤트 — 조건부 갱신으로만 쓴다 (#1328)', () => 
     expect(ImageGenerationJob.transitionStatus.mock.calls[0][2].startedAt).toBeUndefined();
   });
 
+  describe('완료 전이가 거절됐을 때 저장된 결과 (#1337)', () => {
+    const jobDeletion = require('../services/jobDeletionService');
+    const refusedWith = (status) => {
+      ImageGenerationJob.transitionStatus.mockResolvedValueOnce(null);
+      ImageGenerationJob.findById.mockReturnValue({ select: () => ({ lean: async () => (status === null ? null : { status }) }) });
+    };
+    let discard;
+    beforeEach(() => { discard = jest.spyOn(jobDeletion, 'discardJobResults').mockResolvedValue({ deleted: 0 }); });
+    afterEach(() => discard.mockRestore());
+    const result = { images: ['i1', 'i2'], videos: ['v1'], audios: [] };
+    const bullJob = { id: '7', data: { jobId: 'job-1', inputData: { userId: 'user-9' } } };   // 이 묶음은 사용자가 든 작업으로 본다
+
+    test('그 사이 취소됐으면 저장된 결과를 버린다', async () => {
+      refusedWith('cancelled');
+      await mockQueue.handlers.completed(bullJob, result);
+      expect(discard.mock.calls).toEqual([['job-1', { images: ['i1', 'i2'], videos: ['v1'], audios: [] }, { userId: 'user-9' }]]);
+    });
+
+    test('그 사이 작업 기록이 지워졌으면 저장된 결과를 버린다', async () => {
+      refusedWith(null);
+      await mockQueue.handlers.completed(bullJob, result);
+      expect(discard).toHaveBeenCalledTimes(1);
+    });
+
+    test.each(['completed', 'failed', 'processing', 'pending'])('지금 상태가 %s 면 버리지 않는다 — 완료된 작업의 결과를 지우지 않는다', async (status) => {
+      refusedWith(status);
+      await mockQueue.handlers.completed(bullJob, result);
+      expect(discard).not.toHaveBeenCalled();
+    });
+
+    test('완료 전이가 성공하면 버리지 않는다', async () => {
+      await mockQueue.handlers.completed(bullJob, result);
+      expect(discard).not.toHaveBeenCalled();
+    });
+
+    test('상태를 확인하지 못하면(조회 오류) 버리지 않는다 — 모르는 채로 지우지 않는다', async () => {
+      ImageGenerationJob.transitionStatus.mockResolvedValueOnce(null);
+      ImageGenerationJob.findById.mockReturnValue({ select: () => ({ lean: async () => { throw new Error('db down'); } }) });
+      await expect(mockQueue.handlers.completed(bullJob, result)).resolves.toBeUndefined();
+      expect(discard).not.toHaveBeenCalled();
+    });
+
+    test('전이 자체가 던져도 버리지 않는다', async () => {
+      ImageGenerationJob.transitionStatus.mockRejectedValueOnce(new Error('db down'));
+      await mockQueue.handlers.completed(bullJob, result);
+      expect(discard).not.toHaveBeenCalled();
+    });
+
+    test('취소로 끝난 워커 결과(저장 전 확인에서 멈춤)는 버릴 것이 없다', async () => {
+      await mockQueue.handlers.completed(bullJob, { cancelled: true });
+      expect(discard).not.toHaveBeenCalled();
+    });
+
+    test('실패 이벤트는 결과를 버리지 않는다', async () => {
+      refusedWith('cancelled');
+      await mockQueue.handlers.failed(bullJob, new Error('x'));
+      expect(discard).not.toHaveBeenCalled();
+    });
+
+    test('버리다가 실패해도 이벤트 핸들러는 던지지 않는다', async () => {
+      refusedWith('cancelled');
+      discard.mockRejectedValueOnce(new Error('disk'));
+      await expect(mockQueue.handlers.completed(bullJob, result)).resolves.toBeUndefined();
+    });
+  });
+
   test('전이가 거절되면 (이미 취소됨 등) 지금 상태를 기록에 남기고 던지지 않는다', async () => {
     ImageGenerationJob.transitionStatus.mockResolvedValueOnce(null);
     ImageGenerationJob.findById.mockReturnValue({ select: () => ({ lean: async () => ({ status: 'cancelled' }) }) });
