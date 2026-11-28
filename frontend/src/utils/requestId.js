@@ -9,13 +9,20 @@ export function newRequestId() {
   return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
 }
 
+/** 저장 여부를 모른 채 실패한 전송을 "같은 전송" 으로 쳐 주는 시간 */
+export const RETRY_WINDOW_MS = 10 * 60 * 1000;
+
 /**
  * 다시 보내는 것이 "같은 전송" 인지 가려 요청 id 를 고른다.
- * 저장됐는지 모른 채 실패한 전송(pending)과 대화 · 글 · 첨부가 모두 같으면 그 id 를 다시 쓴다 — 서버가 이미 받았으면
- * 한 번 더 올리지 않는다. 하나라도 다르면 새 전송이다.
+ * 저장됐는지 모른 채 실패한 전송(pending)과 글 · 첨부가 같고 오래되지 않았으면 그 id 를 다시 쓴다 — 서버가 이미
+ * 받았으면 한 번 더 올리지 않는다. 어느 대화에서 보내는지는 보지 않는다: 새 대화의 첫 전송이 저장됐다면 다시 보낼 때는
+ * 그 대화가 열려 있을 수 있다 (서버는 대화 안의 메시지에서도 같은 id 를 찾는다).
  */
-export const sendKey = ({ sessionId, workboardId, text, imageIds }) => JSON.stringify([sessionId || null, sessionId ? null : (workboardId || null), text, imageIds || []]);
+export const sendKey = ({ text, imageIds }) => JSON.stringify([text, imageIds || []]);
 
-export function pickRequestId(pending, key, make = newRequestId) {
-  return pending && pending.key === key ? pending.requestId : make();
+export function pickRequestId(pending, key, make = newRequestId, now = Date.now()) {
+  return pending && pending.key === key && now - pending.at < RETRY_WINDOW_MS ? pending.requestId : make();
 }
+
+/** 실패한 전송의 id 를 다시 쓸 일이 있는가 — 서버가 거절한 것(4xx)은 저장되지 않았다. 409(응답 중)와 5xx · 연결 실패는 알 수 없다 */
+export const mayHaveBeenSaved = (status) => !status || status >= 500 || status === 409;

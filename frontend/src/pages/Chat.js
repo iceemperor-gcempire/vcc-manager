@@ -16,7 +16,7 @@ import EmptyState from '../components/common/EmptyState';
 import ChatBubble from '../components/common/chat/ChatBubble';
 import ChatSessionList from '../components/chat/ChatSessionList';
 import ChatToolSteps from '../components/chat/ChatToolSteps';
-import { sendKey, pickRequestId } from '../utils/requestId';
+import { sendKey, pickRequestId, mayHaveBeenSaved } from '../utils/requestId';
 import ChatComposer, { MAX_CHAT_ATTACHMENTS, addAttachments } from '../components/chat/ChatComposer';
 import ChatJobPanel from '../components/chat/ChatJobPanel';
 import config from '../config';
@@ -216,7 +216,7 @@ export default function Chat() {
             // 연결 자체가 안 된 경우는 저장됐는지 알 수 없다 — 입력은 되돌리되, 대화를 다시 읽어 올라갔는지 보이게 한다
             toast.error(err.status ? (err.message || '메시지를 보내지 못했습니다.') : '서버에 연결하지 못했습니다. 대화에 이미 올라갔는지 확인한 뒤 다시 보내세요.');
             // 서버가 거절한 것(4xx)은 저장되지 않았다. 그 밖에는 저장됐을 수 있다 — 같은 내용으로 다시 보내면 같은 요청으로 친다
-            if (!err.status || err.status >= 500) retryRef.current = { key, requestId };
+            if (mayHaveBeenSaved(err.status)) retryRef.current = { key, requestId, at: Date.now() };
             if (routeRef.current === startedIn) {
               setText(sent.text);
               // 기다리는 동안 작업 패널에서 붙인 것이 있으면 버리지 않고 뒤에 잇는다 (#1331)

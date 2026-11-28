@@ -13,7 +13,7 @@ jest.mock('../middleware/auth', () => ({
   buildWorkboardAccessFilter: jest.requireActual('../middleware/auth').buildWorkboardAccessFilter,
 }));
 jest.mock('../models/Workboard', () => ({ find: jest.fn(), findById: jest.fn() }));
-jest.mock('../models/ConversationJob', () => ({ find: jest.fn(), findOne: jest.fn(async () => null), findById: jest.fn(), findOneAndUpdate: jest.fn(), countDocuments: jest.fn(), create: jest.fn(), updateOne: jest.fn(async () => ({})), deleteOne: jest.fn(async () => ({ deletedCount: 1 })) }));
+jest.mock('../models/ConversationJob', () => ({ find: jest.fn(), init: jest.fn(async () => {}), findOne: jest.fn(async () => null), findById: jest.fn(), findOneAndUpdate: jest.fn(), countDocuments: jest.fn(), create: jest.fn(), updateOne: jest.fn(async () => ({})), deleteOne: jest.fn(async () => ({ deletedCount: 1 })) }));
 jest.mock('../models/ImageGenerationJob', () => ({ find: jest.fn(), updateMany: jest.fn(async () => ({ modifiedCount: 2 })) }));
 jest.mock('../utils/visionImages', () => ({ MAX_IMAGES: 4 }));
 jest.mock('../models/UploadedImage', () => ({ find: jest.fn() }));
@@ -388,7 +388,9 @@ describe('POST /messages — 같은 전송 요청은 한 번만 받는다 (#1297
     ConversationJob.create.mockImplementation(async (doc) => ({ _id: CONV, ...doc }));
     const res = await send({ workboardId: WB, text: '고양이', requestId: RID });
     expect(res.status).toBe(200);
-    expect(ConversationJob.findOne).toHaveBeenCalledWith({ userId: ME, chatRequestId: RID }); // 내 것 안에서만 찾는다
+    expect(ConversationJob.findOne).toHaveBeenCalledWith({ userId: ME, kind: 'chat', chatRequestId: RID }); // 내 것 안에서만 찾는다
+    // 색인이 준비된 뒤에 찾고 만든다 — 배포 직후 색인 없이 동시에 온 같은 요청이 둘 다 통과하지 않게
+    expect(ConversationJob.init.mock.invocationCallOrder[0]).toBeLessThan(ConversationJob.findOne.mock.invocationCallOrder[0]);
     const created = ConversationJob.create.mock.calls[0][0];
     expect(created.chatRequestId).toBe(RID);
     expect(created.messages[1]).toMatchObject({ role: 'user', requestId: RID });
@@ -492,6 +494,62 @@ describe('POST /messages — 같은 전송 요청은 한 번만 받는다 (#1297
     const res = await send({ sessionId: CONV, text: '하나 더', requestId: RID });
     expect(res.status).toBe(404);
     nothingDone();
+  });
+});
+
+describe('POST /messages — 메시지만 올라가고 턴이 죽은 요청을 다시 보내면 그 턴을 이어 돌린다 (#1297)', () => {
+  const send = (body) => request(app).post('/api/chat/messages').send(body);
+  const RID = '3f0c9a52-7b1e-4d7a-9a51-0c2f6f1f9b10';
+  const LONG_AGO = new Date(Date.now() - 60 * 60 * 1000);
+  const dead = (extra = {}) => chatDoc({
+    status: 'processing', updatedAt: LONG_AGO, chatRequestId: RID,
+    messages: [{ role: 'system', content: 'sys' }, { role: 'user', content: '고양이', requestId: RID }],
+    ...extra,
+  });
+
+  test('이어가기 — 메시지를 다시 붙이지 않고 죽은 턴만 넘겨받아 돌린다', async () => {
+    const claimed = dead({ updatedAt: new Date() });
+    ConversationJob.findById.mockResolvedValue(dead());
+    ConversationJob.findOneAndUpdate.mockResolvedValue(claimed);
+    const res = await send({ sessionId: CONV, text: '고양이', requestId: RID });
+    expect(sseEvents(res.text).map((e) => e[0])).toEqual(['session', 'token', 'done']);
+    const [filter, update] = ConversationJob.findOneAndUpdate.mock.calls[0];
+    expect(filter).toMatchObject({ _id: CONV, userId: ME, status: 'processing' });
+    expect(filter.$or).toBeDefined(); // 아직 죽은 턴일 때만
+    expect(update).not.toHaveProperty('$push');
+    expect(runChatTurn.mock.calls[0][0].conversation).toBe(claimed);
+  });
+
+  test('새 대화로 다시 온 경우에도 이미 만든 대화의 죽은 턴을 이어 돌린다 — 대화를 또 만들지 않는다', async () => {
+    ConversationJob.findOne.mockResolvedValue(dead());
+    ConversationJob.findOneAndUpdate.mockResolvedValue(dead({ updatedAt: new Date() }));
+    const res = await send({ workboardId: hex('z'), text: '고양이', requestId: RID });
+    expect(sseEvents(res.text).map((e) => e[0])).toEqual(['session', 'token', 'done']);
+    expect(Workboard.findById).toHaveBeenCalledWith(WB); // 판은 대화에 저장된 것
+    expect(ConversationJob.create).not.toHaveBeenCalled();
+    expect(runChatTurn).toHaveBeenCalledTimes(1);
+  });
+
+  test('같이 온 다른 재시도가 먼저 넘겨받았으면 "이미 받았다" 로 답한다 — 턴은 한 번만 돈다', async () => {
+    ConversationJob.findById.mockResolvedValue(dead());
+    ConversationJob.findOneAndUpdate.mockResolvedValue(null);
+    const res = await send({ sessionId: CONV, text: '고양이', requestId: RID });
+    expect(sseEvents(res.text).map((e) => e[0])).toEqual(['session', 'duplicate']);
+    expect(runChatTurn).not.toHaveBeenCalled();
+  });
+
+  test.each([
+    ['턴이 아직 살아 있다', { updatedAt: new Date() }],
+    ['턴이 끝났다', { status: 'completed' }],
+    ['턴이 실패로 끝났다', { status: 'failed' }],
+    ['도구 한 차례가 이미 저장됐다 (생성 작업을 등록했을 수 있다)', { messages: [{ role: 'user', content: '고양이', requestId: RID }, { role: 'assistant', content: '', toolCalls: [{ id: 't', name: 'generate' }] }, { role: 'tool', content: '{}', toolCallId: 't' }] }],
+    ['그 뒤에 다른 메시지가 올라갔다', { messages: [{ role: 'user', content: '고양이', requestId: RID }, { role: 'user', content: '다른 것', requestId: 'another-req-1' }] }],
+  ])('이어 돌리지 않는 경우 — %s', async (_n, extra) => {
+    ConversationJob.findById.mockResolvedValue(dead(extra));
+    const res = await send({ sessionId: CONV, text: '고양이', requestId: RID });
+    expect(sseEvents(res.text).map((e) => e[0])).toEqual(['session', 'duplicate']);
+    expect(ConversationJob.findOneAndUpdate).not.toHaveBeenCalled();
+    expect(runChatTurn).not.toHaveBeenCalled();
   });
 });
 

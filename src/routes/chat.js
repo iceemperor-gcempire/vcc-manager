@@ -171,6 +171,13 @@ router.delete('/sessions/:id', requireAuth, async (req, res) => {
 /** 전송 요청 id — 화면은 UUID 를 보낸다. 길이와 글자만 본다 */
 const REQUEST_ID = /^[A-Za-z0-9_-]{8,64}$/;
 const hasRequest = (conversation, requestId) => (conversation.messages || []).some((m) => m.requestId === requestId);
+// 메시지는 올라갔는데 턴이 죽었다 (저장 직후 서버가 내려간 경우 등) — 마지막 메시지가 그 요청의 사용자 메시지인 채로
+// 오래 processing 에 머문 대화. 같은 요청의 재시도가 여기에 "이미 받았다" 만 들으면 답을 받을 길이 없다
+const isUnansweredDeadTurn = (conversation, requestId) => {
+  const last = (conversation.messages || [])[(conversation.messages || []).length - 1];
+  return conversation.status === 'processing' && !isTurnInProgress(conversation)
+    && !!last && last.role === 'user' && last.requestId === requestId;
+};
 
 // 이미 받은 전송 요청 (#1297) — 메시지를 다시 붙이지도, 턴을 다시 돌리지도 않는다. 화면이 평소처럼 읽도록 SSE 로
 // 어느 대화인지만 알려 주고 닫는다. 화면은 그 대화의 저장본(응답 중이면 turnInProgress)을 읽어 이어 본다
@@ -202,17 +209,28 @@ router.post('/messages', requireAuth, async (req, res) => {
     }
 
     let conversation = null;
+    let resume = false; // 이미 올라간 메시지의 죽은 턴을 다시 돌린다 — 메시지를 또 붙이지 않는다
     if (sessionId !== undefined && sessionId !== null) {
       conversation = await loadMyChat(req, res, String(sessionId));
       if (!conversation) return;
-      // 턴이 아직 돌고 있어도 같은 요청이면 409 가 아니라 "이미 받았다" 로 답한다
-      if (requestId && hasRequest(conversation, requestId)) return answerDuplicate(res, conversation, requestId);
-      if (isTurnInProgress(conversation)) return res.status(409).json({ message: '이 대화는 아직 응답을 받는 중입니다.' });
+      // 턴이 아직 돌고 있어도 같은 요청이면 409 가 아니라 "이미 받았다" 로 답한다.
+      // 다만 메시지만 올라가고 턴이 죽은 요청이면 그 턴을 다시 돌린다 (아래 resume)
+      if (requestId && hasRequest(conversation, requestId)) {
+        if (!isUnansweredDeadTurn(conversation, requestId)) return answerDuplicate(res, conversation, requestId);
+        resume = true;
+      } else if (isTurnInProgress(conversation)) return res.status(409).json({ message: '이 대화는 아직 응답을 받는 중입니다.' });
     } else if (!isId(workboardId)) {
       return res.status(400).json({ message: '대화 상대로 쓸 작업판을 고르세요.' });
     } else if (requestId) {
-      const made = await ConversationJob.findOne({ userId: req.user._id, chatRequestId: requestId });
-      if (made) return answerDuplicate(res, made, requestId);
+      // 유일 색인이 다 만들어진 뒤에 받는다 — 배포 직후 색인 없이 동시에 온 같은 요청이 대화를 둘 만들지 않게.
+      // mongoose 가 한 번만 만들고 그 뒤로는 바로 돌아온다
+      await ConversationJob.init();
+      const made = await ConversationJob.findOne({ userId: req.user._id, kind: 'chat', chatRequestId: requestId });
+      if (made) {
+        if (!isUnansweredDeadTurn(made, requestId)) return answerDuplicate(res, made, requestId);
+        conversation = made;
+        resume = true;
+      }
     }
 
     // 대화 상대 판 — 이어가기는 대화에 저장된 판. 판이 그 뒤 꺼졌거나 권한이 빠졌으면 여기서 막는다
@@ -227,7 +245,7 @@ router.post('/messages', requireAuth, async (req, res) => {
     // 첨부 — 내 이미지(올린 것·만든 것)만. 하나라도 내 것이 아니면 조용히 빼지 않고 알린다.
     // 소유는 DB 로만 본다. 파일을 읽어 비전 입력으로 바꾸는 일은 턴 안에서 한다 (services/chatService)
     let attachments = [];
-    if (imageIds.length > 0) {
+    if (imageIds.length > 0 && !resume) {
       attachments = await findMyImages(imageIds, req.user._id);
       if (attachments.length !== imageIds.length) {
         console.log(`[chat] attachments rejected asked=${imageIds.length} mine=${attachments.length}`);
@@ -236,7 +254,18 @@ router.post('/messages', requireAuth, async (req, res) => {
     }
 
     const userMessage = { role: 'user', content: text, attachments, createdAt: new Date(), ...(requestId ? { requestId } : {}) };
-    if (conversation) {
+    if (resume) {
+      // 죽은 턴을 넘겨받는다. 조건(아직 죽은 턴)에 맞는 요청 하나만 문서를 받고, 받는 순간 갱신 시각이 새로 찍혀
+      // 같이 온 다른 재시도는 못 잡는다 — 그쪽은 "이미 받았다" 로 답한다
+      const dead = conversation;
+      conversation = await ConversationJob.findOneAndUpdate(
+        { _id: dead._id, userId: req.user._id, status: 'processing', ...idleTurnFilter() },
+        { $set: { status: 'processing', updatedAt: new Date() }, $unset: { error: 1 } },
+        { new: true },
+      );
+      if (!conversation) return answerDuplicate(res, dead, requestId);
+      console.log(`[chat] resuming dead turn conversation=${conversation._id} requestId=${requestId}`);
+    } else if (conversation) {
       // 턴을 잡는 것과 메시지를 붙이는 것을 한 번의 갱신으로 한다 — 위의 isTurnInProgress 검사만으로는 동시에 온
       // 두 요청이 모두 통과한다 (실호출에서 확인). 조건에 맞는 요청 하나만 문서를 받는다.
       conversation = await ConversationJob.findOneAndUpdate(

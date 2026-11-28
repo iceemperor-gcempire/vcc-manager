@@ -1,5 +1,5 @@
 import { describe, test, expect, vi, afterEach } from 'vitest';
-import { newRequestId, sendKey, pickRequestId } from './requestId';
+import { newRequestId, sendKey, pickRequestId, mayHaveBeenSaved, RETRY_WINDOW_MS } from './requestId';
 
 const SERVER_FORMAT = /^[A-Za-z0-9_-]{8,64}$/; // src/routes/chat.js 의 REQUEST_ID 와 같다
 
@@ -21,31 +21,40 @@ describe('newRequestId', () => {
 });
 
 describe('pickRequestId — 같은 전송만 id 를 다시 쓴다', () => {
-  const base = { sessionId: 's1', text: '고양이', imageIds: ['i1'] };
-  const pending = { key: sendKey(base), requestId: 'kept-id-1' };
+  const base = { text: '고양이', imageIds: ['i1'] };
+  const NOW = 1_000_000_000;
+  const pending = { key: sendKey(base), requestId: 'kept-id-1', at: NOW };
   const make = () => 'fresh-id-1';
+  const pick = (send, now = NOW + 1000, from = pending) => pickRequestId(from, sendKey(send), make, now);
 
-  test('대화 · 글 · 첨부가 같으면 앞의 id', () => {
-    expect(pickRequestId(pending, sendKey({ ...base }), make)).toBe('kept-id-1');
+  test('글 · 첨부가 같으면 앞의 id', () => {
+    expect(pick({ ...base })).toBe('kept-id-1');
+  });
+
+  test('어느 대화에서 다시 보내는지는 보지 않는다 — 새 대화의 첫 전송이 저장돼 그 대화를 열고 다시 보내는 경우', () => {
+    expect(sendKey({ workboardId: 'w1', ...base })).toBe(sendKey({ sessionId: 's1', ...base }));
   });
 
   test.each([
     ['글이 다름', { ...base, text: '강아지' }],
     ['첨부가 다름', { ...base, imageIds: [] }],
     ['첨부 순서가 다름', { ...base, imageIds: ['i1', 'i0'] }],
-    ['다른 대화', { ...base, sessionId: 's2' }],
-    ['새 대화', { workboardId: 'w1', text: '고양이', imageIds: ['i1'] }],
   ])('%s — 새 id', (_n, send) => {
-    expect(pickRequestId(pending, sendKey(send), make)).toBe('fresh-id-1');
+    expect(pick(send)).toBe('fresh-id-1');
+  });
+
+  test('오래된 실패는 같은 전송으로 치지 않는다', () => {
+    expect(pick(base, NOW + RETRY_WINDOW_MS - 1)).toBe('kept-id-1');
+    expect(pick(base, NOW + RETRY_WINDOW_MS)).toBe('fresh-id-1');
   });
 
   test('앞선 실패가 없으면 새 id', () => {
-    expect(pickRequestId(null, sendKey(base), make)).toBe('fresh-id-1');
+    expect(pick(base, NOW, null)).toBe('fresh-id-1');
   });
+});
 
-  test('새 대화는 상대 판까지 같아야 같은 전송이다. 이어가는 대화는 판을 보지 않는다', () => {
-    const fresh = { workboardId: 'w1', text: 'a', imageIds: [] };
-    expect(sendKey(fresh)).not.toBe(sendKey({ ...fresh, workboardId: 'w2' }));
-    expect(sendKey({ sessionId: 's', workboardId: 'w1', text: 'a', imageIds: [] })).toBe(sendKey({ sessionId: 's', workboardId: 'w2', text: 'a', imageIds: [] }));
+describe('mayHaveBeenSaved — 실패한 전송의 id 를 남길지', () => {
+  test.each([[undefined, true], [500, true], [502, true], [409, true], [400, false], [404, false], [413, false]])('status %s → %s', (status, kept) => {
+    expect(mayHaveBeenSaved(status)).toBe(kept);
   });
 });

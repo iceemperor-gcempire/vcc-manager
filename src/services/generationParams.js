@@ -87,7 +87,8 @@ function normalizeGenerationParams(workboard, params = {}) {
     if (isEmpty(raw)) {
       if (field.type === 'select' && field.options?.length > 0) {
         const want = valueOf(field.defaultValue);
-        const same = (o) => o.value === want || o.key === want || String(o.value) === String(want) || String(o.key) === String(want);
+        // 값으로만 견준다 (값 검사 #1163 과 같다) — 표시 이름이 우연히 같은 다른 선택지를 고르지 않는다
+        const same = (o) => String(o.value) === String(want);
         // 기본값이 선택지에 없는 판은 고장 난 판이다. 첫 선택지로 바꿔 등록하지 않고 칸을 비워 둔다 —
         // 등록 쪽의 값 검사(#1163)가 /jobs/generate 와 같은 말로 거절한다 (#1331)
         const option = isEmpty(want) ? field.options[0] : field.options.find(same);

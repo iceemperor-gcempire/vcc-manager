@@ -161,7 +161,7 @@ async function filterReady(workboards, log) {
 
 // 작업이 가리키는 생성물 중 아직 있는 것의 id (작업에 적힌 순서대로)
 async function existingIds(Model, ids) {
-  const wanted = (ids || []).map(String);
+  const wanted = (ids || []).filter(Boolean).map(String); // 복원된 작업에는 빈 칸이 섞여 있을 수 있다
   if (wanted.length === 0) return [];
   const found = new Set((await Model.find({ _id: { $in: wanted } }).select('_id').lean()).map((d) => String(d._id)));
   return wanted.filter((x) => found.has(x));
