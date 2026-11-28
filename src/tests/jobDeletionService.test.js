@@ -78,50 +78,64 @@ describe('deleteFinishedJobRecords — 콘텐츠에 딸린 작업 기록은 끝�
   });
   afterEach(() => console.log.mockRestore());
 
-  test('삭제 쿼리에 "끝난 작업" 조건이 들어간다 — 대기 중 · 처리 중은 조건에 없다', async () => {
+  const OWNER = { userId: 'u1' };
+
+  test('삭제 쿼리에 "그 사용자의, 끝난 작업" 조건이 들어간다 — 대기 중 · 처리 중은 조건에 없다', async () => {
     ImageGenerationJob.deleteMany.mockResolvedValue({ deletedCount: 2 });
-    await deleteFinishedJobRecords(['j1', 'j2']);
-    expect(ImageGenerationJob.deleteMany.mock.calls).toEqual([[{ _id: { $in: ['j1', 'j2'] }, status: FINISHED }]]);
+    await deleteFinishedJobRecords(['j1', 'j2'], OWNER);
+    expect(ImageGenerationJob.deleteMany.mock.calls).toEqual([[{ _id: { $in: ['j1', 'j2'] }, userId: 'u1', status: FINISHED }]]);
     expect(FINISHED_STATUSES).toEqual(['completed', 'failed', 'cancelled']);
     expect(FINISHED_STATUSES).not.toContain('pending');
     expect(FINISHED_STATUSES).not.toContain('processing');
     expect(Object.isFrozen(FINISHED_STATUSES)).toBe(true);
   });
 
+  test.each([[undefined], [{}], [{ userId: undefined }], [{ userId: null }], [{ userId: '' }]])('주인을 모르면(%j) 아무것도 지우지 않는다', async (owner) => {
+    expect(await deleteFinishedJobRecords(['j1'], owner)).toEqual({ deleted: 0, kept: 0 });
+    expect(ImageGenerationJob.deleteMany).not.toHaveBeenCalled();
+  });
+
   test('전부 지워졌으면 남은 것을 세지 않는다', async () => {
     ImageGenerationJob.deleteMany.mockResolvedValue({ deletedCount: 2 });
-    expect(await deleteFinishedJobRecords(['j1', 'j2'])).toEqual({ deleted: 2, kept: 0 });
+    expect(await deleteFinishedJobRecords(['j1', 'j2'], OWNER)).toEqual({ deleted: 2, kept: 0 });
     expect(ImageGenerationJob.countDocuments).not.toHaveBeenCalled();
   });
 
-  test('덜 지워졌으면 실제로 남아 있는 기록 수를 센다 — 그것이 진행 중이라 남긴 작업이다', async () => {
+  test('덜 지워졌으면 그 사용자의 아직 안 끝난 작업만 센다 — 이미 없던 기록 · 남의 작업은 세지 않는다', async () => {
     ImageGenerationJob.deleteMany.mockResolvedValue({ deletedCount: 1 });
     ImageGenerationJob.countDocuments.mockResolvedValue(1);
-    expect(await deleteFinishedJobRecords(['j1', 'j2', 'j3'])).toEqual({ deleted: 1, kept: 1 });   // j3 은 이미 없던 기록
-    expect(ImageGenerationJob.countDocuments).toHaveBeenCalledWith({ _id: { $in: ['j1', 'j2', 'j3'] } });
+    expect(await deleteFinishedJobRecords(['j1', 'j2', 'j3'], OWNER)).toEqual({ deleted: 1, kept: 1 });
+    expect(ImageGenerationJob.countDocuments).toHaveBeenCalledWith({ _id: { $in: ['j1', 'j2', 'j3'] }, userId: 'u1', status: { $nin: ['completed', 'failed', 'cancelled'] } });
   });
 
   test('같은 작업 id 가 여러 번 와도 한 번만 묻는다', async () => {
     ImageGenerationJob.deleteMany.mockResolvedValue({ deletedCount: 1 });
-    await deleteFinishedJobRecords(['j1', 'j1', { toString: () => 'j1' }]);
+    await deleteFinishedJobRecords(['j1', 'j1', { toString: () => 'j1' }], OWNER);
     expect(ImageGenerationJob.deleteMany.mock.calls[0][0]._id.$in).toEqual(['j1']);
   });
 
   test.each([[[]], [undefined], [null], ['j1'], [{}], [[null, undefined, '', 0]]])('지울 작업 id 가 없으면(%j) DB 를 부르지 않는다', async (input) => {
-    expect(await deleteFinishedJobRecords(input)).toEqual({ deleted: 0, kept: 0 });
+    expect(await deleteFinishedJobRecords(input, OWNER)).toEqual({ deleted: 0, kept: 0 });
     expect(ImageGenerationJob.deleteMany).not.toHaveBeenCalled();
     expect(ImageGenerationJob.countDocuments).not.toHaveBeenCalled();
   });
 
   test('삭제가 던지면 그대로 던진다', async () => {
     ImageGenerationJob.deleteMany.mockRejectedValue(new Error('db down'));
-    await expect(deleteFinishedJobRecords(['j1'])).rejects.toThrow('db down');
+    await expect(deleteFinishedJobRecords(['j1'], OWNER)).rejects.toThrow('db down');
+  });
+
+  test('남긴 작업 수를 세다 실패해도 던지지 않는다 — 0 으로 답한다', async () => {
+    const err = jest.spyOn(console, 'error').mockImplementation(() => {});
+    ImageGenerationJob.countDocuments.mockRejectedValue(new Error('db down'));
+    expect(await deleteFinishedJobRecords(['j1'], OWNER)).toEqual({ deleted: 0, kept: 0 });
+    err.mockRestore();
   });
 
   test('응답에 deletedCount 가 없어도 0 으로 읽고 남은 것을 센다', async () => {
     ImageGenerationJob.deleteMany.mockResolvedValue({});
     ImageGenerationJob.countDocuments.mockResolvedValue(1);
-    expect(await deleteFinishedJobRecords(['j1'])).toEqual({ deleted: 0, kept: 1 });
+    expect(await deleteFinishedJobRecords(['j1'], OWNER)).toEqual({ deleted: 0, kept: 1 });
   });
 });
 
@@ -281,6 +295,8 @@ describe('작업 기록을 지우는 곳 (#1336)', () => {
 
   test('콘텐츠 삭제 라우트는 끝난 작업만 지우는 함수를 쓴다', () => {
     const src = fs.readFileSync(path.join(root, 'routes', 'images.js'), 'utf8');
-    expect(src.match(/deleteFinishedJobRecords\(/g)).toHaveLength(4);   // 일괄 1 + 이미지 · 영상 · 오디오 단건
+    expect(src.match(/deleteFinishedJobRecords\(/g)).toHaveLength(5);   // 선택 삭제 · 조건 삭제 + 이미지 · 영상 · 오디오 단건
+    // 다섯 곳 모두 콘텐츠 주인을 넘긴다
+    expect(src.split('\n').filter((line) => /deleteFinishedJobRecords\(.*\{ userId/.test(line))).toHaveLength(5);
   });
 });

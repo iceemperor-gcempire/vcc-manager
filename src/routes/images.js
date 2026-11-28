@@ -51,8 +51,8 @@ async function findActivelyReferencedIds(docs) {
 }
 
 // 찾아 둔 문서를 지운다. 여기까지 오면 대상은 이미 정해져 있다 (찾기 · 검증은 호출하는 쪽이 끝낸다)
-async function deleteMediaDocs(type, docs, { deleteJob }) {
-  if (!docs.length) return { ids: [], keptJobs: 0 };
+async function deleteMediaDocs(type, docs) {
+  if (!docs.length) return [];
   // 지우지 않는 다른 문서가 같은 파일을 쓰고 있으면 그 파일은 남긴다 — 문서만 지운다.
   // 예전에 저장된 결과 중에는 파일 이름이 겹쳐 한 파일을 나눠 가진 것이 있을 수 있다 (#1314)
   // 이 조회는 아무것도 바꾸기 전에 한다 — 여기서 실패하면 태그 횟수도 문서도 그대로다
@@ -65,15 +65,13 @@ async function deleteMediaDocs(type, docs, { deleteJob }) {
   await decrementTagCounts(docs);
   if (sharedPaths.size) console.warn(`⚠️ 일괄 삭제: 다른 문서가 함께 쓰는 파일 ${sharedPaths.size}개는 남깁니다 (${type})`);
   await Promise.allSettled(paths.filter(p => !sharedPaths.has(p)).map(p => deleteFile(p)));
-  // 딸린 작업 기록은 끝난 작업의 것만 지운다. 진행 중인 작업의 기록은 남긴다 (#1336)
-  let keptJobs = 0;
-  if (deleteJob && type !== 'uploaded') {
-    ({ kept: keptJobs } = await deleteFinishedJobRecords(docs.map(d => d.jobId)));
-  }
   const ids = docs.map(d => d._id);
   await MEDIA_MODELS[type].deleteMany({ _id: { $in: ids } });
-  return { ids: ids.map(id => id.toString()), keptJobs };
+  return ids.map(id => id.toString());
 }
+
+// 지울 콘텐츠들에 딸린 작업 id — 업로드본은 작업 기록과 무관하다
+const jobIdsOf = (type, docs) => (type === 'uploaded' ? [] : docs.map(d => d.jobId).filter(Boolean));
 
 // 내 콘텐츠 목록 한 페이지.
 // 조건(검색어 · 태그)이 있으면 조건에 맞는 id 전체를 한 번에 읽고, 페이지 항목 · 건수 · 대상 지문을
@@ -161,13 +159,16 @@ router.post('/bulk-delete', requireAuth, async (req, res) => {
     }
 
     // 2단계 — 지우기
-    const deleted = [];
+    // 딸린 작업 기록은 요청 전체에서 한 번에, 끝난 작업의 것만 지운다 (#1336).
+    // 종류마다 따로 하면 한 작업의 이미지와 영상을 함께 지울 때 같은 작업을 두 번 센다
     let keptJobs = 0;
+    if (deleteJob) {
+      const jobIds = MEDIA_TYPES.flatMap(type => jobIdsOf(type, plan[type] || []));
+      ({ kept: keptJobs } = await deleteFinishedJobRecords(jobIds, { userId }));
+    }
+    const deleted = [];
     for (const type of MEDIA_TYPES) {
-      if (!plan[type]) continue;
-      const result = await deleteMediaDocs(type, plan[type], { deleteJob });
-      deleted.push(...result.ids);
-      keptJobs += result.keptJobs;
+      if (plan[type]) deleted.push(...await deleteMediaDocs(type, plan[type]));
     }
 
     res.json({
@@ -267,7 +268,9 @@ router.post('/bulk-delete-by-filter', requireAuth, async (req, res) => {
       }
       toDelete = docs.filter(d => !activeRefIds.has(d._id.toString()));
     }
-    const { ids: deleted, keptJobs } = await deleteMediaDocs(type, toDelete, { deleteJob });
+    let keptJobs = 0;
+    if (deleteJob) ({ kept: keptJobs } = await deleteFinishedJobRecords(jobIdsOf(type, toDelete), { userId: req.user._id }));
+    const deleted = await deleteMediaDocs(type, toDelete);
 
     res.json({
       success: true,
@@ -741,7 +744,7 @@ router.delete('/generated/:id', requireAuth, async (req, res) => {
     let keptJobs = 0;
     if (deleteJob && image.jobId) {
       // 끝난 작업의 기록만 지운다. 진행 중이면 남긴다 (#1336)
-      ({ kept: keptJobs } = await deleteFinishedJobRecords([image.jobId]));
+      ({ kept: keptJobs } = await deleteFinishedJobRecords([image.jobId], { userId: req.user._id }));
     }
 
     await GeneratedImage.findByIdAndDelete(req.params.id);
@@ -935,7 +938,7 @@ router.delete('/videos/:id', requireAuth, async (req, res) => {
     let keptJobs = 0;
     if (deleteJob && video.jobId) {
       // 끝난 작업의 기록만 지운다. 진행 중이면 남긴다 (#1336)
-      ({ kept: keptJobs } = await deleteFinishedJobRecords([video.jobId]));
+      ({ kept: keptJobs } = await deleteFinishedJobRecords([video.jobId], { userId: req.user._id }));
     }
     
     await GeneratedVideo.findByIdAndDelete(req.params.id);
@@ -1093,7 +1096,7 @@ router.delete('/audios/:id', requireAuth, async (req, res) => {
     let keptJobs = 0;
     if (deleteJob && audio.jobId) {
       // 끝난 작업의 기록만 지운다. 진행 중이면 남긴다 (#1336)
-      ({ kept: keptJobs } = await deleteFinishedJobRecords([audio.jobId]));
+      ({ kept: keptJobs } = await deleteFinishedJobRecords([audio.jobId], { userId: req.user._id }));
     }
     
     await GeneratedAudio.findByIdAndDelete(req.params.id);

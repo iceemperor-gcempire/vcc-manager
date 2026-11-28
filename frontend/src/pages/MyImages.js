@@ -38,7 +38,7 @@ import MediaGrid from '../components/common/MediaGrid';
 import TextContentPanel from '../components/common/TextContentPanel';
 import PageHeader from '../components/common/PageHeader';
 import { useConfirm } from '../components/common/ConfirmDialog';
-import { BULK_DELETE_TYPES, snapshotForBulkDelete, buildBulkDeleteFilters, describeCondition, keptJobsNote, describeBulkDeleteResult } from '../utils/bulkDeleteByFilter';
+import { BULK_DELETE_TYPES, snapshotForBulkDelete, buildBulkDeleteFilters, describeCondition, keptJobsNote, describeBulkDeleteResult, RUNNING_JOB_KEPT_HINT } from '../utils/bulkDeleteByFilter';
 
 // 필터 레일 (5c 후속) — 좌측 sticky. 프로젝트 / 일반 태그 그룹.
 // 클릭으로 selectedTagIds 토글. backend 변경 없이 기존 ?tags=... CSV 로 필터.
@@ -516,7 +516,7 @@ function MyImages() {
     const label = isVideo ? '동영상' : isAudio ? '오디오' : '이미지';
     const withHistory = !!deleteHistorySetting && !!item.jobId;
     const ok = await confirm(withHistory
-      ? { title: `${label}과 작업 히스토리를 함께 삭제하시겠습니까?`, description: `${label}을 만든 작업 기록도 같이 사라집니다.`, danger: true, confirmLabel: '모두 삭제' }
+      ? { title: `${label}과 작업 히스토리를 함께 삭제하시겠습니까?`, description: `${label}을 만든 작업 기록도 같이 사라집니다. ${RUNNING_JOB_KEPT_HINT}`, danger: true, confirmLabel: '모두 삭제' }
       : { title: `${label}을 삭제하시겠습니까?`, description: '작업 히스토리는 보존됩니다.', confirmLabel: '삭제' });
     if (!ok) return;
 
@@ -850,7 +850,7 @@ function MyImages() {
                   onChange={(e) => setDeleteJobChecked(e.target.checked)}
                 />
               }
-              label="연관된 작업 히스토리도 함께 삭제"
+              label={`연관된 작업 히스토리도 함께 삭제 (${RUNNING_JOB_KEPT_HINT.replace(/\.$/, '')})`}
             />
           )}
           <Alert severity="warning" sx={{ mt: 2 }}>

@@ -78,3 +78,6 @@ export function describeBulkDeleteResult(result = {}) {
   const failed = result.failed ? ` (${result.failed}개 실패)` : '';
   return `${result.deleted}개 항목이 삭제되었습니다${failed}${keptJobsNote(result.keptJobs)}`;
 }
+
+/** 확인창 · 체크박스에 붙이는 안내 — "작업 기록도 삭제"는 끝난 작업에만 적용된다 (#1336) */
+export const RUNNING_JOB_KEPT_HINT = '아직 진행 중인 작업의 기록은 남습니다.';

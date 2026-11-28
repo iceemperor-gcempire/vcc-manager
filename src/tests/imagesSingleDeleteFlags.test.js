@@ -60,6 +60,7 @@ describe.each(ROUTES)('DELETE %s/:id — deleteJob (#1323)', (_n, path, model) =
   const expectNothingDeleted = () => {
     expect(model().findByIdAndDelete).not.toHaveBeenCalled();
     expect(ImageGenerationJob.findByIdAndDelete).not.toHaveBeenCalled();
+    expect(ImageGenerationJob.deleteMany).not.toHaveBeenCalled();
     expect(deleteFile).not.toHaveBeenCalled();
     expect(Tag.updateMany).not.toHaveBeenCalled();
   };
@@ -74,6 +75,7 @@ describe.each(ROUTES)('DELETE %s/:id — deleteJob (#1323)', (_n, path, model) =
     expect(model().findByIdAndDelete).toHaveBeenCalledWith(String(d._id));
     expect(deleteFile.mock.calls).toEqual([['/x.bin']]);
     expect(ImageGenerationJob.findByIdAndDelete).not.toHaveBeenCalled();
+    expect(ImageGenerationJob.deleteMany).not.toHaveBeenCalled();
   });
 
   test('true → 콘텐츠와 그 작업 기록을 지운다', async () => {
@@ -81,7 +83,7 @@ describe.each(ROUTES)('DELETE %s/:id — deleteJob (#1323)', (_n, path, model) =
     const res = await del(d._id, '?deleteJob=true');
     expect(res.status).toBe(200);
     // 끝난 작업일 때만 지워지는 조건부 삭제로 나간다 (#1336)
-    expect(ImageGenerationJob.deleteMany.mock.calls).toEqual([[{ _id: { $in: [String(jobId)] }, status: { $in: ['completed', 'failed', 'cancelled'] } }]]);
+    expect(ImageGenerationJob.deleteMany.mock.calls).toEqual([[{ _id: { $in: [String(jobId)] }, userId: me, status: { $in: ['completed', 'failed', 'cancelled'] } }]]);
     expect(ImageGenerationJob.findByIdAndDelete).not.toHaveBeenCalled();
     expect(model().findByIdAndDelete).toHaveBeenCalledWith(String(d._id));
     expect(res.body.keptJobs).toBe(0);
