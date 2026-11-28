@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import toast from 'react-hot-toast';
 import { conversationAPI, jobAPI, userAPI } from '../services/api';
 import { useConfirm } from '../components/common/ConfirmDialog';
+import { bulkDeleteInChunks } from '../utils/bulkDeleteChunks';
 
 // 작업(job) 공통 액션 — 재시도 / 취소 / 삭제 (#728).
 //
@@ -59,9 +60,10 @@ export function useJobActions({ invalidateKeys }) {
 
   // 선택 삭제 (#902) — 단건 remove 와 같은 설정(deleteContentWithHistory)·같은 확인 문구 체계
   const bulkDeleteMutation = useMutation({
-    mutationFn: ({ ids, deleteContent }) => jobAPI.bulkDelete(ids, deleteContent),
-    onSuccess: (response) => {
-      const { deleted = 0, skipped = 0, deletedImagesCount = 0, deletedVideosCount = 0, deletedAudiosCount = 0 } = response.data || {};
+    // 서버는 한 번에 200건까지만 받는다 — 나눠서 차례로 보내고 결과를 합친다 (#1345)
+    mutationFn: ({ ids, deleteContent }) => bulkDeleteInChunks(ids, (chunk) => jobAPI.bulkDelete(chunk, deleteContent)),
+    onSuccess: (totals) => {
+      const { deleted = 0, skipped = 0, deletedImagesCount = 0, deletedVideosCount = 0, deletedAudiosCount = 0 } = totals || {};
       const content = deletedImagesCount + deletedVideosCount + deletedAudiosCount;
       toast.success(`${deleted}개 작업 삭제${content ? ` (콘텐츠 ${content}개 포함)` : ''}${skipped ? ` · ${skipped}개 건너뜀` : ''}`);
       if (content) {
@@ -70,7 +72,19 @@ export function useJobActions({ invalidateKeys }) {
       }
       invalidate();
     },
-    onError: (error) => toast.error('선택 삭제 실패: ' + (error.response?.data?.message || error.message)),
+    onError: (error) => {
+      const reason = error.response?.data?.message || error.message;
+      const done = error.partial?.deleted || 0;
+      // 나눠 보내다 중간에 실패했으면 어디까지 지워졌는지 알린다 — 지워진 것은 되돌릴 수 없다
+      if (done > 0) {
+        toast.error(`선택 삭제가 중간에 멈췄습니다: ${done}개는 지워졌고 ${error.remaining}개는 남았습니다 (${reason})`);
+        invalidate();
+        queryClient.invalidateQueries({ queryKey: ['generatedImages'] });
+        queryClient.invalidateQueries({ queryKey: ['generatedVideos'] });
+      } else {
+        toast.error('선택 삭제 실패: ' + reason);
+      }
+    },
   });
 
   // 작업 메모 (#879) — 다이얼로그(JobMemoDialog)는 화면이 띄우고, 저장은 여기로 모은다.
