@@ -4,6 +4,7 @@ const UploadedText = require('../models/UploadedText');
 const Project = require('../models/Project');
 const GeneratedText = require('../models/GeneratedText');
 const ConversationJob = require('../models/ConversationJob');
+const { findUploadedTextUsers, describeUsers } = require('../services/deletionGuards');
 const { MAX_CONTENT_LENGTH } = UploadedText;
 
 const router = express.Router();
@@ -160,6 +161,14 @@ router.delete('/uploaded/:id', requireAuth, async (req, res) => {
     if (!item) return res.status(404).json({ message: '찾을 수 없습니다.' });
     if (String(item.userId) !== String(req.user._id) && !req.user.isAdmin) {
       return res.status(403).json({ message: '삭제 권한이 없습니다.' });
+    }
+    // 파이프라인 단계에 붙어 있는 문서는 지우지 않는다 — 지우면 그 단계가 문서 없이 돈다 (#1316)
+    const users = await findUploadedTextUsers(item._id, { viewerId: req.user._id });
+    if (users.inUse) {
+      return res.status(409).json({
+        message: `이 문서를 단계에 붙인 곳이 있어 지울 수 없습니다: ${describeUsers('파이프라인', users.pipelines)}. 그 단계에서 먼저 빼 주세요`,
+        inUse: { pipelines: users.pipelines },
+      });
     }
     await item.deleteOne();
     res.json({ success: true });
