@@ -10,6 +10,9 @@
 const mongoose = require('mongoose');
 const Workboard = require('../models/Workboard');
 const ImageGenerationJob = require('../models/ImageGenerationJob');
+const GeneratedImage = require('../models/GeneratedImage');
+const GeneratedVideo = require('../models/GeneratedVideo');
+const GeneratedAudio = require('../models/GeneratedAudio');
 const { userHasWorkboardAccess, buildWorkboardAccessFilter } = require('../middleware/auth');
 const { ATTACHMENT_FIELD_TYPES } = require('../constants/mediaTypes');
 const { checkWorkboardReadiness } = require('./workboardReadiness');
@@ -155,6 +158,15 @@ async function filterReady(workboards, log) {
   return kept;
 }
 
+
+// 작업이 가리키는 생성물 중 아직 있는 것의 id (작업에 적힌 순서대로)
+async function existingIds(Model, ids) {
+  const wanted = (ids || []).map(String);
+  if (wanted.length === 0) return [];
+  const found = new Set((await Model.find({ _id: { $in: wanted } }).select('_id').lean()).map((d) => String(d._id)));
+  return wanted.filter((x) => found.has(x));
+}
+
 /**
  * @param {Object} ctx
  * @param {Object} ctx.user 요청자
@@ -272,9 +284,10 @@ function createChatTools({ user, conversation, onJob, log = console.log }) {
         status: job.status,
         progress: job.progress || 0,
         ...(job.error?.message ? { error: job.error.message } : {}),
-        resultImageIds: (job.resultImages || []).map(String),
-        resultVideoIds: (job.resultVideos || []).map(String),
-        resultAudioIds: (job.resultAudios || []).map(String),
+        // 작업에는 지운 생성물의 id 도 남아 있다 — 지금 있는 것만 돌려준다 (#1331)
+        resultImageIds: await existingIds(GeneratedImage, job.resultImages),
+        resultVideoIds: await existingIds(GeneratedVideo, job.resultVideos),
+        resultAudioIds: await existingIds(GeneratedAudio, job.resultAudios),
       };
     },
   };

@@ -206,7 +206,8 @@ export default function Chat() {
             toast.error(err.status ? (err.message || '메시지를 보내지 못했습니다.') : '서버에 연결하지 못했습니다. 대화에 이미 올라갔는지 확인한 뒤 다시 보내세요.');
             if (routeRef.current === startedIn) {
               setText(sent.text);
-              setAttachments(sent.attachments);
+              // 기다리는 동안 작업 패널에서 붙인 것이 있으면 버리지 않고 뒤에 잇는다 (#1331)
+              setAttachments((cur) => addAttachments(sent.attachments, cur));
             }
             settled = true;
             setLive(null);

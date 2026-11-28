@@ -1,6 +1,7 @@
 /**
  * 채팅 대화 한 턴 (#1284) — 가짜 LLM 으로 루프·저장 단위·실패 처리를 본다.
  */
+jest.mock('../models/ConversationJob', () => ({ updateOne: jest.fn(async () => ({})) }));
 jest.mock('../services/openAIChatService', () => ({ completeStream: jest.fn() }));
 jest.mock('../services/openAIResponsesService', () => ({ completeStream: jest.fn() }));
 jest.mock('../services/chatTools', () => ({ createChatTools: jest.fn() }));
@@ -13,8 +14,9 @@ const { createChatTools } = require('../services/chatTools');
 const { loadVisionImages } = require('../utils/visionImages');
 const {
   runChatTurn, toModelMessages, buildSystemPrompt, defaultModelOf, titleFrom, isChatCapableWorkboard, isTurnInProgress,
-  CHAT_SYSTEM_PROMPT, CHAT_MAX_ROUNDS, STALE_TURN_MS,
+  CHAT_SYSTEM_PROMPT, CHAT_MAX_ROUNDS, STALE_TURN_MS, TURN_HEARTBEAT_MS,
 } = require('../services/chatService');
+const ConversationJob = require('../models/ConversationJob');
 
 const usage = (n) => ({ promptTokens: n, completionTokens: 1, totalTokens: n + 1 });
 const call = (cid, name, args = {}) => ({ id: cid, name, arguments: JSON.stringify(args) });
@@ -320,5 +322,37 @@ describe('판정·보조', () => {
   test('titleFrom — 첫 줄, 길면 자른다', () => {
     expect(titleFrom('  고양이 그려 줘\n자세히  ')).toBe('고양이 그려 줘');
     expect(titleFrom('가'.repeat(60))).toBe(`${'가'.repeat(40)}…`);
+  });
+});
+
+describe('긴 응답 중 갱신 시각 찍기 (#1331)', () => {
+  afterEach(() => jest.useRealTimers());
+
+  test('간격은 죽은 턴 기준보다 충분히 짧다', () => {
+    expect(TURN_HEARTBEAT_MS * 3).toBeLessThanOrEqual(STALE_TURN_MS);
+  });
+
+  test('LLM 이 답하는 동안 주기적으로 찍고, 턴이 끝나면 멈춘다', async () => {
+    jest.useFakeTimers();
+    let release;
+    openAIChatService.completeStream.mockImplementation(() => new Promise((resolve) => { release = () => resolve({ content: '끝', toolCalls: [], usage: usage(1) }); }));
+    const conversation = conversationDoc();
+    const running = turn(conversation);
+    await jest.advanceTimersByTimeAsync(TURN_HEARTBEAT_MS * 2 + 10);
+    expect(ConversationJob.updateOne).toHaveBeenCalledTimes(2);
+    // 응답 중인 대화만 건드린다 — 그사이 끝났거나 지워진 대화를 되살리지 않는다
+    expect(ConversationJob.updateOne.mock.calls[0][0]).toEqual({ _id: 'conv', status: 'processing' });
+    release();
+    expect((await running).ok).toBe(true);
+    await jest.advanceTimersByTimeAsync(TURN_HEARTBEAT_MS * 3);
+    expect(ConversationJob.updateOne).toHaveBeenCalledTimes(2);
+  });
+
+  test('LLM 호출이 실패해도 멈춘다', async () => {
+    jest.useFakeTimers();
+    scriptModel([new Error('boom')]);
+    expect((await turn(conversationDoc())).ok).toBe(false);
+    await jest.advanceTimersByTimeAsync(TURN_HEARTBEAT_MS * 3);
+    expect(ConversationJob.updateOne).not.toHaveBeenCalled();
   });
 });
