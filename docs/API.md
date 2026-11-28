@@ -203,11 +203,12 @@ MCP 전용 키(`vccm_`)로는 쓸 수 없다 (허용 목록에 없음).
 ### `POST /chat/messages`
 
 ```json
-{ "workboardId": "<텍스트 작업판 id>", "text": "고양이 그림 한 장 만들어 줘", "imageIds": [] }
+{ "workboardId": "<텍스트 작업판 id>", "text": "고양이 그림 한 장 만들어 줘", "imageIds": [], "requestId": "<전송마다 새로 만든 id>" }
 ```
 
 - 새 대화는 `workboardId`, 이어가기는 `sessionId` 를 준다 (`sessionId` 가 있으면 판은 대화에 저장된 것을 쓴다)
 - `text` 는 필수, 20000자까지. `imageIds` 는 내가 올리거나 만든 이미지의 id, 4개까지
+- `requestId` 는 선택이다 (영문·숫자·`-`·`_` 8~64자, 보통 UUID). 응답을 받기 전에 연결이 끊겨 저장됐는지 모를 때 **같은 `requestId` 로 다시 보내면** 한 번만 받는다 — 이미 받은 요청이면 메시지를 다시 붙이지도 턴을 다시 돌리지도 않고 `session` → `duplicate` 이벤트만 보내고 닫는다. 새 전송마다 새 값을 쓴다
 - 스트림이 열리기 전의 거절은 보통 JSON 오류다: 400(입력·첨부, 채팅 상대로 못 쓰는 판, 이어가는 대화의 판이 없어졌거나 권한이 빠짐), 404(내 대화가 아님·없음, 새 대화의 판이 없거나 접근 불가), 409(그 대화가 아직 응답 중)
 - 스트림이 열린 뒤에는 클라이언트가 연결을 끊어도 서버는 턴을 끝까지 돌리고 저장한다. 다시 붙을 때는 `GET /chat/sessions/:id` 의 `turnInProgress` 가 false 가 될 때까지 읽는다. 응답 중인 채로 10분 넘게 갱신이 없는 대화도 false 가 되므로(서버 재시작 등으로 멈춘 턴), 답이 왔는지는 `session.status` 와 메시지로 본다
 
@@ -221,6 +222,7 @@ SSE 이벤트 (`event:` + JSON `data:`):
 | `tool_result` | `{ id, name, outcome }` | 도구 실행 끝 — `ok` / `unknown_tool` / `bad_arguments` / `handler_error` |
 | `round` | `{ round }` | 도구 한 차례(호출과 결과)가 저장됨 |
 | `job` | `{ jobId, status, workboard: { id, name, output } }` | 생성 작업이 등록됨. 진행은 `/chat/sessions/:id` 또는 `/jobs/:id` 로 본다 |
+| `duplicate` | `{ sessionId }` | 이미 받은 `requestId` — 턴을 돌리지 않았다. `GET /chat/sessions/:id` 로 저장본을 읽는다 (앞선 턴이 아직 돌고 있으면 `turnInProgress`) |
 | `done` | `{ conversationId, content, usage, jobIds, limitReached }` | 턴 끝 |
 | `error` | `{ message, jobIds? }` | 턴 실패 — 대화에 `status: 'failed'` 와 사유가 남는다. 이미 등록된 작업은 그대로 돈다. 턴 밖에서 난 오류는 `message` 만 온다 |
 

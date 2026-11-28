@@ -13,7 +13,7 @@ jest.mock('../middleware/auth', () => ({
   buildWorkboardAccessFilter: jest.requireActual('../middleware/auth').buildWorkboardAccessFilter,
 }));
 jest.mock('../models/Workboard', () => ({ find: jest.fn(), findById: jest.fn() }));
-jest.mock('../models/ConversationJob', () => ({ find: jest.fn(), findById: jest.fn(), findOneAndUpdate: jest.fn(), countDocuments: jest.fn(), create: jest.fn(), updateOne: jest.fn(async () => ({})), deleteOne: jest.fn(async () => ({ deletedCount: 1 })) }));
+jest.mock('../models/ConversationJob', () => ({ find: jest.fn(), findOne: jest.fn(async () => null), findById: jest.fn(), findOneAndUpdate: jest.fn(), countDocuments: jest.fn(), create: jest.fn(), updateOne: jest.fn(async () => ({})), deleteOne: jest.fn(async () => ({ deletedCount: 1 })) }));
 jest.mock('../models/ImageGenerationJob', () => ({ find: jest.fn(), updateMany: jest.fn(async () => ({ modifiedCount: 2 })) }));
 jest.mock('../utils/visionImages', () => ({ MAX_IMAGES: 4 }));
 jest.mock('../models/UploadedImage', () => ({ find: jest.fn() }));
@@ -75,6 +75,7 @@ beforeEach(() => {
   logSpy = jest.spyOn(console, 'log').mockImplementation(() => {});
   mockCurrentUser = { _id: ME, isAdmin: false, groupIds: [GROUP] };
   Workboard.findById.mockImplementation(() => boardChain(textBoard()));
+  ConversationJob.findOne.mockImplementation(async () => null);
   runChatTurn.mockImplementation(async ({ emit }) => { emit('token', { delta: '네' }); emit('done', { content: '네' }); return { ok: true }; });
   UploadedImage.find.mockReturnValue(chain([]));
   GeneratedImage.find.mockReturnValue(chain([]));
@@ -370,5 +371,136 @@ describe('POST /messages', () => {
     expect(res.status).toBe(200);
     const events = sseEvents(res.text);
     expect(events[events.length - 1]).toEqual(['error', { message: 'unexpected' }]);
+  });
+});
+
+describe('POST /messages — 같은 전송 요청은 한 번만 받는다 (#1297)', () => {
+  const send = (body) => request(app).post('/api/chat/messages').send(body);
+  const RID = '3f0c9a52-7b1e-4d7a-9a51-0c2f6f1f9b10';
+  const duplicateOf = (sessionId, title = '제목') => [['session', { sessionId, title }], ['duplicate', { sessionId }]];
+  const nothingDone = () => {
+    expect(runChatTurn).not.toHaveBeenCalled();
+    expect(ConversationJob.create).not.toHaveBeenCalled();
+    expect(ConversationJob.findOneAndUpdate).not.toHaveBeenCalled();
+  };
+
+  test('새 대화 — 요청 id 를 대화와 사용자 메시지에 남긴다', async () => {
+    ConversationJob.create.mockImplementation(async (doc) => ({ _id: CONV, ...doc }));
+    const res = await send({ workboardId: WB, text: '고양이', requestId: RID });
+    expect(res.status).toBe(200);
+    expect(ConversationJob.findOne).toHaveBeenCalledWith({ userId: ME, chatRequestId: RID }); // 내 것 안에서만 찾는다
+    const created = ConversationJob.create.mock.calls[0][0];
+    expect(created.chatRequestId).toBe(RID);
+    expect(created.messages[1]).toMatchObject({ role: 'user', requestId: RID });
+    expect(created.messages[0]).not.toHaveProperty('requestId');
+    expect(runChatTurn).toHaveBeenCalledTimes(1);
+  });
+
+  test('새 대화 — 같은 요청이 다시 오면 이미 만든 대화를 돌려주고, 대화도 턴(생성 작업)도 다시 만들지 않는다', async () => {
+    ConversationJob.findOne.mockResolvedValue(chatDoc({ chatRequestId: RID }));
+    const res = await send({ workboardId: WB, text: '고양이', requestId: RID });
+    expect(res.status).toBe(200);
+    expect(res.headers['content-type']).toMatch(/text\/event-stream/);
+    expect(sseEvents(res.text)).toEqual(duplicateOf(CONV));
+    nothingDone();
+  });
+
+  test('새 대화 — 동시에 온 같은 요청: 만들기가 색인에 걸리면 먼저 만든 대화를 돌려준다', async () => {
+    ConversationJob.findOne.mockResolvedValueOnce(null).mockResolvedValueOnce(chatDoc({ chatRequestId: RID }));
+    ConversationJob.create.mockRejectedValue(Object.assign(new Error('E11000 duplicate key'), { code: 11000 }));
+    const res = await send({ workboardId: WB, text: '고양이', requestId: RID });
+    expect(res.status).toBe(200);
+    expect(sseEvents(res.text)).toEqual(duplicateOf(CONV));
+    expect(runChatTurn).not.toHaveBeenCalled();
+  });
+
+  test('새 대화 — 만들기가 다른 이유로 실패하면 중복으로 읽지 않는다', async () => {
+    ConversationJob.create.mockRejectedValue(new Error('db down'));
+    const res = await send({ workboardId: WB, text: '고양이', requestId: RID });
+    expect(res.status).toBe(500);
+    // 요청 id 없이 온 중복 키 오류도 마찬가지 — 돌려줄 대화를 특정할 수 없다
+    ConversationJob.create.mockRejectedValue(Object.assign(new Error('E11000'), { code: 11000 }));
+    expect((await send({ workboardId: WB, text: '고양이' })).status).toBe(500);
+    expect(runChatTurn).not.toHaveBeenCalled();
+  });
+
+  test('이어가기 — 그 요청의 메시지가 이미 있으면 다시 붙이지 않는다. 턴이 아직 돌고 있어도 409 가 아니다', async () => {
+    const withIt = (extra) => chatDoc({ messages: [{ role: 'system', content: 'sys' }, { role: 'user', content: '하나 더', requestId: RID }], ...extra });
+    for (const state of [{ status: 'completed' }, { status: 'processing', updatedAt: new Date() }, { status: 'failed' }]) {
+      jest.clearAllMocks();
+      ConversationJob.findById.mockResolvedValue(withIt(state));
+      const res = await send({ sessionId: CONV, text: '하나 더', requestId: RID });
+      expect(res.status).toBe(200);
+      expect(sseEvents(res.text)).toEqual(duplicateOf(CONV));
+      nothingDone();
+    }
+  });
+
+  test('이어가기 — 새 요청은 "그 요청 id 의 메시지가 없을 때만" 붙는 조건으로 턴을 잡는다', async () => {
+    ConversationJob.findById.mockResolvedValue(chatDoc());
+    ConversationJob.findOneAndUpdate.mockResolvedValue(chatDoc({ status: 'processing' }));
+    const res = await send({ sessionId: CONV, text: '하나 더', requestId: RID });
+    expect(res.status).toBe(200);
+    const [filter, update] = ConversationJob.findOneAndUpdate.mock.calls[0];
+    expect(filter['messages.requestId']).toEqual({ $ne: RID });
+    expect(filter.$or).toBeDefined(); // 턴 조건도 그대로
+    expect(update.$push.messages.requestId).toBe(RID);
+    expect(runChatTurn).toHaveBeenCalledTimes(1);
+  });
+
+  test('이어가기 — 동시에 온 같은 요청: 갱신을 못 잡았고 그 요청의 메시지가 올라가 있으면 중복, 아니면 409', async () => {
+    ConversationJob.findById.mockResolvedValue(chatDoc());
+    ConversationJob.findOneAndUpdate.mockResolvedValue(null);
+    ConversationJob.findOne.mockResolvedValueOnce(chatDoc());
+    const dup = await send({ sessionId: CONV, text: '하나 더', requestId: RID });
+    expect(sseEvents(dup.text)).toEqual(duplicateOf(CONV));
+    expect(ConversationJob.findOne).toHaveBeenCalledWith({ _id: CONV, userId: ME, 'messages.requestId': RID });
+
+    const busy = await send({ sessionId: CONV, text: '하나 더', requestId: RID }); // findOne → null: 다른 요청이 턴을 잡은 것
+    expect(busy.status).toBe(409);
+    expect(runChatTurn).not.toHaveBeenCalled();
+  });
+
+  test('다른 요청 id 면 같은 글이어도 새 메시지다', async () => {
+    ConversationJob.findById.mockResolvedValue(chatDoc({ messages: [{ role: 'user', content: '하나 더', requestId: 'other-request-1' }] }));
+    ConversationJob.findOneAndUpdate.mockResolvedValue(chatDoc({ status: 'processing' }));
+    const res = await send({ sessionId: CONV, text: '하나 더', requestId: RID });
+    expect(sseEvents(res.text).map((e) => e[0])).toEqual(['session', 'token', 'done']);
+  });
+
+  test('요청 id 없이 보내면 예전과 같다 — 조건도 표식도 붙지 않는다', async () => {
+    ConversationJob.findById.mockResolvedValue(chatDoc());
+    ConversationJob.findOneAndUpdate.mockResolvedValue(chatDoc({ status: 'processing' }));
+    await send({ sessionId: CONV, text: '하나 더' });
+    const [filter, update] = ConversationJob.findOneAndUpdate.mock.calls[0];
+    expect(filter).not.toHaveProperty('messages.requestId');
+    expect(update.$push.messages).not.toHaveProperty('requestId');
+    expect(ConversationJob.findOne).not.toHaveBeenCalled();
+  });
+
+  test.each([
+    ['숫자', 12345678], ['객체', { $ne: null }], ['배열', ['a']], ['빈 글자', ''], ['짧음', 'abc'], ['긴 것', 'a'.repeat(65)], ['허용 밖 글자', 'abc def 123 $'], ['null', null],
+  ])('형식이 틀린 요청 id (%s) 는 400 — 조회 조건에 넣지 않는다', async (_n, requestId) => {
+    const res = await send({ workboardId: WB, text: '고양이', requestId });
+    expect(res.status).toBe(400);
+    expect(ConversationJob.findOne).not.toHaveBeenCalled();
+    nothingDone();
+  });
+
+  test('남의 대화로는 요청 id 가 같아도 404 — 중복 응답으로 대화가 있는지 알려 주지 않는다', async () => {
+    ConversationJob.findById.mockResolvedValue(chatDoc({ userId: hex('9'), messages: [{ role: 'user', content: 'x', requestId: RID }] }));
+    const res = await send({ sessionId: CONV, text: '하나 더', requestId: RID });
+    expect(res.status).toBe(404);
+    nothingDone();
+  });
+});
+
+describe('ConversationJob — 요청 id 색인 (#1297)', () => {
+  test('사용자별로 유일하고, 요청 id 가 있는 문서만 묶는다', () => {
+    const Real = jest.requireActual('../models/ConversationJob');
+    const found = Real.schema.indexes().find(([keys]) => keys.chatRequestId);
+    expect(found[0]).toEqual({ userId: 1, chatRequestId: 1 });
+    expect(found[1]).toMatchObject({ unique: true, partialFilterExpression: { chatRequestId: { $type: 'string' } } });
+    expect(Real.schema.path('messages').schema.path('requestId')).toBeDefined(); // 스키마에 없으면 저장할 때 떨어져 나간다
   });
 });

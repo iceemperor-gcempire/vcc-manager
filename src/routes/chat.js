@@ -168,6 +168,20 @@ router.delete('/sessions/:id', requireAuth, async (req, res) => {
 // POST /messages — 메시지 보내기 (SSE). sessionId 가 없으면 새 대화를 연다
 //   body: { sessionId?, workboardId? (새 대화에 필수), text, imageIds? }
 //   events: session { sessionId, title } → token { delta } / tool_call / tool_result / round / job → done | error
+/** 전송 요청 id — 화면은 UUID 를 보낸다. 길이와 글자만 본다 */
+const REQUEST_ID = /^[A-Za-z0-9_-]{8,64}$/;
+const hasRequest = (conversation, requestId) => (conversation.messages || []).some((m) => m.requestId === requestId);
+
+// 이미 받은 전송 요청 (#1297) — 메시지를 다시 붙이지도, 턴을 다시 돌리지도 않는다. 화면이 평소처럼 읽도록 SSE 로
+// 어느 대화인지만 알려 주고 닫는다. 화면은 그 대화의 저장본(응답 중이면 turnInProgress)을 읽어 이어 본다
+function answerDuplicate(res, conversation, requestId) {
+  console.log(`[chat] duplicate request conversation=${conversation._id} requestId=${requestId}`);
+  res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-cache, no-transform', 'X-Accel-Buffering': 'no' });
+  res.write(`event: session\ndata: ${JSON.stringify({ sessionId: String(conversation._id), title: conversation.title || '' })}\n\n`);
+  res.write(`event: duplicate\ndata: ${JSON.stringify({ sessionId: String(conversation._id) })}\n\n`);
+  return res.end();
+}
+
 router.post('/messages', requireAuth, async (req, res) => {
   let heartbeat = null;
   try {
@@ -180,13 +194,25 @@ router.post('/messages', requireAuth, async (req, res) => {
       return res.status(400).json({ message: `이미지는 ${MAX_IMAGES}장까지 붙일 수 있습니다.` });
     }
 
+    // 전송 요청 id (#1297) — 화면이 메시지마다 만들어 보낸다. 응답을 못 받아 다시 보낸 같은 요청은 한 번만 받는다.
+    // 안 보내면 예전처럼 매번 새 요청이다
+    const requestId = req.body?.requestId;
+    if (requestId !== undefined && !(typeof requestId === 'string' && REQUEST_ID.test(requestId))) {
+      return res.status(400).json({ message: 'requestId 형식이 올바르지 않습니다.' });
+    }
+
     let conversation = null;
     if (sessionId !== undefined && sessionId !== null) {
       conversation = await loadMyChat(req, res, String(sessionId));
       if (!conversation) return;
+      // 턴이 아직 돌고 있어도 같은 요청이면 409 가 아니라 "이미 받았다" 로 답한다
+      if (requestId && hasRequest(conversation, requestId)) return answerDuplicate(res, conversation, requestId);
       if (isTurnInProgress(conversation)) return res.status(409).json({ message: '이 대화는 아직 응답을 받는 중입니다.' });
     } else if (!isId(workboardId)) {
       return res.status(400).json({ message: '대화 상대로 쓸 작업판을 고르세요.' });
+    } else if (requestId) {
+      const made = await ConversationJob.findOne({ userId: req.user._id, chatRequestId: requestId });
+      if (made) return answerDuplicate(res, made, requestId);
     }
 
     // 대화 상대 판 — 이어가기는 대화에 저장된 판. 판이 그 뒤 꺼졌거나 권한이 빠졌으면 여기서 막는다
@@ -209,31 +235,45 @@ router.post('/messages', requireAuth, async (req, res) => {
       }
     }
 
-    const userMessage = { role: 'user', content: text, attachments, createdAt: new Date() };
+    const userMessage = { role: 'user', content: text, attachments, createdAt: new Date(), ...(requestId ? { requestId } : {}) };
     if (conversation) {
       // 턴을 잡는 것과 메시지를 붙이는 것을 한 번의 갱신으로 한다 — 위의 isTurnInProgress 검사만으로는 동시에 온
       // 두 요청이 모두 통과한다 (실호출에서 확인). 조건에 맞는 요청 하나만 문서를 받는다.
       conversation = await ConversationJob.findOneAndUpdate(
-        { _id: conversation._id, ...idleTurnFilter() },
+        // 같은 요청 id 의 메시지가 이미 있으면 붙이지 않는다 — 동시에 온 같은 요청 둘 중 하나만 통과한다 (#1297)
+        { _id: conversation._id, ...idleTurnFilter(), ...(requestId ? { 'messages.requestId': { $ne: requestId } } : {}) },
         { $push: { messages: userMessage }, $set: { status: 'processing' }, $unset: { error: 1 } },
         { new: true },
       );
-      if (!conversation) return res.status(409).json({ message: '이 대화는 아직 응답을 받는 중입니다.' });
+      if (!conversation) {
+        const existing = requestId ? await ConversationJob.findOne({ _id: sessionId, userId: req.user._id, 'messages.requestId': requestId }) : null;
+        if (existing) return answerDuplicate(res, existing, requestId);
+        return res.status(409).json({ message: '이 대화는 아직 응답을 받는 중입니다.' });
+      }
     } else {
       const model = defaultModelOf(workboard);
       if (!model) return res.status(400).json({ message: '작업판에 기본 모델이 정해져 있지 않습니다.' });
       const systemPrompt = buildSystemPrompt(workboard);
-      conversation = await ConversationJob.create({
-        userId: req.user._id,
-        workboardId: workboard._id,
-        kind: 'chat',
-        title: titleFrom(text),
-        serverType: workboard.serverId.serverType,
-        model,
-        workboardSystemPrompt: systemPrompt,
-        messages: [{ role: 'system', content: systemPrompt, createdAt: new Date() }, userMessage],
-        status: 'processing',
-      });
+      try {
+        conversation = await ConversationJob.create({
+          userId: req.user._id,
+          workboardId: workboard._id,
+          kind: 'chat',
+          title: titleFrom(text),
+          serverType: workboard.serverId.serverType,
+          model,
+          workboardSystemPrompt: systemPrompt,
+          messages: [{ role: 'system', content: systemPrompt, createdAt: new Date() }, userMessage],
+          status: 'processing',
+          ...(requestId ? { chatRequestId: requestId } : {}),
+        });
+      } catch (e) {
+        // 같은 요청이 동시에 와서 다른 쪽이 먼저 만들었다 (색인이 막는다) — 그 대화를 돌려준다
+        if (!(requestId && e && e.code === 11000)) throw e;
+        const made = await ConversationJob.findOne({ userId: req.user._id, chatRequestId: requestId });
+        if (!made) throw e;
+        return answerDuplicate(res, made, requestId);
+      }
     }
 
     // ── 여기서부터 SSE (routes/jobs.js generate-prompt 와 같은 방식, #490) ──

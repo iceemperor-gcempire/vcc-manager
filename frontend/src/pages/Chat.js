@@ -16,6 +16,7 @@ import EmptyState from '../components/common/EmptyState';
 import ChatBubble from '../components/common/chat/ChatBubble';
 import ChatSessionList from '../components/chat/ChatSessionList';
 import ChatToolSteps from '../components/chat/ChatToolSteps';
+import { sendKey, pickRequestId } from '../utils/requestId';
 import ChatComposer, { MAX_CHAT_ATTACHMENTS, addAttachments } from '../components/chat/ChatComposer';
 import ChatJobPanel from '../components/chat/ChatJobPanel';
 import config from '../config';
@@ -158,12 +159,18 @@ export default function Chat() {
     if (mounted.current) setLive(null);
   }, [queryClient]);
 
+  const retryRef = useRef(null); // { key, requestId } — 저장 여부를 모른 채 실패한 마지막 전송
   const handleSend = () => {
     const body = text.trim();
     if (!body || live) return;
     if (!sessionId && !board) return;
     const sent = { text, attachments };
     const startedIn = sessionId;
+    // 저장됐는지 모른 채 실패한 전송을 그대로 다시 보내는 것이면 같은 요청 id 를 쓴다 — 서버가 한 번만 받는다 (#1297)
+    const payload = { ...(sessionId ? { sessionId } : { workboardId: board._id }), text: body, imageIds: attachments.map((a) => a.imageId) };
+    const key = sendKey(payload);
+    const requestId = pickRequestId(retryRef.current, key);
+    retryRef.current = null;
     let sid = sessionId;
     let settled = false;
     let opened = false; // 스트림이 열렸는가 — 열리기 전의 실패는 보낸 것이 저장되지 않은 것이다
@@ -189,6 +196,10 @@ export default function Chat() {
             // 새 대화를 보낸 그 화면에 아직 있을 때만 옮긴다 — 그 사이 다른 대화를 열었으면 끌고 가지 않는다
             if (!startedIn && routeRef.current === null) navigate(`/chat/${sid}`, { replace: true });
             queryClient.invalidateQueries({ queryKey: ['chatSessions'] });
+          } else if (event === 'duplicate') {
+            // 앞선 전송이 이미 올라가 있었다 — 다시 올리지 않고 저장본을 읽는다 (응답 중이면 이어서 기다린다)
+            toast('이미 보낸 메시지입니다. 저장된 대화를 불러옵니다.');
+            finish();
           } else if (event === 'done' || event === 'error') {
             // 턴 안의 오류는 서버가 대화에 남긴다 — 다시 읽으면 대화 아래에 보인다
             finish();
@@ -204,6 +215,8 @@ export default function Chat() {
             // 스트림을 열지 못했다. 서버가 거절했으면(err.status: 검증 실패·이미 응답 중 등) 저장되지 않았다.
             // 연결 자체가 안 된 경우는 저장됐는지 알 수 없다 — 입력은 되돌리되, 대화를 다시 읽어 올라갔는지 보이게 한다
             toast.error(err.status ? (err.message || '메시지를 보내지 못했습니다.') : '서버에 연결하지 못했습니다. 대화에 이미 올라갔는지 확인한 뒤 다시 보내세요.');
+            // 서버가 거절한 것(4xx)은 저장되지 않았다. 그 밖에는 저장됐을 수 있다 — 같은 내용으로 다시 보내면 같은 요청으로 친다
+            if (!err.status || err.status >= 500) retryRef.current = { key, requestId };
             if (routeRef.current === startedIn) {
               setText(sent.text);
               // 기다리는 동안 작업 패널에서 붙인 것이 있으면 버리지 않고 뒤에 잇는다 (#1331)
@@ -220,10 +233,7 @@ export default function Chat() {
           }
         },
     };
-    streamChatMessage(
-      { ...(sessionId ? { sessionId } : { workboardId: board._id }), text: body, imageIds: attachments.map((a) => a.imageId) },
-      handlers,
-    );
+    streamChatMessage({ ...payload, requestId }, handlers);
   };
 
   const handleNew = () => { setListOpen(false); navigate('/chat'); };
