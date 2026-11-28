@@ -7,14 +7,18 @@ jest.mock('../services/mediaFileCleanup', () => ({
   MEDIA_FILE_MODEL_NAMES: [],
 }));
 
+// 진행 중인 작업 취소 (#1316) — 실제 구현은 jobDeletionService 테스트가 본다
+jest.mock('../services/jobDeletionService', () => ({ cancelActiveJobsOf: jest.fn().mockResolvedValue({ found: 0, cancelled: 0, failed: 0 }) }));
+
 // #924 가드가 공용 프로젝트 소유 여부를 조회한다 — 이 테스트는 소유하지 않은 경우
 jest.mock('../models/Project', () => ({ find: jest.fn(() => ({ select: () => ({ lean: async () => [] }) })) }));
 
 const svc = require('../services/userDeletionService');
 const User = require('../models/User');
 const mediaFileCleanup = require('../services/mediaFileCleanup');
+const { cancelActiveJobsOf } = require('../services/jobDeletionService');
 
-beforeEach(() => mediaFileCleanup.deleteMediaFilesFor.mockClear());
+beforeEach(() => { mediaFileCleanup.deleteMediaFilesFor.mockClear(); cancelActiveJobsOf.mockClear(); cancelActiveJobsOf.mockResolvedValue({ found: 0, cancelled: 0, failed: 0 }); });
 
 describe('#660 userDeletionService', () => {
   test('USER_CONTENT_MODELS 가 개인 콘텐츠/작업 모델을 전부 포함 (누락 회귀 방지)', () => {
@@ -77,5 +81,53 @@ describe('#660 userDeletionService', () => {
 
     spies.forEach((s) => s.mockRestore());
     userSpy.mockRestore();
+  });
+});
+
+describe('계정 삭제 전에 진행 중인 작업을 멈춘다 (#1316)', () => {
+  const Project = require('../models/Project');
+  const stub = () => {
+    const order = [];
+    cancelActiveJobsOf.mockImplementation(async () => { order.push('cancel'); return { found: 2, cancelled: 2, failed: 0 }; });
+    mediaFileCleanup.deleteMediaFilesFor.mockImplementation(async () => { order.push('files'); return { deleted: 0, absent: 0, byCollection: [] }; });
+    const spies = svc.USER_CONTENT_MODELS.map((M) => jest.spyOn(M, 'deleteMany').mockImplementation(async () => { order.push('docs'); return { deletedCount: 0 }; }));
+    const userSpy = jest.spyOn(User, 'findByIdAndDelete').mockImplementation(async () => { order.push('user'); return {}; });
+    return { order, restore: () => { spies.forEach((x) => x.mockRestore()); userSpy.mockRestore(); } };
+  };
+
+  test('취소 → 파일 → 문서 → 계정 순서다', async () => {
+    const { order, restore } = stub();
+    await svc.deleteUserAndContent('uid-1');
+    expect(order[0]).toBe('cancel');
+    expect(order.indexOf('files')).toBeLessThan(order.indexOf('docs'));
+    expect(order.at(-1)).toBe('user');
+    expect(cancelActiveJobsOf).toHaveBeenCalledTimes(1);
+    expect(cancelActiveJobsOf).toHaveBeenCalledWith('uid-1');
+    restore();
+  });
+
+  test('공용 프로젝트 소유자라 삭제가 거절되면 작업도 취소하지 않는다 — 거절은 아무것도 바꾸지 않는다', async () => {
+    const { order, restore } = stub();
+    Project.find.mockReturnValueOnce({ select: () => ({ lean: async () => [{ name: '공용' }] }) });
+    await expect(svc.deleteUserAndContent('uid-1')).rejects.toMatchObject({ status: 409 });
+    expect(cancelActiveJobsOf).not.toHaveBeenCalled();
+    expect(order).toEqual([]);
+    restore();
+  });
+
+  test('취소가 던지면 아무것도 지우지 않는다 — 돌고 있는 작업을 둔 채 기록만 지우지 않는다', async () => {
+    const { order, restore } = stub();
+    cancelActiveJobsOf.mockRejectedValueOnce(new Error('db down'));
+    await expect(svc.deleteUserAndContent('uid-1')).rejects.toThrow('db down');
+    expect(order).toEqual([]);
+    restore();
+  });
+
+  test('일부 취소가 실패했다고 답해도 삭제는 끝낸다 (워커의 저장 전 확인이 지워진 작업의 결과를 버린다)', async () => {
+    const { order, restore } = stub();
+    cancelActiveJobsOf.mockImplementationOnce(async () => { order.push('cancel'); return { found: 3, cancelled: 2, failed: 1 }; });
+    await svc.deleteUserAndContent('uid-1');
+    expect(order.at(-1)).toBe('user');
+    restore();
   });
 });

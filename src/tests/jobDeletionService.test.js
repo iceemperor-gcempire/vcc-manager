@@ -6,7 +6,7 @@ jest.mock('../models/UploadedImage', () => ({ findByIdAndUpdate: jest.fn().mockR
 jest.mock('../models/GeneratedImage', () => ({ findByIdAndDelete: jest.fn().mockResolvedValue(null), updateMany: jest.fn().mockResolvedValue({}) }));
 jest.mock('../models/GeneratedVideo', () => ({ findByIdAndDelete: jest.fn().mockResolvedValue(null), updateMany: jest.fn().mockResolvedValue({}) }));
 jest.mock('../models/GeneratedAudio', () => ({ findByIdAndDelete: jest.fn().mockResolvedValue(null), updateMany: jest.fn().mockResolvedValue({}) }));
-jest.mock('../models/ImageGenerationJob', () => ({ findByIdAndDelete: jest.fn().mockResolvedValue(null), transitionStatus: jest.fn(), findById: jest.fn() }));
+jest.mock('../models/ImageGenerationJob', () => ({ findByIdAndDelete: jest.fn().mockResolvedValue(null), transitionStatus: jest.fn(), findById: jest.fn(), find: jest.fn() }));
 jest.mock('../utils/fileUpload', () => ({ deleteFile: jest.fn().mockResolvedValue(undefined) }));
 jest.mock('../services/queueService', () => ({ cancelQueueJob: jest.fn().mockResolvedValue({ removed: true, state: 'waiting' }), abortActiveJob: jest.fn().mockReturnValue(false) }));
 
@@ -16,7 +16,7 @@ const GeneratedAudio = require('../models/GeneratedAudio');
 const ImageGenerationJob = require('../models/ImageGenerationJob');
 const UploadedImage = require('../models/UploadedImage');
 const { deleteFile } = require('../utils/fileUpload');
-const { deleteJobRecord, checkDeletable, claimPendingForDeletion } = require('../services/jobDeletionService');
+const { deleteJobRecord, checkDeletable, claimPendingForDeletion, cancelActiveJobsOf, QUEUE_CLEANUP_TIMEOUT_MS } = require('../services/jobDeletionService');
 const { cancelQueueJob, abortActiveJob } = require('../services/queueService');
 
 const job = () => ({
@@ -202,5 +202,87 @@ describe('claimPendingForDeletion — 대기 중인 작업은 작업 기록에�
   test('잡은 뒤 지우다 실패해도 다시 지울 수 있다 — cancelled 작업은 잡기 없이 통과한다', async () => {
     const job = pending({ status: 'cancelled' });
     expect(await claimPendingForDeletion(job)).toEqual({ ok: true, job });
+  });
+});
+
+describe('cancelActiveJobsOf — 한 사용자의 진행 중인 작업을 모두 멈춘다 (#1316)', () => {
+  const active = (rows) => ImageGenerationJob.find.mockReturnValue({ select: () => ({ lean: async () => rows }) });
+  beforeEach(() => {
+    jest.clearAllMocks();
+    jest.spyOn(console, 'log').mockImplementation(() => {});
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+    ImageGenerationJob.transitionStatus.mockResolvedValue({ status: 'cancelled' });
+    cancelQueueJob.mockResolvedValue({ removed: true, state: 'waiting' });
+  });
+  afterEach(() => { console.log.mockRestore(); console.error.mockRestore(); });
+
+  test('그 사용자의 대기 중 · 처리 중인 작업만 찾는다', async () => {
+    active([]);
+    await cancelActiveJobsOf('u1');
+    expect(ImageGenerationJob.find.mock.calls).toEqual([[{ userId: 'u1', status: { $in: ['pending', 'processing'] } }]]);
+  });
+
+  test('작업마다 취소로 바꾸고, 중단 신호를 보내고, 자기 대기열 항목을 뺀다', async () => {
+    active([{ _id: 'j1', queueJobId: 'q1' }, { _id: 'j2', queueJobId: 'q2' }]);
+    expect(await cancelActiveJobsOf('u1')).toEqual({ found: 2, cancelled: 2, failed: 0 });
+    expect(ImageGenerationJob.transitionStatus.mock.calls).toEqual([['j1', 'cancelled'], ['j2', 'cancelled']]);
+    expect(abortActiveJob.mock.calls).toEqual([['j1'], ['j2']]);
+    expect(cancelQueueJob.mock.calls).toEqual([['q1', { expectedJobId: 'j1' }], ['q2', { expectedJobId: 'j2' }]]);
+  });
+
+  test('그 사이 끝난 작업(전이 거절)은 중단 신호도 대기열도 건드리지 않는다', async () => {
+    active([{ _id: 'j1', queueJobId: 'q1' }, { _id: 'j2', queueJobId: 'q2' }]);
+    ImageGenerationJob.transitionStatus.mockResolvedValueOnce(null);
+    expect(await cancelActiveJobsOf('u1')).toEqual({ found: 2, cancelled: 1, failed: 0 });
+    expect(abortActiveJob.mock.calls).toEqual([['j2']]);
+    expect(cancelQueueJob.mock.calls).toEqual([['q2', { expectedJobId: 'j2' }]]);
+  });
+
+  test('하나가 실패해도 나머지는 계속한다', async () => {
+    active([{ _id: 'j1', queueJobId: 'q1' }, { _id: 'j2', queueJobId: 'q2' }, { _id: 'j3', queueJobId: 'q3' }]);
+    ImageGenerationJob.transitionStatus.mockRejectedValueOnce(new Error('db blip'));
+    cancelQueueJob.mockRejectedValueOnce(new Error('redis down'));   // j2 의 대기열 호출
+    expect(await cancelActiveJobsOf('u1')).toEqual({ found: 3, cancelled: 2, failed: 2 });
+    expect(abortActiveJob.mock.calls).toEqual([['j2'], ['j3']]);
+  });
+
+  test('대기열 번호가 없는 작업은 대기열을 부르지 않는다', async () => {
+    active([{ _id: 'j1' }]);
+    await cancelActiveJobsOf('u1');
+    expect(cancelQueueJob).not.toHaveBeenCalled();
+    expect(abortActiveJob).toHaveBeenCalledWith('j1');
+  });
+
+  test('진행 중인 작업이 없으면 아무것도 바꾸지 않고, 0건이었다고 기록에 남긴다', async () => {
+    active([]);
+    expect(await cancelActiveJobsOf('u1')).toEqual({ found: 0, cancelled: 0, failed: 0 });
+    expect(ImageGenerationJob.transitionStatus).not.toHaveBeenCalled();
+    expect(console.log.mock.calls.flat().join(' ')).toMatch(/0건/);
+  });
+
+  test.each([undefined, null, ''])('사용자가 %p 면 조회조차 하지 않는다 — 조건이 비어 모두의 작업이 대상이 되지 않게', async (userId) => {
+    expect(await cancelActiveJobsOf(userId)).toEqual({ found: 0, cancelled: 0, failed: 0 });
+    expect(ImageGenerationJob.find).not.toHaveBeenCalled();
+    expect(ImageGenerationJob.transitionStatus).not.toHaveBeenCalled();
+  });
+
+  test('조회가 던지면 그대로 던진다', async () => {
+    ImageGenerationJob.find.mockImplementation(() => { throw new Error('db down'); });
+    await expect(cancelActiveJobsOf('u1')).rejects.toThrow('db down');
+  });
+
+  test('대기열이 답하지 않아도 정해진 시간 뒤에는 다음 작업으로 넘어간다', async () => {
+    jest.useFakeTimers();
+    try {
+      active([{ _id: 'j1', queueJobId: 'q1' }, { _id: 'j2', queueJobId: 'q2' }]);
+      cancelQueueJob.mockReturnValueOnce(new Promise(() => {}));
+      let done = null;
+      cancelActiveJobsOf('u1').then((r) => { done = r; });
+      await jest.advanceTimersByTimeAsync(QUEUE_CLEANUP_TIMEOUT_MS + 10);
+      expect(done).toEqual({ found: 2, cancelled: 2, failed: 0 });
+      expect(jest.getTimerCount()).toBe(0);
+    } finally {
+      jest.useRealTimers();
+    }
   });
 });

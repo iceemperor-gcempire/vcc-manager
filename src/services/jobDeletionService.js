@@ -85,6 +85,46 @@ async function claimPendingForDeletion(job) {
 }
 
 /**
+ * 한 사용자의 진행 중인 작업(대기 · 처리 중)을 모두 취소한다 — 그 사용자의 작업 기록을 한꺼번에 지우기 전에 부른다 (#1316).
+ *
+ * 기록만 지우면 워커는 멈추지 않는다. 생성은 끝까지 돌고(ComfyUI · 유료 API), 결과는 저장 직전에야 버려진다.
+ * 그래서 먼저 작업마다 취소로 바꾸고(조건부 갱신), 중단 신호를 보내고, 대기열에서 빼 본다.
+ * 취소로 바뀐 작업은 워커가 시작하지 않고, 돌고 있던 것은 중단 신호로 멈춘다.
+ *
+ * 하나가 실패해도 나머지는 계속한다. 끝난 작업은 건드리지 않는다.
+ * @returns {Promise<{ found: number, cancelled: number, failed: number }>}
+ */
+async function cancelActiveJobsOf(userId) {
+  if (!userId) return { found: 0, cancelled: 0, failed: 0 };
+  const active = await ImageGenerationJob.find({ userId, status: { $in: ['pending', 'processing'] } }).select('_id queueJobId').lean();
+  const result = { found: active.length, cancelled: 0, failed: 0 };
+  if (!active.length) {
+    console.log(`🛑 사용자 ${userId} 의 진행 중인 작업 0건 — 취소할 것이 없다`);
+    return result;
+  }
+  // queueService 는 무거운 모듈이라 쓸 때 불러온다
+  const { cancelQueueJob, abortActiveJob } = require('./queueService');
+  for (const job of active) {
+    try {
+      const cancelled = await ImageGenerationJob.transitionStatus(job._id, 'cancelled');
+      if (!cancelled) continue;   // 그 사이 끝났다
+      result.cancelled += 1;
+      abortActiveJob(job._id);
+      if (job.queueJobId) {
+        let timer;
+        const timedOut = new Promise((resolve) => { timer = setTimeout(resolve, QUEUE_CLEANUP_TIMEOUT_MS); timer.unref?.(); });
+        await Promise.race([cancelQueueJob(job.queueJobId, { expectedJobId: job._id }), timedOut]).finally(() => clearTimeout(timer));
+      }
+    } catch (error) {
+      result.failed += 1;
+      console.error(`⚠️ 작업 ${job._id} 취소 실패: ${error.message}`);
+    }
+  }
+  console.log(`🛑 사용자 ${userId} 의 진행 중인 작업: 찾음 ${result.found} · 취소 ${result.cancelled} · 그 사이 끝남 ${result.found - result.cancelled - result.failed} · 실패 ${result.failed}`);
+  return result;
+}
+
+/**
  * @param {Object} job — resultImages/resultVideos/resultAudios 가 populate 된 ImageGenerationJob
  * @param {{ deleteContent: boolean }} opts
  * @returns {Promise<{deletedImagesCount:number, deletedVideosCount:number, deletedAudiosCount:number}>}
@@ -127,4 +167,4 @@ async function deleteJobRecord(job, { deleteContent = false } = {}) {
   return counts;
 }
 
-module.exports = { deleteJobRecord, checkDeletable, claimPendingForDeletion, CONTENT_KINDS, QUEUE_CLEANUP_TIMEOUT_MS };
+module.exports = { deleteJobRecord, checkDeletable, claimPendingForDeletion, cancelActiveJobsOf, CONTENT_KINDS, QUEUE_CLEANUP_TIMEOUT_MS };

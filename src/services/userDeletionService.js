@@ -27,6 +27,7 @@ const PipelineRun = require('../models/PipelineRun');
 const SequenceRun = require('../models/SequenceRun');
 const ApiKey = require('../models/ApiKey');
 const { deleteMediaFilesFor } = require('./mediaFileCleanup');
+const { cancelActiveJobsOf } = require('./jobDeletionService');
 const Project = require('../models/Project');
 
 // userId 로 소유자를 참조하는 개인 콘텐츠/작업 모델 — User 삭제 시 함께 제거.
@@ -49,7 +50,7 @@ const USER_CONTENT_MODELS = [
 /**
  * 사용자와 그 개인 콘텐츠를 모두 삭제.
  *
- * 순서: **디스크 파일 → 콘텐츠 문서 → User 문서.**
+ * 순서: **진행 중인 작업 취소 → 디스크 파일 → 콘텐츠 문서 → User 문서.**
  * 파일을 먼저 지우는 이유는 문서가 사라지면 경로를 알 수 없어 영구 고아가 되기 때문이다 (#806).
  * 예전에는 `deleteMany` 만 호출해 문서만 지웠고, 계정을 삭제해도 그 사람이 만든
  * 이미지·영상·오디오가 디스크에 그대로 남았다 — 용량 누적이자 탈퇴 처리의 불완전함이었다.
@@ -64,6 +65,10 @@ async function deleteUserAndContent(userId) {
     err.code = 'SERVER_PROJECT_OWNER';
     throw err;
   }
+  // 진행 중인 작업을 먼저 멈춘다 (#1316). 기록만 지우면 생성은 끝까지 돌고 — ComfyUI 는 계속 돌고
+  // 유료 API 는 과금된다 — 결과는 저장 직전에야 버려진다. 취소가 실패한 것이 있어도 삭제는 계속한다
+  // (워커의 저장 전 확인이 지워진 작업의 결과를 버린다)
+  await cancelActiveJobsOf(userId);
   await deleteMediaFilesFor({ userId });
   await Promise.all(USER_CONTENT_MODELS.map((Model) => Model.deleteMany({ userId })));
   await User.findByIdAndDelete(userId);
