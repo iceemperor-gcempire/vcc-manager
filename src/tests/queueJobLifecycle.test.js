@@ -166,9 +166,10 @@ describe('작업 등록 — 대기열 번호를 먼저 적는다 (#1333)', () =>
 describe('워커 이벤트 — 조건부 갱신으로만 쓴다 (#1328)', () => {
   const bullJob = { id: '7', data: { jobId: 'job-1' } };
 
-  test('시작 → processing 전이', async () => {
+  test('시작 이벤트는 작업 기록을 쓰지 않는다 — 처리 중 기록은 워커가 생성 전에 직접 쓴다', async () => {
     await mockQueue.handlers.active(bullJob);
-    expect(ImageGenerationJob.transitionStatus).toHaveBeenCalledWith('job-1', 'processing', {});
+    expect(ImageGenerationJob.transitionStatus).not.toHaveBeenCalled();
+    expect(ImageGenerationJob.updateOne).not.toHaveBeenCalled();
   });
 
   test('완료 → completed 전이에 결과를 싣는다', async () => {
@@ -214,7 +215,7 @@ describe('워커 이벤트 — 조건부 갱신으로만 쓴다 (#1328)', () => 
 
   test('전이가 던져도 이벤트 핸들러는 던지지 않는다', async () => {
     ImageGenerationJob.transitionStatus.mockRejectedValueOnce(new Error('db down'));
-    await expect(mockQueue.handlers.active(bullJob)).resolves.toBeUndefined();
+    await expect(mockQueue.handlers.failed(bullJob, new Error('x'))).resolves.toBeUndefined();
   });
 
   test('진행률은 진행 중인 작업에만, 앞으로만 쓴다', async () => {
@@ -240,5 +241,109 @@ describe('워커 이벤트 — 조건부 갱신으로만 쓴다 (#1328)', () => 
   test('진행률 기록은 상태를 쓰지 않는다', async () => {
     await mockQueue.handlers.progress(bullJob, 90);
     expect(Object.keys(ImageGenerationJob.updateOne.mock.calls[0][1].$set)).toEqual(['progress']);
+  });
+});
+
+describe('워커의 시작 승인 — 생성 전에 작업 기록에서 pending → processing 을 직접 잡는다 (#1333)', () => {
+  const status = (value) => ImageGenerationJob.findById.mockReturnValue({ select: () => ({ lean: async () => (value === null ? null : { status: value }) }) });
+
+  test('잡으면 시작한다', async () => {
+    ImageGenerationJob.transitionStatus.mockResolvedValueOnce({ status: 'processing' });
+    await expect(queueService.claimStart('job-1')).resolves.toEqual({ ok: true });
+    expect(ImageGenerationJob.transitionStatus).toHaveBeenCalledWith('job-1', 'processing');
+  });
+
+  test.each([
+    ['취소됨', 'cancelled'], ['완료됨', 'completed'], ['실패함', 'failed'],
+  ])('못 잡았고 지금 %s → 시작하지 않는다', async (_n, value) => {
+    ImageGenerationJob.transitionStatus.mockResolvedValueOnce(null);
+    status(value);
+    await expect(queueService.claimStart('job-1')).resolves.toMatchObject({ ok: false });
+  });
+
+  test('못 잡았고 기록이 없다(지워짐) → 시작하지 않는다', async () => {
+    ImageGenerationJob.transitionStatus.mockResolvedValueOnce(null);
+    status(null);
+    await expect(queueService.claimStart('job-1')).resolves.toMatchObject({ ok: false, reason: expect.stringMatching(/지워짐/) });
+  });
+
+  test('못 잡았는데 이미 processing → 이어서 한다 (재시작 뒤 대기열이 같은 작업을 다시 돌리는 경우)', async () => {
+    ImageGenerationJob.transitionStatus.mockResolvedValueOnce(null);
+    status('processing');
+    await expect(queueService.claimStart('job-1')).resolves.toEqual({ ok: true, resumed: true });
+  });
+
+  test('못 잡았고 여전히 pending 으로 읽힌다 → 시작하지 않는다 (승인 없이 돌리지 않는다)', async () => {
+    ImageGenerationJob.transitionStatus.mockResolvedValueOnce(null);
+    status('pending');
+    await expect(queueService.claimStart('job-1')).resolves.toMatchObject({ ok: false });
+  });
+
+  test.each(['전이', '재조회'])('%s 가 던지면 그대로 던진다 — 확인하지 못한 작업을 돌리지 않는다', async (where) => {
+    if (where === '전이') ImageGenerationJob.transitionStatus.mockRejectedValueOnce(new Error('db down'));
+    else {
+      ImageGenerationJob.transitionStatus.mockResolvedValueOnce(null);
+      ImageGenerationJob.findById.mockReturnValue({ select: () => ({ lean: async () => { throw new Error('db down'); } }) });
+    }
+    await expect(queueService.claimStart('job-1')).rejects.toThrow('db down');
+  });
+
+  describe('실제 워커 함수', () => {
+    const bull = (data = {}) => ({ id: '7', data: { jobId: 'job-1', workboardData: { serverType: 'NoSuchServer', outputFormat: 'image' }, inputData: {}, ...data }, progress: jest.fn() });
+
+    test('승인받지 못하면 생성 단계로 가지 않고 취소로 끝낸다 (실패로 던지지 않는다)', async () => {
+      ImageGenerationJob.transitionStatus.mockResolvedValueOnce(null);
+      status('cancelled');
+      await expect(queueService.processImageGeneration(bull())).resolves.toEqual({ cancelled: true });
+    });
+
+    test('지워진 작업도 생성 단계로 가지 않는다', async () => {
+      ImageGenerationJob.transitionStatus.mockResolvedValueOnce(null);
+      status(null);
+      await expect(queueService.processImageGeneration(bull())).resolves.toEqual({ cancelled: true });
+    });
+
+    test('승인 확인이 실패하면 생성하지 않고 작업을 실패로 끝낸다', async () => {
+      ImageGenerationJob.transitionStatus.mockRejectedValueOnce(new Error('db down'));
+      await expect(queueService.processImageGeneration(bull())).rejects.toThrow('db down');
+    });
+
+    test('승인받으면 생성 단계로 넘어간다 (여기서는 없는 서버 종류라 그 단계에서 실패한다)', async () => {
+      ImageGenerationJob.transitionStatus.mockResolvedValueOnce({ status: 'processing' });
+      await expect(queueService.processImageGeneration(bull())).rejects.toThrow(/지원하지 않는 서비스 조합/);
+    });
+
+    test('승인은 생성 단계보다 먼저다 — 승인 전에는 서버 종류조차 보지 않는다', async () => {
+      // 없는 서버 종류인데도 "지원하지 않는" 오류가 아니라 취소로 끝난다 = 생성 단계에 닿지 않았다
+      ImageGenerationJob.transitionStatus.mockResolvedValueOnce(null);
+      status('cancelled');
+      const result = await queueService.processImageGeneration(bull());
+      expect(result).toEqual({ cancelled: true });
+    });
+
+    test('삭제가 먼저 잡으면 워커는 시작하지 못하고, 워커가 먼저 잡으면 삭제는 거절된다 — 둘 중 하나만 이긴다', async () => {
+      const { claimPendingForDeletion } = require('../services/jobDeletionService');
+      const make = () => {
+        const doc = { _id: 'job-1', status: 'pending' };
+        ImageGenerationJob.transitionStatus.mockImplementation(async (id, to, data, opts) => {
+          const from = opts?.from || (to === 'processing' ? ['pending'] : ['pending', 'processing']);
+          if (!from.includes(doc.status)) return null;
+          doc.status = to; return { ...doc };
+        });
+        const chain = { select: () => ({ lean: async () => ({ status: doc.status }) }), populate: () => chain, then: (res) => Promise.resolve({ ...doc }).then(res) };
+        ImageGenerationJob.findById.mockReturnValue(chain);
+        return doc;
+      };
+
+      let doc = make();   // 삭제가 먼저
+      expect((await claimPendingForDeletion({ _id: 'job-1', status: 'pending' })).ok).toBe(true);
+      await expect(queueService.claimStart('job-1')).resolves.toMatchObject({ ok: false });
+      expect(doc.status).toBe('cancelled');
+
+      doc = make();       // 워커가 먼저
+      await expect(queueService.claimStart('job-1')).resolves.toEqual({ ok: true });
+      expect(await claimPendingForDeletion({ _id: 'job-1', status: 'pending' })).toMatchObject({ ok: false, status: 400 });
+      expect(doc.status).toBe('processing');
+    });
   });
 });

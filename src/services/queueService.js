@@ -90,9 +90,10 @@ const initializeQueues = async () => {
       console.log(`Job ${jobId} is waiting`);
     });
 
-    imageGenerationQueue.on('active', async (job, jobPromise) => {
+    // 상태는 여기서 쓰지 않는다 — 워커가 생성을 시작하기 전에 직접 processing 으로 바꾼다 (claimStart, #1333).
+    // 이 이벤트는 워커 함수와 따로 돌아서, 여기서 쓰면 "기록은 pending 인데 생성은 시작된" 틈이 생긴다
+    imageGenerationQueue.on('active', (job) => {
       console.log(`Job ${job.id} started processing`);
-      await updateJobStatus(job.data.jobId, 'processing');
     });
 
     imageGenerationQueue.on('completed', async (job, result) => {
@@ -393,6 +394,21 @@ const abortActiveJob = (jobId) => {
   return false;
 };
 
+/**
+ * 워커가 생성을 시작해도 되는지 작업 기록에서 승인받는다 (#1333).
+ * @returns {Promise<{ ok: true, resumed?: boolean } | { ok: false, reason: string }>}
+ *   조회가 실패하면 던진다 (작업은 실패로 끝난다)
+ */
+const claimStart = async (jobId) => {
+  const started = await ImageGenerationJob.transitionStatus(jobId, 'processing');
+  if (started) return { ok: true };
+  const current = await ImageGenerationJob.findById(jobId).select('status').lean();
+  if (!current) return { ok: false, reason: '기록 없음(지워짐)' };
+  // 이미 processing — 백엔드가 재시작돼 대기열이 같은 작업을 다시 돌리는 경우다. 이어서 한다
+  if (current.status === 'processing') return { ok: true, resumed: true };
+  return { ok: false, reason: `지금 상태 ${current.status}` };
+};
+
 // 취소 · 삭제 여부 확인 — worker 체크포인트용 (#521, #1325). 지워진 작업도 멈춘다
 const isJobCancelled = async (jobId) => {
   const reason = await jobStopReason(jobId);
@@ -408,10 +424,14 @@ const processImageGeneration = async (job) => {
   try {
     job.progress(5);
 
-    // 취소 체크포인트 1 — 생성 시작 전. throw 하지 않음 — 실패로 기록되면 안 되는 정상 종료 (#521)
-    // (#750 이후 attempts=1 이라 재시도 오발 문제는 없지만, cancelled 를 failed 로 만들지 않는 것은 여전히 중요)
-    if (await isJobCancelled(jobId)) {
-      console.log(`🚫 Job ${jobId} cancelled — skipping generation`);
+    // 시작 승인 — 생성을 시작하기 전에 워커가 직접 작업 기록을 pending → processing 으로 바꾼다 (#1333).
+    // 이 갱신과 "대기 중인 작업 삭제 · 취소"의 pending → cancelled 는 같은 조건을 다투므로 둘 중 하나만 이긴다:
+    // 워커가 이기면 삭제는 처리 중으로 보고 거절되고, 삭제 · 취소가 이기면 워커는 시작하지 않는다.
+    // 기록을 확인하지 못하면(조회 오류) 시작하지 않고 실패로 끝낸다 — 지워졌을지 모르는 작업을 돌리지 않는다.
+    // 멈출 때는 throw 하지 않는다 — 취소 · 삭제는 실패가 아닌 정상 종료다 (#521)
+    const start = await claimStart(jobId);
+    if (!start.ok) {
+      console.log(`🚫 Job ${jobId} — 시작하지 않는다 (${start.reason})`);
       return { cancelled: true };
     }
 
@@ -1510,6 +1530,8 @@ module.exports = {
   getQueueStats,
   cancelQueueJob,
   abortActiveJob,
+  claimStart, // 테스트용 (#1333)
+  processImageGeneration, // 테스트용 (#1333)
   closeQueues,
   clearImageGenerationQueue,
   imageGenerationQueue

@@ -30,6 +30,9 @@ function checkDeletable(job, user) {
   return { ok: true };
 }
 
+/** 잡은 뒤 대기열에서 빼 보는 데 기다리는 시간. 넘기면 빼지 않은 채 지운다 (워커는 취소된 작업을 시작하지 않는다) */
+const QUEUE_CLEANUP_TIMEOUT_MS = 5000;
+
 const BUSY = { ok: false, status: 400, reason: 'Cannot delete job that is currently processing' };
 
 /**
@@ -61,7 +64,10 @@ async function claimPendingForDeletion(job) {
     let queue = 'no-queue-id';
     if (job.queueJobId) {
       try {
-        const { removed, state } = await cancelQueueJob(job.queueJobId, { expectedJobId: job._id });
+        // 대기열(Redis)이 답하지 않아도 삭제가 멈추지 않게 기다리는 시간을 둔다
+        let timer;
+        const timedOut = new Promise((resolve) => { timer = setTimeout(() => resolve({ removed: false, state: 'timeout' }), QUEUE_CLEANUP_TIMEOUT_MS); timer.unref?.(); });
+        const { removed, state } = await Promise.race([cancelQueueJob(job.queueJobId, { expectedJobId: job._id }), timedOut]).finally(() => clearTimeout(timer));
         queue = removed ? 'removed' : String(state);
       } catch (error) {
         queue = `error: ${error.message}`;
@@ -121,4 +127,4 @@ async function deleteJobRecord(job, { deleteContent = false } = {}) {
   return counts;
 }
 
-module.exports = { deleteJobRecord, checkDeletable, claimPendingForDeletion, CONTENT_KINDS };
+module.exports = { deleteJobRecord, checkDeletable, claimPendingForDeletion, CONTENT_KINDS, QUEUE_CLEANUP_TIMEOUT_MS };

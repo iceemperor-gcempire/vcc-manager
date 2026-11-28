@@ -115,6 +115,33 @@ describe('claimPendingForDeletion — 대기 중인 작업은 작업 기록에�
     expect((await claimPendingForDeletion(pending())).ok).toBe(true);
   });
 
+  test('대기열이 답하지 않아도 정해진 시간 뒤에는 지울 수 있다 — 삭제가 멈추지 않는다', async () => {
+    const { QUEUE_CLEANUP_TIMEOUT_MS } = require('../services/jobDeletionService');
+    jest.useFakeTimers();
+    try {
+      cancelQueueJob.mockReturnValueOnce(new Promise(() => {}));
+      let settled = null;
+      claimPendingForDeletion(pending()).then((r) => { settled = r; });
+      await jest.advanceTimersByTimeAsync(QUEUE_CLEANUP_TIMEOUT_MS - 1);
+      expect(settled).toBeNull();
+      await jest.advanceTimersByTimeAsync(2);
+      expect(settled).toMatchObject({ ok: true });
+      expect(jest.getTimerCount()).toBe(0);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  test('대기열이 바로 답하면 타이머가 남지 않는다', async () => {
+    jest.useFakeTimers();
+    try {
+      await claimPendingForDeletion(pending());
+      expect(jest.getTimerCount()).toBe(0);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   test('대기열 번호가 없으면 대기열은 부르지 않는다. 잡기와 중단 신호는 그대로 한다', async () => {
     expect((await claimPendingForDeletion(pending({ queueJobId: undefined }))).ok).toBe(true);
     expect(ImageGenerationJob.transitionStatus).toHaveBeenCalledTimes(1);

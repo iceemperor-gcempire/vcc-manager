@@ -167,12 +167,15 @@ imageGenerationJobSchema.statics.transitionStatus = async function(jobId, status
   const set = { status };
   if (status === 'processing') set.startedAt = now;
   if (status === 'completed' || status === 'failed') set.completedAt = now;
-  if (status === 'completed') set.progress = 100;   // 진행률 100 기록이 완료 기록보다 늦게 와도 100 으로 남는다
   for (const field of TRANSITION_DATA_FIELDS) {
     const value = data[field];
     // updateStatus 와 같은 규칙: progress 는 0 도 쓰고, 나머지는 값이 있을 때만
     if (field === 'progress' ? value !== undefined : Boolean(value)) set[field] = value;
   }
+
+  // 완료는 언제나 진행률 100 이다 — 100 기록이 완료 기록보다 늦게 와도, 호출자가 다른 값을 줘도
+  if (status === 'completed') set.progress = 100;
+  else if ('progress' in set && !(typeof set.progress === 'number' && set.progress >= 0 && set.progress <= 100)) delete set.progress;
 
   const doc = await this.findOneAndUpdate({ _id: jobId, status: { $in: from } }, { $set: set }, { new: true });
   if (!doc) return null;

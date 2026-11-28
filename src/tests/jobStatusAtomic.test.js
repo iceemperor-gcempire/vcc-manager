@@ -183,6 +183,19 @@ describe('transitionStatus — 진행률 · 시작 시각 보정', () => {
     expect(store.doc.progress).toBe(100);
   });
 
+  test.each([101, 0, -5, 'x', null])('완료에 진행률 %p 를 줘도 100 으로 쓴다', async (progress) => {
+    const store = fakeStore({ status: 'processing', startedAt: new Date() });
+    await ImageGenerationJob.transitionStatus(ID, 'completed', { progress });
+    expect(store.doc.progress).toBe(100);
+  });
+
+  test.each([101, -1, '50', NaN, null])('다른 전이에 범위 밖 진행률 %p 를 주면 진행률은 쓰지 않는다', async (progress) => {
+    const store = fakeStore({ status: 'pending', progress: 7 });
+    await ImageGenerationJob.transitionStatus(ID, 'processing', { progress });
+    expect(store.doc.progress).toBe(7);
+    expect(store.doc.status).toBe('processing');
+  });
+
   test.each(['failed', 'cancelled'])('%s 는 진행률을 건드리지 않는다', async (to) => {
     const store = fakeStore({ status: 'processing', progress: 40 });
     await ImageGenerationJob.transitionStatus(ID, to);
