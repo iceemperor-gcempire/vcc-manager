@@ -6,7 +6,7 @@ jest.mock('../models/UploadedImage', () => ({ findByIdAndUpdate: jest.fn().mockR
 jest.mock('../models/GeneratedImage', () => ({ findByIdAndDelete: jest.fn().mockResolvedValue(null), updateMany: jest.fn().mockResolvedValue({}) }));
 jest.mock('../models/GeneratedVideo', () => ({ findByIdAndDelete: jest.fn().mockResolvedValue(null), updateMany: jest.fn().mockResolvedValue({}) }));
 jest.mock('../models/GeneratedAudio', () => ({ findByIdAndDelete: jest.fn().mockResolvedValue(null), updateMany: jest.fn().mockResolvedValue({}) }));
-jest.mock('../models/ImageGenerationJob', () => ({ findByIdAndDelete: jest.fn().mockResolvedValue(null), transitionStatus: jest.fn(), findById: jest.fn(), deleteMany: jest.fn(), countDocuments: jest.fn() }));
+jest.mock('../models/ImageGenerationJob', () => ({ findByIdAndDelete: jest.fn().mockResolvedValue(null), transitionStatus: jest.fn(), findById: jest.fn(), find: jest.fn(), deleteMany: jest.fn(), countDocuments: jest.fn() }));
 jest.mock('../utils/fileUpload', () => ({ deleteFile: jest.fn().mockResolvedValue(undefined) }));
 jest.mock('../services/queueService', () => ({ cancelQueueJob: jest.fn().mockResolvedValue({ removed: true, state: 'waiting' }), abortActiveJob: jest.fn().mockReturnValue(false) }));
 
@@ -16,7 +16,7 @@ const GeneratedAudio = require('../models/GeneratedAudio');
 const ImageGenerationJob = require('../models/ImageGenerationJob');
 const UploadedImage = require('../models/UploadedImage');
 const { deleteFile } = require('../utils/fileUpload');
-const { deleteJobRecord, checkDeletable, claimPendingForDeletion, deleteFinishedJobRecords, FINISHED_STATUSES } = require('../services/jobDeletionService');
+const { deleteJobRecord, checkDeletable, claimPendingForDeletion, cancelActiveJobsOf, deleteFinishedJobRecords, FINISHED_STATUSES, QUEUE_CLEANUP_TIMEOUT_MS } = require('../services/jobDeletionService');
 const { cancelQueueJob, abortActiveJob } = require('../services/queueService');
 
 const job = () => ({
@@ -276,6 +276,105 @@ describe('claimPendingForDeletion — 대기 중인 작업은 작업 기록에�
   });
 });
 
+describe('cancelActiveJobsOf — 한 사용자의 진행 중인 작업을 모두 멈춘다 (#1316)', () => {
+  const active = (rows) => ImageGenerationJob.find.mockReturnValue({ select: () => ({ lean: async () => rows }) });
+  beforeEach(() => {
+    jest.clearAllMocks();
+    jest.spyOn(console, 'log').mockImplementation(() => {});
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+    ImageGenerationJob.transitionStatus.mockResolvedValue({ status: 'cancelled' });
+    cancelQueueJob.mockResolvedValue({ removed: true, state: 'waiting' });
+  });
+  afterEach(() => { console.log.mockRestore(); console.error.mockRestore(); });
+
+  test('그 사용자의 대기 중 · 처리 중인 작업만 찾는다', async () => {
+    active([]);
+    await cancelActiveJobsOf('u1');
+    expect(ImageGenerationJob.find.mock.calls).toEqual([[{ userId: 'u1', status: { $in: ['pending', 'processing'] } }]]);
+  });
+
+  test('작업마다 취소로 바꾸고, 중단 신호를 보내고, 자기 대기열 항목을 뺀다', async () => {
+    active([{ _id: 'j1', queueJobId: 'q1' }, { _id: 'j2', queueJobId: 'q2' }]);
+    expect(await cancelActiveJobsOf('u1')).toEqual({ found: 2, cancelled: 2, failed: 0 });
+    expect(ImageGenerationJob.transitionStatus.mock.calls).toEqual([['j1', 'cancelled'], ['j2', 'cancelled']]);
+    expect(abortActiveJob.mock.calls).toEqual([['j1'], ['j2']]);
+    expect(cancelQueueJob.mock.calls).toEqual([['q1', { expectedJobId: 'j1' }], ['q2', { expectedJobId: 'j2' }]]);
+  });
+
+  test('그 사이 끝난 작업(전이 거절)은 중단 신호도 대기열도 건드리지 않는다', async () => {
+    active([{ _id: 'j1', queueJobId: 'q1' }, { _id: 'j2', queueJobId: 'q2' }]);
+    ImageGenerationJob.transitionStatus.mockResolvedValueOnce(null);
+    expect(await cancelActiveJobsOf('u1')).toEqual({ found: 2, cancelled: 1, failed: 0 });
+    expect(abortActiveJob.mock.calls).toEqual([['j2']]);
+    expect(cancelQueueJob.mock.calls).toEqual([['q2', { expectedJobId: 'j2' }]]);
+  });
+
+  test('하나가 실패해도 나머지는 계속한다', async () => {
+    active([{ _id: 'j1', queueJobId: 'q1' }, { _id: 'j2', queueJobId: 'q2' }, { _id: 'j3', queueJobId: 'q3' }]);
+    ImageGenerationJob.transitionStatus.mockRejectedValueOnce(new Error('db blip'));
+    cancelQueueJob.mockRejectedValueOnce(new Error('redis down'));   // 대기열 호출 하나가 실패 — 취소 자체는 이미 됐다
+    expect(await cancelActiveJobsOf('u1')).toEqual({ found: 3, cancelled: 2, failed: 1 });
+    expect(abortActiveJob.mock.calls).toEqual([['j2'], ['j3']]);
+  });
+
+  test('대기열 번호가 없는 작업은 대기열을 부르지 않는다', async () => {
+    active([{ _id: 'j1' }]);
+    await cancelActiveJobsOf('u1');
+    expect(cancelQueueJob).not.toHaveBeenCalled();
+    expect(abortActiveJob).toHaveBeenCalledWith('j1');
+  });
+
+  test('진행 중인 작업이 없으면 아무것도 바꾸지 않고, 0건이었다고 기록에 남긴다', async () => {
+    active([]);
+    expect(await cancelActiveJobsOf('u1')).toEqual({ found: 0, cancelled: 0, failed: 0 });
+    expect(ImageGenerationJob.transitionStatus).not.toHaveBeenCalled();
+    expect(console.log.mock.calls.flat().join(' ')).toMatch(/0건/);
+  });
+
+  test.each([undefined, null, ''])('사용자가 %p 면 조회조차 하지 않는다 — 조건이 비어 모두의 작업이 대상이 되지 않게', async (userId) => {
+    expect(await cancelActiveJobsOf(userId)).toEqual({ found: 0, cancelled: 0, failed: 0 });
+    expect(ImageGenerationJob.find).not.toHaveBeenCalled();
+    expect(ImageGenerationJob.transitionStatus).not.toHaveBeenCalled();
+  });
+
+  test('조회가 던지면 그대로 던진다', async () => {
+    ImageGenerationJob.find.mockImplementation(() => { throw new Error('db down'); });
+    await expect(cancelActiveJobsOf('u1')).rejects.toThrow('db down');
+  });
+
+  test('대기열이 전혀 답하지 않아도, 모든 작업의 취소와 중단 신호는 먼저 끝난다', async () => {
+    jest.useFakeTimers();
+    try {
+      jest.spyOn(console, 'warn').mockImplementation(() => {});
+      active([{ _id: 'j1', queueJobId: 'q1' }, { _id: 'j2', queueJobId: 'q2' }, { _id: 'j3', queueJobId: 'q3' }]);
+      cancelQueueJob.mockReturnValue(new Promise(() => {}));   // 셋 다 답이 없다
+      let done = null;
+      cancelActiveJobsOf('u1').then((r) => { done = r; });
+      await jest.advanceTimersByTimeAsync(1);
+      // 대기열을 기다리는 중인데도 세 작업 모두 이미 취소됐고 중단 신호가 나갔다
+      expect(ImageGenerationJob.transitionStatus).toHaveBeenCalledTimes(3);
+      expect(abortActiveJob.mock.calls).toEqual([['j1'], ['j2'], ['j3']]);
+      expect(done).toBeNull();
+      // 작업 수와 무관하게 전체가 한 번의 시간 상한 안에 끝난다 (작업마다 기다리지 않는다)
+      await jest.advanceTimersByTimeAsync(QUEUE_CLEANUP_TIMEOUT_MS + 10);
+      expect(done).toEqual({ found: 3, cancelled: 3, failed: 0 });
+      expect(jest.getTimerCount()).toBe(0);
+      console.warn.mockRestore();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  test('취소와 중단 신호가 전부 끝난 뒤에 대기열을 부른다', async () => {
+    const order = [];
+    active([{ _id: 'j1', queueJobId: 'q1' }, { _id: 'j2', queueJobId: 'q2' }]);
+    ImageGenerationJob.transitionStatus.mockImplementation(async (id) => { order.push(`cancel:${id}`); return { status: 'cancelled' }; });
+    cancelQueueJob.mockImplementation(async (q) => { order.push(`queue:${q}`); return { removed: true, state: 'waiting' }; });
+    await cancelActiveJobsOf('u1');
+    expect(order).toEqual(['cancel:j1', 'cancel:j2', 'queue:q1', 'queue:q2']);
+  });
+});
+
 describe('작업 기록을 지우는 곳 (#1336)', () => {
   const fs = require('fs');
   const path = require('path');
@@ -290,7 +389,8 @@ describe('작업 기록을 지우는 곳 (#1336)', () => {
     const offenders = walk(root)
       .filter((f) => /ImageGenerationJob\.(deleteMany|deleteOne|findByIdAndDelete|findOneAndDelete)\(/.test(fs.readFileSync(f, 'utf8')))
       .map((f) => path.relative(root, f));
-    expect(offenders).toEqual([path.join('services', 'jobDeletionService.js')]);
+    // 계정 삭제는 그 사용자의 작업을 통째로 지운다 (진행 중인 것은 먼저 취소한다, #1316) — 그 한 곳만 더 허용한다
+    expect(offenders.sort()).toEqual([path.join('services', 'jobDeletionService.js'), path.join('services', 'userDeletionService.js')]);
   });
 
   test('콘텐츠 삭제 라우트는 끝난 작업만 지우는 함수를 쓴다', () => {
