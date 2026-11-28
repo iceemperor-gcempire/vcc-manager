@@ -90,9 +90,10 @@ const initializeQueues = async () => {
       console.log(`Job ${jobId} is waiting`);
     });
 
-    imageGenerationQueue.on('active', async (job, jobPromise) => {
+    // 상태는 여기서 쓰지 않는다 — 워커가 생성을 시작하기 전에 직접 processing 으로 바꾼다 (claimStart, #1333).
+    // 이 이벤트는 워커 함수와 따로 돌아서, 여기서 쓰면 "기록은 pending 인데 생성은 시작된" 틈이 생긴다
+    imageGenerationQueue.on('active', (job) => {
       console.log(`Job ${job.id} started processing`);
-      await updateJobStatus(job.data.jobId, 'processing');
     });
 
     imageGenerationQueue.on('completed', async (job, result) => {
@@ -107,6 +108,7 @@ const initializeQueues = async () => {
       console.log(`Result videos count: ${result?.videos?.length || 0}`);
       console.log(`Result audios count: ${result?.audios?.length || 0}`);
       await updateJobStatus(job.data.jobId, 'completed', {
+        startedAt: bullStartedAt(job),
         resultImages: result.images,
         resultVideos: result.videos,
         resultAudios: result.audios,
@@ -118,6 +120,7 @@ const initializeQueues = async () => {
     imageGenerationQueue.on('failed', async (job, err) => {
       console.error(`Job ${job.id} failed:`, err);
       await updateJobStatus(job.data.jobId, 'failed', { 
+        startedAt: bullStartedAt(job),
         error: { 
           message: err.message,
           code: err.code || 'PROCESSING_ERROR'
@@ -135,6 +138,9 @@ const initializeQueues = async () => {
     throw error;
   }
 };
+
+/** 대기열이 기록한 처리 시작 시각 — 작업 기록의 시작 시각이 비었을 때 대신 쓴다 (#1328) */
+const bullStartedAt = (job) => (typeof job?.processedOn === 'number' && job.processedOn > 0 ? new Date(job.processedOn) : undefined);
 
 // (serverType, outputFormat) → 핸들러 매핑.
 // 신규 provider/capability 추가 시 이 테이블에만 추가하면 됨.
@@ -388,6 +394,21 @@ const abortActiveJob = (jobId) => {
   return false;
 };
 
+/**
+ * 워커가 생성을 시작해도 되는지 작업 기록에서 승인받는다 (#1333).
+ * @returns {Promise<{ ok: true, resumed?: boolean } | { ok: false, reason: string }>}
+ *   조회가 실패하면 던진다 (작업은 실패로 끝난다)
+ */
+const claimStart = async (jobId) => {
+  const started = await ImageGenerationJob.transitionStatus(jobId, 'processing');
+  if (started) return { ok: true };
+  const current = await ImageGenerationJob.findById(jobId).select('status').lean();
+  if (!current) return { ok: false, reason: '기록 없음(지워짐)' };
+  // 이미 processing — 백엔드가 재시작돼 대기열이 같은 작업을 다시 돌리는 경우다. 이어서 한다
+  if (current.status === 'processing') return { ok: true, resumed: true };
+  return { ok: false, reason: `지금 상태 ${current.status}` };
+};
+
 // 취소 · 삭제 여부 확인 — worker 체크포인트용 (#521, #1325). 지워진 작업도 멈춘다
 const isJobCancelled = async (jobId) => {
   const reason = await jobStopReason(jobId);
@@ -403,10 +424,14 @@ const processImageGeneration = async (job) => {
   try {
     job.progress(5);
 
-    // 취소 체크포인트 1 — 생성 시작 전. throw 하지 않음 — 실패로 기록되면 안 되는 정상 종료 (#521)
-    // (#750 이후 attempts=1 이라 재시도 오발 문제는 없지만, cancelled 를 failed 로 만들지 않는 것은 여전히 중요)
-    if (await isJobCancelled(jobId)) {
-      console.log(`🚫 Job ${jobId} cancelled — skipping generation`);
+    // 시작 승인 — 생성을 시작하기 전에 워커가 직접 작업 기록을 pending → processing 으로 바꾼다 (#1333).
+    // 이 갱신과 "대기 중인 작업 삭제 · 취소"의 pending → cancelled 는 같은 조건을 다투므로 둘 중 하나만 이긴다:
+    // 워커가 이기면 삭제는 처리 중으로 보고 거절되고, 삭제 · 취소가 이기면 워커는 시작하지 않는다.
+    // 기록을 확인하지 못하면(조회 오류) 시작하지 않고 실패로 끝낸다 — 지워졌을지 모르는 작업을 돌리지 않는다.
+    // 멈출 때는 throw 하지 않는다 — 취소 · 삭제는 실패가 아닌 정상 종료다 (#521)
+    const start = await claimStart(jobId);
+    if (!start.ok) {
+      console.log(`🚫 Job ${jobId} — 시작하지 않는다 (${start.reason})`);
       return { cancelled: true };
     }
 
@@ -1322,24 +1347,30 @@ const saveGeneratedMedia = async (jobId, mediaItems, inputData, mediaType, workb
   return savedItems;
 };
 
+// 워커 이벤트(시작 · 완료 · 실패)가 작업 상태를 쓴다. DB 의 지금 상태가 허용할 때만 바뀐다 (#1328) —
+// 취소된 작업을 failed 로 덮거나, 끝난 작업을 처리 중으로 되돌리지 않는다.
 const updateJobStatus = async (jobId, status, data = {}) => {
   try {
-    const job = await ImageGenerationJob.findById(jobId);
-    if (job) {
-      await job.updateStatus(status, data);
+    const updated = await ImageGenerationJob.transitionStatus(jobId, status, data);
+    if (!updated) {
+      const current = await ImageGenerationJob.findById(jobId).select('status').lean();
+      console.log(`↩️  Job ${jobId} 상태를 ${status} 로 바꾸지 않았다 — 지금 상태: ${current ? current.status : '기록 없음(지워짐)'}`);
     }
+    return updated;
   } catch (error) {
     console.error(`Error updating job status for ${jobId}:`, error);
+    return null;
   }
 };
 
+// 진행률도 조건부 갱신 하나로 쓴다 (#1328): 끝난 작업의 진행률을 늦게 온 기록이 바꾸지 않고, 뒤로 가지도 않는다
 const updateJobProgress = async (jobId, progress) => {
   try {
-    const job = await ImageGenerationJob.findById(jobId);
-    if (job) {
-      job.progress = progress;
-      await job.save();
-    }
+    if (typeof progress !== 'number' || !Number.isFinite(progress) || progress < 0 || progress > 100) return;
+    await ImageGenerationJob.updateOne(
+      { _id: jobId, status: { $in: ['pending', 'processing'] }, $or: [{ progress: { $lt: progress } }, { progress: { $exists: false } }, { progress: null }] },
+      { $set: { progress } }
+    );
   } catch (error) {
     console.error(`Error updating job progress for ${jobId}:`, error);
   }
@@ -1362,10 +1393,13 @@ const addImageGenerationJob = async (userId, workboardId, inputData, marker = {}
       workflowData: workboard.workflowData,
       ...(marker.sequenceRunId ? { sequenceRunId: marker.sequenceRunId } : {})
     });
-    
+    // 대기열 항목의 id 를 작업 id 로 정해 **등록 전에** 적어 둔다 (#1333).
+    // 등록한 뒤에 받아 적으면, 그 사이 워커가 가져간 작업을 "대기열 번호 없는 대기 작업"으로 보고 지울 수 있다
+    job.queueJobId = job._id.toString();
+
     await job.save();
     
-    const queueJob = await imageGenerationQueue.add('generateImage', {
+    await imageGenerationQueue.add('generateImage', {
       jobId: job._id.toString(),
       workboardData: {
         serverType: workboard.serverId?.serverType,
@@ -1381,10 +1415,10 @@ const addImageGenerationJob = async (userId, workboardId, inputData, marker = {}
         userId
       }
     }, {
-      priority: inputData.priority || 0
+      priority: inputData.priority || 0,
+      jobId: job.queueJobId
     });
-    
-    await job.updateStatus('pending', { queueJobId: queueJob.id });
+    // 등록 뒤에 작업 문서를 다시 쓰지 않는다 — 워커가 벌써 가져가 processing 으로 바꿨을 수 있다 (#1328)
     await workboard.incrementUsage();
     
     return job;
@@ -1439,6 +1473,8 @@ const getQueueStats = async () => {
 // waiting/delayed/paused 면 실행 자체를 차단. active 면 worker 체크포인트가 처리.
 // expectedJobId 를 주면 대기열 항목이 그 작업의 것일 때만 뺀다 (#1325).
 // 복원 뒤에는 대기열 번호가 처음부터 다시 매겨져, 옛 작업 문서에 적힌 번호가 다른 사람의 새 작업을 가리킬 수 있다.
+// 대기열에서 빼는 것은 **최선 시도**다. 작업을 멈추고 지워도 되는지는 작업 기록(DB)의 상태 전이가 정한다 —
+// 대기열 상태로 판정하지 않는다 (#1333). 빼지 못해도 워커의 확인 지점이 취소 · 삭제된 작업을 멈춘다.
 const cancelQueueJob = async (queueJobId, { expectedJobId } = {}) => {
   if (!imageGenerationQueue || !queueJobId) {
     return { removed: false, state: null };
@@ -1494,6 +1530,8 @@ module.exports = {
   getQueueStats,
   cancelQueueJob,
   abortActiveJob,
+  claimStart, // 테스트용 (#1333)
+  processImageGeneration, // 테스트용 (#1333)
   closeQueues,
   clearImageGenerationQueue,
   imageGenerationQueue

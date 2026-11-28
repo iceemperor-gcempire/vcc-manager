@@ -31,7 +31,7 @@ const { findModelFolderViolation } = require('../services/modelFolderGuard');
 const { findLoraFolderViolation, findLoraFieldViolation } = require('../services/loraFolderGuard');
 const { findFieldValueViolation } = require('../services/fieldValueGuard');
 const { normalizeJobMemo } = require('../constants/jobMemo');
-const { deleteJobRecord, checkDeletable, dequeueIfPending } = require('../services/jobDeletionService');
+const { deleteJobRecord, checkDeletable, claimPendingForDeletion } = require('../services/jobDeletionService');
 const { readBodyFlag, readQueryFlag, misplacedFlag } = require('../utils/booleanFlag');
 const { excludeSequenceStepJobs } = require('../utils/historyFilters');
 const { findUnusableAttachments, describeUnusableAttachments } = require('../services/attachmentOwnership');
@@ -323,12 +323,13 @@ router.delete('/:id', requireAuth, async (req, res) => {
       return res.status(check.status).json({ message: check.reason });
     }
 
-    // 대기 중이면 대기열에서 먼저 뺀다. 워커가 이미 가져갔으면 처리 중으로 보고 지우지 않는다 (#1325)
-    const dequeued = await dequeueIfPending(job);
-    if (!dequeued.ok) return res.status(dequeued.status).json({ message: dequeued.reason });
+    // 대기 중이면 작업 기록에서 먼저 취소로 잡는다. 그 사이 처리 중이 됐으면 지우지 않는다 (#1325, #1333)
+    const claim = await claimPendingForDeletion(job);
+    if (!claim.ok) return res.status(claim.status).json({ message: claim.reason });
 
-    // 삭제 규칙은 jobDeletionService 로 통일 (#902) — bulk-delete 와 같은 코드
-    const { deletedImagesCount, deletedVideosCount, deletedAudiosCount } = await deleteJobRecord(job, { deleteContent: shouldDeleteContent });
+    // 삭제 규칙은 jobDeletionService 로 통일 (#902) — bulk-delete 와 같은 코드.
+    // claim.job 을 쓴다 — 그 사이 끝난 작업이면 결과 목록이 들어 있는 새 기록이다
+    const { deletedImagesCount, deletedVideosCount, deletedAudiosCount } = await deleteJobRecord(claim.job, { deleteContent: shouldDeleteContent });
 
     const message = shouldDeleteContent
       ? `Job and ${deletedImagesCount} image(s), ${deletedVideosCount} video(s), ${deletedAudiosCount} audio(s) deleted successfully`
@@ -381,13 +382,13 @@ router.post('/bulk-delete', requireAuth, async (req, res) => {
         totals.skipped++;
         continue;
       }
-      const dequeued = await dequeueIfPending(job);
-      if (!dequeued.ok) {
-        results.push({ id, status: 'skipped', reason: dequeued.reason });
+      const claim = await claimPendingForDeletion(job);
+      if (!claim.ok) {
+        results.push({ id, status: 'skipped', reason: claim.reason });
         totals.skipped++;
         continue;
       }
-      const counts = await deleteJobRecord(job, { deleteContent });
+      const counts = await deleteJobRecord(claim.job, { deleteContent });
       results.push({ id, status: 'deleted', ...counts });
       totals.deleted++;
       totals.deletedImagesCount += counts.deletedImagesCount;
@@ -529,14 +530,21 @@ router.post('/:id/cancel', requireAuth, async (req, res) => {
       return res.status(400).json({ message: 'Job cannot be cancelled' });
     }
 
-    // DB 상태를 먼저 cancelled 로 — active 잡은 worker 체크포인트가 이 상태를 보고 중단 (#521)
-    await job.updateStatus('cancelled');
+    // DB 상태를 먼저 cancelled 로 — active 잡은 worker 체크포인트가 이 상태를 보고 중단 (#521).
+    // DB 의 지금 상태가 pending · processing 일 때만 바뀐다. 그 사이 끝났으면(완료 · 실패) 덮어쓰지 않고,
+    // 대기열 · 중단 신호도 건드리지 않는다 (#1328)
+    const cancelled = await ImageGenerationJob.transitionStatus(job._id, 'cancelled');
+    if (!cancelled) {
+      return res.status(400).json({ message: 'Job cannot be cancelled' });
+    }
 
-    // 큐에서 제거 (waiting/delayed 면 실행 자체를 차단). 그 대기열 항목이 이 작업의 것일 때만 뺀다 (#1325)
-    const { removed, state } = await cancelQueueJob(job.queueJobId, { expectedJobId: job._id });
-
-    // active 잡 중단 — 외부 API 는 HTTP 호출을 끊고, ComfyUI 는 넘겨 둔 prompt 만 취소한다 (#539, #1327)
+    // active 잡 중단 — 외부 API 는 HTTP 호출을 끊고, ComfyUI 는 넘겨 둔 prompt 만 취소한다 (#539, #1327).
+    // 대기열 조회보다 먼저 보낸다 — 대기열(Redis)이 느리거나 실패해도 중단은 늦어지지 않는다 (#1328)
     const aborted = abortActiveJob(job._id);
+
+    // 큐에서 제거 (waiting/delayed 면 실행 자체를 차단). 그 대기열 항목이 이 작업의 것일 때만 뺀다 (#1325).
+    // 대기열 번호는 전이 결과에서 읽는다 — 처음 읽은 문서보다 새 값이다
+    const { removed, state } = await cancelQueueJob(cancelled.queueJobId || job.queueJobId, { expectedJobId: job._id });
     console.log(`🚫 Job ${job._id} cancelled (queue: ${removed ? 'removed' : state || 'not found'}, http aborted: ${aborted})`);
 
     res.json({ message: 'Job cancelled successfully', queueRemoved: removed, httpAborted: aborted });

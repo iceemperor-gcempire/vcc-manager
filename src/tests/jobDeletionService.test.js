@@ -6,9 +6,9 @@ jest.mock('../models/UploadedImage', () => ({ findByIdAndUpdate: jest.fn().mockR
 jest.mock('../models/GeneratedImage', () => ({ findByIdAndDelete: jest.fn().mockResolvedValue(null), updateMany: jest.fn().mockResolvedValue({}) }));
 jest.mock('../models/GeneratedVideo', () => ({ findByIdAndDelete: jest.fn().mockResolvedValue(null), updateMany: jest.fn().mockResolvedValue({}) }));
 jest.mock('../models/GeneratedAudio', () => ({ findByIdAndDelete: jest.fn().mockResolvedValue(null), updateMany: jest.fn().mockResolvedValue({}) }));
-jest.mock('../models/ImageGenerationJob', () => ({ findByIdAndDelete: jest.fn().mockResolvedValue(null) }));
+jest.mock('../models/ImageGenerationJob', () => ({ findByIdAndDelete: jest.fn().mockResolvedValue(null), transitionStatus: jest.fn(), findById: jest.fn() }));
 jest.mock('../utils/fileUpload', () => ({ deleteFile: jest.fn().mockResolvedValue(undefined) }));
-jest.mock('../services/queueService', () => ({ cancelQueueJob: jest.fn().mockResolvedValue({ removed: true, state: 'waiting' }) }));
+jest.mock('../services/queueService', () => ({ cancelQueueJob: jest.fn().mockResolvedValue({ removed: true, state: 'waiting' }), abortActiveJob: jest.fn().mockReturnValue(false) }));
 
 const GeneratedImage = require('../models/GeneratedImage');
 const GeneratedVideo = require('../models/GeneratedVideo');
@@ -16,8 +16,8 @@ const GeneratedAudio = require('../models/GeneratedAudio');
 const ImageGenerationJob = require('../models/ImageGenerationJob');
 const UploadedImage = require('../models/UploadedImage');
 const { deleteFile } = require('../utils/fileUpload');
-const { deleteJobRecord, checkDeletable, dequeueIfPending } = require('../services/jobDeletionService');
-const { cancelQueueJob } = require('../services/queueService');
+const { deleteJobRecord, checkDeletable, claimPendingForDeletion } = require('../services/jobDeletionService');
+const { cancelQueueJob, abortActiveJob } = require('../services/queueService');
 
 const job = () => ({
   _id: 'job-1', userId: 'u1', status: 'completed',
@@ -68,37 +68,139 @@ describe('deleteJobRecord', () => {
   });
 });
 
-describe('dequeueIfPending — 대기 중인 작업은 지우기 전에 대기열에서 뺀다 (#1325)', () => {
-  beforeEach(() => { jest.clearAllMocks(); jest.spyOn(console, 'log').mockImplementation(() => {}); });
+describe('claimPendingForDeletion — 대기 중인 작업은 작업 기록에서 먼저 취소로 잡는다 (#1325, #1333)', () => {
+  const populated = (doc) => { const c = {}; c.populate = () => c; c.then = (res, rej) => Promise.resolve(doc).then(res, rej); return c; };
+  const pending = (over = {}) => ({ _id: 'job-1', status: 'pending', queueJobId: '42', resultImages: [], ...over });
+  beforeEach(() => {
+    jest.clearAllMocks();
+    jest.spyOn(console, 'log').mockImplementation(() => {});
+    ImageGenerationJob.transitionStatus.mockResolvedValue({ _id: 'job-1', status: 'cancelled' });
+    cancelQueueJob.mockResolvedValue({ removed: true, state: 'waiting' });
+  });
   afterEach(() => console.log.mockRestore());
-  const pending = (over = {}) => ({ _id: 'job-1', status: 'pending', queueJobId: '42', ...over });
 
-  test('pending 이면 그 작업의 대기열 항목을 뺀다', async () => {
-    expect(await dequeueIfPending(pending())).toEqual({ ok: true });
+  test('대기 중일 때만 취소로 바꾸는 조건부 갱신으로 잡는다', async () => {
+    const job = pending();
+    expect(await claimPendingForDeletion(job)).toEqual({ ok: true, job });
+    expect(ImageGenerationJob.transitionStatus).toHaveBeenCalledTimes(1);
+    expect(ImageGenerationJob.transitionStatus).toHaveBeenCalledWith('job-1', 'cancelled', {}, { from: ['pending'] });
+  });
+
+  test('잡은 뒤에 중단 신호를 보내고 그 작업의 대기열 항목을 빼 본다', async () => {
+    const order = [];
+    ImageGenerationJob.transitionStatus.mockImplementationOnce(async () => { order.push('claim'); return { status: 'cancelled' }; });
+    abortActiveJob.mockImplementationOnce(() => { order.push('abort'); return true; });
+    cancelQueueJob.mockImplementationOnce(async () => { order.push('queue'); return { removed: true, state: 'waiting' }; });
+    await claimPendingForDeletion(pending());
+    expect(order).toEqual(['claim', 'abort', 'queue']);
+    expect(abortActiveJob).toHaveBeenCalledWith('job-1');
     expect(cancelQueueJob).toHaveBeenCalledWith('42', { expectedJobId: 'job-1' });
   });
 
-  test.each(['completed', 'failed', 'cancelled', 'processing'])('%s 작업은 대기열을 건드리지 않는다', async (status) => {
-    expect(await dequeueIfPending(pending({ status }))).toEqual({ ok: true });
-    expect(cancelQueueJob).not.toHaveBeenCalled();
-  });
-
-  test('대기열 번호가 없는 pending 작업은 그대로 지울 수 있다', async () => {
-    expect(await dequeueIfPending(pending({ queueJobId: undefined }))).toEqual({ ok: true });
-    expect(cancelQueueJob).not.toHaveBeenCalled();
-  });
-
-  test('워커가 이미 가져갔으면(active) 지우지 않는다 — 처리 중으로 본다', async () => {
-    cancelQueueJob.mockResolvedValueOnce({ removed: false, state: 'active' });
-    expect(await dequeueIfPending(pending())).toEqual({ ok: false, status: 400, reason: 'Cannot delete job that is currently processing' });
-  });
-
   test.each([
-    ['대기열에 없다', { removed: false, state: null }],
-    ['이미 끝났다', { removed: false, state: 'completed' }],
-    ['대기열 번호가 다른 작업의 것이다 (복원 뒤)', { removed: false, state: 'mismatch' }],
-  ])('%s → 대기열은 그대로 두고 기록은 지울 수 있다', async (_n, result) => {
+    ['빼기 실패 (워커가 막 가져감)', { removed: false, state: 'error' }],
+    ['워커가 이미 가져감', { removed: false, state: 'active' }],
+    ['대기열에 없음', { removed: false, state: null }],
+    ['대기열에서 이미 끝남', { removed: false, state: 'completed' }],
+    ['다른 작업의 번호', { removed: false, state: 'mismatch' }],
+    ['처음 보는 상태', { removed: false, state: 'stuck' }],
+    ['답이 비어 있음', {}],
+  ])('잡았으면 대기열 결과(%s)와 무관하게 지울 수 있다 — 판정은 작업 기록이 한다', async (_n, result) => {
     cancelQueueJob.mockResolvedValueOnce(result);
-    expect(await dequeueIfPending(pending())).toEqual({ ok: true });
+    expect((await claimPendingForDeletion(pending())).ok).toBe(true);
+  });
+
+  test('잡았으면 대기열 호출이 던져도 지울 수 있다', async () => {
+    cancelQueueJob.mockRejectedValueOnce(new Error('redis down'));
+    expect((await claimPendingForDeletion(pending())).ok).toBe(true);
+  });
+
+  test('대기열이 답하지 않아도 정해진 시간 뒤에는 지울 수 있다 — 삭제가 멈추지 않는다', async () => {
+    const { QUEUE_CLEANUP_TIMEOUT_MS } = require('../services/jobDeletionService');
+    jest.useFakeTimers();
+    try {
+      cancelQueueJob.mockReturnValueOnce(new Promise(() => {}));
+      let settled = null;
+      claimPendingForDeletion(pending()).then((r) => { settled = r; });
+      await jest.advanceTimersByTimeAsync(QUEUE_CLEANUP_TIMEOUT_MS - 1);
+      expect(settled).toBeNull();
+      await jest.advanceTimersByTimeAsync(2);
+      expect(settled).toMatchObject({ ok: true });
+      expect(jest.getTimerCount()).toBe(0);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  test('대기열이 바로 답하면 타이머가 남지 않는다', async () => {
+    jest.useFakeTimers();
+    try {
+      await claimPendingForDeletion(pending());
+      expect(jest.getTimerCount()).toBe(0);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  test('대기열 번호가 없으면 대기열은 부르지 않는다. 잡기와 중단 신호는 그대로 한다', async () => {
+    expect((await claimPendingForDeletion(pending({ queueJobId: undefined }))).ok).toBe(true);
+    expect(ImageGenerationJob.transitionStatus).toHaveBeenCalledTimes(1);
+    expect(abortActiveJob).toHaveBeenCalledWith('job-1');
+    expect(cancelQueueJob).not.toHaveBeenCalled();
+  });
+
+  test.each(['completed', 'failed', 'cancelled', 'processing'])('읽을 때 %s 인 작업은 잡지 않는다 — 상태 · 중단 신호 · 대기열을 건드리지 않는다', async (status) => {
+    const job = pending({ status });
+    expect(await claimPendingForDeletion(job)).toEqual({ ok: true, job });
+    expect(ImageGenerationJob.transitionStatus).not.toHaveBeenCalled();
+    expect(abortActiveJob).not.toHaveBeenCalled();
+    expect(cancelQueueJob).not.toHaveBeenCalled();
+  });
+
+  describe('잡지 못했을 때 — 그 사이 상태가 바뀌었다', () => {
+    beforeEach(() => ImageGenerationJob.transitionStatus.mockResolvedValue(null));
+
+    test.each(['processing', 'pending'])('다시 읽으니 %s → 지우지 않는다. 중단 신호도 대기열도 건드리지 않는다', async (status) => {
+      ImageGenerationJob.findById.mockReturnValue(populated(pending({ status })));
+      expect(await claimPendingForDeletion(pending())).toEqual({ ok: false, status: 400, reason: 'Cannot delete job that is currently processing' });
+      expect(abortActiveJob).not.toHaveBeenCalled();
+      expect(cancelQueueJob).not.toHaveBeenCalled();
+    });
+
+    test.each(['completed', 'failed', 'cancelled'])('다시 읽으니 %s → 다시 읽은 기록으로 지운다 (결과 목록이 들어 있다)', async (status) => {
+      const fresh = pending({ status, resultImages: [{ _id: 'img-9', path: '/app/uploads/generated/z.png' }] });
+      ImageGenerationJob.findById.mockReturnValue(populated(fresh));
+      const stale = pending();
+      const result = await claimPendingForDeletion(stale);
+      expect(result.ok).toBe(true);
+      expect(result.job).toBe(fresh);
+      expect(result.job).not.toBe(stale);
+      expect(abortActiveJob).not.toHaveBeenCalled();
+      expect(cancelQueueJob).not.toHaveBeenCalled();
+    });
+
+    test('다시 읽으니 없다 → 404', async () => {
+      ImageGenerationJob.findById.mockReturnValue(populated(null));
+      expect(await claimPendingForDeletion(pending())).toEqual({ ok: false, status: 404, reason: 'Job not found' });
+    });
+
+    test('다시 읽을 때 결과 세 종류를 모두 채운다', async () => {
+      const calls = [];
+      const chain = { populate: (f) => { calls.push(f); return chain; }, then: (res) => Promise.resolve(pending({ status: 'completed' })).then(res) };
+      ImageGenerationJob.findById.mockReturnValue(chain);
+      await claimPendingForDeletion(pending());
+      expect(calls).toEqual(['resultImages', 'resultVideos', 'resultAudios']);
+    });
+  });
+
+  test('잡기가 던지면 그대로 던진다 — 지워도 된다고 답하지 않는다', async () => {
+    ImageGenerationJob.transitionStatus.mockRejectedValueOnce(new Error('db down'));
+    await expect(claimPendingForDeletion(pending())).rejects.toThrow('db down');
+    expect(abortActiveJob).not.toHaveBeenCalled();
+  });
+
+  test('잡은 뒤 지우다 실패해도 다시 지울 수 있다 — cancelled 작업은 잡기 없이 통과한다', async () => {
+    const job = pending({ status: 'cancelled' });
+    expect(await claimPendingForDeletion(job)).toEqual({ ok: true, job });
   });
 });

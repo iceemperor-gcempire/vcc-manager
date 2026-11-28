@@ -1,6 +1,6 @@
 // 작업 삭제 공통 로직 (#902). DELETE /jobs/:id 와 POST /jobs/bulk-delete 가 같은 규칙을 쓴다.
 //
-// - 라우트는 먼저 dequeueIfPending 으로 대기 중인 작업을 대기열에서 뺀다 (#1325)
+// - 라우트는 먼저 claimPendingForDeletion 으로 대기 중인 작업을 취소로 잡는다 (#1325, #1333)
 // - 참조 이미지의 referencedBy 에서 이 작업을 뺀다
 // - deleteContent=true 면 결과 이미지·영상·오디오의 파일과 레코드를 지우고, 아니면 jobId 만 끊는다
 //   (히스토리 삭제 시 콘텐츠 보존 — GeneratedImage/Video/Audio 의 jobId 가 required:false 인 이유)
@@ -30,22 +30,58 @@ function checkDeletable(job, user) {
   return { ok: true };
 }
 
+/** 잡은 뒤 대기열에서 빼 보는 데 기다리는 시간. 넘기면 빼지 않은 채 지운다 (워커는 취소된 작업을 시작하지 않는다) */
+const QUEUE_CLEANUP_TIMEOUT_MS = 5000;
+
+const BUSY = { ok: false, status: 400, reason: 'Cannot delete job that is currently processing' };
+
 /**
- * 대기 중인 작업을 지우기 전에 대기열에서 뺀다 (#1325). 빼지 않으면 기록만 사라지고 생성은 그대로 돈다.
- * 그 사이 워커가 이미 가져갔으면(active) 지우지 않는다 — 처리 중인 작업과 같게 다룬다.
+ * 대기 중인 작업을 지우기 전에 **작업 기록에서 먼저 잡는다** (#1333).
+ *
+ * 대기열(Redis)과 작업 기록(DB)은 함께 바뀌지 않는다. 대기열 상태를 보고 "지워도 된다"를 정하면 어떤 규칙이든
+ * 틈이 남는다 (대기 중으로 읽은 직후 워커가 가져감 · 방금 끝나 결과를 쓰는 중 · 아직 대기열에 넣는 중).
+ * 그래서 판정은 DB 의 조건부 갱신 하나로 한다: **지금도 pending 이면 cancelled 로 바꾼다.**
+ *
+ * - 잡았다 → 워커가 그 사이 가져갔더라도 취소된 작업이다. 중단 신호를 보내고 대기열에서 빼 본 뒤 지운다.
+ *   빼기가 실패해도 지운다 — 워커의 확인 지점이 취소 · 삭제된 작업을 멈춘다
+ * - 못 잡았다 → 그 사이 상태가 바뀐 것이다. 기록을 **다시 읽어** 그것으로 판정한다
+ *   · 처리 중이면 지우지 않는다
+ *   · 끝났으면 다시 읽은 기록(결과 목록 포함)으로 지운다. 먼저 읽어 둔 것은 결과 목록이 비어 있다
+ *   · 없으면 이미 지워진 것이다
+ *
  * 대기 중이 아닌 작업은 아무것도 하지 않는다.
- * @returns {Promise<{ ok: true } | { ok: false, status: number, reason: string }>}
+ * @returns {Promise<{ ok: true, job: object } | { ok: false, status: number, reason: string }>}
+ *   `job` 은 지울 때 써야 할 기록 (다시 읽었으면 새 것)
  */
-async function dequeueIfPending(job) {
-  if (job.status !== 'pending' || !job.queueJobId) return { ok: true };
-  // queueService 는 무거운 모듈이라 쓸 때 불러온다
-  const { cancelQueueJob } = require('./queueService');
-  const { removed, state } = await cancelQueueJob(job.queueJobId, { expectedJobId: job._id });
-  console.log(`🗑️  대기 중인 작업 ${job._id} 삭제 — 대기열: ${removed ? '뺐음' : (state || '없음')}`);
-  if (!removed && state === 'active') {
-    return { ok: false, status: 400, reason: 'Cannot delete job that is currently processing' };
+async function claimPendingForDeletion(job) {
+  if (job.status !== 'pending') return { ok: true, job };
+
+  const claimed = await ImageGenerationJob.transitionStatus(job._id, 'cancelled', {}, { from: ['pending'] });
+  if (claimed) {
+    // queueService 는 무거운 모듈이라 쓸 때 불러온다
+    const { cancelQueueJob, abortActiveJob } = require('./queueService');
+    const aborted = abortActiveJob(job._id);
+    let queue = 'no-queue-id';
+    if (job.queueJobId) {
+      try {
+        // 대기열(Redis)이 답하지 않아도 삭제가 멈추지 않게 기다리는 시간을 둔다
+        let timer;
+        const timedOut = new Promise((resolve) => { timer = setTimeout(() => resolve({ removed: false, state: 'timeout' }), QUEUE_CLEANUP_TIMEOUT_MS); timer.unref?.(); });
+        const { removed, state } = await Promise.race([cancelQueueJob(job.queueJobId, { expectedJobId: job._id }), timedOut]).finally(() => clearTimeout(timer));
+        queue = removed ? 'removed' : String(state);
+      } catch (error) {
+        queue = `error: ${error.message}`;
+      }
+    }
+    console.log(`🗑️  대기 중인 작업 ${job._id} 삭제 — 취소로 잡음 (대기열: ${queue}, 중단 신호: ${aborted})`);
+    return { ok: true, job };
   }
-  return { ok: true };
+
+  const fresh = await ImageGenerationJob.findById(job._id).populate('resultImages').populate('resultVideos').populate('resultAudios');
+  console.log(`🗑️  대기 중이던 작업 ${job._id} — 그 사이 상태가 바뀌었다: ${fresh ? fresh.status : '기록 없음'}`);
+  if (!fresh) return { ok: false, status: 404, reason: 'Job not found' };
+  if (fresh.status === 'pending' || fresh.status === 'processing') return BUSY;
+  return { ok: true, job: fresh };
 }
 
 /**
@@ -91,4 +127,4 @@ async function deleteJobRecord(job, { deleteContent = false } = {}) {
   return counts;
 }
 
-module.exports = { deleteJobRecord, checkDeletable, dequeueIfPending, CONTENT_KINDS };
+module.exports = { deleteJobRecord, checkDeletable, claimPendingForDeletion, CONTENT_KINDS, QUEUE_CLEANUP_TIMEOUT_MS };
