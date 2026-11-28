@@ -20,17 +20,42 @@ const TAGGED = [
   ['../models/ImageGenerationJob', 'userId', 'inputData.tags'],
 ];
 
+// 작업판은 주인이 따로 없는 공유 자산이다 — 태그 id 만으로 뗀다 (태그 id 는 하나뿐이라 남의 태그와 겹치지 않는다)
+const UNOWNED = [['../models/Workboard', 'tags']];
+
+const pullFrom = (modelPath, filter, tagField, tagId) => require(modelPath).updateMany(filter, { $pull: { [tagField]: tagId } });
+const total = (results) => results.reduce((n, r) => n + (r?.modifiedCount || 0), 0);
+
 /**
- * 그 사용자의 것에서만 뗀다. 남의 것에 붙은 같은 태그는 건드리지 않는다.
+ * 개인 태그를 지울 때: 그 사용자의 것에서만 뗀다. 남의 것은 건드리지 않는다.
  * @returns {Promise<number>} 태그를 뗀 문서 수
  */
 async function removeTagFromOwnedItems(userId, tagId) {
   if (!userId || !tagId) return 0;
-  const results = await Promise.all(TAGGED.map(([modelPath, ownerField, tagField]) => {
-    const Model = require(modelPath);
-    return Model.updateMany({ [ownerField]: userId, [tagField]: tagId }, { $pull: { [tagField]: tagId } });
-  }));
-  return results.reduce((n, r) => n + (r?.modifiedCount || 0), 0);
+  return total(await Promise.all([
+    ...TAGGED.map(([modelPath, ownerField, tagField]) => pullFrom(modelPath, { [ownerField]: userId, [tagField]: tagId }, tagField, tagId)),
+    ...UNOWNED.map(([modelPath, tagField]) => pullFrom(modelPath, { [tagField]: tagId }, tagField, tagId)),
+  ]));
 }
 
-module.exports = { removeTagFromOwnedItems, TAGGED_MODELS: TAGGED.map(([p, owner, field]) => ({ model: p.split('/').pop(), owner, field })) };
+/**
+ * 프로젝트 태그처럼 **여러 사람의 콘텐츠에 붙는 태그**가 통째로 없어질 때: 누구 것이든 그 태그를 뗀다.
+ * 공용 프로젝트에서 다른 멤버가 만든 결과에도 프로젝트 태그가 붙어 있다. 요청한 사람의 것에서만 떼면
+ * 나머지에는 없어진 태그의 id 가 남는다. 조건은 그 태그 id 하나다 — 다른 태그는 건드리지 않는다.
+ * @returns {Promise<number>} 태그를 뗀 문서 수
+ */
+async function removeTagFromAllItems(tagId) {
+  if (!tagId) return 0;
+  return total(await Promise.all([
+    ...TAGGED.map(([modelPath, , tagField]) => pullFrom(modelPath, { [tagField]: tagId }, tagField, tagId)),
+    ...UNOWNED.map(([modelPath, tagField]) => pullFrom(modelPath, { [tagField]: tagId }, tagField, tagId)),
+  ]));
+}
+
+const names = (list) => list.map(([p]) => p.split('/').pop());
+module.exports = {
+  removeTagFromOwnedItems,
+  removeTagFromAllItems,
+  TAGGED_MODELS: TAGGED.map(([p, owner, field]) => ({ model: p.split('/').pop(), owner, field })),
+  UNOWNED_TAGGED_MODELS: names(UNOWNED),
+};

@@ -19,7 +19,8 @@ const { escapeRegex } = require('../utils/escapeRegex');
 const { validateBody, projectCreateSchema, projectUpdateSchema } = require('../utils/validation');
 const { WORKBOARD_EXPORT_VERSION, APP_VERSION, buildWorkboardExportEntry } = require('../utils/workboardExport');
 const { normalizePromptEnhance } = require('../utils/promptEnhance');
-const { removeTagFromOwnedItems } = require('../services/tagCleanup');
+const { removeTagFromAllItems } = require('../services/tagCleanup');
+const { isBuiltinTagName } = require('../services/deletionGuards');
 const router = express.Router();
 
 // 아직 끝나지 않은 파이프라인 실행의 상태
@@ -126,6 +127,10 @@ router.post('/', requireAuth, validateBody(projectCreateSchema), async (req, res
 
     if (!tagName || !tagName.trim()) {
       return res.status(400).json({ success: false, message: '태그명은 필수입니다' });
+    }
+    // 기본 태그 이름은 프로젝트 태그로 쓸 수 없다 — 프로젝트를 지우면 그 태그도 지워진다 (#1316)
+    if (isBuiltinTagName(tagName)) {
+      return res.status(400).json({ success: false, message: `"${tagName.trim()}" 은 기본 태그 이름이라 프로젝트 태그로 쓸 수 없습니다` });
     }
 
     // 태그명 중복 체크
@@ -343,7 +348,8 @@ router.delete('/:id', requireAuth, async (req, res) => {
     const tagId = project.tagId;
 
     // 관련 아이템에서 태그 제거 — 태그가 없는 옛 프로젝트는 건너뛴다 (빈 값으로 조건을 만들지 않는다)
-    if (tagId) await removeTagFromOwnedItems(req.user._id, tagId);
+    // 프로젝트 태그는 멤버 모두의 결과에 붙는다 — 누구 것이든 뗀다 (#1316). 요청자 것에서만 떼면 남의 결과에 없어진 태그가 남는다
+    if (tagId) await removeTagFromAllItems(tagId);
 
     // 즐겨찾기에서 제거
     await User.updateMany(
@@ -780,6 +786,9 @@ router.post('/import', requireAdmin, async (req, res) => {
 
     // 2) 프로젝트 태그 + 프로젝트 (기존 create 라우트와 동일 규칙)
     const normalizedTagName = tagName.trim().toLowerCase();
+    if (isBuiltinTagName(normalizedTagName)) {
+      return res.status(400).json({ success: false, message: `"${normalizedTagName}" 은 기본 태그 이름이라 프로젝트 태그로 쓸 수 없습니다` });
+    }
     const dupTag = await Tag.findOne({ userId: req.user._id, name: normalizedTagName });
     if (dupTag) {
       return res.status(400).json({ success: false, message: '이미 존재하는 태그명입니다' });
