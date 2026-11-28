@@ -155,6 +155,71 @@ describe('POST /api/jobs/generate — 모델 노출 목록 (#1261)', () => {
   });
 });
 
+describe('검사한 모델과 실행하는 모델이 같다 (#1261)', () => {
+  const { findModelFolderViolation, candidateModelValues } = require('../services/modelFolderGuard');
+  const board = { modelExposurePolicy: 'whitelist', modelWhitelist: ['qwen\\ok.safetensors'], additionalInputFields: [{ name: 'base_model', type: 'baseModel' }] };
+  const OK = 'qwen\\ok.safetensors'; const BAD = 'qwen\\field.safetensors';
+
+  test('같은 칸 값이 top-level 과 additionalParams 에 다르게 오면 둘 다 검사한다 — 한쪽만 허용 모델이어도 막는다', () => {
+    // 기록하는 쪽은 top-level 을, 워크플로에 넣는 쪽은 additionalParams 를 먼저 본다
+    expect(findModelFolderViolation(board, { base_model: OK, additionalParams: { base_model: BAD } })).toMatch(/정해 둔 모델만/);
+    expect(findModelFolderViolation(board, { base_model: BAD, additionalParams: { base_model: OK } })).toMatch(/정해 둔 모델만/);
+    expect(findModelFolderViolation(board, { base_model: OK, additionalParams: { base_model: OK } })).toBeNull();
+  });
+
+  test('칸 값이 있으면 top-level aiModel 은 쓰이지 않으므로 검사하지 않는다 (#1174)', () => {
+    expect(candidateModelValues(board, { aiModel: BAD, additionalParams: { base_model: OK } })).toEqual([OK]);
+    expect(findModelFolderViolation(board, { aiModel: BAD, additionalParams: { base_model: OK } })).toBeNull();
+  });
+
+  test('칸 값이 없으면 top-level aiModel 을 검사한다', () => {
+    expect(findModelFolderViolation(board, { aiModel: BAD, additionalParams: {} })).toMatch(/정해 둔 모델만/);
+    expect(findModelFolderViolation(board, { aiModel: { key: 'k', value: OK } })).toBeNull();
+  });
+
+  test('모델 칸의 이름이 달라도 그 이름으로 온 값을 본다', () => {
+    const custom = { ...board, additionalInputFields: [{ name: 'my_model', type: 'baseModel' }] };
+    expect(findModelFolderViolation(custom, { additionalParams: { my_model: BAD } })).toMatch(/정해 둔 모델만/);
+    expect(findModelFolderViolation(custom, { my_model: BAD, additionalParams: { my_model: OK } })).toMatch(/정해 둔 모델만/);
+  });
+
+  test.each([
+    ['배열', [OK]],
+    ['배열에 허용 모델과 다른 모델', [OK, BAD]],
+    ['값 없는 객체', { name: OK }],
+    ['숫자', 123],
+    ['true', true],
+  ])('모델 값이 문자열이 아니면(%s) 거절한다 — 워크플로에 넣을 때 문자열로 바뀌어 판정을 비켜 간다', (_n, value) => {
+    expect(findModelFolderViolation(board, { additionalParams: { base_model: value } })).toMatch(/형식이 올바르지 않습니다/);
+  });
+
+  test('{ key, value } 모양은 value 로 판정한다', () => {
+    expect(findModelFolderViolation(board, { additionalParams: { base_model: { key: 'k', value: OK } } })).toBeNull();
+    expect(findModelFolderViolation(board, { additionalParams: { base_model: { key: 'k', value: BAD } } })).toMatch(/정해 둔 모델만/);
+  });
+
+  test('폴더 제한만 있는 판에서도 양쪽 자리를 모두 검사한다', () => {
+    const folderOnly = { allowedModelFolders: ['qwen/'], additionalInputFields: [{ name: 'base_model', type: 'baseModel' }] };
+    expect(findModelFolderViolation(folderOnly, { base_model: OK, additionalParams: { base_model: 'Z-Image\\z.safetensors' } })).toContain('qwen/');
+  });
+});
+
+describe('모델 선택 목록과 실행 판정이 같은 비교를 쓴다 (#1261)', () => {
+  const { workboardFilterReason } = require('../utils/workboardModelFilters');
+  const { findModelWhitelistViolation } = require('../services/modelFolderGuard');
+  const whitelist = ['qwen\\ok.safetensors'];
+  const board = { modelExposurePolicy: 'whitelist', modelWhitelist: whitelist };
+
+  test.each(['qwen\\ok.safetensors', 'qwen/ok.safetensors', 'QWEN\\OK.safetensors', 'qwen\\field.safetensors', 'ok.safetensors'])(
+    '%s — 목록에 보이는 것과 실행되는 것이 일치한다',
+    (filename) => {
+      const shown = workboardFilterReason({ filename }, { whitelist }) === null;
+      const runs = findModelWhitelistViolation(board, filename) === null;
+      expect(shown).toBe(runs);
+    }
+  );
+});
+
 describe('findModelWhitelistViolation — 판정만', () => {
   const { findModelWhitelistViolation, findModelFolderViolation } = require('../services/modelFolderGuard');
   const board = (over = {}) => ({ modelExposurePolicy: 'whitelist', modelWhitelist: ['qwen\\ok.safetensors'], additionalInputFields: [{ name: 'base_model', type: 'baseModel' }], ...over });

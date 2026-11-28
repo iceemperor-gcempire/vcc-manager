@@ -5,7 +5,7 @@
 // Z-Image 모델이 들어가 normalized_shape 오류). 판단은 파일 경로만으로 한다 — 모델 종류 제한은
 // Civitai 정보가 없으면 판단할 수 없어 여기서 막지 않는다.
 
-const { getModelValue } = require('../utils/customFieldHelpers');
+const { FIELD_ROLES } = require('../constants/fieldRoles');
 const { isInModelFolders } = require('../utils/modelFolders');
 const { comparableModelPath } = require('../utils/modelPath');
 
@@ -29,6 +29,30 @@ function findModelWhitelistViolation(workboard, model) {
 }
 
 /**
+ * 이 요청에서 베이스 모델로 쓰일 수 있는 값을 모은다 (#1261).
+ *
+ * 모델 칸의 값은 칸 이름으로 top-level 과 `additionalParams` 양쪽에 올 수 있다. 기록하는 쪽은 top-level 을 먼저,
+ * 워크플로에 넣는 쪽은 `additionalParams` 를 먼저 본다. 한 자리만 검사하면 "검사는 허용 모델로 통과하고
+ * 실행은 다른 자리의 목록 밖 모델로" 가 된다. 그래서 **칸 이름으로 온 값은 양쪽 모두** 검사한다.
+ * top-level `aiModel` 은 칸 값이 하나도 없을 때만 쓰인다 (#1174) — 그때만 검사한다.
+ * @returns {Array<*>} 비어 있지 않은 후보 값 (모양은 그대로 — 판정하는 쪽이 문자열인지 본다)
+ */
+function candidateModelValues(workboard, inputLike) {
+  const input = inputLike || {};
+  const params = input.additionalParams && typeof input.additionalParams === 'object' ? input.additionalParams : {};
+  const present = (v) => v !== undefined && v !== null && v !== '';
+  const names = new Set(['base_model']);
+  for (const f of workboard.additionalInputFields || []) {
+    if (f && f.name && (f.type === 'baseModel' || f.role === FIELD_ROLES.MODEL)) names.add(f.name);
+  }
+  const fromFields = [];
+  for (const name of names) fromFields.push(valueOf(input[name]), valueOf(params[name]));
+  const used = fromFields.filter(present);
+  if (used.length) return used;
+  return [valueOf(input.aiModel)].filter(present);
+}
+
+/**
  * 판의 베이스 모델 제한(폴더 · 노출 목록) 밖의 모델이면 막는다.
  * 이름은 처음 만든 폴더 제한(#1086)에서 왔다 — 부르는 곳을 늘리지 않으려고 노출 목록(#1261)도 여기서 본다.
  *
@@ -42,13 +66,17 @@ function findModelFolderViolation(workboard, inputLike) {
   const whitelisted = workboard.modelExposurePolicy === 'whitelist';
   if (folders.length === 0 && !whitelisted) return null;
   if (!(workboard.additionalInputFields || []).some((f) => f.type === 'baseModel')) return null;
-  // 워크플로에 실제로 들어갈 값 — queueService 도 같은 함수로 모델 칸을 채운다 (#1174)
-  const model = valueOf(getModelValue(workboard, inputLike || {}));
-  if (!model || typeof model !== 'string') return null; // 비었으면 필수값 검사가 막는다
-  if (folders.length > 0 && !isInModelFolders(model, folders)) {
-    return `이 작업판은 ${folders.join(', ')} 폴더의 모델만 쓸 수 있습니다 (받은 모델: ${model}). 모델 선택 목록에서 다시 골라 주세요.`;
+  // 비었으면 필수값 검사가 막는다. 값이 왔으면 그 모두가 제한 안이어야 한다
+  for (const model of candidateModelValues(workboard, inputLike)) {
+    // 배열 · 객체는 워크플로에 넣을 때 문자열로 바뀐다 — 판정을 비켜 갈 수 있으므로 받지 않는다
+    if (typeof model !== 'string') return '베이스 모델 값의 형식이 올바르지 않습니다. 모델 파일 이름 하나를 문자열로 보내 주세요.';
+    if (folders.length > 0 && !isInModelFolders(model, folders)) {
+      return `이 작업판은 ${folders.join(', ')} 폴더의 모델만 쓸 수 있습니다 (받은 모델: ${model}). 모델 선택 목록에서 다시 골라 주세요.`;
+    }
+    const whitelistViolation = findModelWhitelistViolation(workboard, model);
+    if (whitelistViolation) return whitelistViolation;
   }
-  return findModelWhitelistViolation(workboard, model);
+  return null;
 }
 
-module.exports = { findModelFolderViolation, findModelWhitelistViolation };
+module.exports = { findModelFolderViolation, findModelWhitelistViolation, candidateModelValues };
