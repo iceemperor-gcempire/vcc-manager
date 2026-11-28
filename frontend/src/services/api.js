@@ -48,6 +48,9 @@ function deriveErrorMessage(error) {
   return `요청 실패 (HTTP ${status})`;
 }
 
+/** 오류 알림의 id — 문구가 같으면 같은 알림이다 */
+export const errorToastId = (message) => `api-error:${message}`;
+
 api.interceptors.response.use(
   (response) => response,
   (error) => {
@@ -56,7 +59,10 @@ api.interceptors.response.use(
       window.location.href = '/login';
     }
 
-    toast.error(deriveErrorMessage(error));
+    // 같은 문구의 알림은 하나만 둔다 (#1298) — 서버가 내려가 있으면 주기적으로 다시 읽는 화면(채팅 응답 대기 ·
+    // 작업 히스토리 등)이 읽을 때마다 같은 알림을 쌓는다. id 가 같으면 새로 쌓지 않고 있던 알림을 갱신한다
+    const message = deriveErrorMessage(error);
+    toast.error(message, { id: errorToastId(message) });
 
     return Promise.reject(error);
   }
