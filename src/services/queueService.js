@@ -107,6 +107,7 @@ const initializeQueues = async () => {
       console.log(`Result videos count: ${result?.videos?.length || 0}`);
       console.log(`Result audios count: ${result?.audios?.length || 0}`);
       await updateJobStatus(job.data.jobId, 'completed', {
+        startedAt: bullStartedAt(job),
         resultImages: result.images,
         resultVideos: result.videos,
         resultAudios: result.audios,
@@ -118,6 +119,7 @@ const initializeQueues = async () => {
     imageGenerationQueue.on('failed', async (job, err) => {
       console.error(`Job ${job.id} failed:`, err);
       await updateJobStatus(job.data.jobId, 'failed', { 
+        startedAt: bullStartedAt(job),
         error: { 
           message: err.message,
           code: err.code || 'PROCESSING_ERROR'
@@ -135,6 +137,9 @@ const initializeQueues = async () => {
     throw error;
   }
 };
+
+/** 대기열이 기록한 처리 시작 시각 — 작업 기록의 시작 시각이 비었을 때 대신 쓴다 (#1328) */
+const bullStartedAt = (job) => (typeof job?.processedOn === 'number' && job.processedOn > 0 ? new Date(job.processedOn) : undefined);
 
 // (serverType, outputFormat) → 핸들러 매핑.
 // 신규 provider/capability 추가 시 이 테이블에만 추가하면 됨.
@@ -1341,7 +1346,7 @@ const updateJobStatus = async (jobId, status, data = {}) => {
 // 진행률도 조건부 갱신 하나로 쓴다 (#1328): 끝난 작업의 진행률을 늦게 온 기록이 바꾸지 않고, 뒤로 가지도 않는다
 const updateJobProgress = async (jobId, progress) => {
   try {
-    if (typeof progress !== 'number' || !Number.isFinite(progress)) return;
+    if (typeof progress !== 'number' || !Number.isFinite(progress) || progress < 0 || progress > 100) return;
     await ImageGenerationJob.updateOne(
       { _id: jobId, status: { $in: ['pending', 'processing'] }, $or: [{ progress: { $lt: progress } }, { progress: { $exists: false } }, { progress: null }] },
       { $set: { progress } }
@@ -1448,18 +1453,11 @@ const getQueueStats = async () => {
 // waiting/delayed/paused 면 실행 자체를 차단. active 면 worker 체크포인트가 처리.
 // expectedJobId 를 주면 대기열 항목이 그 작업의 것일 때만 뺀다 (#1325).
 // 복원 뒤에는 대기열 번호가 처음부터 다시 매겨져, 옛 작업 문서에 적힌 번호가 다른 사람의 새 작업을 가리킬 수 있다.
-// 돌려주는 state:
-//   null         — 대기열에 그 항목이 **없음을 확인했다**
-//   'unavailable'— 대기열이 준비되지 않아 확인하지 못했다 (없다는 뜻이 아니다)
-//   'mismatch'   — 그 번호의 항목이 다른 작업의 것이다
-//   'error'      — 조회 · 제거가 실패했다. 워커가 막 가져가 잠근 경우가 여기로 온다 (Bull 은 잠긴 작업을 빼지 않는다)
-//   그 밖        — Bull 의 상태 그대로. completed · failed 면 끝난 시각(finishedOn)을 함께 준다
+// 대기열에서 빼는 것은 **최선 시도**다. 작업을 멈추고 지워도 되는지는 작업 기록(DB)의 상태 전이가 정한다 —
+// 대기열 상태로 판정하지 않는다 (#1333). 빼지 못해도 워커의 확인 지점이 취소 · 삭제된 작업을 멈춘다.
 const cancelQueueJob = async (queueJobId, { expectedJobId } = {}) => {
-  if (!queueJobId) {
+  if (!imageGenerationQueue || !queueJobId) {
     return { removed: false, state: null };
-  }
-  if (!imageGenerationQueue) {
-    return { removed: false, state: 'unavailable' };
   }
   try {
     const queueJob = await imageGenerationQueue.getJob(queueJobId);
@@ -1476,7 +1474,7 @@ const cancelQueueJob = async (queueJobId, { expectedJobId } = {}) => {
       console.log(`🚫 Queue job ${queueJobId} removed (state: ${state})`);
       return { removed: true, state };
     }
-    return { removed: false, state, finishedOn: queueJob.finishedOn || null };
+    return { removed: false, state };
   } catch (error) {
     console.error(`Error removing queue job ${queueJobId}:`, error.message);
     return { removed: false, state: 'error' };

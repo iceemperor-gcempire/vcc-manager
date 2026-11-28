@@ -153,6 +153,78 @@ describe('transitionStatus — 함께 쓰는 값', () => {
   });
 });
 
+describe('transitionStatus — 출발 상태 좁히기 (대기 중일 때만 취소)', () => {
+  test('좁힌 출발 상태가 조건에 그대로 들어간다', async () => {
+    fakeStore({ status: 'pending' });
+    await ImageGenerationJob.transitionStatus(ID, 'cancelled', {}, { from: ['pending'] });
+    expect(ImageGenerationJob.findOneAndUpdate.mock.calls[0][0]).toEqual({ _id: ID, status: { $in: ['pending'] } });
+  });
+
+  test('처리 중인 작업은 "대기 중일 때만 취소"로 잡히지 않는다', async () => {
+    const store = fakeStore({ status: 'processing' });
+    expect(await ImageGenerationJob.transitionStatus(ID, 'cancelled', {}, { from: ['pending'] })).toBeNull();
+    expect(store.doc.status).toBe('processing');
+    expect(store.writes).toHaveLength(0);
+  });
+
+  test.each([
+    [['completed']], [['pending', 'failed']], [['cancelled']], [[]], ['pending'], [null], [{}],
+  ])('출발 상태를 넓히거나 형식이 틀리면(%j) 쓰지 않고 던진다', async (from) => {
+    fakeStore({ status: 'completed' });
+    await expect(ImageGenerationJob.transitionStatus(ID, 'cancelled', {}, { from })).rejects.toThrow(/넓힐 수 없다/);
+    expect(ImageGenerationJob.findOneAndUpdate).not.toHaveBeenCalled();
+  });
+});
+
+describe('transitionStatus — 진행률 · 시작 시각 보정', () => {
+  test('완료는 진행률을 100 으로 쓴다 (100 기록이 완료 기록보다 늦게 와도)', async () => {
+    const store = fakeStore({ status: 'processing', progress: 83, startedAt: new Date() });
+    await ImageGenerationJob.transitionStatus(ID, 'completed');
+    expect(store.doc.progress).toBe(100);
+  });
+
+  test.each(['failed', 'cancelled'])('%s 는 진행률을 건드리지 않는다', async (to) => {
+    const store = fakeStore({ status: 'processing', progress: 40 });
+    await ImageGenerationJob.transitionStatus(ID, to);
+    expect(store.doc.progress).toBe(40);
+  });
+
+  test('시작 기록이 없으면 대기열이 준 시작 시각으로 메우고 걸린 시간을 쓴다', async () => {
+    const store = fakeStore({ status: 'pending' });
+    const startedAt = new Date(Date.now() - 4000);
+    await ImageGenerationJob.transitionStatus(ID, 'completed', { startedAt });
+    expect(store.doc.startedAt).toBe(startedAt);
+    expect(store.doc.actualTime).toBe(store.doc.completedAt - startedAt);
+  });
+
+  test('시작 기록이 이미 있으면 그것을 쓴다 — 대신 값으로 덮지 않는다', async () => {
+    const recorded = new Date(Date.now() - 9000);
+    const store = fakeStore({ status: 'processing', startedAt: recorded });
+    await ImageGenerationJob.transitionStatus(ID, 'failed', { startedAt: new Date(Date.now() - 1000) });
+    expect(store.doc.startedAt).toBe(recorded);
+    expect(store.doc.actualTime).toBe(store.doc.completedAt - recorded);
+  });
+
+  test('대신 값이 끝 시각보다 뒤여도 걸린 시간이 음수가 되지 않는다', async () => {
+    const store = fakeStore({ status: 'pending' });
+    await ImageGenerationJob.transitionStatus(ID, 'completed', { startedAt: new Date(Date.now() + 60000) });
+    expect(store.doc.actualTime).toBe(0);
+  });
+
+  test.each([undefined, null, 'yesterday', 1700000000000, new Date('nope')])('대신 값이 날짜가 아니면(%p) 쓰지 않는다', async (startedAt) => {
+    const store = fakeStore({ status: 'pending' });
+    await ImageGenerationJob.transitionStatus(ID, 'failed', { startedAt });
+    expect(store.doc.startedAt).toBeUndefined();
+    expect(store.doc.actualTime).toBeUndefined();
+  });
+
+  test('processing · cancelled 전이는 대신 값을 쓰지 않는다', async () => {
+    const store = fakeStore({ status: 'pending' });
+    await ImageGenerationJob.transitionStatus(ID, 'cancelled', { startedAt: new Date(0) });
+    expect(store.doc.startedAt).toBeUndefined();
+  });
+});
+
 describe('엇갈리는 순서 — 어느 쪽이 먼저 쓰든 끝난 상태는 하나로 남는다', () => {
   const T = (to, data) => ImageGenerationJob.transitionStatus(ID, to, data);
   const FAIL = { error: { message: 'boom' } };

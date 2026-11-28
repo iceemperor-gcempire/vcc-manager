@@ -86,9 +86,9 @@ describe('cancelQueueJob — 실제 코드, Bull 만 흉내', () => {
     expect(j.remove).not.toHaveBeenCalled();
   });
 
-  test('끝난 항목은 빼지 않고 끝난 시각을 함께 준다', async () => {
+  test('끝난 항목은 빼지 않는다', async () => {
     const j = queueJob({ states: ['completed'], finishedOn: 1234 });
-    await expect(queueService.cancelQueueJob('7', { expectedJobId: 'job-1' })).resolves.toEqual({ removed: false, state: 'completed', finishedOn: 1234 });
+    await expect(queueService.cancelQueueJob('7', { expectedJobId: 'job-1' })).resolves.toEqual({ removed: false, state: 'completed' });
     expect(j.remove).not.toHaveBeenCalled();
   });
 
@@ -121,39 +121,6 @@ describe('cancelQueueJob — 실제 코드, Bull 만 흉내', () => {
     await queueService.cancelQueueJob('7', { expectedJobId: 'job-1' });
     expect(other.remove).not.toHaveBeenCalled();
     expect(mockQueue.jobs.has('8')).toBe(true);
-  });
-});
-
-describe('실제 dequeueIfPending + 실제 cancelQueueJob', () => {
-  const { dequeueIfPending, FINISH_RECORD_GRACE_MS } = require('../services/jobDeletionService');
-  const pending = { _id: 'job-1', status: 'pending', queueJobId: '7' };
-
-  test('워커가 막 가져가 빼기가 실패하면 지우지 않는다 (#1333 의 그 순서)', async () => {
-    queueJob({ states: ['waiting'], removeFails: true });
-    const result = await dequeueIfPending(pending);
-    expect(result).toMatchObject({ ok: false, status: 409 });
-  });
-
-  test('대기 중이면 빼고 지운다', async () => {
-    queueJob({ states: ['waiting'] });
-    await expect(dequeueIfPending(pending)).resolves.toEqual({ ok: true });
-    expect(mockQueue.jobs.has('7')).toBe(false);
-  });
-
-  test('방금 끝났으면 지우지 않는다 — 결과를 작업 기록에 쓰는 중일 수 있다', async () => {
-    const now = 1_000_000;
-    queueJob({ states: ['completed'], finishedOn: now - 1000 });
-    await expect(dequeueIfPending(pending, { now })).resolves.toMatchObject({ ok: false, status: 409 });
-  });
-
-  test('끝난 지 한참 됐으면 지운다 — 끝 기록이 유실된 작업이 영영 남지 않는다', async () => {
-    const now = 1_000_000;
-    queueJob({ states: ['failed'], finishedOn: now - FINISH_RECORD_GRACE_MS });
-    await expect(dequeueIfPending(pending, { now })).resolves.toEqual({ ok: true });
-  });
-
-  test('대기열에 없으면 지운다', async () => {
-    await expect(dequeueIfPending(pending)).resolves.toEqual({ ok: true });
   });
 });
 
@@ -206,7 +173,7 @@ describe('워커 이벤트 — 조건부 갱신으로만 쓴다 (#1328)', () => 
 
   test('완료 → completed 전이에 결과를 싣는다', async () => {
     await mockQueue.handlers.completed(bullJob, { images: ['i1'], videos: [], audios: [], usage: { t: 1 }, costEstimate: null });
-    expect(ImageGenerationJob.transitionStatus).toHaveBeenCalledWith('job-1', 'completed', { resultImages: ['i1'], resultVideos: [], resultAudios: [], usage: { t: 1 }, costEstimate: null });
+    expect(ImageGenerationJob.transitionStatus).toHaveBeenCalledWith('job-1', 'completed', { startedAt: undefined, resultImages: ['i1'], resultVideos: [], resultAudios: [], usage: { t: 1 }, costEstimate: null });
   });
 
   test('취소로 끝난 워커 결과는 상태를 쓰지 않는다', async () => {
@@ -216,7 +183,19 @@ describe('워커 이벤트 — 조건부 갱신으로만 쓴다 (#1328)', () => 
 
   test('실패 → failed 전이에 오류를 싣는다', async () => {
     await mockQueue.handlers.failed(bullJob, Object.assign(new Error('boom'), { code: 'E1' }));
-    expect(ImageGenerationJob.transitionStatus).toHaveBeenCalledWith('job-1', 'failed', { error: { message: 'boom', code: 'E1' } });
+    expect(ImageGenerationJob.transitionStatus).toHaveBeenCalledWith('job-1', 'failed', { startedAt: undefined, error: { message: 'boom', code: 'E1' } });
+  });
+
+  test('대기열이 기록한 처리 시작 시각을 끝 전이에 함께 넘긴다 (시작 기록이 늦게 와도 걸린 시간이 남는다)', async () => {
+    const withStart = { ...bullJob, processedOn: 1_700_000_000_000 };
+    await mockQueue.handlers.completed(withStart, { images: [] });
+    await mockQueue.handlers.failed(withStart, new Error('x'));
+    for (const call of ImageGenerationJob.transitionStatus.mock.calls) expect(call[2].startedAt).toEqual(new Date(1_700_000_000_000));
+  });
+
+  test.each([0, -1, null, '1700000000000', NaN])('처리 시작 시각이 %p 면 넘기지 않는다', async (processedOn) => {
+    await mockQueue.handlers.completed({ ...bullJob, processedOn }, { images: [] });
+    expect(ImageGenerationJob.transitionStatus.mock.calls[0][2].startedAt).toBeUndefined();
   });
 
   test('전이가 거절되면 (이미 취소됨 등) 지금 상태를 기록에 남기고 던지지 않는다', async () => {
@@ -248,9 +227,14 @@ describe('워커 이벤트 — 조건부 갱신으로만 쓴다 (#1328)', () => 
     expect(update).toEqual({ $set: { progress: 40 } });
   });
 
-  test.each([undefined, null, NaN, '50', {}, Infinity])('진행률이 숫자가 아니면(%p) 쓰지 않는다', async (value) => {
+  test.each([undefined, null, NaN, '50', {}, Infinity, -Infinity, -1, 100.5, 101, 1000])('진행률이 0~100 의 숫자가 아니면(%p) 쓰지 않는다', async (value) => {
     await mockQueue.handlers.progress(bullJob, value);
     expect(ImageGenerationJob.updateOne).not.toHaveBeenCalled();
+  });
+
+  test.each([0, 100])('경계값 %p 은 쓴다', async (value) => {
+    await mockQueue.handlers.progress(bullJob, value);
+    expect(ImageGenerationJob.updateOne).toHaveBeenCalledTimes(1);
   });
 
   test('진행률 기록은 상태를 쓰지 않는다', async () => {

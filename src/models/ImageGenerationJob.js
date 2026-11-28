@@ -148,16 +148,26 @@ const TRANSITION_DATA_FIELDS = ['progress', 'error', 'comfyJobId', 'resultImages
  * 문서를 읽고 → 고치고 → 저장하면, 그 사이 다른 쪽(취소 라우트 · 워커의 시작/완료/실패 기록)이 쓴 상태를
  * 덮어쓴다. 취소한 작업이 failed 가 되거나, 실패한 작업을 취소가 덮는다. 조건을 갱신 쿼리에 넣어 DB 가 판정하게 한다.
  *
+ * @param {object} [data] 함께 쓸 값. `startedAt` 은 끝 상태에서만, 시작 기록이 아직 없을 때의 대신 값이다
+ * @param {{ from?: string[] }} [options] 출발 상태를 더 좁힌다 (넓히지는 못한다). 예: 대기 중일 때만 취소
  * @returns {Promise<object|null>} 바뀐 문서. 지금 상태에서 갈 수 없으면(또는 문서가 없으면) null — 아무것도 쓰지 않는다
  */
-imageGenerationJobSchema.statics.transitionStatus = async function(jobId, status, data = {}) {
-  const from = STATUS_FROM[status];
-  if (!from) throw new Error(`transitionStatus: 갈 수 없는 상태 '${status}'`);
+imageGenerationJobSchema.statics.transitionStatus = async function(jobId, status, data = {}, { from: narrowed } = {}) {
+  const allowed = STATUS_FROM[status];
+  if (!allowed) throw new Error(`transitionStatus: 갈 수 없는 상태 '${status}'`);
+  let from = allowed;
+  if (narrowed !== undefined) {
+    if (!Array.isArray(narrowed) || narrowed.length === 0 || narrowed.some((f) => !allowed.includes(f))) {
+      throw new Error(`transitionStatus: '${status}' 의 출발 상태를 넓힐 수 없다 (${JSON.stringify(narrowed)})`);
+    }
+    from = narrowed;
+  }
 
   const now = new Date();
   const set = { status };
   if (status === 'processing') set.startedAt = now;
   if (status === 'completed' || status === 'failed') set.completedAt = now;
+  if (status === 'completed') set.progress = 100;   // 진행률 100 기록이 완료 기록보다 늦게 와도 100 으로 남는다
   for (const field of TRANSITION_DATA_FIELDS) {
     const value = data[field];
     // updateStatus 와 같은 규칙: progress 는 0 도 쓰고, 나머지는 값이 있을 때만
@@ -167,10 +177,16 @@ imageGenerationJobSchema.statics.transitionStatus = async function(jobId, status
   const doc = await this.findOneAndUpdate({ _id: jobId, status: { $in: from } }, { $set: set }, { new: true });
   if (!doc) return null;
 
-  if (set.completedAt && doc.startedAt) {
-    const actualTime = set.completedAt - doc.startedAt;
-    await this.updateOne({ _id: doc._id }, { $set: { actualTime } });
-    doc.actualTime = actualTime;
+  if (set.completedAt) {
+    // 워커의 시작 기록이 끝 기록보다 늦으면 시작 시각이 비어 있다 — 대기열이 준 시작 시각으로 메운다
+    const fallback = data.startedAt instanceof Date && !Number.isNaN(data.startedAt.getTime()) ? data.startedAt : null;
+    const startedAt = doc.startedAt || fallback;
+    if (startedAt) {
+      const extra = { actualTime: Math.max(0, set.completedAt - startedAt) };
+      if (!doc.startedAt) extra.startedAt = startedAt;
+      await this.updateOne({ _id: doc._id }, { $set: extra });
+      Object.assign(doc, extra);
+    }
   }
   return doc;
 };

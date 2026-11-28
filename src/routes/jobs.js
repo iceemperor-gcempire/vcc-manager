@@ -31,7 +31,7 @@ const { findModelFolderViolation } = require('../services/modelFolderGuard');
 const { findLoraFolderViolation, findLoraFieldViolation } = require('../services/loraFolderGuard');
 const { findFieldValueViolation } = require('../services/fieldValueGuard');
 const { normalizeJobMemo } = require('../constants/jobMemo');
-const { deleteJobRecord, checkDeletable, dequeueIfPending } = require('../services/jobDeletionService');
+const { deleteJobRecord, checkDeletable, claimPendingForDeletion } = require('../services/jobDeletionService');
 const { readBodyFlag, readQueryFlag, misplacedFlag } = require('../utils/booleanFlag');
 const { excludeSequenceStepJobs } = require('../utils/historyFilters');
 const { findUnusableAttachments, describeUnusableAttachments } = require('../services/attachmentOwnership');
@@ -323,12 +323,13 @@ router.delete('/:id', requireAuth, async (req, res) => {
       return res.status(check.status).json({ message: check.reason });
     }
 
-    // 대기 중이면 대기열에서 먼저 뺀다. 워커가 이미 가져갔으면 처리 중으로 보고 지우지 않는다 (#1325)
-    const dequeued = await dequeueIfPending(job);
-    if (!dequeued.ok) return res.status(dequeued.status).json({ message: dequeued.reason });
+    // 대기 중이면 작업 기록에서 먼저 취소로 잡는다. 그 사이 처리 중이 됐으면 지우지 않는다 (#1325, #1333)
+    const claim = await claimPendingForDeletion(job);
+    if (!claim.ok) return res.status(claim.status).json({ message: claim.reason });
 
-    // 삭제 규칙은 jobDeletionService 로 통일 (#902) — bulk-delete 와 같은 코드
-    const { deletedImagesCount, deletedVideosCount, deletedAudiosCount } = await deleteJobRecord(job, { deleteContent: shouldDeleteContent });
+    // 삭제 규칙은 jobDeletionService 로 통일 (#902) — bulk-delete 와 같은 코드.
+    // claim.job 을 쓴다 — 그 사이 끝난 작업이면 결과 목록이 들어 있는 새 기록이다
+    const { deletedImagesCount, deletedVideosCount, deletedAudiosCount } = await deleteJobRecord(claim.job, { deleteContent: shouldDeleteContent });
 
     const message = shouldDeleteContent
       ? `Job and ${deletedImagesCount} image(s), ${deletedVideosCount} video(s), ${deletedAudiosCount} audio(s) deleted successfully`
@@ -381,13 +382,13 @@ router.post('/bulk-delete', requireAuth, async (req, res) => {
         totals.skipped++;
         continue;
       }
-      const dequeued = await dequeueIfPending(job);
-      if (!dequeued.ok) {
-        results.push({ id, status: 'skipped', reason: dequeued.reason });
+      const claim = await claimPendingForDeletion(job);
+      if (!claim.ok) {
+        results.push({ id, status: 'skipped', reason: claim.reason });
         totals.skipped++;
         continue;
       }
-      const counts = await deleteJobRecord(job, { deleteContent });
+      const counts = await deleteJobRecord(claim.job, { deleteContent });
       results.push({ id, status: 'deleted', ...counts });
       totals.deleted++;
       totals.deletedImagesCount += counts.deletedImagesCount;
