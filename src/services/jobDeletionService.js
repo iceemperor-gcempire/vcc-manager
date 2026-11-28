@@ -30,39 +30,46 @@ function checkDeletable(job, user) {
   return { ok: true };
 }
 
-/** 대기열에서 빼지 못했을 때, 작업 기록을 지워도 되는 대기열 상태 */
-const SAFE_TO_DELETE_WHEN_NOT_REMOVED = new Set([
-  null,          // 대기열에 그 항목이 없다 (복원 뒤 비워졌거나 이미 정리됨)
-  'mismatch',    // 그 번호의 항목이 다른 작업의 것이다 — 이 작업은 대기열에 없다
-  'completed',   // 대기열에서는 끝났다. 워커가 다시 가져가지 않는다
-  'failed',
-]);
+/** 대기열에서 끝난 지 이만큼 지났는데도 작업이 pending 이면, 끝 기록이 유실된 것으로 본다 */
+const FINISH_RECORD_GRACE_MS = 60 * 1000;
+
+const RETRY = { ok: false, status: 409, reason: 'Cannot delete job right now: it could not be removed from the queue (it may have just started or just finished). Try again shortly' };
 
 /**
  * 대기 중인 작업을 지우기 전에 대기열에서 뺀다 (#1325). 빼지 않으면 기록만 사라지고 생성은 그대로 돈다.
  *
- * 지워도 되는 경우는 둘뿐이다: **대기열에서 뺐다**, 또는 **워커가 가져갈 수 없는 상태임을 확인했다**.
- * 그 밖에는 지우지 않는다 (#1333):
+ * 지워도 되는 경우는 **안전하다고 확인된 것뿐**이다 (#1333). 모르면 지우지 않는다.
+ * - 대기열에서 뺐다
+ * - 대기열에 그 항목이 없음을 확인했다 (`null`), 또는 그 번호가 다른 작업의 것이다 (`mismatch`)
+ * - 대기열에서 끝난 지 한참 됐다 (`completed` · `failed` + 끝난 시각). 워커의 끝 기록이 유실된 작업이
+ *   영영 지워지지 않는 것을 막는다
+ *
+ * 지우지 않는 경우:
  * - `active` — 워커가 이미 가져갔다. 처리 중인 작업과 같게 다룬다
  * - `error` — 빼기가 실패했다. 대기 중으로 읽은 직후 워커가 가져가 잠근 경우가 여기로 온다
- *   (Bull 은 잠긴 작업을 빼지 않고 실패시킨다). 대기열에 닿지 못한 경우도 같다 — 모르면 지우지 않는다
- * - 처음 보는 상태 — 안전하다고 확인된 것만 통과시킨다
+ * - 방금 끝났다 — 워커가 결과를 작업 기록에 쓰는 중일 수 있다. 지금 지우면 읽어 둔 (빈) 결과 목록으로
+ *   정리해서 결과물이 작업과 끊긴 채 남는다
+ * - `unavailable` · 상태 값 없음 · 처음 보는 상태 — 확인하지 못했다
  *
- * 대기 중이 아닌 작업은 아무것도 하지 않는다.
+ * 대기 중이 아닌 작업, 대기열 번호가 없는 작업(번호를 적기 전 방식의 옛 기록)은 아무것도 하지 않는다.
  * @returns {Promise<{ ok: true } | { ok: false, status: number, reason: string }>}
  */
-async function dequeueIfPending(job) {
+async function dequeueIfPending(job, { now = Date.now() } = {}) {
   if (job.status !== 'pending' || !job.queueJobId) return { ok: true };
   // queueService 는 무거운 모듈이라 쓸 때 불러온다
   const { cancelQueueJob } = require('./queueService');
-  const { removed, state } = await cancelQueueJob(job.queueJobId, { expectedJobId: job._id });
-  const queueState = state === undefined ? null : state;
-  console.log(`🗑️  대기 중인 작업 ${job._id} 삭제 — 대기열: ${removed ? '뺐음' : (queueState || '없음')}`);
-  if (removed || SAFE_TO_DELETE_WHEN_NOT_REMOVED.has(queueState)) return { ok: true };
-  if (queueState === 'active') {
+  const { removed, state, finishedOn } = await cancelQueueJob(job.queueJobId, { expectedJobId: job._id });
+  console.log(`🗑️  대기 중인 작업 ${job._id} 삭제 — 대기열: ${removed === true ? '뺐음' : String(state)}`);
+  if (removed === true) return { ok: true };
+  if (state === null || state === 'mismatch') return { ok: true };
+  if (state === 'active') {
     return { ok: false, status: 400, reason: 'Cannot delete job that is currently processing' };
   }
-  return { ok: false, status: 409, reason: 'Cannot delete job right now: it could not be removed from the queue (it may have just started). Try again shortly' };
+  if (state === 'completed' || state === 'failed') {
+    const settled = typeof finishedOn === 'number' && finishedOn > 0 && now - finishedOn >= FINISH_RECORD_GRACE_MS;
+    return settled ? { ok: true } : RETRY;
+  }
+  return RETRY;
 }
 
 /**
@@ -108,4 +115,4 @@ async function deleteJobRecord(job, { deleteContent = false } = {}) {
   return counts;
 }
 
-module.exports = { deleteJobRecord, checkDeletable, dequeueIfPending, CONTENT_KINDS };
+module.exports = { deleteJobRecord, checkDeletable, dequeueIfPending, CONTENT_KINDS, FINISH_RECORD_GRACE_MS };

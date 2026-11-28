@@ -263,7 +263,8 @@ describe('상태를 쓰는 곳은 transitionStatus 하나다', () => {
       let m;
       while ((m = re.exec(f.src))) {
         const call = f.src.slice(m.index, f.src.indexOf(');', m.index) + 2);
-        if (/\bstatus\b/.test(call)) offenders.push(`${f.rel}: ${call.slice(0, 80)}`);
+        // 조건(filter)에 status 가 있는 것은 괜찮다. 쓰는 값($set 등)에 있으면 안 된다
+        if (/\$(set|unset|inc|push)\b[^;]*?\bstatus\b/s.test(call.replace(/status: \{ \$in: [^}]*\}/g, ''))) offenders.push(`${f.rel}: ${call.slice(0, 80)}`);
       }
     }
     expect(offenders).toEqual([]);
@@ -276,8 +277,12 @@ describe('상태를 쓰는 곳은 transitionStatus 하나다', () => {
     expect(routes).toMatch(/ImageGenerationJob\.transitionStatus\(job\._id, 'cancelled'\)/);
   });
 
-  test('작업 등록은 대기열 id 만 적고 상태는 쓰지 않는다', () => {
-    const queue = files.find((f) => f.rel === path.join('services', 'queueService.js')).src;
-    expect(queue).toMatch(/updateOne\(\{ _id: job\._id \}, \{ \$set: \{ queueJobId: job\.queueJobId \} \}\)/);
+  test('문서의 status 를 직접 대입하는 곳이 없다 (모델 밖)', () => {
+    const offenders = files
+      .filter((f) => f.rel !== path.join('models', 'ImageGenerationJob.js'))
+      .filter((f) => /ImageGenerationJob/.test(f.src) && /\bjob\.status\s*=[^=]/.test(f.src))
+      .map((f) => f.rel);
+    expect(offenders).toEqual([]);
   });
+
 });

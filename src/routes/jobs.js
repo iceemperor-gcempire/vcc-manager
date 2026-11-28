@@ -537,11 +537,13 @@ router.post('/:id/cancel', requireAuth, async (req, res) => {
       return res.status(400).json({ message: 'Job cannot be cancelled' });
     }
 
-    // 큐에서 제거 (waiting/delayed 면 실행 자체를 차단). 그 대기열 항목이 이 작업의 것일 때만 뺀다 (#1325)
-    const { removed, state } = await cancelQueueJob(job.queueJobId, { expectedJobId: job._id });
-
-    // active 잡 중단 — 외부 API 는 HTTP 호출을 끊고, ComfyUI 는 넘겨 둔 prompt 만 취소한다 (#539, #1327)
+    // active 잡 중단 — 외부 API 는 HTTP 호출을 끊고, ComfyUI 는 넘겨 둔 prompt 만 취소한다 (#539, #1327).
+    // 대기열 조회보다 먼저 보낸다 — 대기열(Redis)이 느리거나 실패해도 중단은 늦어지지 않는다 (#1328)
     const aborted = abortActiveJob(job._id);
+
+    // 큐에서 제거 (waiting/delayed 면 실행 자체를 차단). 그 대기열 항목이 이 작업의 것일 때만 뺀다 (#1325).
+    // 대기열 번호는 전이 결과에서 읽는다 — 처음 읽은 문서보다 새 값이다
+    const { removed, state } = await cancelQueueJob(cancelled.queueJobId || job.queueJobId, { expectedJobId: job._id });
     console.log(`🚫 Job ${job._id} cancelled (queue: ${removed ? 'removed' : state || 'not found'}, http aborted: ${aborted})`);
 
     res.json({ message: 'Job cancelled successfully', queueRemoved: removed, httpAborted: aborted });

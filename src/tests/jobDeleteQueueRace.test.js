@@ -72,6 +72,8 @@ describe('DELETE /api/jobs/:id — 대기열에서 빼지 못했을 때', () => 
     ['워커가 이미 가져감', { removed: false, state: 'active' }, 400],
     ['아직 대기 중인데 뺐다는 확인이 없음', { removed: false, state: 'waiting' }, 409],
     ['처음 보는 대기열 상태', { removed: false, state: 'stuck' }, 409],
+    ['대기열에서 방금 끝남 (결과 기록 중일 수 있음)', { removed: false, state: 'completed', finishedOn: Date.now() }, 409],
+    ['대기열을 확인하지 못함', { removed: false, state: 'unavailable' }, 409],
   ])('%s → 거절하고 아무것도 지우지 않는다', async (_n, result, status) => {
     queueResult[QUEUE[ID.racing]] = result;
     const res = await request(app).delete(`/api/jobs/${ID.racing}`);
@@ -110,7 +112,7 @@ describe('DELETE /api/jobs/:id — 대기열에서 빼지 못했을 때', () => 
   test.each([
     ['대기열에서 뺌', { removed: true, state: 'waiting' }],
     ['대기열에 없음', { removed: false, state: null }],
-    ['대기열에서 이미 끝남', { removed: false, state: 'completed' }],
+    ['대기열에서 끝난 지 한참 됨', { removed: false, state: 'completed', finishedOn: 1 }],
     ['대기열 번호가 다른 작업의 것', { removed: false, state: 'mismatch' }],
   ])('%s → 그 작업만 지운다', async (_n, result) => {
     queueResult[QUEUE[ID.racing]] = result;

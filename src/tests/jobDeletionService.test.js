@@ -93,15 +93,40 @@ describe('dequeueIfPending — 대기 중인 작업은 지우기 전에 대기�
     expect(await dequeueIfPending(pending())).toEqual({ ok: false, status: 400, reason: 'Cannot delete job that is currently processing' });
   });
 
+  const NOW = 10_000_000;
+  const OLD = NOW - 60 * 1000;   // 유예(60초)만큼 지남
   test.each([
-    ['대기열에 없다', { removed: false, state: null }],
-    ['대기열 상태 값이 아예 없다', { removed: false }],
-    ['대기열에서 이미 끝났다', { removed: false, state: 'completed' }],
-    ['대기열에서 이미 실패했다', { removed: false, state: 'failed' }],
+    ['대기열에 없음을 확인했다', { removed: false, state: null }],
     ['대기열 번호가 다른 작업의 것이다 (복원 뒤)', { removed: false, state: 'mismatch' }],
+    ['대기열에서 끝난 지 한참 됐다', { removed: false, state: 'completed', finishedOn: OLD }],
+    ['대기열에서 실패한 지 한참 됐다', { removed: false, state: 'failed', finishedOn: OLD - 5000 }],
   ])('%s → 대기열은 그대로 두고 기록은 지울 수 있다', async (_n, result) => {
     cancelQueueJob.mockResolvedValueOnce(result);
-    expect(await dequeueIfPending(pending())).toEqual({ ok: true });
+    expect(await dequeueIfPending(pending(), { now: NOW })).toEqual({ ok: true });
+  });
+
+  test.each([
+    ['방금 끝났다', { removed: false, state: 'completed', finishedOn: NOW - 1 }],
+    ['유예 직전에 끝났다', { removed: false, state: 'completed', finishedOn: OLD + 1 }],
+    ['방금 실패했다', { removed: false, state: 'failed', finishedOn: NOW - 500 }],
+    ['끝났다는데 끝난 시각이 없다', { removed: false, state: 'completed' }],
+    ['끝난 시각이 null 이다', { removed: false, state: 'failed', finishedOn: null }],
+    ['끝난 시각이 0 이다', { removed: false, state: 'completed', finishedOn: 0 }],
+    ['끝난 시각이 숫자가 아니다', { removed: false, state: 'completed', finishedOn: '1' }],
+    ['끝난 시각이 미래다', { removed: false, state: 'completed', finishedOn: NOW + 5000 }],
+  ])('%s → 지우지 않는다 (결과를 작업 기록에 쓰는 중일 수 있다)', async (_n, result) => {
+    cancelQueueJob.mockResolvedValueOnce(result);
+    expect(await dequeueIfPending(pending(), { now: NOW })).toMatchObject({ ok: false, status: 409 });
+  });
+
+  test.each([
+    ['대기열이 준비되지 않아 확인하지 못했다', { removed: false, state: 'unavailable' }],
+    ['대기열 상태 값이 아예 없다', { removed: false }],
+    ['답이 비어 있다', {}],
+    ['removed 가 참 비슷한 값이지만 true 가 아니다', { removed: 'yes', state: 'waiting' }],
+  ])('%s → 지우지 않는다 (없다고 확인한 것이 아니다)', async (_n, result) => {
+    cancelQueueJob.mockResolvedValueOnce(result);
+    expect((await dequeueIfPending(pending())).ok).toBe(false);
   });
 
   // #1333 — 대기 중으로 읽은 직후 워커가 가져가 잠그면 Bull 은 빼지 않고 실패시킨다 (state: 'error')
