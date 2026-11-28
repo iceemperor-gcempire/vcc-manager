@@ -36,7 +36,9 @@ export function mergeHistory(sources) {
     return oldest;
   });
 
-  const items = sorted.filter((i) => stamp(i) >= boundary);
+  // 경계와 **같은** 시각의 항목은 아직 보여 주지 않는다. 경계를 만든 기록의 다음 페이지에 같은 시각의
+  // 항목이 더 있을 수 있고, 그것이 나중에 들어오면 이미 보이던 같은 시각의 항목 사이에 끼어든다
+  const items = sorted.filter((i) => stamp(i) > boundary);
   // 경계를 만든(가장 덜 내려간) 기록만 더 받으면 목록이 아래로 늘어난다. 이미 멀리 내려간 기록은 받지 않는다
   const loadNext = reach.map((oldest) => oldest !== null && oldest >= boundary);
   return { items, hasMore, held: sorted.length - items.length, loadNext };
@@ -77,4 +79,24 @@ export function collectPages(pages, pickList) {
     }
   }
   return out;
+}
+
+/** 아직 끝나지 않은 상태 — 이것이 보이는 동안에는 주기적으로 다시 읽는다 */
+const ACTIVE_STATUSES = new Set(['pending', 'processing', 'running']);
+
+/**
+ * 주기적으로 다시 읽을 간격. 다시 읽을 때는 받아 둔 페이지를 **전부** 다시 받는다 —
+ * 여러 페이지를 펼쳐 둔 채 3초마다 돌면 한 번에 페이지 수만큼 요청이 나간다.
+ * 그래서 한 페이지만 받았을 때는 늘 돌고, 더 펼쳤을 때는 진행 중인 항목이 있을 때만 돈다.
+ * @param {{ pages?: Array }} data useInfiniteQuery 의 data
+ * @param {(page: any) => Array} pickList 응답에서 목록을 꺼내는 함수
+ * @param {number|false} interval 기본 간격
+ * @returns {number|false}
+ */
+export function pollIntervalFor(data, pickList, interval) {
+  if (!interval) return false;
+  const pages = Array.isArray(data?.pages) ? data.pages : [];
+  if (pages.length <= 1) return interval;
+  const active = pages.some((page) => (pickList(page) || []).some((item) => ACTIVE_STATUSES.has(item?.status)));
+  return active ? interval : false;
 }

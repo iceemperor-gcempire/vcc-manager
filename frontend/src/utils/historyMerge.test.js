@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { mergeHistory, nextPageOf, collectPages, HISTORY_PAGE_SIZE } from './historyMerge';
+import { mergeHistory, nextPageOf, collectPages, pollIntervalFor, HISTORY_PAGE_SIZE } from './historyMerge';
 
 const at = (type, ...times) => times.map((time) => ({ id: `${type}-${time}`, type, time }));
 const ids = (result) => result.items.map((i) => i.id);
@@ -20,8 +20,9 @@ describe('mergeHistory — 따로 받아 온 기록을 시간순으로 합친다
       { items: at('job', 100, 90, 80), hasMore: true },
       { items: at('conv', 95, 50, 10), hasMore: false },
     ]);
-    expect(ids(r)).toEqual(['job-100', 'conv-95', 'job-90', 'job-80']);
-    expect(r).toMatchObject({ hasMore: true, held: 2 });
+    // 경계(80)에 걸친 job-80 도 아직은 숨긴다 — 다음 페이지에 같은 시각의 작업이 더 있을 수 있다
+    expect(ids(r)).toEqual(['job-100', 'conv-95', 'job-90']);
+    expect(r).toMatchObject({ hasMore: true, held: 3 });
   });
 
   it('더 불러오면 새 항목은 이미 보이던 목록의 아래에만 붙는다 — 사이에 끼어들지 않는다', () => {
@@ -32,7 +33,7 @@ describe('mergeHistory — 따로 받아 온 기록을 시간순으로 합친다
     for (const [before, after] of [[first, second], [second, third]]) {
       expect(ids(after).slice(0, ids(before).length)).toEqual(ids(before));   // 앞부분이 그대로다
     }
-    expect(ids(second)).toEqual(['job-100', 'conv-95', 'job-90', 'job-80', 'job-70', 'job-60', 'conv-50', 'job-40']);
+    expect(ids(second)).toEqual(['job-100', 'conv-95', 'job-90', 'job-80', 'job-70', 'job-60', 'conv-50']);
     expect(ids(third).at(-1)).toBe('conv-10');
     expect(third.held).toBe(0);
   });
@@ -43,17 +44,25 @@ describe('mergeHistory — 따로 받아 온 기록을 시간순으로 합친다
       { items: at('conv', 99, 40), hasMore: true },      // 40 까지 받음
       { items: at('run', 95, 70, 5), hasMore: false },
     ]);
-    expect(ids(r)).toEqual(['job-100', 'conv-99', 'run-95', 'job-90']);
-    expect(r.held).toBe(3);
+    expect(ids(r)).toEqual(['job-100', 'conv-99', 'run-95']);
+    expect(r.held).toBe(4);
   });
 
-  it('경계와 같은 시각의 항목은 보여 준다', () => {
+  it('경계와 같은 시각의 항목은 아직 보여 주지 않는다 — 같은 시각의 항목이 다음 페이지에 더 있을 수 있다', () => {
     const r = mergeHistory([
       { items: at('job', 100, 50), hasMore: true },
       { items: at('conv', 50, 49), hasMore: false },
     ]);
-    expect(ids(r)).toContain('conv-50');
-    expect(ids(r)).not.toContain('conv-49');
+    expect(ids(r)).toEqual(['job-100']);
+  });
+
+  it('같은 시각의 작업이 다음 페이지에 걸쳐 있어도, 이미 보이던 항목 사이에 끼어들지 않는다', () => {
+    const conv = { items: [{ id: 'conv-T', type: 'conv', time: 50 }], hasMore: false };
+    const first = mergeHistory([{ items: [{ id: 'job-a', time: 100 }, { id: 'job-b', time: 50 }], hasMore: true }, conv]);
+    const second = mergeHistory([{ items: [{ id: 'job-a', time: 100 }, { id: 'job-b', time: 50 }, { id: 'job-c', time: 50 }, { id: 'job-d', time: 10 }], hasMore: false }, conv]);
+    expect(ids(first)).toEqual(['job-a']);                              // 시각 50 은 통째로 보류
+    expect(ids(second).slice(0, 1)).toEqual(ids(first));                // 앞부분 그대로
+    expect(ids(second).slice(1).sort()).toEqual(['conv-T', 'job-b', 'job-c', 'job-d'].sort());
   });
 
   it('입력 순서가 뒤섞여 있어도 결과는 최신순이다', () => {
@@ -101,8 +110,8 @@ describe('mergeHistory — 화면이 실제로 넘기는 모양 (time 이 Date)'
 
   it('더 남은 기록이 있어도 받아 온 구간은 보인다', () => {
     const r = mergeHistory([{ items: on('job', 28, 27, 26), hasMore: true }, { items: on('conv', 27, 3), hasMore: false }]);
-    expect(ids(r)).toEqual(['job-28', 'job-27', 'conv-27', 'job-26']);
-    expect(r.held).toBe(1);
+    expect(ids(r)).toEqual(['job-28', 'job-27', 'conv-27']);
+    expect(r.held).toBe(2);
     expect(r.loadNext).toEqual([true, false]);
   });
 
@@ -175,6 +184,33 @@ describe('mergeHistory — 더 보기 때 무엇을 받을지 (loadNext)', () =>
     expect(r.hasMore).toBe(false);
     expect(r.items).toHaveLength(49);
     expect(r.held).toBe(0);
+  });
+});
+
+describe('pollIntervalFor — 여러 페이지를 펼쳤을 때는 진행 중인 것이 있을 때만 다시 읽는다', () => {
+  const pick = (page) => page.list;
+  const page = (...statuses) => ({ list: statuses.map((status, i) => ({ _id: `${status}-${i}`, status })) });
+
+  it('한 페이지만 받았으면 늘 돈다 (예전과 같다 — 요청 한 번)', () => {
+    expect(pollIntervalFor({ pages: [page('completed')] }, pick, 3000)).toBe(3000);
+    expect(pollIntervalFor({ pages: [] }, pick, 3000)).toBe(3000);
+    expect(pollIntervalFor(undefined, pick, 3000)).toBe(3000);
+  });
+
+  it('여러 페이지를 받았고 전부 끝났으면 돌지 않는다', () => {
+    expect(pollIntervalFor({ pages: [page('completed', 'failed'), page('cancelled')] }, pick, 3000)).toBe(false);
+  });
+
+  it.each(['pending', 'processing', 'running'])('여러 페이지 가운데 %s 가 하나라도 있으면 돈다', (status) => {
+    expect(pollIntervalFor({ pages: [page('completed'), page('failed', status)] }, pick, 3000)).toBe(3000);
+  });
+
+  it.each([false, 0, undefined, null])('기본 간격이 %p 면 돌지 않는다', (interval) => {
+    expect(pollIntervalFor({ pages: [page('processing')] }, pick, interval)).toBe(false);
+  });
+
+  it('목록을 못 꺼내는 페이지가 섞여 있어도 던지지 않는다', () => {
+    expect(pollIntervalFor({ pages: [{}, { list: null }, page('completed')] }, pick, 3000)).toBe(false);
   });
 });
 
