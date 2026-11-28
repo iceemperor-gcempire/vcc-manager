@@ -94,6 +94,33 @@ describe('mergeHistory — 따로 받아 온 기록을 시간순으로 합친다
   });
 });
 
+describe('mergeHistory — 화면이 실제로 넘기는 모양 (time 이 Date)', () => {
+  // 화면의 jobToItem · convToItem · runToItem 은 time 을 Date 로 만든다. 숫자로만 테스트했다가
+  // 실제 화면에서 목록이 통째로 비었다 — 경계를 못 구해 아무것도 확정하지 못했기 때문이다
+  const on = (type, ...days) => days.map((d) => ({ id: `${type}-${d}`, type, time: new Date(Date.UTC(2026, 10, d)) }));
+
+  it('더 남은 기록이 있어도 받아 온 구간은 보인다', () => {
+    const r = mergeHistory([{ items: on('job', 28, 27, 26), hasMore: true }, { items: on('conv', 27, 3), hasMore: false }]);
+    expect(ids(r)).toEqual(['job-28', 'job-27', 'conv-27', 'job-26']);
+    expect(r.held).toBe(1);
+    expect(r.loadNext).toEqual([true, false]);
+  });
+
+  it('Date 와 숫자가 섞여 있어도 같은 기준으로 견준다', () => {
+    const r = mergeHistory([
+      { items: [{ id: 'a', time: new Date(3000) }, { id: 'b', time: 1000 }], hasMore: false },
+      { items: [{ id: 'c', time: 2000 }], hasMore: false },
+    ]);
+    expect(ids(r)).toEqual(['a', 'c', 'b']);
+  });
+
+  it('시각을 읽을 수 없는 항목만 있는 "더 남은" 기록은 아무것도 확정하지 않는다', () => {
+    const r = mergeHistory([{ items: [{ id: 'x', time: new Date('nope') }], hasMore: true }, { items: on('conv', 5), hasMore: false }]);
+    expect(r.items).toEqual([]);
+    expect(r.hasMore).toBe(true);
+  });
+});
+
 describe('mergeHistory — 더 보기 때 무엇을 받을지 (loadNext)', () => {
   it('경계를 만든(가장 덜 내려간) 기록만 받는다 — 이미 멀리 내려간 기록은 받지 않는다', () => {
     const r = mergeHistory([

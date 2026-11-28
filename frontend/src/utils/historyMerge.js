@@ -10,7 +10,7 @@
  * 경계보다 오래된 항목은 받아 놓고도 보이지 않다가, 다른 기록이 거기까지 불러와지면 보인다.
  * 이렇게 하면 "더 보기"는 언제나 목록 **아래에** 덧붙는다.
  *
- * @param {Array<{ items: Array<{ time: number }>, hasMore: boolean }>} sources
+ * @param {Array<{ items: Array<{ time: Date|number }>, hasMore: boolean }>} sources
  *   기록마다: 받아 온 항목(순서 무관)과, 서버에 더 남아 있는지
  * @returns {{ items: Array, hasMore: boolean, held: number, loadNext: boolean[] }}
  *   items: 보여 줄 항목 (최신순). hasMore: 더 불러올 것이 있는가. held: 받아 놓고 아직 안 보이는 항목 수.
@@ -19,7 +19,9 @@
 export function mergeHistory(sources) {
   const list = Array.isArray(sources) ? sources : [];
   const all = list.flatMap((s) => (Array.isArray(s?.items) ? s.items : []));
-  const sorted = [...all].sort((a, b) => b.time - a.time);
+  // time 은 Date 일 수도 숫자일 수도 있다 (화면은 Date 를 쓴다) — 숫자로 바꿔 견준다
+  const stamp = (item) => Number(item?.time);
+  const sorted = [...all].sort((a, b) => stamp(b) - stamp(a));
 
   // 더 받을 것이 남은 기록의 "가장 오래된 시각" 가운데 가장 최근 것이 경계다
   let boundary = -Infinity;
@@ -27,14 +29,14 @@ export function mergeHistory(sources) {
   const reach = list.map((source) => {
     if (!source?.hasMore) return null;
     hasMore = true;
-    const times = (Array.isArray(source.items) ? source.items : []).map((i) => i.time).filter((t) => Number.isFinite(t));
+    const times = (Array.isArray(source.items) ? source.items : []).map(stamp).filter((t) => Number.isFinite(t));
     // 더 남았다는데 받은 것이 없으면 어디까지 받았는지 알 수 없다 — 아무것도 확정하지 못한다
     const oldest = times.length ? Math.min(...times) : Infinity;
     boundary = Math.max(boundary, oldest);
     return oldest;
   });
 
-  const items = sorted.filter((i) => i.time >= boundary);
+  const items = sorted.filter((i) => stamp(i) >= boundary);
   // 경계를 만든(가장 덜 내려간) 기록만 더 받으면 목록이 아래로 늘어난다. 이미 멀리 내려간 기록은 받지 않는다
   const loadNext = reach.map((oldest) => oldest !== null && oldest >= boundary);
   return { items, hasMore, held: sorted.length - items.length, loadNext };
