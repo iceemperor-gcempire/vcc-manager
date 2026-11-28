@@ -45,7 +45,7 @@ import {
   Notes,
   CheckBox as CheckBoxIcon,
 } from '@mui/icons-material';
-import { useQuery, useMutation, useQueryClient, keepPreviousData } from '@tanstack/react-query';
+import { useInfiniteQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import toast from 'react-hot-toast';
 import {
@@ -72,6 +72,7 @@ import { formatDuration } from '../utils/formatDuration';   // #879
 import JobMemoDialog from '../components/common/JobMemoDialog';   // #879
 import { buildHistorySubtitle, canContinueHistoryItem, MEDIA_ITEM_TYPES } from '../utils/historyItems';
 import { isSelectable, selectableIds, toggleId, toggleAll, pruneSelection } from '../utils/historySelection';   // #902
+import { mergeHistory, nextPageOf, collectPages, HISTORY_PAGE_SIZE } from '../utils/historyMerge';
 import {
   buildWorkboardPickerContinue,
   storeContinueJobData,
@@ -569,21 +570,35 @@ function JobHistory() {
   const setSeg = (v) => setParam('seg', v === 'all' ? '' : v);
   const setSearch = (v) => setParam('q', v);
 
-  const [limit, setLimit] = useState(20);
+  // 데이터 — 세 기록을 따로, 페이지 단위로 이어 받는다 (#1317)
+  const pager = (key, fetchPage, pickPagination, refetchInterval) => ({
+    queryKey: [key],
+    queryFn: ({ pageParam }) => fetchPage({ limit: HISTORY_PAGE_SIZE, page: pageParam }),
+    initialPageParam: 1,
+    getNextPageParam: (lastPage) => nextPageOf(pickPagination(lastPage)),
+    ...(refetchInterval ? { refetchInterval } : {}),
+  });
+  const jobsQ = useInfiniteQuery(pager('historyJobs', jobAPI.getMy, (r) => r?.data?.pagination, config.monitoring.recentJobsInterval));
+  const convsQ = useInfiniteQuery(pager('historyConvs', conversationAPI.getMy, (r) => r?.data?.data?.pagination));
+  const runsQ = useInfiniteQuery(pager('historyRuns', dashboardAPI.getAllPipelineRuns, (r) => r?.data?.data?.pagination, config.monitoring.recentJobsInterval));
 
-  // 데이터
-  const { data: jobsRes, isLoading: jobsLoading } = useQuery({ queryKey: ['historyJobs', limit], queryFn: () => jobAPI.getMy({ limit }), refetchInterval: config.monitoring.recentJobsInterval, placeholderData: keepPreviousData });
-  const { data: convsRes, isLoading: convsLoading } = useQuery({ queryKey: ['historyConvs', limit], queryFn: () => conversationAPI.getMy({ limit }), placeholderData: keepPreviousData });
-  const { data: runsRes, isLoading: runsLoading } = useQuery({ queryKey: ['historyRuns', limit], queryFn: () => dashboardAPI.getAllPipelineRuns({ limit }), refetchInterval: config.monitoring.recentJobsInterval, placeholderData: keepPreviousData });
+  const loading = jobsQ.isLoading || convsQ.isLoading || runsQ.isLoading;
+  const loadingMore = jobsQ.isFetchingNextPage || convsQ.isFetchingNextPage || runsQ.isFetchingNextPage;
 
-  const loading = jobsLoading || convsLoading || runsLoading;
+  // 세 기록을 따로 받아 오므로, 모두 빠짐없이 받아진 구간까지만 보여 준다.
+  // 그냥 합치면 드문드문한 기록(대화)의 옛 항목이 최근 작업 사이에 끼고, 더 불러올 때마다 목록이 다시 섞인다
+  const { items, hasMore, loadNext } = useMemo(() => mergeHistory([
+    { items: collectPages(jobsQ.data?.pages, (r) => r?.data?.jobs).map(jobToItem), hasMore: !!jobsQ.hasNextPage },
+    { items: collectPages(convsQ.data?.pages, (r) => r?.data?.data?.conversations).map(convToItem), hasMore: !!convsQ.hasNextPage },
+    { items: collectPages(runsQ.data?.pages, (r) => r?.data?.data?.runs).map(runToItem), hasMore: !!runsQ.hasNextPage },
+  ]), [jobsQ.data, convsQ.data, runsQ.data, jobsQ.hasNextPage, convsQ.hasNextPage, runsQ.hasNextPage]);
 
-  const items = useMemo(() => {
-    const jobs = (jobsRes?.data?.jobs || []).map(jobToItem);
-    const convs = (convsRes?.data?.data?.conversations || []).map(convToItem);
-    const runs = (runsRes?.data?.data?.runs || []).map(runToItem);
-    return [...jobs, ...convs, ...runs].sort((a, b) => b.time - a.time);
-  }, [jobsRes, convsRes, runsRes]);
+  // 가장 덜 내려간 기록만 한 페이지 더 받는다 (mergeHistory 에 넘긴 순서와 같다)
+  const loadMore = () => {
+    [jobsQ, convsQ, runsQ].forEach((q, i) => {
+      if (loadNext[i] && q.hasNextPage && !q.isFetchingNextPage) q.fetchNextPage();
+    });
+  };
 
   const counts = useMemo(() => ({
     all: items.length,
@@ -804,9 +819,9 @@ function JobHistory() {
       )}
 
       {/* 더 보기 */}
-      {!loading && visible.length > 0 && items.length >= limit && (
+      {!loading && hasMore && (
         <Box sx={{ display: 'flex', justifyContent: 'center', mt: 3 }}>
-          <Button variant="outlined" onClick={() => setLimit((l) => l + 20)}>더 보기</Button>
+          <Button variant="outlined" onClick={loadMore} disabled={loadingMore}>{loadingMore ? '불러오는 중…' : '더 보기'}</Button>
         </Box>
       )}
 
