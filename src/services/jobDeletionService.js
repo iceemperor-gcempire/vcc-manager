@@ -15,6 +15,8 @@ const GeneratedVideo = require('../models/GeneratedVideo');
 const GeneratedAudio = require('../models/GeneratedAudio');
 const ImageGenerationJob = require('../models/ImageGenerationJob');
 const { deleteFile } = require('../utils/fileUpload');
+const { deleteMediaFilesFor } = require('./mediaFileCleanup');
+const { decrementTagCounts } = require('../utils/tagUsage');
 
 const CONTENT_KINDS = [
   { field: 'resultImages', Model: GeneratedImage, label: 'image', countKey: 'deletedImagesCount' },
@@ -82,6 +84,45 @@ async function claimPendingForDeletion(job) {
   if (!fresh) return { ok: false, status: 404, reason: 'Job not found' };
   if (fresh.status === 'pending' || fresh.status === 'processing') return BUSY;
   return { ok: true, job: fresh };
+}
+
+/**
+ * 취소 · 삭제된 작업이 그 순간 저장해 버린 결과를 버린다 (#1337).
+ *
+ * 워커는 저장 직전에 작업이 취소 · 삭제됐는지 확인한다. 그 확인을 통과한 직후에 취소가 들어오면 결과가 저장된다.
+ * 작업은 취소로 남고 완료 기록은 거절되므로, 그 결과는 작업 기록에 연결되지 않은 채 내 콘텐츠에 나타난다 —
+ * 취소했는데 결과가 생긴 것이다. 그 결과를 지운다.
+ *
+ * **이 작업이 방금 만든 것만 지운다.** 대상은 "넘겨받은 id" 이면서 "jobId 가 이 작업"인 문서다.
+ * 둘 중 하나라도 어긋나면 지우지 않는다. id 가 없거나 작업 id 가 없으면 아무것도 하지 않는다.
+ * 순서는 파일 → 태그 횟수 → 문서다 (문서를 먼저 지우면 파일 경로를 잃는다).
+ *
+ * @param {*} jobId
+ * @param {{ images?: Array, videos?: Array, audios?: Array }} saved 워커가 저장했다고 돌려준 id 들
+ * @returns {Promise<{ deleted: number }>}
+ */
+async function discardJobResults(jobId, saved = {}) {
+  const ids = [...new Set([saved.images, saved.videos, saved.audios]
+    .flatMap((list) => (Array.isArray(list) ? list : []))
+    .filter(Boolean)
+    .map((item) => String(item?._id ?? item)))];
+  if (!jobId || !ids.length) return { deleted: 0 };
+
+  const filter = { jobId, _id: { $in: ids } };
+  const docs = (await Promise.all(CONTENT_KINDS.map((kind) => kind.Model.find(filter).select('tags').lean()))).flat();
+  if (!docs.length) {
+    console.log(`🧹 작업 ${jobId} 의 버릴 결과 0건 (요청 ${ids.length}) — 이미 없거나 이 작업의 것이 아니다`);
+    return { deleted: 0 };
+  }
+  await deleteMediaFilesFor(filter);
+  await decrementTagCounts(docs);
+  let deleted = 0;
+  for (const kind of CONTENT_KINDS) {
+    const result = await kind.Model.deleteMany(filter);
+    deleted += result?.deletedCount || 0;
+  }
+  console.log(`🧹 취소 · 삭제된 작업 ${jobId} 가 저장해 버린 결과를 버렸다: 요청 ${ids.length} → 삭제 ${deleted}`);
+  return { deleted };
 }
 
 /** 작업 기록을 지워도 되는 상태 — 끝난 작업뿐이다 */
@@ -162,4 +203,4 @@ async function deleteJobRecord(job, { deleteContent = false } = {}) {
   return counts;
 }
 
-module.exports = { deleteJobRecord, checkDeletable, claimPendingForDeletion, deleteFinishedJobRecords, CONTENT_KINDS, FINISHED_STATUSES, QUEUE_CLEANUP_TIMEOUT_MS };
+module.exports = { deleteJobRecord, checkDeletable, claimPendingForDeletion, discardJobResults, deleteFinishedJobRecords, CONTENT_KINDS, FINISHED_STATUSES, QUEUE_CLEANUP_TIMEOUT_MS };

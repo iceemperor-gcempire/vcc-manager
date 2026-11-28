@@ -14,26 +14,13 @@ const ImageGenerationJob = require('../models/ImageGenerationJob');
 const Tag = require('../models/Tag');
 const { readQueryFlag, misplacedFlag } = require('../utils/booleanFlag');
 const { deleteFinishedJobRecords } = require('../services/jobDeletionService');
+const { decrementTagCounts } = require('../utils/tagUsage');
 const {
   buildMediaListFilter, parseTagIds, isObjectIdString, digestOfIds, validateListCondition, MEDIA_TYPES,
 } = require('../utils/mediaSearchFilter');
 const router = express.Router();
 
 const MEDIA_MODELS = { uploaded: UploadedImage, generated: GeneratedImage, video: GeneratedVideo };
-
-// 지운 문서에 붙어 있던 태그의 사용 횟수를 줄인다 — 실제로 지우는 문서만 넘긴다
-async function decrementTagCounts(docs) {
-  const tagCountMap = {};
-  for (const doc of docs) {
-    for (const tagId of doc.tags || []) {
-      const key = tagId.toString();
-      tagCountMap[key] = (tagCountMap[key] || 0) + 1;
-    }
-  }
-  await Promise.allSettled(Object.entries(tagCountMap).map(([tagId, count]) =>
-    Tag.updateOne({ _id: tagId }, { $inc: { usageCount: -count } })
-  ));
-}
 
 // 실행 중인 작업이 쓰고 있는 업로드 이미지의 id — 이것들은 지우지 않는다
 async function findActivelyReferencedIds(docs) {

@@ -114,6 +114,15 @@ const initializeQueues = async () => {
         resultAudios: result.audios,
         usage: result.usage,
         costEstimate: result.costEstimate
+      }, {
+        // 저장 직전 확인을 통과한 뒤에 취소 · 삭제된 작업이다. 결과는 이미 저장됐는데 완료 기록은 거절됐다 —
+        // 그 결과가 작업 기록 없이 내 콘텐츠에 남지 않게 버린다 (#1337).
+        // 취소됐거나 지워진 경우에만 버린다. 이미 completed 인 경우(같은 완료가 두 번 온 것)에는 버리지 않는다
+        onRefused: async (currentStatus) => {
+          if (currentStatus !== 'cancelled' && currentStatus !== null) return;
+          const { discardJobResults } = require('./jobDeletionService');
+          await discardJobResults(job.data.jobId, { images: result.images, videos: result.videos, audios: result.audios });
+        },
       });
     });
 
@@ -1349,12 +1358,15 @@ const saveGeneratedMedia = async (jobId, mediaItems, inputData, mediaType, workb
 
 // 워커 이벤트(시작 · 완료 · 실패)가 작업 상태를 쓴다. DB 의 지금 상태가 허용할 때만 바뀐다 (#1328) —
 // 취소된 작업을 failed 로 덮거나, 끝난 작업을 처리 중으로 되돌리지 않는다.
-const updateJobStatus = async (jobId, status, data = {}) => {
+// onRefused(지금 상태 | null): 전이가 거절됐고 **지금 상태를 확인했을 때만** 부른다 (null = 기록이 지워짐).
+// 확인하지 못했으면(조회 오류) 부르지 않는다 — 모르는 채로 뒷정리를 하지 않는다.
+const updateJobStatus = async (jobId, status, data = {}, { onRefused } = {}) => {
   try {
     const updated = await ImageGenerationJob.transitionStatus(jobId, status, data);
     if (!updated) {
       const current = await ImageGenerationJob.findById(jobId).select('status').lean();
       console.log(`↩️  Job ${jobId} 상태를 ${status} 로 바꾸지 않았다 — 지금 상태: ${current ? current.status : '기록 없음(지워짐)'}`);
+      if (onRefused) await onRefused(current ? current.status : null);
     }
     return updated;
   } catch (error) {
