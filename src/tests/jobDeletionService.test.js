@@ -241,8 +241,8 @@ describe('cancelActiveJobsOf — 한 사용자의 진행 중인 작업을 모두
   test('하나가 실패해도 나머지는 계속한다', async () => {
     active([{ _id: 'j1', queueJobId: 'q1' }, { _id: 'j2', queueJobId: 'q2' }, { _id: 'j3', queueJobId: 'q3' }]);
     ImageGenerationJob.transitionStatus.mockRejectedValueOnce(new Error('db blip'));
-    cancelQueueJob.mockRejectedValueOnce(new Error('redis down'));   // j2 의 대기열 호출
-    expect(await cancelActiveJobsOf('u1')).toEqual({ found: 3, cancelled: 2, failed: 2 });
+    cancelQueueJob.mockRejectedValueOnce(new Error('redis down'));   // 대기열 호출 하나가 실패 — 취소 자체는 이미 됐다
+    expect(await cancelActiveJobsOf('u1')).toEqual({ found: 3, cancelled: 2, failed: 1 });
     expect(abortActiveJob.mock.calls).toEqual([['j2'], ['j3']]);
   });
 
@@ -271,18 +271,35 @@ describe('cancelActiveJobsOf — 한 사용자의 진행 중인 작업을 모두
     await expect(cancelActiveJobsOf('u1')).rejects.toThrow('db down');
   });
 
-  test('대기열이 답하지 않아도 정해진 시간 뒤에는 다음 작업으로 넘어간다', async () => {
+  test('대기열이 전혀 답하지 않아도, 모든 작업의 취소와 중단 신호는 먼저 끝난다', async () => {
     jest.useFakeTimers();
     try {
-      active([{ _id: 'j1', queueJobId: 'q1' }, { _id: 'j2', queueJobId: 'q2' }]);
-      cancelQueueJob.mockReturnValueOnce(new Promise(() => {}));
+      jest.spyOn(console, 'warn').mockImplementation(() => {});
+      active([{ _id: 'j1', queueJobId: 'q1' }, { _id: 'j2', queueJobId: 'q2' }, { _id: 'j3', queueJobId: 'q3' }]);
+      cancelQueueJob.mockReturnValue(new Promise(() => {}));   // 셋 다 답이 없다
       let done = null;
       cancelActiveJobsOf('u1').then((r) => { done = r; });
+      await jest.advanceTimersByTimeAsync(1);
+      // 대기열을 기다리는 중인데도 세 작업 모두 이미 취소됐고 중단 신호가 나갔다
+      expect(ImageGenerationJob.transitionStatus).toHaveBeenCalledTimes(3);
+      expect(abortActiveJob.mock.calls).toEqual([['j1'], ['j2'], ['j3']]);
+      expect(done).toBeNull();
+      // 작업 수와 무관하게 전체가 한 번의 시간 상한 안에 끝난다 (작업마다 기다리지 않는다)
       await jest.advanceTimersByTimeAsync(QUEUE_CLEANUP_TIMEOUT_MS + 10);
-      expect(done).toEqual({ found: 2, cancelled: 2, failed: 0 });
+      expect(done).toEqual({ found: 3, cancelled: 3, failed: 0 });
       expect(jest.getTimerCount()).toBe(0);
+      console.warn.mockRestore();
     } finally {
       jest.useRealTimers();
     }
+  });
+
+  test('취소와 중단 신호가 전부 끝난 뒤에 대기열을 부른다', async () => {
+    const order = [];
+    active([{ _id: 'j1', queueJobId: 'q1' }, { _id: 'j2', queueJobId: 'q2' }]);
+    ImageGenerationJob.transitionStatus.mockImplementation(async (id) => { order.push(`cancel:${id}`); return { status: 'cancelled' }; });
+    cancelQueueJob.mockImplementation(async (q) => { order.push(`queue:${q}`); return { removed: true, state: 'waiting' }; });
+    await cancelActiveJobsOf('u1');
+    expect(order).toEqual(['cancel:j1', 'cancel:j2', 'queue:q1', 'queue:q2']);
   });
 });

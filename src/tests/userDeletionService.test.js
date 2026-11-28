@@ -77,7 +77,10 @@ describe('#660 userDeletionService', () => {
     expect(mediaFileCleanup.deleteMediaFilesFor).toHaveBeenCalledWith({ userId: 'uid-123' });
     // 순서가 뒤집히면 문서를 잃은 시점에 경로를 알 수 없어 파일이 영구 고아가 된다
     expect(order[0]).toBe('files');
-    expect(order[order.length - 1]).toBe('user');
+    // 계정은 콘텐츠 문서를 모두 지운 뒤에 지운다. 그 뒤의 'docs' 하나는 그 사이 들어온 작업을 훑는 것이다 (#1316)
+    const userAt = order.indexOf('user');
+    expect(order.slice(0, userAt).filter((x) => x === 'docs')).toHaveLength(svc.USER_CONTENT_MODELS.length);
+    expect(order.slice(userAt + 1)).toEqual(['docs']);
 
     spies.forEach((s) => s.mockRestore());
     userSpy.mockRestore();
@@ -100,9 +103,11 @@ describe('계정 삭제 전에 진행 중인 작업을 멈춘다 (#1316)', () =>
     await svc.deleteUserAndContent('uid-1');
     expect(order[0]).toBe('cancel');
     expect(order.indexOf('files')).toBeLessThan(order.indexOf('docs'));
-    expect(order.at(-1)).toBe('user');
-    expect(cancelActiveJobsOf).toHaveBeenCalledTimes(1);
-    expect(cancelActiveJobsOf).toHaveBeenCalledWith('uid-1');
+    expect(order.indexOf('docs')).toBeLessThan(order.indexOf('user'));
+    // 지우기 전에 한 번, 계정이 사라진 뒤에 한 번 더 (그 사이 들어온 작업)
+    expect(cancelActiveJobsOf.mock.calls).toEqual([['uid-1'], ['uid-1']]);
+    expect(order.filter((x) => x === 'cancel')).toHaveLength(2);
+    expect(order.lastIndexOf('cancel')).toBeGreaterThan(order.indexOf('user'));
     restore();
   });
 
@@ -127,7 +132,28 @@ describe('계정 삭제 전에 진행 중인 작업을 멈춘다 (#1316)', () =>
     const { order, restore } = stub();
     cancelActiveJobsOf.mockImplementationOnce(async () => { order.push('cancel'); return { found: 3, cancelled: 2, failed: 1 }; });
     await svc.deleteUserAndContent('uid-1');
-    expect(order.at(-1)).toBe('user');
+    expect(order).toContain('user');
+    restore();
+  });
+
+  test('계정이 사라진 뒤 그 사이 들어온 작업을 한 번 더 취소하고 기록을 지운다', async () => {
+    const { order, restore } = stub();
+    const ImageGenerationJob = require('../models/ImageGenerationJob');
+    await svc.deleteUserAndContent('uid-1');
+    const after = order.slice(order.indexOf('user') + 1);
+    expect(after).toEqual(['cancel', 'docs']);
+    expect(ImageGenerationJob.deleteMany).toHaveBeenLastCalledWith({ userId: 'uid-1' });
+    restore();
+  });
+
+  test('마지막 훑기가 실패해도 계정 삭제는 성공으로 끝난다', async () => {
+    const { order, restore } = stub();
+    cancelActiveJobsOf.mockImplementationOnce(async () => { order.push('cancel'); return { found: 0, cancelled: 0, failed: 0 }; })
+      .mockRejectedValueOnce(new Error('db down'));
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+    await expect(svc.deleteUserAndContent('uid-1')).resolves.toBeUndefined();
+    console.error.mockRestore();
+    expect(order).toContain('user');
     restore();
   });
 });

@@ -72,6 +72,18 @@ async function deleteUserAndContent(userId) {
   await deleteMediaFilesFor({ userId });
   await Promise.all(USER_CONTENT_MODELS.map((Model) => Model.deleteMany({ userId })));
   await User.findByIdAndDelete(userId);
+
+  // 지우는 사이에 새로 들어온 작업을 한 번 더 훑는다 (#1316). 계정이 사라진 뒤에는 새 요청이 인증에서 막히므로
+  // 여기서 남는 것은 "지우기 시작한 뒤, 계정이 사라지기 전에" 등록된 것뿐이다. 여기서 실패해도 계정 삭제는 끝난 것이다
+  try {
+    const late = await cancelActiveJobsOf(userId);
+    const swept = await ImageGenerationJob.deleteMany({ userId });
+    if (late.found || swept.deletedCount) {
+      console.log(`🧹 계정 삭제 중에 들어온 작업: 취소 ${late.cancelled} · 기록 삭제 ${swept.deletedCount || 0}`);
+    }
+  } catch (error) {
+    console.error(`⚠️ 계정 삭제 뒤 남은 작업 정리 실패 (사용자 ${userId}): ${error.message}`);
+  }
 }
 
 module.exports = { deleteUserAndContent, USER_CONTENT_MODELS };
