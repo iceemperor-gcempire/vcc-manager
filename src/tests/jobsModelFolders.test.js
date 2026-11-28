@@ -94,6 +94,101 @@ describe('POST /api/jobs/generate — 모델 폴더 (#1086)', () => {
   });
 });
 
+// 모델 이름은 이 파일이 이미 쓰는 것만 쓴다 (새 이름은 넣지 않는다)
+describe('POST /api/jobs/generate — 모델 노출 목록 (#1261)', () => {
+  const listed = { ...wb, allowedModelFolders: [], modelExposurePolicy: 'whitelist', modelWhitelist: ['qwen\\ok.safetensors', 'qwen\\picked.safetensors'] };
+  const use = (doc) => Workboard.findById.mockImplementation(() => wbQuery(doc));
+
+  test('목록에 없는 모델 → 400 이고 작업을 만들지 않는다', async () => {
+    use(listed);
+    const res = await generate({ additionalParams: { base_model: 'qwen\\field.safetensors' } });
+    expect(res.status).toBe(400);
+    expect(res.body.message).toContain('정해 둔 모델만');
+    expect(res.body.message).toContain('qwen\\field.safetensors');
+    expect(addImageGenerationJob).not.toHaveBeenCalled();
+  });
+
+  test('목록에 있는 모델 → 작업을 만든다', async () => {
+    use(listed);
+    const res = await generate({ additionalParams: { base_model: 'qwen\\picked.safetensors' } });
+    expect(res.status).toBe(201);
+    expect(addImageGenerationJob).toHaveBeenCalledTimes(1);
+  });
+
+  test('경로 구분자 · 대소문자만 다른 것은 같은 모델로 본다', async () => {
+    use(listed);
+    expect((await generate({ additionalParams: { base_model: 'QWEN/Ok.safetensors' } })).status).toBe(201);
+  });
+
+  test('top-level aiModel 로 보내도 같은 판정이다', async () => {
+    use(listed);
+    expect((await generate({ aiModel: 'qwen\\field.safetensors', additionalParams: {} })).status).toBe(400);
+    expect((await generate({ aiModel: { key: 'q', value: 'qwen\\ok.safetensors' }, additionalParams: {} })).status).toBe(201);
+  });
+
+  test('목록이 비어 있으면 어떤 모델도 통과하지 못한다 (선택 목록도 0개를 보여 준다)', async () => {
+    use({ ...listed, modelWhitelist: [] });
+    expect((await generate({ additionalParams: { base_model: 'qwen\\ok.safetensors' } })).status).toBe(400);
+    expect(addImageGenerationJob).not.toHaveBeenCalled();
+  });
+
+  test('정책이 full 이면 목록이 남아 있어도 거르지 않는다', async () => {
+    use({ ...listed, modelExposurePolicy: 'full' });
+    expect((await generate({ additionalParams: { base_model: 'qwen\\field.safetensors' } })).status).toBe(201);
+  });
+
+  test('폴더 제한과 목록이 함께 있으면 둘 다 통과해야 한다', async () => {
+    use({ ...listed, allowedModelFolders: ['qwen/'], modelWhitelist: ['qwen\\ok.safetensors', 'Z-Image\\z.safetensors'] });
+    const outOfFolder = await generate({ additionalParams: { base_model: 'Z-Image\\z.safetensors' } });   // 목록에는 있지만 폴더 밖
+    expect(outOfFolder.status).toBe(400);
+    expect(outOfFolder.body.message).toContain('qwen/');
+    const notListed = await generate({ additionalParams: { base_model: 'qwen\\field.safetensors' } });    // 폴더 안이지만 목록 밖
+    expect(notListed.status).toBe(400);
+    expect(notListed.body.message).toContain('정해 둔 모델만');
+    expect((await generate({ additionalParams: { base_model: 'qwen\\ok.safetensors' } })).status).toBe(201);
+    expect(addImageGenerationJob).toHaveBeenCalledTimes(1);
+  });
+
+  test('베이스 모델 칸이 없는 판은 목록 정책이 있어도 거르지 않는다', async () => {
+    use({ ...listed, additionalInputFields: [] });
+    expect((await generate({ additionalParams: {} })).status).toBe(201);
+  });
+});
+
+describe('findModelWhitelistViolation — 판정만', () => {
+  const { findModelWhitelistViolation, findModelFolderViolation } = require('../services/modelFolderGuard');
+  const board = (over = {}) => ({ modelExposurePolicy: 'whitelist', modelWhitelist: ['qwen\\ok.safetensors'], additionalInputFields: [{ name: 'base_model', type: 'baseModel' }], ...over });
+
+  test('목록에 있으면 null, 없으면 사유', () => {
+    expect(findModelWhitelistViolation(board(), 'qwen\\ok.safetensors')).toBeNull();
+    expect(findModelWhitelistViolation(board(), 'qwen\\field.safetensors')).toMatch(/정해 둔 모델만/);
+  });
+
+  test('이름의 일부만 같은 것은 통과하지 못한다 (정확히 같은 파일이어야 한다)', () => {
+    expect(findModelWhitelistViolation(board(), 'ok.safetensors')).not.toBeNull();
+    expect(findModelWhitelistViolation(board(), 'qwen\\ok.safetensors.bak')).not.toBeNull();
+    expect(findModelWhitelistViolation(board(), 'other\\qwen\\ok.safetensors')).not.toBeNull();
+  });
+
+  test.each([undefined, null, 'full', 'WHITELIST', ''])('정책이 %p 면 거르지 않는다', (policy) => {
+    expect(findModelWhitelistViolation(board({ modelExposurePolicy: policy }), 'qwen\\field.safetensors')).toBeNull();
+  });
+
+  test.each([undefined, null, 'qwen\\ok.safetensors', {}])('목록 값이 배열이 아니면(%p) 빈 목록으로 본다 — 통과시키지 않는다', (list) => {
+    expect(findModelWhitelistViolation(board({ modelWhitelist: list }), 'qwen\\ok.safetensors')).not.toBeNull();
+  });
+
+  test('모델 값이 비어 있으면 여기서 막지 않는다 — 필수값 검사가 막는다', () => {
+    expect(findModelFolderViolation(board(), {})).toBeNull();
+    expect(findModelFolderViolation(board(), { additionalParams: { base_model: '' } })).toBeNull();
+  });
+
+  test('작업판이 없으면 null', () => {
+    expect(findModelFolderViolation(null, {})).toBeNull();
+    expect(findModelWhitelistViolation(undefined, 'x')).toBeNull();
+  });
+});
+
 describe('POST /api/jobs/generate — top-level aiModel·imageSize (#1174)', () => {
   const recorded = () => addImageGenerationJob.mock.calls[0][2];
 
