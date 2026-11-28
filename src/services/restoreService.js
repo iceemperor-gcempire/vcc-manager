@@ -447,6 +447,13 @@ async function executeRestore(jobId, zipPath, options = {}) {
       console.error('복원 후 큐 정리 실패:', queueErr.message);
     }
 
+    // 복원된 작업 기록 가운데 "대기 중 · 처리 중"인 것은 실행될 길이 없다 (대기열을 비웠다) — 실패로 정리한다 (#1338)
+    try {
+      await require('./jobReconcileService').failInterruptedAfterRestore();
+    } catch (reconcileErr) {
+      console.error('복원 후 작업 정리 실패:', reconcileErr.message);
+    }
+
     await job.complete(statistics);
 
     return job;

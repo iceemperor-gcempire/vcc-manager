@@ -333,10 +333,22 @@ describe('워커의 시작 승인 — 생성 전에 작업 기록에서 pending 
     await expect(queueService.claimStart('job-1')).resolves.toMatchObject({ ok: false, reason: expect.stringMatching(/지워짐/) });
   });
 
-  test('못 잡았는데 이미 processing → 이어서 한다 (재시작 뒤 대기열이 같은 작업을 다시 돌리는 경우)', async () => {
-    ImageGenerationJob.transitionStatus.mockResolvedValueOnce(null);
+  test('못 잡았는데 이미 processing → 다시 돌리지 않고 실패로 끝낸다 (하다 만 작업을 대기열이 다시 넘긴 것, #1338)', async () => {
+    ImageGenerationJob.transitionStatus.mockResolvedValueOnce(null).mockResolvedValueOnce({ status: 'failed' });
     status('processing');
-    await expect(queueService.claimStart('job-1')).resolves.toEqual({ ok: true, resumed: true });
+    await expect(queueService.claimStart('job-1')).resolves.toMatchObject({ ok: false });
+    const [id, to, data] = ImageGenerationJob.transitionStatus.mock.calls[1];
+    expect([id, to]).toEqual(['job-1', 'failed']);
+    expect(data.error.code).toBe('INTERRUPTED');
+    expect(data.error.message).toMatch(/두 번 하지 않도록/);
+  });
+
+  test('다시 넘겨진 작업은 생성 단계로 가지 않는다 — 같은 생성을 두 번 제출하지 않는다', async () => {
+    ImageGenerationJob.transitionStatus.mockResolvedValueOnce(null).mockResolvedValueOnce({ status: 'failed' });
+    status('processing');
+    const bull = { id: '7', data: { jobId: 'job-1', workboardData: { serverType: 'NoSuchServer', outputFormat: 'image' }, inputData: {} }, progress: jest.fn() };
+    // 없는 서버 종류인데도 "지원하지 않는" 오류가 아니라 조용히 끝난다 = 생성 단계에 닿지 않았다
+    await expect(queueService.processImageGeneration(bull)).resolves.toEqual({ cancelled: true });
   });
 
   test('못 잡았고 여전히 pending 으로 읽힌다 → 시작하지 않는다 (승인 없이 돌리지 않는다)', async () => {
