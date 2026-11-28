@@ -64,6 +64,13 @@ describe('submitGenerationRequest — 검증 실패는 상태 코드가 실린 �
     ['베이스 모델 칸은 있는데 값 없음', { workboardId: 'wb-1', prompt: 'p' },
       () => Workboard.findById.mockResolvedValue(board({ additionalInputFields: [{ name: 'base_model', label: '모델', type: 'baseModel' }] })),
       400, /베이스 모델이 지정되지 않았습니다/],
+    // #1163 — 값 검사는 라우트가 아니라 서비스에 있어야 채팅 도구의 생성 요청도 걸린다
+    ['선택지 밖 값', { workboardId: 'wb-1', prompt: 'p', additionalParams: { length: '362' } },
+      () => Workboard.findById.mockResolvedValue(board({ additionalInputFields: [{ name: 'length', label: '길이', type: 'select', options: [{ value: '124' }, { value: '244' }] }] })),
+      400, /지원하지 않는 값입니다: 길이 = 362/],
+    ['범위 밖 숫자', { workboardId: 'wb-1', prompt: 'p', additionalParams: { cfg: 9 } },
+      () => Workboard.findById.mockResolvedValue(board({ additionalInputFields: [{ name: 'cfg', label: 'CFG', type: 'number', validation: { min: 1, max: 5 } }] })),
+      400, /지원하지 않는 값입니다: CFG = 9/],
   ])('%s', async (_name, body, arrange, status, message) => {
     arrange();
     const e = await rejection(body);

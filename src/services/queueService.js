@@ -3,6 +3,7 @@ const Redis = require('redis');
 const path = require('path');
 const fs = require('fs');
 const crypto = require('crypto');
+const { jobStopReason } = require('./jobCancelCheck');
 const sharp = require('sharp');
 const comfyUIService = require('./comfyUIService');
 const geminiService = require('./geminiService');
@@ -290,7 +291,7 @@ async function handleOpenAIImage({ workboardData, inputData, job, signal }) {
   };
 }
 
-async function handleComfyUIWorkflow({ workboardData, inputData, job, jobId }) {
+async function handleComfyUIWorkflow({ workboardData, inputData, job, jobId, signal }) {
   // 미첨부 시 입력 슬롯이 통째로 제거되는 필드 (#771 `_vcc.omitInputsUnless`).
   // 이 필드들은 흰 PNG 를 올려도 모델에 도달하지 않으므로 업로드 자체를 건너뛴다 (#786).
   const omitConditionedFields = new Set(getOmitConditionedFieldNames(workboardData.workflowData));
@@ -354,7 +355,8 @@ async function handleComfyUIWorkflow({ workboardData, inputData, job, jobId }) {
     workboardData.serverUrl,
     workflowJson,
     (progress) => job.progress(20 + (progress * 0.7)),
-    workboardData.timeout || 300000
+    workboardData.timeout || 300000,
+    { signal }   // 사용자 취소를 ComfyUI 까지 전달 (#1327)
   );
   job.progress(90);
 
@@ -370,8 +372,10 @@ async function handleComfyUIWorkflow({ workboardData, inputData, job, jobId }) {
   return { ...result, seed: actualSeed };
 }
 
-// 진행 중 잡의 AbortController — 취소 시 외부 API HTTP 호출 즉시 중단용 (#539)
-// in-memory 라 단일 백엔드 인스턴스 전제. ComfyUI 경로는 재매칭 플로우 보존을 위해 제외.
+// 진행 중 잡의 AbortController — 사용자 취소 전용 (#539, #1327)
+// 외부 API 는 HTTP 호출을 끊고, ComfyUI 는 넘겨 둔 prompt 만 취소한다.
+// **시간 초과 · 서버 종료에서는 부르지 않는다** — 그때는 ComfyUI 작업을 살려 두고 다시 맞춘다 (#755).
+// in-memory 라 단일 백엔드 인스턴스 전제.
 const activeJobAborters = new Map();
 
 const abortActiveJob = (jobId) => {
@@ -384,15 +388,11 @@ const abortActiveJob = (jobId) => {
   return false;
 };
 
-// 취소 여부 확인 — worker 체크포인트용 (#521)
+// 취소 · 삭제 여부 확인 — worker 체크포인트용 (#521, #1325). 지워진 작업도 멈춘다
 const isJobCancelled = async (jobId) => {
-  try {
-    const doc = await ImageGenerationJob.findById(jobId).select('status').lean();
-    return doc?.status === 'cancelled';
-  } catch (error) {
-    console.error(`Error checking cancel state for ${jobId}:`, error.message);
-    return false;
-  }
+  const reason = await jobStopReason(jobId);
+  if (reason === 'deleted') console.log(`🗑️  Job ${jobId} 는 지워진 작업 — 생성 · 저장을 하지 않는다`);
+  return !!reason;
 };
 
 const processImageGeneration = async (job) => {
@@ -477,6 +477,10 @@ const processImageGeneration = async (job) => {
     // 취소로 인한 HTTP 중단 — 실패가 아니라 취소 종결 (Bull 재시도 방지) (#539)
     if (aborter.signal.aborted || error.code === 'ERR_CANCELED' || error.name === 'CanceledError') {
       console.log(`🚫 Job ${jobId} — generation aborted by cancel`);
+      // 취소와 같은 때 난 다른 오류는 취소에 가려진다 — 진단용으로만 남긴다 (#1327)
+      if (error.code !== 'ERR_CANCELED' && error.name !== 'CanceledError') {
+        console.warn(`⚠️ Job ${jobId} — 취소 시점에 다른 오류가 있었다: ${error.message}`);
+      }
       return { cancelled: true };
     }
     console.error(`Error processing job ${jobId}:`, error);
@@ -931,6 +935,10 @@ const injectInputsIntoWorkflow = async (workflowTemplate, inputData, workboard =
       
       // 키-값 객체에서 값 추출
       let value = extractValue(rawValue);
+      // 선택 칸에 숫자 0 을 보내면 위에서 빈 값으로 바뀐다 — 선택지 "0" 으로 넣는다 (#1163).
+      // 칸 값 검사(fieldValueGuard)가 통과시킨 값과 실제로 들어가는 값이 같아야 한다
+      const unwrappedRaw = rawValue && typeof rawValue === 'object' && rawValue.value !== undefined ? rawValue.value : rawValue;
+      if (field.type === 'select' && typeof unwrappedRaw === 'number') value = String(unwrappedRaw);
       
       // 필드 타입에 따른 값 변환
       switch (field.type) {
@@ -1166,7 +1174,9 @@ const saveGeneratedMedia = async (jobId, mediaItems, inputData, mediaType, workb
       
       const ext = getExtensionFromMimeType(itemData.mimeType) || itemData.filename?.split('.').pop()
         || ({ video: 'mp4', audio: 'flac' }[mediaType] || 'png');
-      const filename = `generated_${Date.now()}_${i}.${ext}`;
+      // 작업을 여러 개 함께 처리하므로 시각 · 순번만으로는 이름이 겹칠 수 있다. 겹치면 두 결과가 한 파일을
+      // 나눠 갖고, 하나를 지울 때 다른 하나의 파일도 사라진다 — 무작위 조각을 붙인다 (#1314)
+      const filename = `generated_${Date.now()}_${i}_${crypto.randomBytes(4).toString('hex')}.${ext}`;
       const targetDir = path.join(process.env.UPLOAD_PATH || './uploads', subDir);
       
       await fs.promises.mkdir(targetDir, { recursive: true });
@@ -1427,7 +1437,9 @@ const getQueueStats = async () => {
 
 // 취소된 잡을 Bull 큐에서 제거 (#521)
 // waiting/delayed/paused 면 실행 자체를 차단. active 면 worker 체크포인트가 처리.
-const cancelQueueJob = async (queueJobId) => {
+// expectedJobId 를 주면 대기열 항목이 그 작업의 것일 때만 뺀다 (#1325).
+// 복원 뒤에는 대기열 번호가 처음부터 다시 매겨져, 옛 작업 문서에 적힌 번호가 다른 사람의 새 작업을 가리킬 수 있다.
+const cancelQueueJob = async (queueJobId, { expectedJobId } = {}) => {
   if (!imageGenerationQueue || !queueJobId) {
     return { removed: false, state: null };
   }
@@ -1435,6 +1447,10 @@ const cancelQueueJob = async (queueJobId) => {
     const queueJob = await imageGenerationQueue.getJob(queueJobId);
     if (!queueJob) {
       return { removed: false, state: null };
+    }
+    if (expectedJobId && String(queueJob.data?.jobId) !== String(expectedJobId)) {
+      console.warn(`⚠️ Queue job ${queueJobId} 는 다른 작업(${queueJob.data?.jobId})의 것 — 빼지 않는다 (요청 작업 ${expectedJobId})`);
+      return { removed: false, state: 'mismatch' };
     }
     const state = await queueJob.getState();
     if (['waiting', 'delayed', 'paused'].includes(state)) {
