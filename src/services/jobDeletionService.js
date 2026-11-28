@@ -15,6 +15,8 @@ const GeneratedVideo = require('../models/GeneratedVideo');
 const GeneratedAudio = require('../models/GeneratedAudio');
 const ImageGenerationJob = require('../models/ImageGenerationJob');
 const { deleteFile } = require('../utils/fileUpload');
+const { deleteMediaFilesFor } = require('./mediaFileCleanup');
+const { decrementTagCounts } = require('../utils/tagUsage');
 
 const CONTENT_KINDS = [
   { field: 'resultImages', Model: GeneratedImage, label: 'image', countKey: 'deletedImagesCount' },
@@ -82,6 +84,79 @@ async function claimPendingForDeletion(job) {
   if (!fresh) return { ok: false, status: 404, reason: 'Job not found' };
   if (fresh.status === 'pending' || fresh.status === 'processing') return BUSY;
   return { ok: true, job: fresh };
+}
+
+/** "방금 저장한 것"으로 치는 시간. 이보다 오래된 결과는 버리지 않는다 */
+const DISCARD_FRESH_MS = 10 * 60 * 1000;
+
+/** 워커가 돌려준 결과 목록의 키 → 그 종류의 모델 */
+const SAVED_KEYS = [
+  ['images', GeneratedImage],
+  ['videos', GeneratedVideo],
+  ['audios', GeneratedAudio],
+];
+
+/**
+ * 취소 · 삭제된 작업이 그 순간 저장해 버린 결과를 버린다 (#1337).
+ *
+ * 워커는 저장 직전에 작업이 취소 · 삭제됐는지 확인한다. 그 확인을 통과한 직후에 취소가 들어오면 결과가 저장된다.
+ * 작업은 취소로 남고 완료 기록은 거절되므로, 그 결과는 작업 기록에 연결되지 않은 채 내 콘텐츠에 나타난다 —
+ * 취소했는데 결과가 생긴 것이다. 그 결과를 지운다.
+ *
+ * **이 작업이 방금 만들었고, 아무도 손대지 않은 것만 지운다.** 아래가 모두 맞아야 한다:
+ * - 워커가 돌려준 id 다 (종류별로 — 이미지 id 로 영상을 지우지 않는다)
+ * - `jobId` 가 이 작업이고 주인이 그 작업의 사용자다
+ * - 만든 지 10분이 안 됐다 — 같은 완료 기록이 한참 뒤에 다시 와도, 이미 쓰이고 있는 옛 결과를 지우지 않는다
+ * - 만든 뒤로 바뀐 적이 없다 (`updatedAt` = `createdAt`) — 저장되자마자 사용자가 태그를 달거나 고쳤으면 남긴다
+ *
+ * 하나라도 어긋나면 그 문서는 남긴다. 작업 id · 사용자 · 결과 id 가 없으면 아무것도 하지 않는다.
+ * 순서는 파일 → 문서 → 태그 횟수다 (문서를 먼저 지우면 파일 경로를 잃는다. 태그 횟수는 실제로 지워진 만큼만 내린다).
+ *
+ * @param {*} jobId
+ * @param {{ images?: Array, videos?: Array, audios?: Array }} saved 워커가 저장했다고 돌려준 id 들
+ * @param {{ userId: *, now?: number }} owner 그 작업의 사용자
+ * @returns {Promise<{ deleted: number, kept: number }>} `kept` 는 조건에 맞지 않아 남긴 수
+ */
+async function discardJobResults(jobId, saved = {}, { userId, now = Date.now() } = {}) {
+  const groups = SAVED_KEYS.map(([key, Model]) => {
+    const list = Array.isArray(saved?.[key]) ? saved[key] : [];
+    return { Model, ids: [...new Set(list.filter(Boolean).map((item) => String(item?._id ?? item)))] };
+  }).filter((g) => g.ids.length);
+  const requested = groups.reduce((n, g) => n + g.ids.length, 0);
+  if (!jobId || !userId || !requested) return { deleted: 0, kept: 0 };
+
+  const filterFor = (ids) => ({
+    _id: { $in: ids },
+    jobId,
+    userId,
+    createdAt: { $gte: new Date(now - DISCARD_FRESH_MS) },
+    $expr: { $eq: ['$createdAt', '$updatedAt'] },
+  });
+
+  let deleted = 0;
+  for (const { Model, ids } of groups) {
+    const filter = filterFor(ids);
+    const docs = await Model.find(filter).select('tags').lean();
+    if (!docs.length) continue;
+    // 찾은 문서로 범위를 다시 좁힌다 — 파일 삭제와 문서 삭제가 같은 대상을 본다
+    const exact = { ...filter, _id: { $in: docs.map((d) => d._id) } };
+    await deleteMediaFilesFor(exact);
+    const result = await Model.deleteMany(exact);
+    const count = result?.deletedCount || 0;
+    deleted += count;
+    if (!count) continue;
+    // 태그 횟수는 **실제로 지워진 문서**의 것만 내린다. 찾은 뒤 지우기 전에 사용자가 손댄 문서는 조건에서 빠져 남는다 —
+    // 남은 것을 다시 읽어 그만큼은 세지 않는다. 한 문서에 같은 태그가 두 번 있어도 한 번만 센다
+    const survivors = count < docs.length
+      ? new Set((await Model.find({ _id: { $in: docs.map((d) => d._id) } }).select('_id').lean()).map((d) => String(d._id)))
+      : new Set();
+    await decrementTagCounts(docs
+      .filter((d) => !survivors.has(String(d._id)))
+      .map((d) => ({ tags: [...new Set((d.tags || []).map(String))] })));
+  }
+  const kept = requested - deleted;
+  console.log(`🧹 취소 · 삭제된 작업 ${jobId} 가 저장해 버린 결과: 요청 ${requested} → 삭제 ${deleted} · 남김 ${kept}${kept ? ' (이 작업의 것이 아니거나, 오래됐거나, 사용자가 손댄 것)' : ''}`);
+  return { deleted, kept };
 }
 
 /** 작업 기록을 지워도 되는 상태 — 끝난 작업뿐이다 */
@@ -162,4 +237,4 @@ async function deleteJobRecord(job, { deleteContent = false } = {}) {
   return counts;
 }
 
-module.exports = { deleteJobRecord, checkDeletable, claimPendingForDeletion, deleteFinishedJobRecords, CONTENT_KINDS, FINISHED_STATUSES, QUEUE_CLEANUP_TIMEOUT_MS };
+module.exports = { deleteJobRecord, checkDeletable, claimPendingForDeletion, discardJobResults, deleteFinishedJobRecords, CONTENT_KINDS, FINISHED_STATUSES, QUEUE_CLEANUP_TIMEOUT_MS };
