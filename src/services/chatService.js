@@ -8,6 +8,7 @@
 // 호출이 실패해도 기록에는 짝이 맞는 메시지만 남는다 — 짝이 깨진 기록은 다음 턴을 LLM 서버가 거절한다.
 
 const { isTurnInProgress, STALE_TURN_MS } = require('../utils/conversationView'); // 판정은 대화 기록 쪽과 한 곳에 둔다
+const ConversationJob = require('../models/ConversationJob');
 const openAIChatService = require('./openAIChatService');
 const openAIResponsesService = require('./openAIResponsesService');
 const { runToolLoop } = require('./llmToolLoop');
@@ -124,6 +125,9 @@ async function toModelMessages(conversation, { vision }) {
   }));
 }
 
+/** 턴이 도는 동안 대화의 갱신 시각을 찍는 간격 — STALE_TURN_MS 보다 훨씬 짧아야 한다 */
+const TURN_HEARTBEAT_MS = 60 * 1000;
+
 const stamp = (messages) => messages.map((m) => ({ ...m, createdAt: new Date() }));
 
 /**
@@ -158,6 +162,14 @@ async function runChatTurn({ user, conversation, workboard, emit = () => {}, log
     return { ok: false, error: message, usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 }, jobIds: state.jobIds, rounds: savedRounds, limitReached: false };
   };
 
+  // 도구 없이 길게 이어지는 응답은 중간 저장이 없다. 도는 동안 갱신 시각을 찍어 죽은 턴으로 보이지 않게 한다 —
+  // 안 찍으면 STALE_TURN_MS 뒤에 다른 탭의 삭제·재전송이 통과한다 (#1331). 문서 인스턴스는 건드리지 않는다
+  const heartbeat = setInterval(() => {
+    ConversationJob.updateOne({ _id: conversation._id, status: 'processing' }, { $set: { updatedAt: new Date() } })
+      .catch((e) => log(`[chat] heartbeat 실패 conversation=${conversation._id}: ${e.message}`));
+  }, TURN_HEARTBEAT_MS);
+  if (typeof heartbeat.unref === 'function') heartbeat.unref();
+
   let result;
   try {
     const messages = await toModelMessages(conversation, { vision: sendsVision(workboard) });
@@ -188,6 +200,8 @@ async function runChatTurn({ user, conversation, workboard, emit = () => {}, log
     });
   } catch (e) {
     return fail(e.message || 'LLM 호출에 실패했습니다.');
+  } finally {
+    clearInterval(heartbeat);
   }
 
   if (!result.content || !String(result.content).trim()) {
@@ -233,4 +247,5 @@ module.exports = {
   CHAT_SYSTEM_PROMPT,
   CHAT_MAX_ROUNDS,
   STALE_TURN_MS,
+  TURN_HEARTBEAT_MS,
 };

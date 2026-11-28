@@ -36,6 +36,21 @@ describe('normalizeGenerationParams', () => {
     expect(r.filled.sort()).toEqual(['base_model', 'hires', 'size', 'steps', 'upscale']);
   });
 
+  test('기본값이 선택지에 없는 select 는 첫 선택지로 바꾸지 않고 비워 둔다 — 등록 쪽 값 검사가 거절한다 (#1331)', () => {
+    const wb = { additionalInputFields: [
+      { name: 'length', type: 'select', defaultValue: '362', options: [{ key: '5초', value: '124' }, { key: '10초', value: '244' }] },
+      { name: 'frames', type: 'select', defaultValue: 4, options: [{ key: '넷', value: '4' }] },
+    ] };
+    const r = normalizeGenerationParams(wb, undefined);
+    expect(r.errors).toEqual([]);
+    expect(r.additionalParams).not.toHaveProperty('length');
+    expect(r.filled).toEqual(['frames']);
+    // 숫자 4 와 글자 "4" 는 같은 값이다 (값 검사와 같은 견줌)
+    expect(r.additionalParams.frames).toEqual({ key: '넷', value: '4' });
+    // 값을 직접 고르면 그대로 통과한다
+    expect(normalizeGenerationParams(wb, { length: '244' }).additionalParams.length).toEqual({ key: '10초', value: '244' });
+  });
+
   test('기본값도 값도 없는 칸과 첨부 칸은 비워 둔다', () => {
     const r = normalizeGenerationParams(board(), {});
     expect(r.additionalParams).not.toHaveProperty('note');

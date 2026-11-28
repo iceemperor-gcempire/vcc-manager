@@ -7,6 +7,9 @@ jest.mock('../middleware/auth', () => ({
 }));
 jest.mock('../models/Workboard', () => ({ find: jest.fn(), findById: jest.fn() }));
 jest.mock('../models/ImageGenerationJob', () => ({ findById: jest.fn(), updateOne: jest.fn(async () => ({})) }));
+jest.mock('../models/GeneratedImage', () => ({ find: jest.fn() }));
+jest.mock('../models/GeneratedVideo', () => ({ find: jest.fn() }));
+jest.mock('../models/GeneratedAudio', () => ({ find: jest.fn() }));
 jest.mock('../services/workboardReadiness', () => ({ checkWorkboardReadiness: jest.fn() }));
 jest.mock('../services/generationRequest', () => {
   class GenerationRequestError extends Error {
@@ -17,6 +20,9 @@ jest.mock('../services/generationRequest', () => {
 
 const Workboard = require('../models/Workboard');
 const ImageGenerationJob = require('../models/ImageGenerationJob');
+const GeneratedImage = require('../models/GeneratedImage');
+const GeneratedVideo = require('../models/GeneratedVideo');
+const GeneratedAudio = require('../models/GeneratedAudio');
 const { checkWorkboardReadiness } = require('../services/workboardReadiness');
 const { submitGenerationRequest, GenerationRequestError } = require('../services/generationRequest');
 const { createChatTools, TOOL_DEFINITIONS, MAX_FOUND_WORKBOARDS, MAX_GENERATIONS_PER_TURN } = require('../services/chatTools');
@@ -230,6 +236,23 @@ describe('generate', () => {
 
 describe('get_job', () => {
   const lean = (doc) => ({ lean: async () => doc });
+
+  // 있는 것만 돌려주는 가짜 조회 — 조건의 id 중 present 에 든 것만
+  const having = (present) => (filter) => ({ select: () => ({ lean: async () => filter._id.$in.filter((x) => present.includes(x)).map((x) => ({ _id: x })) }) });
+  beforeEach(() => {
+    GeneratedImage.find.mockImplementation(having([id('r')]));
+    GeneratedVideo.find.mockImplementation(having([]));
+    GeneratedAudio.find.mockImplementation(having([]));
+  });
+
+  test('지운 생성물의 id 는 돌려주지 않는다 — 작업에 적힌 순서는 지킨다 (#1331)', async () => {
+    GeneratedImage.find.mockImplementation(having([id('c'), id('a')]));
+    ImageGenerationJob.findById.mockReturnValue(lean({ _id: id('j'), userId: user._id, status: 'completed', progress: 100, resultImages: [id('a'), id('b'), id('c')], resultVideos: [id('d')] }));
+    const r = await make().handlers.get_job({ jobId: id('j') });
+    expect(r.resultImageIds).toEqual([id('a'), id('c')]);
+    expect(r.resultVideoIds).toEqual([]);
+    expect(GeneratedAudio.find).not.toHaveBeenCalled(); // 결과가 없는 종류는 조회하지 않는다
+  });
 
   test('내 작업의 상태와 결과 id', async () => {
     ImageGenerationJob.findById.mockReturnValue(lean({ _id: id('j'), userId: user._id, status: 'completed', progress: 100, resultImages: [id('r')], resultVideos: [] }));
