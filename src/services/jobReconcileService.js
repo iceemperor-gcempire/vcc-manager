@@ -69,11 +69,20 @@ async function failInterruptedOnStartup(queue) {
 }
 
 /**
- * 복원이 끝났고 대기열을 비운 뒤에 한 번. 대기 중 · 처리 중인 작업은 모두 실행될 길이 없다 → 실패.
+ * 복원이 끝났고 **대기열을 비우는 데 성공한 뒤에** 한 번. 복원 전에 만들어진 대기 중 · 처리 중 작업은
+ * 실행될 길이 없다 → 실패.
+ *
+ * `before` 보다 나중에 만들어진 작업은 건드리지 않는다. 복원이 도는 사이에 들어온 작업
+ * (잠금 전에 통과한 요청, 돌고 있던 파이프라인이 만든 다음 단계)은 비운 뒤의 대기열에 살아 있다.
+ * @param {{ before: Date }} options 복원을 시작한 시각. 없으면 아무것도 하지 않는다
  * @returns {Promise<{ found: number, failed: number }>}
  */
-async function failInterruptedAfterRestore() {
-  const active = await ImageGenerationJob.find({ status: { $in: ['pending', 'processing'] } }).select('_id').lean();
+async function failInterruptedAfterRestore({ before } = {}) {
+  if (!(before instanceof Date) || Number.isNaN(before.getTime())) {
+    console.log('🩹 복원 뒤 작업 정리: 기준 시각이 없어 건너뛴다');
+    return { found: 0, failed: 0 };
+  }
+  const active = await ImageGenerationJob.find({ status: { $in: ['pending', 'processing'] }, createdAt: { $lt: before } }).select('_id').lean();
   let failed = 0;
   for (const job of active) {
     try {
@@ -82,7 +91,7 @@ async function failInterruptedAfterRestore() {
       console.error(`⚠️ 작업 ${job._id} 정리 실패: ${error.message}`);
     }
   }
-  console.log(`🩹 복원 뒤 작업 정리: 대기 중 · 처리 중 ${active.length} → 실패 ${failed}`);
+  console.log(`🩹 복원 뒤 작업 정리: 복원 전에 만들어진 대기 중 · 처리 중 ${active.length} → 실패 ${failed}`);
   return { found: active.length, failed };
 }
 

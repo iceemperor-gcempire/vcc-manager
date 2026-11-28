@@ -446,6 +446,15 @@ const isJobCancelled = async (jobId) => {
 
 const processImageGeneration = async (job) => {
   const { jobId, workboardData, inputData } = job.data;
+
+  // 같은 작업을 이 프로세스가 지금 돌리고 있는데 대기열이 한 번 더 넘겼다 (잠금만 풀린 경우).
+  // 살아 있는 실행이 끝까지 하게 두고, 이 호출은 아무것도 건드리지 않고 끝낸다 — 작업을 실패로 바꾸지도,
+  // 살아 있는 실행의 중단 핸들을 덮어쓰지도 않는다 (#1338)
+  if (activeJobAborters.has(String(jobId))) {
+    console.warn(`⚠️ Job ${jobId} — 이미 이 프로세스가 실행 중인데 대기열이 다시 넘겼다. 이 호출은 건너뛴다`);
+    return { cancelled: true };
+  }
+
   const aborter = new AbortController();
   activeJobAborters.set(String(jobId), aborter);
 
@@ -1430,6 +1439,7 @@ const addImageGenerationJob = async (userId, workboardId, inputData, marker = {}
 
     await job.save();
     
+    try {
     await imageGenerationQueue.add('generateImage', {
       jobId: job._id.toString(),
       workboardData: {
@@ -1449,6 +1459,16 @@ const addImageGenerationJob = async (userId, workboardId, inputData, marker = {}
       priority: inputData.priority || 0,
       jobId: job.queueJobId
     });
+    } catch (enqueueError) {
+      // 작업 기록은 저장됐는데 대기열에 넣지 못했다. 그대로 두면 실행될 길 없는 "대기 중"으로 남는다 —
+      // 실패로 바꾸고 원래 오류를 그대로 올린다 (#1338)
+      try {
+        await require('./jobReconcileService').markInterrupted(job._id, '작업을 대기열에 넣지 못했습니다. 다시 시도해 주세요');
+      } catch (markError) {
+        console.error(`⚠️ 대기열 등록 실패 뒤 작업 ${job._id} 를 실패로 바꾸지 못했다: ${markError.message}`);
+      }
+      throw enqueueError;
+    }
     // 등록 뒤에 작업 문서를 다시 쓰지 않는다 — 워커가 벌써 가져가 processing 으로 바꿨을 수 있다 (#1328)
     await workboard.incrementUsage();
     

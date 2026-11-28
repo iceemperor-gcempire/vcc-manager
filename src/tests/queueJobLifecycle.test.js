@@ -310,6 +310,60 @@ describe('워커 이벤트 — 조건부 갱신으로만 쓴다 (#1328)', () => 
   });
 });
 
+describe('대기열이 살아 있는 작업을 한 번 더 넘겼을 때 (#1338)', () => {
+  const bull = () => ({ id: '7', data: { jobId: 'job-live', workboardData: { serverType: 'NoSuchServer', outputFormat: 'image' }, inputData: {} }, progress: jest.fn() });
+
+  test('이 프로세스가 돌리고 있는 작업이면 건너뛴다 — 실패로 바꾸지 않고, 살아 있는 실행의 중단 핸들도 그대로다', async () => {
+    let release;
+    // 첫 실행이 시작 승인에서 멈춰 있게 한다 (= 실행 중)
+    ImageGenerationJob.transitionStatus.mockImplementationOnce(() => new Promise((r) => { release = r; }));
+    const first = queueService.processImageGeneration(bull()).catch((e) => e);
+    await new Promise((r) => setImmediate(r));
+
+    const second = await queueService.processImageGeneration(bull());
+    expect(second).toEqual({ cancelled: true });
+    expect(ImageGenerationJob.transitionStatus).toHaveBeenCalledTimes(1);          // 둘째 호출은 상태를 건드리지 않았다
+    expect(queueService.abortActiveJob('job-live')).toBe(true);                    // 중단 핸들은 첫 실행의 것이 살아 있다
+
+    release({ status: 'processing' });
+    await first;
+    expect(queueService.abortActiveJob('job-live')).toBe(false);                   // 첫 실행이 끝나면 핸들이 치워진다
+  });
+
+  test('앞선 실행이 끝난 뒤에 다시 넘겨진 것은 건너뛰지 않고 보통의 판정을 받는다', async () => {
+    ImageGenerationJob.transitionStatus.mockResolvedValueOnce(null);
+    ImageGenerationJob.findById.mockReturnValue({ select: () => ({ lean: async () => ({ status: 'completed' }) }) });
+    await expect(queueService.processImageGeneration(bull())).resolves.toEqual({ cancelled: true });
+    expect(ImageGenerationJob.transitionStatus).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('대기열에 넣지 못한 작업 (#1338)', () => {
+  beforeEach(() => {
+    Workboard.findById.mockReturnValue({ populate: async () => ({ isActive: true, workflowData: '{}', serverId: { serverType: 'ComfyUI', configuration: {} }, outputFormat: 'image', serverUrl: 'http://comfy.example.com', additionalInputFields: [], incrementUsage: jest.fn(async () => {}) }) });
+  });
+
+  test('실패로 바꾸고 원래 오류를 그대로 올린다 — 실행될 길 없는 "대기 중"으로 남기지 않는다', async () => {
+    mockQueue.add.mockRejectedValueOnce(new Error('redis down'));
+    await expect(queueService.addImageGenerationJob('user-1', 'wb-1', { prompt: 'p' })).rejects.toThrow('redis down');
+    const failed = ImageGenerationJob.transitionStatus.mock.calls.filter(([, to]) => to === 'failed');
+    expect(failed).toHaveLength(1);
+    expect(failed[0][2].error.code).toBe('INTERRUPTED');
+    expect(failed[0][2].error.message).toMatch(/대기열에 넣지 못했습니다/);
+  });
+
+  test('실패로 바꾸는 것마저 실패해도 원래 오류를 올린다', async () => {
+    mockQueue.add.mockRejectedValueOnce(new Error('redis down'));
+    ImageGenerationJob.transitionStatus.mockRejectedValueOnce(new Error('db down'));
+    await expect(queueService.addImageGenerationJob('user-1', 'wb-1', { prompt: 'p' })).rejects.toThrow('redis down');
+  });
+
+  test('정상으로 넣었으면 상태를 건드리지 않는다', async () => {
+    await queueService.addImageGenerationJob('user-1', 'wb-1', { prompt: 'p' });
+    expect(ImageGenerationJob.transitionStatus).not.toHaveBeenCalled();
+  });
+});
+
 describe('워커의 시작 승인 — 생성 전에 작업 기록에서 pending → processing 을 직접 잡는다 (#1333)', () => {
   const status = (value) => ImageGenerationJob.findById.mockReturnValue({ select: () => ({ lean: async () => (value === null ? null : { status: value }) }) });
 

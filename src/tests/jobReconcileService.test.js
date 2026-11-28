@@ -141,25 +141,41 @@ describe('failInterruptedOnStartup — 백엔드가 뜰 때', () => {
 });
 
 describe('failInterruptedAfterRestore — 복원이 끝났을 때', () => {
-  test('대기 중 · 처리 중인 작업을 모두 실패로 바꾼다 (대기열을 비웠다)', async () => {
+  const BEFORE = new Date('2026-11-29T00:00:00Z');
+
+  test('복원 전에 만들어진 대기 중 · 처리 중 작업을 실패로 바꾼다 (대기열을 비웠다)', async () => {
     rows([{ _id: 'a' }, { _id: 'b' }]);
-    expect(await failInterruptedAfterRestore()).toEqual({ found: 2, failed: 2 });
-    expect(ImageGenerationJob.find.mock.calls).toEqual([[{ status: { $in: ['pending', 'processing'] } }]]);
+    expect(await failInterruptedAfterRestore({ before: BEFORE })).toEqual({ found: 2, failed: 2 });
     for (const [, to, data] of ImageGenerationJob.transitionStatus.mock.calls) {
       expect(to).toBe('failed');
       expect(data.error).toEqual({ message: MESSAGES.restore, code: INTERRUPTED_CODE });
     }
   });
 
+  test('조건에 "복원 시작 전에 만들어진 것"이 들어 있다 — 복원이 도는 사이 들어온 작업은 건드리지 않는다', async () => {
+    rows([]);
+    await failInterruptedAfterRestore({ before: BEFORE });
+    expect(ImageGenerationJob.find.mock.calls).toEqual([[{ status: { $in: ['pending', 'processing'] }, createdAt: { $lt: BEFORE } }]]);
+  });
+
+  test.each([[undefined], [{}], [{ before: undefined }], [{ before: null }], [{ before: '2026-11-29' }], [{ before: 1764374400000 }], [{ before: new Date('nope') }]])(
+    '기준 시각이 없거나 날짜가 아니면(%j) 조회도 하지 않는다 — 전부를 대상으로 삼지 않는다',
+    async (options) => {
+      expect(await failInterruptedAfterRestore(options)).toEqual({ found: 0, failed: 0 });
+      expect(ImageGenerationJob.find).not.toHaveBeenCalled();
+      expect(ImageGenerationJob.transitionStatus).not.toHaveBeenCalled();
+    }
+  );
+
   test('하나가 실패해도 나머지는 계속한다', async () => {
     rows([{ _id: 'a' }, { _id: 'b' }, { _id: 'c' }]);
     ImageGenerationJob.transitionStatus.mockRejectedValueOnce(new Error('blip'));
-    expect(await failInterruptedAfterRestore()).toEqual({ found: 3, failed: 2 });
+    expect(await failInterruptedAfterRestore({ before: BEFORE })).toEqual({ found: 3, failed: 2 });
   });
 
   test('정리할 것이 없으면 아무것도 바꾸지 않고 0건이었다고 남긴다', async () => {
     rows([]);
-    expect(await failInterruptedAfterRestore()).toEqual({ found: 0, failed: 0 });
+    expect(await failInterruptedAfterRestore({ before: BEFORE })).toEqual({ found: 0, failed: 0 });
     expect(ImageGenerationJob.transitionStatus).not.toHaveBeenCalled();
     expect(console.log.mock.calls.flat().join(' ')).toMatch(/0 → 실패 0/);
   });
@@ -180,8 +196,21 @@ describe('언제 부르는가', () => {
 
   test('복원 뒤 정리는 대기열을 비운 다음에 한다', () => {
     const src = read('services/restoreService.js');
-    expect(src.indexOf('clearImageGenerationQueue()')).toBeLessThan(src.indexOf('failInterruptedAfterRestore()'));
-    expect(src.indexOf('failInterruptedAfterRestore()')).toBeLessThan(src.indexOf('await job.complete(statistics)'));
+    const clear = src.indexOf('clearImageGenerationQueue()');
+    const reconcile = src.indexOf('failInterruptedAfterRestore(');
+    expect(clear).toBeGreaterThan(-1);
+    expect(clear).toBeLessThan(reconcile);
+    expect(reconcile).toBeLessThan(src.indexOf('await job.complete(statistics)'));
+  });
+
+  test('복원 뒤 정리는 대기열을 실제로 비웠을 때만 하고, 복원을 시작한 시각을 기준으로 넘긴다', () => {
+    const src = read('services/restoreService.js');
+    expect(src).toMatch(/if \(imageQueueCleared\) await require\('\.\/jobReconcileService'\)\.failInterruptedAfterRestore\(\{ before: restoreStartedAt \}\)/);
+    expect(src).toMatch(/imageQueueCleared = !!cleared\?\.cleared/);
+    // 기준 시각은 복원 함수의 맨 앞에서 잡는다 (스냅샷 · 압축 풀기보다 먼저)
+    const fn = src.indexOf('async function executeRestore(');
+    expect(src.indexOf('const restoreStartedAt = new Date();')).toBeGreaterThan(fn);
+    expect(src.indexOf('const restoreStartedAt = new Date();')).toBeLessThan(src.indexOf("job.status = 'processing';", fn));
   });
 
   test('작업을 "하다 만 것"으로 실패시키는 곳은 세 곳뿐이다 — 시작 · 복원 · 다시 넘겨졌을 때', () => {
