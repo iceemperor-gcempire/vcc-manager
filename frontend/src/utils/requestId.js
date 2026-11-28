@@ -26,3 +26,9 @@ export function pickRequestId(pending, key, make = newRequestId, now = Date.now(
 
 /** 실패한 전송의 id 를 다시 쓸 일이 있는가 — 서버가 거절한 것(4xx)은 저장되지 않았다. 409(응답 중)와 5xx · 연결 실패는 알 수 없다 */
 export const mayHaveBeenSaved = (status) => !status || status >= 500 || status === 409;
+
+/**
+ * 앞선 실패와 보내는 곳이 어긋나는가 — 새 대화의 첫 전송 둘이 서로 다른 작업판을 향하면 다른 전송이다.
+ * (새 대화 → 저장된 그 대화로 옮겨 다시 보내는 경우는 같은 전송일 수 있어 가르지 않는다)
+ */
+export const sameTarget = (pending, { sessionId, workboardId }) => !(pending && pending.workboardId && !sessionId && workboardId && pending.workboardId !== workboardId);

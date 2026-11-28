@@ -13,6 +13,7 @@ const { readErrorMessage } = require('./openAIChatService');
 
 // 스트림 조각 사이에 허용하는 침묵. 추론 모델은 첫 글이 나오기까지 오래 조용할 수 있어 넉넉히 둔다
 const STREAM_IDLE_TIMEOUT_MS = 5 * 60 * 1000;
+const STREAM_TOTAL_TIMEOUT_MS = 30 * 60 * 1000;
 
 const extractValue = (input) => (input && typeof input === 'object' && input.value !== undefined ? input.value : input);
 
@@ -216,10 +217,12 @@ const completeStream = async (serverUrl, apiKey, messages, options = {}, onToken
   await new Promise((resolve, reject) => {
     let settled = false;
     let idle = null;
+    let total = null;
     const finish = (err) => {
       if (settled) return;
       settled = true;
       clearTimeout(idle);
+      clearTimeout(total);
       if (err) reject(err); else resolve();
     };
     const arm = () => {
@@ -230,6 +233,12 @@ const completeStream = async (serverUrl, apiKey, messages, options = {}, onToken
       }, idleMs);
     };
     arm();
+    // 조각이 끊이지 않고 오면 침묵 기한은 계속 미뤄진다 — 전체 길이에도 기한을 둔다 (#1340)
+    const totalMs = options.streamTotalTimeout || STREAM_TOTAL_TIMEOUT_MS;
+    total = setTimeout(() => {
+      if (typeof stream.destroy === 'function') stream.destroy();
+      finish(new Error(`OpenAI: 응답이 ${Math.round(totalMs / 60000)}분 넘게 이어져 중단했습니다.`));
+    }, totalMs);
     stream.on('data', (chunk) => {
       if (settled) return;
       arm();
@@ -245,7 +254,12 @@ const completeStream = async (serverUrl, apiKey, messages, options = {}, onToken
         if (!data || data === '[DONE]') continue;
         let json;
         try { json = JSON.parse(data); } catch { continue; }
-        handleEvent(json);
+        // 이 콜백에서 새는 예외는 프로세스의 uncaughtException 으로 간다 — 이 호출의 실패로 돌린다 (#1340)
+        try { handleEvent(json); } catch (e) {
+          if (typeof stream.destroy === 'function') stream.destroy();
+          finish(e);
+          return;
+        }
         // 끝을 알리는 이벤트를 받았으면 연결이 닫히기를 기다리지 않는다
         if (final || failure) {
           if (typeof stream.destroy === 'function') stream.destroy();

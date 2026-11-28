@@ -117,6 +117,15 @@ describe('대화 목록·상세·제목·삭제', () => {
     expect(res.body.data.pagination).toEqual({ current: 1, pages: 1, total: 1 });
   });
 
+  test.each([['-1000', 1], ['0', 30], ['5000', 100], ['abc', 30]])('GET /sessions — limit=%s 은 %s 로 읽는다 (음수로 상한을 넘기지 못한다)', async (given, used) => {
+    const seen = {};
+    const c = chain([]); c.limit = (n) => { seen.limit = n; return c; }; c.skip = (n) => { seen.skip = n; return c; };
+    ConversationJob.find.mockReturnValue(c);
+    ConversationJob.countDocuments.mockResolvedValue(0);
+    await request(app).get(`/api/chat/sessions?limit=${given}&page=2`);
+    expect(seen).toEqual({ limit: used, skip: used });
+  });
+
   test('GET /sessions/:id — 대화와 그 대화에서 만든 내 작업', async () => {
     ConversationJob.findById.mockResolvedValue(chatDoc());
     ImageGenerationJob.find.mockReturnValue(chain([{ _id: hex('j'), status: 'completed' }]));

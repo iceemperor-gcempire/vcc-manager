@@ -16,7 +16,7 @@ import EmptyState from '../components/common/EmptyState';
 import ChatBubble from '../components/common/chat/ChatBubble';
 import ChatSessionList from '../components/chat/ChatSessionList';
 import ChatToolSteps from '../components/chat/ChatToolSteps';
-import { sendKey, pickRequestId, mayHaveBeenSaved } from '../utils/requestId';
+import { sendKey, pickRequestId, mayHaveBeenSaved, sameTarget } from '../utils/requestId';
 import ChatComposer, { MAX_CHAT_ATTACHMENTS, addAttachments } from '../components/chat/ChatComposer';
 import ChatJobPanel from '../components/chat/ChatJobPanel';
 import config from '../config';
@@ -59,6 +59,10 @@ function useFillHeight(bottomGap) {
 const sessionKey = (id) => ['chatSession', id];
 const sessionFetch = (id) => () => chatAPI.getSession(id).then((r) => r.data.data);
 
+const NEW_DRAFT = 'new';
+const EMPTY_DRAFT = Object.freeze({ text: '', attachments: [] });
+export const patchDraft = (all, key, patch) => ({ ...all, [key]: { ...(all[key] || EMPTY_DRAFT), ...patch } });
+
 export default function Chat() {
   const { id: routeId } = useParams();
   const sessionId = routeId || null;
@@ -76,8 +80,16 @@ export default function Chat() {
   const [panelOpen, setPanelOpen] = useState(false);
   const [rootRef, height] = useFillHeight(16);
 
-  const [text, setText] = useState('');
-  const [attachments, setAttachments] = useState([]);
+  // 쓰던 글 · 첨부는 대화마다 따로 둔다 (#1340) — 한 벌만 두면 대화를 바꿔도 남아 엉뚱한 대화로 전송된다.
+  // setText · setAttachments 는 만들어진 때의 대화에 묶인다: 올리는 중에 대화를 바꿔도 첨부는 올리기 시작한 대화에 붙는다
+  const draftKey = sessionId || NEW_DRAFT;
+  const [drafts, setDrafts] = useState({});
+  const { text, attachments } = drafts[draftKey] || EMPTY_DRAFT;
+  const setText = useCallback((value) => setDrafts((all) => patchDraft(all, draftKey, { text: value })), [draftKey]);
+  const setAttachments = useCallback(
+    (change) => setDrafts((all) => patchDraft(all, draftKey, { attachments: typeof change === 'function' ? change((all[draftKey] || EMPTY_DRAFT).attachments) : change })),
+    [draftKey],
+  );
   const [boardChoice, setBoardChoice] = usePersistedState('vcc.chat.workboardId', '');
   // 지금 이 화면이 스트림으로 받고 있는 턴.
   // { sessionId (새 대화는 서버가 알려 줄 때까지 null), base·baseJobs (보낸 순간의 저장본), userRow, turn }
@@ -87,7 +99,13 @@ export default function Chat() {
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
 
   const boardsQuery = useQuery({ queryKey: ['chatWorkboards'], queryFn: () => chatAPI.getWorkboards().then((r) => r.data.data), staleTime: 60 * 1000 });
-  const sessionsQuery = useQuery({ queryKey: ['chatSessions'], queryFn: () => chatAPI.getSessions({ limit: 100 }).then((r) => r.data.data), staleTime: 0 });
+  const sessionsQuery = useQuery({
+    queryKey: ['chatSessions'],
+    queryFn: () => chatAPI.getSessions({ limit: 100 }).then((r) => r.data.data),
+    staleTime: 0,
+    // '응답 중' 인 대화가 있으면 걷힐 때까지 다시 읽는다 — 그 대화를 열어 두지 않아도 (다른 탭 · 새 대화 화면)
+    refetchInterval: (query) => ((query.state.data?.sessions || []).some((x) => x.turnInProgress) ? config.monitoring.recentJobsInterval : false),
+  });
   const boards = boardsQuery.data?.workboards || [];
   const sessions = sessionsQuery.data?.sessions || [];
 
@@ -102,6 +120,8 @@ export default function Chat() {
     retry: (count, err) => err?.response?.status !== 404 && count < 2,
     // 서버에서 턴이 아직 돌거나(화면을 떠났다 돌아온 경우) 끝나지 않은 작업이 있으면 계속 읽는다
     refetchInterval: (query) => {
+      // 그사이 지워진 대화 — 남아 있는 예전 데이터를 보고 계속 묻지 않는다
+      if (query.state.error?.response?.status === 404) return false;
       const d = query.state.data;
       return d && (isSessionBusy(d) || (d.jobs || []).some(isJobActive)) ? config.monitoring.recentJobsInterval : false;
     },
@@ -169,7 +189,8 @@ export default function Chat() {
     // 저장됐는지 모른 채 실패한 전송을 그대로 다시 보내는 것이면 같은 요청 id 를 쓴다 — 서버가 한 번만 받는다 (#1297)
     const payload = { ...(sessionId ? { sessionId } : { workboardId: board._id }), text: body, imageIds: attachments.map((a) => a.imageId) };
     const key = sendKey(payload);
-    const requestId = pickRequestId(retryRef.current, key);
+    const target = { sessionId, workboardId: board?._id };
+    const requestId = pickRequestId(sameTarget(retryRef.current, target) ? retryRef.current : null, key);
     retryRef.current = null;
     let sid = sessionId;
     let settled = false;
@@ -201,6 +222,8 @@ export default function Chat() {
             toast('이미 보낸 메시지입니다. 저장된 대화를 불러옵니다.');
             finish();
           } else if (event === 'done' || event === 'error') {
+            // 턴 밖에서 난 오류는 대화에 남지 않는다 (문구만 온다) — 여기서 알리지 않으면 아무 말 없이 끝난다
+            if (event === 'error' && data?.message && !Array.isArray(data.jobIds)) toast.error(data.message);
             // 턴 안의 오류는 서버가 대화에 남긴다 — 다시 읽으면 대화 아래에 보인다
             finish();
           } else {
@@ -216,12 +239,13 @@ export default function Chat() {
             // 연결 자체가 안 된 경우는 저장됐는지 알 수 없다 — 입력은 되돌리되, 대화를 다시 읽어 올라갔는지 보이게 한다
             toast.error(err.status ? (err.message || '메시지를 보내지 못했습니다.') : '서버에 연결하지 못했습니다. 대화에 이미 올라갔는지 확인한 뒤 다시 보내세요.');
             // 서버가 거절한 것(4xx)은 저장되지 않았다. 그 밖에는 저장됐을 수 있다 — 같은 내용으로 다시 보내면 같은 요청으로 친다
-            if (mayHaveBeenSaved(err.status)) retryRef.current = { key, requestId, at: Date.now() };
-            if (routeRef.current === startedIn) {
-              setText(sent.text);
-              // 기다리는 동안 작업 패널에서 붙인 것이 있으면 버리지 않고 뒤에 잇는다 (#1331)
-              setAttachments((cur) => addAttachments(sent.attachments, cur));
-            }
+            if (mayHaveBeenSaved(err.status)) retryRef.current = { key, requestId, at: Date.now(), workboardId: startedIn ? null : target.workboardId };
+            // 보낸 대화의 입력란으로 되돌린다 (이 setter 들은 보낸 대화에 묶여 있다 — 그사이 다른 대화를 열었어도 거기에 넣지 않는다).
+            // 기다리는 동안 더 쓴 글 · 붙인 첨부는 버리지 않는다 (#1331)
+            setDrafts((all) => {
+              const now = all[draftKey] || EMPTY_DRAFT;
+              return patchDraft(all, draftKey, { text: now.text || sent.text, attachments: addAttachments(sent.attachments, now.attachments) });
+            });
             settled = true;
             setLive(null);
             if (sid) queryClient.invalidateQueries({ queryKey: sessionKey(sid) });
@@ -242,6 +266,7 @@ export default function Chat() {
     try {
       await chatAPI.renameSession(s._id, title);
       queryClient.invalidateQueries({ queryKey: ['chatSessions'] });
+      queryClient.invalidateQueries({ queryKey: sessionKey(s._id) }); // 열어 둔 대화의 제목도
     } catch (err) {
       toast.error(err.response?.data?.message || '제목을 바꾸지 못했습니다.');
     }

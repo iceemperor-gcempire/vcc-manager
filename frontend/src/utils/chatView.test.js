@@ -161,3 +161,22 @@ describe('SSE 프레임 읽기', () => {
     expect(second.rest).toBe('');
   });
 });
+
+describe('도구 결과의 실시간 표시 (#1340)', () => {
+  const stepAfter = (result) => {
+    let turn = applyChatEvent(emptyLiveTurn(), 'tool_call', { id: 'c1', name: 'generate' });
+    turn = applyChatEvent(turn, 'tool_result', { id: 'c1', name: 'generate', ...result });
+    return turn.rows.flatMap((row) => (row.kind === 'tools' ? row.steps : []))[0].status;
+  };
+
+  test('도구가 돌았어도 오류를 돌려줬으면 실패로 그린다 — 저장본을 읽었을 때와 같게', () => {
+    expect(stepAfter({ outcome: 'ok', failed: true })).toBe('failed');
+    expect(stepAfter({ outcome: 'ok', failed: false })).toBe('ok');
+    expect(stepAfter({ outcome: 'handler_error', failed: true })).toBe('failed');
+  });
+
+  test('failed 를 안 보내는 서버면 outcome 으로 읽는다', () => {
+    expect(stepAfter({ outcome: 'ok' })).toBe('ok');
+    expect(stepAfter({ outcome: 'bad_arguments' })).toBe('failed');
+  });
+});

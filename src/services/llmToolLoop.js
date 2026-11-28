@@ -13,6 +13,9 @@
 const DEFAULT_MAX_ROUNDS = 8;
 // 도구 결과 하나의 글자 수 상한 — 목록형 도구가 컨텍스트를 다 채우지 못하게 한다
 const DEFAULT_MAX_RESULT_CHARS = 20_000;
+/** 한 응답에서 실행하는 도구 호출 수 · 호출 하나의 인자 길이 (#1340) — 라운드 상한만으로는 한 라운드의 양을 못 막는다 */
+const DEFAULT_MAX_CALLS_PER_ROUND = 8;
+const DEFAULT_MAX_ARGUMENT_CHARS = 20_000;
 
 const LIMIT_NOTICE = Object.freeze({
   role: 'user',
@@ -68,7 +71,8 @@ async function runToolCall(call, handlers, maxResultChars) {
     const { text, truncated } = serializeResult(value, maxResultChars);
     return { outcome: 'ok', content: text, truncated, args };
   } catch (e) {
-    return { outcome: 'handler_error', content: errorResult(e?.message || String(e)), args };
+    // 오류 문구도 길이를 자른다 — 그대로 대화에 저장된다
+    return { outcome: 'handler_error', content: errorResult(String(e?.message || e).slice(0, 2000)), args };
   }
 }
 
@@ -93,6 +97,8 @@ async function runToolLoop({
   callModel,
   maxRounds = DEFAULT_MAX_ROUNDS,
   maxResultChars = DEFAULT_MAX_RESULT_CHARS,
+  maxCallsPerRound = DEFAULT_MAX_CALLS_PER_ROUND,
+  maxArgumentChars = DEFAULT_MAX_ARGUMENT_CHARS,
   onToolCall,
   onToolResult,
   onRound,
@@ -116,10 +122,16 @@ async function runToolLoop({
     const offered = limitReached ? [] : tools;
     const reply = await callModel(limitReached ? [...working, LIMIT_NOTICE] : working, offered);
     usage = addUsage(usage, reply?.usage);
-    const calls = limitReached ? [] : (Array.isArray(reply?.toolCalls) ? reply.toolCalls : []);
+    const asked = limitReached ? [] : (Array.isArray(reply?.toolCalls) ? reply.toolCalls : []);
+    // 넘치는 호출은 받지 않은 것으로 친다 (저장도 하지 않으므로 호출·결과 짝은 맞는다). 지나치게 긴 인자는 비워 두고
+    // 인자 오류로 답한다 — 인자는 대화에 그대로 저장되기 때문이다
+    const calls = asked.slice(0, maxCallsPerRound).map((c) => (
+      typeof c.arguments === 'string' && c.arguments.length > maxArgumentChars ? { ...c, arguments: '{}', oversized: c.arguments.length } : c
+    ));
+    if (asked.length > calls.length) log(`[llmToolLoop] 한 응답의 도구 호출 ${asked.length}개 중 ${calls.length}개만 받는다 (상한 ${maxCallsPerRound})`);
 
     const assistant = { role: 'assistant', content: reply?.content || '' };
-    if (calls.length > 0) assistant.toolCalls = calls;
+    if (calls.length > 0) assistant.toolCalls = calls.map(({ oversized, ...c }) => c);
     working.push(assistant);
     newMessages.push(assistant);
 
@@ -133,7 +145,9 @@ async function runToolLoop({
     for (const call of calls) {
       toolCallCount += 1;
       if (typeof onToolCall === 'function') onToolCall(call);
-      const result = await runToolCall(call, handlers, maxResultChars);
+      const result = call.oversized
+        ? { outcome: 'bad_arguments', content: errorResult(`도구 인자가 너무 깁니다 (${call.oversized}자, 상한 ${maxArgumentChars}자).`) }
+        : await runToolCall(call, handlers, maxResultChars);
       outcomes[result.outcome] += 1;
       log(`[llmToolLoop] round=${rounds} tool=${call.name} outcome=${result.outcome} resultChars=${result.content.length}${result.truncated ? ' truncated=true' : ''}`);
       const toolMessage = { role: 'tool', toolCallId: call.id, name: call.name, content: result.content };
@@ -153,4 +167,4 @@ async function runToolLoop({
   }
 }
 
-module.exports = { runToolLoop, runToolCall, DEFAULT_MAX_ROUNDS, DEFAULT_MAX_RESULT_CHARS, LIMIT_NOTICE };
+module.exports = { runToolLoop, runToolCall, DEFAULT_MAX_ROUNDS, DEFAULT_MAX_RESULT_CHARS, DEFAULT_MAX_CALLS_PER_ROUND, DEFAULT_MAX_ARGUMENT_CHARS, LIMIT_NOTICE };

@@ -68,6 +68,12 @@ function postSse(path, payload, { onEvent, onError, onClose, signal } = {}) {
 
     // 스트리밍 시작 전(검증 단계) 실패는 JSON 으로 옴
     if (!res.ok || !res.body) {
+      // 로그인이 풀렸다 — 공용 axios 인터셉터와 같게 다룬다 (fetch 는 그 인터셉터를 타지 않는다)
+      if (res.status === 401) {
+        Cookies.remove('token');
+        window.location.href = '/login';
+        return;
+      }
       let message = `요청 실패 (HTTP ${res.status})`;
       try {
         const j = await res.json();

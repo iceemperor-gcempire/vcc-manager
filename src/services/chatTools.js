@@ -10,6 +10,9 @@
 const mongoose = require('mongoose');
 const Workboard = require('../models/Workboard');
 const ImageGenerationJob = require('../models/ImageGenerationJob');
+const User = require('../models/User');
+const ConversationJob = require('../models/ConversationJob');
+const { isBackupInProgress, isRestoreInProgress } = require('../middleware/backupLock');
 const GeneratedImage = require('../models/GeneratedImage');
 const GeneratedVideo = require('../models/GeneratedVideo');
 const GeneratedAudio = require('../models/GeneratedAudio');
@@ -175,16 +178,25 @@ async function existingIds(Model, ids) {
  * @param {Function} [ctx.log]
  * @returns {{ tools: Array, handlers: Object, state: { generations: number, jobIds: string[] } }}
  */
-function createChatTools({ user, conversation, onJob, log = console.log }) {
+function createChatTools({ user, conversation, onJob, deadlineAt = Infinity, log = console.log }) {
   const state = { generations: 0, jobIds: [] };
 
+  // 턴은 분 단위로 돈다. 그사이 그룹에서 빠지거나 계정이 꺼졌으면 반영한다 — 요청을 받을 때의 user 로 판정하지 않는다 (#1340)
+  async function currentUser() {
+    const fresh = await User.findById(user._id);
+    return fresh && fresh.isActive !== false ? fresh : null;
+  }
+  const NO_ACCOUNT = { error: '계정을 쓸 수 없습니다.' };
+
   /** 접근 가능하고 활성인 생성용 판 하나. 못 쓰면 도구 결과로 돌려줄 오류 객체 */
-  async function loadWorkboard(workboardId, { populateServer = false } = {}) {
+  async function loadWorkboard(workboardId) {
     if (!isObjectId(workboardId)) return { error: 'workboardId 가 올바르지 않습니다. find_workboards 가 준 id 를 쓰세요.' };
-    const query = Workboard.findById(workboardId);
-    const wb = await (populateServer ? query.populate('serverId') : query);
-    // 없는 판과 권한 없는 판을 같은 말로 답한다 — id 로 판의 존재를 캐지 못하게
-    if (!wb || !wb.isActive || !userHasWorkboardAccess(user, wb)) return { error: '쓸 수 없는 작업판입니다. find_workboards 로 다시 찾으세요.' };
+    const me = await currentUser();
+    if (!me) return NO_ACCOUNT;
+    const wb = await Workboard.findById(workboardId).populate('serverId');
+    // 없는 판과 권한 없는 판을 같은 말로 답한다 — id 로 판의 존재를 캐지 못하게.
+    // 서버가 꺼진 판도 못 쓴다 — find_workboards 는 이미 거르지만 예전에 받은 id 로 바로 부를 수 있다 (#1340)
+    if (!wb || !wb.isActive || !wb.serverId || !wb.serverId.isActive || !userHasWorkboardAccess(me, wb)) return { error: '쓸 수 없는 작업판입니다. find_workboards 로 다시 찾으세요.' };
     if (!GENERATION_OUTPUTS.includes(wb.outputFormat)) return { error: '이 작업판은 생성용이 아닙니다 (텍스트 작업판).' };
     return { wb };
   }
@@ -192,7 +204,9 @@ function createChatTools({ user, conversation, onJob, log = console.log }) {
   const handlers = {
     async find_workboards({ output, needsImageInput } = {}) {
       if (!GENERATION_OUTPUTS.includes(output)) return { error: `output 은 ${GENERATION_OUTPUTS.join(', ')} 중 하나여야 합니다.` };
-      const all = await Workboard.find({ ...buildWorkboardAccessFilter(user), isActive: true, outputFormat: output })
+      const me = await currentUser();
+      if (!me) return NO_ACCOUNT;
+      const all = await Workboard.find({ ...buildWorkboardAccessFilter(me), isActive: true, outputFormat: output })
         .sort({ usageCount: -1, name: 1 })
         .populate('serverId');
       const usable = all.filter((wb) => wb.serverId && wb.serverId.isActive);
@@ -226,6 +240,16 @@ function createChatTools({ user, conversation, onJob, log = console.log }) {
         log(`[chatTools] generate 거절 — 턴당 상한 ${MAX_GENERATIONS_PER_TURN} 도달`);
         return { error: `한 번에 ${MAX_GENERATIONS_PER_TURN}개까지만 만들 수 있습니다. 더 만들려면 사용자에게 다시 요청받으세요.` };
       }
+      // 백업·복원 중에는 데이터를 바꾸지 않는다. 요청은 잠금 전에 들어왔어도 이 호출은 지금 일어난다 (#1340)
+      if (isBackupInProgress() || isRestoreInProgress()) {
+        log(`[chatTools] generate 거절 — 백업·복원 진행 중 conversation=${conversation._id}`);
+        return { error: '서버가 백업 또는 복원 중이라 지금은 만들 수 없습니다. 사용자에게 잠시 뒤 다시 요청해 달라고 알리세요.' };
+      }
+      // 이 턴이 아직 이 대화의 턴인가 — 너무 오래 돈 턴은 죽은 턴으로 보여 대화가 지워졌거나 다른 요청이 넘겨받았을 수 있다
+      if (Date.now() > deadlineAt || !(await ConversationJob.exists({ _id: conversation._id, status: 'processing' }))) {
+        log(`[chatTools] generate 거절 — 턴이 더는 유효하지 않다 conversation=${conversation._id}`);
+        return { error: '이 대화의 요청이 더는 유효하지 않습니다 (너무 오래 걸렸거나 대화가 지워졌습니다). 만들지 않았습니다.' };
+      }
       const { wb, error } = await loadWorkboard(workboardId);
       if (error) return { error };
 
@@ -253,6 +277,8 @@ function createChatTools({ user, conversation, onJob, log = console.log }) {
           log(`[chatTools] generate 검증 거절 workboard=${wb._id} status=${e.status}`);
           return { error: e.message };
         }
+        // 대기열에 넣은 뒤에 난 오류일 수 있다 — 등록됐을지 모르는 시도도 상한에 센다 (#1340)
+        state.generations += 1;
         throw e;
       }
 
@@ -278,7 +304,8 @@ function createChatTools({ user, conversation, onJob, log = console.log }) {
       if (!isObjectId(jobId)) return { error: 'jobId 가 올바르지 않습니다.' };
       const job = await ImageGenerationJob.findById(jobId).lean();
       // 남의 작업과 없는 작업을 같은 말로 답한다
-      if (!job || String(job.userId) !== String(user._id)) return { error: '작업을 찾을 수 없습니다.' };
+      // 이 대화에서 만든 작업만 — 내 다른 작업의 상태·결과가 이 대화의 기록에 섞이지 않게 (#1340)
+      if (!job || String(job.userId) !== String(user._id) || String(job.conversationId || '') !== String(conversation._id)) return { error: '작업을 찾을 수 없습니다.' };
       return {
         jobId: String(job._id),
         status: job.status,
