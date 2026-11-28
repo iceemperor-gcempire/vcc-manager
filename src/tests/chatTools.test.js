@@ -7,6 +7,11 @@ jest.mock('../middleware/auth', () => ({
 }));
 jest.mock('../models/Workboard', () => ({ find: jest.fn(), findById: jest.fn() }));
 jest.mock('../models/ImageGenerationJob', () => ({ findById: jest.fn(), updateOne: jest.fn(async () => ({})) }));
+jest.mock('../models/User', () => ({ findById: jest.fn() }));
+jest.mock('../models/ConversationJob', () => ({ exists: jest.fn() }));
+let mockBackup = false;
+let mockRestore = false;
+jest.mock('../middleware/backupLock', () => ({ isBackupInProgress: () => mockBackup, isRestoreInProgress: () => mockRestore }));
 jest.mock('../models/GeneratedImage', () => ({ find: jest.fn() }));
 jest.mock('../models/GeneratedVideo', () => ({ find: jest.fn() }));
 jest.mock('../models/GeneratedAudio', () => ({ find: jest.fn() }));
@@ -20,6 +25,8 @@ jest.mock('../services/generationRequest', () => {
 
 const Workboard = require('../models/Workboard');
 const ImageGenerationJob = require('../models/ImageGenerationJob');
+const User = require('../models/User');
+const ConversationJob = require('../models/ConversationJob');
 const GeneratedImage = require('../models/GeneratedImage');
 const GeneratedVideo = require('../models/GeneratedVideo');
 const GeneratedAudio = require('../models/GeneratedAudio');
@@ -53,6 +60,10 @@ const make = (extra = {}) => createChatTools({ user, conversation, log: (l) => l
 beforeEach(() => {
   jest.clearAllMocks();
   logs = [];
+  mockBackup = false;
+  mockRestore = false;
+  User.findById.mockImplementation(async () => user);
+  ConversationJob.exists.mockImplementation(async () => ({ _id: conversation._id }));
   checkWorkboardReadiness.mockResolvedValue({ issues: [], unavailable: null });
   submitGenerationRequest.mockImplementation(async () => ({ _id: id('j'), status: 'pending' }));
 });
@@ -247,7 +258,7 @@ describe('get_job', () => {
 
   test('지운 생성물의 id 는 돌려주지 않는다 — 작업에 적힌 순서는 지킨다 (#1331)', async () => {
     GeneratedImage.find.mockImplementation(having([id('c'), id('a')]));
-    ImageGenerationJob.findById.mockReturnValue(lean({ _id: id('j'), userId: user._id, status: 'completed', progress: 100, resultImages: [id('a'), null, id('b'), id('c')], resultVideos: [id('d')], resultAudios: [null] }));
+    ImageGenerationJob.findById.mockReturnValue(lean({ _id: id('j'), userId: user._id, conversationId: conversation._id, status: 'completed', progress: 100, resultImages: [id('a'), null, id('b'), id('c')], resultVideos: [id('d')], resultAudios: [null] }));
     const r = await make().handlers.get_job({ jobId: id('j') });
     expect(r.resultImageIds).toEqual([id('a'), id('c')]);
     expect(r.resultVideoIds).toEqual([]);
@@ -255,7 +266,7 @@ describe('get_job', () => {
   });
 
   test('내 작업의 상태와 결과 id', async () => {
-    ImageGenerationJob.findById.mockReturnValue(lean({ _id: id('j'), userId: user._id, status: 'completed', progress: 100, resultImages: [id('r')], resultVideos: [] }));
+    ImageGenerationJob.findById.mockReturnValue(lean({ _id: id('j'), userId: user._id, conversationId: conversation._id, status: 'completed', progress: 100, resultImages: [id('r')], resultVideos: [] }));
     expect(await make().handlers.get_job({ jobId: id('j') })).toEqual({
       jobId: id('j'), status: 'completed', progress: 100, resultImageIds: [id('r')], resultVideoIds: [], resultAudioIds: [],
     });
@@ -267,5 +278,79 @@ describe('get_job', () => {
     ImageGenerationJob.findById.mockReturnValue(lean(null));
     expect(await make().handlers.get_job({ jobId: id('j') })).toEqual({ error: '작업을 찾을 수 없습니다.' });
     expect((await make().handlers.get_job({ jobId: 'job-1' })).error).toMatch(/올바르지 않습니다/);
+  });
+});
+
+describe('병합 전 전체 리뷰 반영 (#1340)', () => {
+  const lean = (doc) => ({ lean: async () => doc });
+  beforeEach(() => Workboard.findById.mockReturnValue(byIdChain(board('a'))));
+  const generate = (extra) => make(extra).handlers.generate({ workboardId: id('a'), prompt: 'p' });
+  const notRegistered = () => expect(submitGenerationRequest).not.toHaveBeenCalled();
+
+  test.each([['백업', () => { mockBackup = true; }], ['복원', () => { mockRestore = true; }]])('%s 중에는 생성을 등록하지 않는다', async (_n, arrange) => {
+    arrange();
+    expect((await generate()).error).toMatch(/백업 또는 복원 중/);
+    notRegistered();
+  });
+
+  test('대화가 지워졌거나 턴이 더는 응답 중이 아니면 등록하지 않는다', async () => {
+    ConversationJob.exists.mockResolvedValue(null);
+    expect((await generate()).error).toMatch(/더는 유효하지 않습니다/);
+    expect(ConversationJob.exists).toHaveBeenCalledWith({ _id: conversation._id, status: 'processing' });
+    notRegistered();
+  });
+
+  test('턴 기한이 지났으면 등록하지 않는다', async () => {
+    expect((await generate({ deadlineAt: Date.now() - 1 })).error).toMatch(/더는 유효하지 않습니다/);
+    notRegistered();
+  });
+
+  test('턴 도중 그룹에서 빠졌으면 그 판을 더는 못 쓴다 — 요청을 받을 때의 권한으로 판정하지 않는다', async () => {
+    User.findById.mockResolvedValue({ ...user, groupIds: [] });
+    const tools = make();
+    expect((await tools.handlers.generate({ workboardId: id('a'), prompt: 'p' })).error).toMatch(/쓸 수 없는 작업판/);
+    expect((await tools.handlers.get_workboard({ workboardId: id('a') })).error).toMatch(/쓸 수 없는 작업판/);
+    notRegistered();
+  });
+
+  test.each([['지워진 계정', null], ['꺼진 계정', { ...user, isActive: false }]])('%s 이면 어떤 판도 주지 않는다', async (_n, fresh) => {
+    User.findById.mockResolvedValue(fresh);
+    Workboard.find.mockReturnValue(findChain([board('a')]));
+    const tools = make();
+    expect((await tools.handlers.find_workboards({ output: 'image' })).error).toMatch(/계정을 쓸 수 없습니다/);
+    expect((await tools.handlers.generate({ workboardId: id('a'), prompt: 'p' })).error).toMatch(/계정을 쓸 수 없습니다/);
+    expect(Workboard.find).not.toHaveBeenCalled();
+    notRegistered();
+  });
+
+  test.each([['꺼진 서버', { ...activeServer, isActive: false }], ['서버 없음', null]])('%s 의 판은 id 로 바로 불러도 못 쓴다', async (_n, serverId) => {
+    Workboard.findById.mockReturnValue(byIdChain(board('a', { serverId })));
+    expect((await generate()).error).toMatch(/쓸 수 없는 작업판/);
+    notRegistered();
+  });
+
+  test('등록 도중 검증 밖의 오류가 나도 턴당 상한에 센다 — 대기열에는 들어갔을 수 있다', async () => {
+    submitGenerationRequest.mockRejectedValue(new Error('usage update failed'));
+    const tools = make();
+    for (let i = 0; i < MAX_GENERATIONS_PER_TURN; i += 1) {
+      await expect(tools.handlers.generate({ workboardId: id('a'), prompt: 'p' })).rejects.toThrow('usage update failed');
+    }
+    expect((await tools.handlers.generate({ workboardId: id('a'), prompt: 'p' })).error).toMatch(/까지만 만들 수 있습니다/);
+    expect(submitGenerationRequest).toHaveBeenCalledTimes(MAX_GENERATIONS_PER_TURN);
+  });
+
+  test('검증에서 거절된 요청은 상한에 세지 않는다 — 모델이 고쳐 다시 부를 수 있다', async () => {
+    submitGenerationRequest.mockRejectedValue(new GenerationRequestError(400, '지원하지 않는 값입니다'));
+    const tools = make();
+    for (let i = 0; i < MAX_GENERATIONS_PER_TURN + 2; i += 1) {
+      expect((await tools.handlers.generate({ workboardId: id('a'), prompt: 'p' })).error).toBe('지원하지 않는 값입니다');
+    }
+  });
+
+  test('get_job — 내 작업이어도 이 대화에서 만든 것이 아니면 주지 않는다', async () => {
+    for (const conversationId of [id('z'), undefined, null]) {
+      ImageGenerationJob.findById.mockReturnValue(lean({ _id: id('j'), userId: user._id, conversationId, status: 'completed', resultImages: [id('r')] }));
+      expect(await make().handlers.get_job({ jobId: id('j') })).toEqual({ error: '작업을 찾을 수 없습니다.' });
+    }
   });
 });

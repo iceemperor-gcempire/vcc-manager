@@ -194,6 +194,64 @@ describe('completeStream — 툴 콜 조각 누적', () => {
   });
 });
 
+describe('completeStream — 스트림 방어 (#1340)', () => {
+  beforeEach(() => jest.clearAllMocks());
+  const raw = (obj) => `data: ${JSON.stringify(obj)}\n`;
+  const run = (options = {}) => openAIChatService.completeStream('http://llm', 'k', [{ role: 'user', content: 'hi' }], { model: 'm', tools: TOOLS, ...options }, () => {});
+  const emitLater = (fn) => { const s = new EventEmitter(); s.destroy = jest.fn(); axios.post.mockResolvedValue({ data: s }); setImmediate(() => fn(s)); return s; };
+
+  test.each([
+    ['tool_calls 가 객체', { tool_calls: { index: 0, id: 'c1' } }],
+    ['tool_calls 배열에 null', { tool_calls: [null, 7, 'x'] }],
+    ['function 이 글자', { tool_calls: [{ index: 0, id: 'c1', function: 'nope' }] }],
+    ['id · name 이 숫자', { tool_calls: [{ index: 0, id: 5, function: { name: 9, arguments: {} } }] }],
+    ['content 가 객체', { content: { a: 1 } }],
+  ])('틀린 꼴의 조각(%s)에 던지지 않는다 — 스트림 콜백의 예외는 서버를 내린다', async (_n, delta) => {
+    emitLater((s) => { s.emit('data', Buffer.from(raw({ choices: [{ delta }] }) + raw({ choices: [{ delta: { content: '끝' } }] }))); s.emit('end'); });
+    const r = await run();
+    expect(r.content).toBe('끝');
+    expect(r.toolCalls).toEqual([]);
+  });
+
+  test('파싱 중 예외가 나면 프로세스로 새지 않고 이 호출의 실패가 된다', async () => {
+    const s = emitLater((st) => st.emit('data', Buffer.from(raw({ choices: [{ delta: { content: '가' } }] }))));
+    await expect(openAIChatService.completeStream('http://llm', 'k', [{ role: 'user', content: 'hi' }], { model: 'm' }, () => { throw new Error('consumer broke'); }))
+      .rejects.toThrow('consumer broke');
+    expect(s.destroy).toHaveBeenCalled();
+  });
+
+  test('[DONE] 을 받으면 연결이 닫히기를 기다리지 않는다', async () => {
+    const s = emitLater((st) => st.emit('data', Buffer.from(raw({ choices: [{ delta: { content: '끝' } }] }) + 'data: [DONE]\n')));
+    expect((await run()).content).toBe('끝'); // end 를 보내지 않았다
+    expect(s.destroy).toHaveBeenCalled();
+  });
+
+  test('출력 한도에서 끊긴 응답의 도구 호출은 실행하지 않는다', async () => {
+    const calls = { tool_calls: [{ index: 0, id: 'c1', function: { name: 'find_workboards', arguments: '{}' } }] };
+    emitLater((st) => { st.emit('data', Buffer.from(raw({ choices: [{ delta: { content: '찾아볼게요', ...calls } }] }) + raw({ choices: [{ delta: {}, finish_reason: 'length' }] }))); st.emit('end'); });
+    expect(await run()).toMatchObject({ content: '찾아볼게요', toolCalls: [] });
+
+    emitLater((st) => { st.emit('data', Buffer.from(raw({ choices: [{ delta: calls }] }) + raw({ choices: [{ delta: {}, finish_reason: 'length' }] }))); st.emit('end'); });
+    await expect(run()).rejects.toThrow(/출력 한도에서 끊겼습니다/);
+
+    // 정상 종료(tool_calls)면 그대로 받는다
+    emitLater((st) => { st.emit('data', Buffer.from(raw({ choices: [{ delta: calls }] }) + raw({ choices: [{ delta: {}, finish_reason: 'tool_calls' }] }))); st.emit('end'); });
+    expect((await run()).toolCalls).toHaveLength(1);
+  });
+
+  test('조각이 오다 멈추면 침묵 기한에, 끊이지 않고 오면 전체 기한에 중단한다', async () => {
+    const quiet = emitLater((st) => st.emit('data', Buffer.from(raw({ choices: [{ delta: { content: '가' } }] }))));
+    await expect(run({ streamIdleTimeout: 30 })).rejects.toThrow(/응답을 보내지 않아 중단/);
+    expect(quiet.destroy).toHaveBeenCalled();
+
+    let timer;
+    const chatty = emitLater((st) => { timer = setInterval(() => st.emit('data', Buffer.from(': keep-alive\n')), 5); });
+    await expect(run({ streamIdleTimeout: 1000, streamTotalTimeout: 60 })).rejects.toThrow(/넘게 이어져 중단/);
+    clearInterval(timer);
+    expect(chatty.destroy).toHaveBeenCalled();
+  });
+});
+
 describe('completeStream — 스트림으로 온 오류 본문 (#1284)', () => {
   const axios = require('axios');
   const { Readable } = require('stream');

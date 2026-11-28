@@ -200,6 +200,8 @@ VCC Manager 의 REST API 엔드포인트 목록. 모든 요청의 기본 URL 은
 
 MCP 전용 키(`vccm_`)로는 쓸 수 없다 (허용 목록에 없음).
 
+한 턴의 상한: 도구 라운드 6번, 한 응답의 도구 호출 8개(넘치면 버린다), 생성 등록 2개, LLM 응답 하나에 30분. 백업·복원 중에는 도는 턴도 생성을 등록하지 않는다.
+
 ### `POST /chat/messages`
 
 ```json
@@ -219,7 +221,7 @@ SSE 이벤트 (`event:` + JSON `data:`):
 | `session` | `{ sessionId, title }` | 맨 처음 한 번 — 새 대화의 id 는 여기서 받는다 |
 | `token` | `{ delta }` | 답 글 조각 |
 | `tool_call` | `{ id, name, arguments }` | LLM 이 도구를 부름 (`find_workboards`, `get_workboard`, `generate` 등) |
-| `tool_result` | `{ id, name, outcome }` | 도구 실행 끝 — `ok` / `unknown_tool` / `bad_arguments` / `handler_error` |
+| `tool_result` | `{ id, name, outcome, failed }` | 도구 실행 끝 — `outcome` 은 `ok` / `unknown_tool` / `bad_arguments` / `handler_error`. `ok` 는 도구가 돌았다는 뜻이고, 도구가 오류를 돌려줬으면(없는 판, 값 거절 등) `failed` 가 true 다 |
 | `round` | `{ round }` | 도구 한 차례(호출과 결과)가 저장됨 |
 | `job` | `{ jobId, status, workboard: { id, name, output } }` | 생성 작업이 등록됨. 진행은 `/chat/sessions/:id` 또는 `/jobs/:id` 로 본다 |
 | `duplicate` | `{ sessionId }` | 이미 받은 `requestId` — 턴을 돌리지 않았다. `GET /chat/sessions/:id` 로 저장본을 읽는다 (앞선 턴이 아직 돌고 있으면 `turnInProgress`) |

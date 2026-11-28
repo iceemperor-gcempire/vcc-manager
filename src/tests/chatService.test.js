@@ -370,3 +370,18 @@ describe('긴 응답 중 갱신 시각 찍기 (#1331)', () => {
     expect(ConversationJob.updateOne).not.toHaveBeenCalled();
   });
 });
+
+describe('tool_result 의 failed (#1340)', () => {
+  test('도구가 돌았어도 오류를 돌려줬으면 failed', async () => {
+    handlers = { get_job: async () => ({ error: '작업을 찾을 수 없습니다.' }), find_workboards: async () => ({ workboards: [] }) };
+    createChatTools.mockImplementation(() => ({ tools: [], handlers, state: toolState }));
+    scriptModel([
+      { content: '', toolCalls: [call('a', 'get_job', {}), call('b', 'find_workboards', {}), call('c', 'nope', {})], usage: usage(1) },
+      { content: '끝', toolCalls: [], usage: usage(1) },
+    ]);
+    await turn(conversationDoc());
+    expect(events.filter(([e]) => e === 'tool_result').map(([, d]) => [d.id, d.outcome, d.failed])).toEqual([
+      ['a', 'ok', true], ['b', 'ok', false], ['c', 'unknown_tool', true],
+    ]);
+  });
+});

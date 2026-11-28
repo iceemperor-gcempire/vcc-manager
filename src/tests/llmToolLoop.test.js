@@ -196,3 +196,35 @@ describe('onRound — 라운드 단위 저장 훅 (#1284)', () => {
     expect(onRound).toHaveBeenCalledTimes(1);
   });
 });
+
+describe('한 응답의 도구 호출 양 (#1340)', () => {
+  test('호출 수 상한 — 넘치는 호출은 실행도 저장도 하지 않는다 (호출·결과 짝은 맞는다)', async () => {
+    const echo = jest.fn(async () => ({ ok: true }));
+    const many = Array.from({ length: 12 }, (_, i) => call(`c${i}`, 'echo', {}));
+    const { callModel } = scripted([{ content: '', toolCalls: many }, { content: '끝', toolCalls: [] }]);
+    const logs = [];
+    const r = await runToolLoop({ messages: [], tools: TOOLS, handlers: { echo }, callModel, maxCallsPerRound: 3, log: (l) => logs.push(l) });
+    expect(echo).toHaveBeenCalledTimes(3);
+    expect(r.newMessages[0].toolCalls.map((c) => c.id)).toEqual(['c0', 'c1', 'c2']);
+    expect(r.newMessages.filter((m) => m.role === 'tool').map((m) => m.toolCallId)).toEqual(['c0', 'c1', 'c2']);
+    expect(logs.some((l) => l.includes('12개 중 3개만'))).toBe(true);
+  });
+
+  test('지나치게 긴 인자 — 실행하지 않고 인자 오류로 답한다. 저장되는 인자는 비운다', async () => {
+    const echo = jest.fn(async () => ({ ok: true }));
+    const huge = JSON.stringify({ text: 'x'.repeat(500) });
+    const { callModel } = scripted([{ content: '', toolCalls: [call('big', 'echo', huge), call('ok', 'echo', {})] }, { content: '끝', toolCalls: [] }]);
+    const results = [];
+    const r = await runToolLoop({ messages: [], tools: TOOLS, handlers: { echo }, callModel, maxArgumentChars: 100, onToolResult: (c, res) => results.push([c.id, res.outcome]), log: quiet });
+    expect(echo).toHaveBeenCalledTimes(1);
+    expect(results).toEqual([['big', 'bad_arguments'], ['ok', 'ok']]);
+    expect(r.newMessages[0].toolCalls[0]).toEqual({ id: 'big', name: 'echo', arguments: '{}' }); // 내부 표식은 저장하지 않는다
+    expect(r.newMessages[1].content).toMatch(/너무 깁니다/);
+  });
+
+  test('도구가 던진 긴 오류 문구는 잘라 싣는다', async () => {
+    const { callModel } = scripted([{ content: '', toolCalls: [call('c', 'echo', {})] }, { content: '끝', toolCalls: [] }]);
+    const r = await runToolLoop({ messages: [], tools: TOOLS, handlers: { echo: async () => { throw new Error('e'.repeat(50000)); } }, callModel, log: quiet });
+    expect(r.newMessages[1].content.length).toBeLessThan(2100);
+  });
+});

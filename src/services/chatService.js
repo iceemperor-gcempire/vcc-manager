@@ -149,6 +149,7 @@ async function runChatTurn({ user, conversation, workboard, emit = () => {}, log
   const { tools, handlers, state } = createChatTools({
     user,
     conversation,
+    deadlineAt: Date.now() + TURN_HEARTBEAT_MAX_MS, // 갱신 시각을 더는 안 찍는 때부터는 생성도 받지 않는다
     onJob: (job, wb) => emit('job', { jobId: String(job._id), status: job.status, workboard: { id: String(wb._id), name: wb.name, output: wb.outputFormat } }),
     log,
   });
@@ -195,7 +196,8 @@ async function runChatTurn({ user, conversation, workboard, emit = () => {}, log
         (delta) => emit('token', { delta }),
       ),
       onToolCall: (call) => emit('tool_call', { id: call.id, name: call.name, arguments: call.arguments }),
-      onToolResult: (call, r) => emit('tool_result', { id: call.id, name: call.name, outcome: r.outcome }),
+      // outcome 'ok' 는 도구가 돌았다는 뜻일 뿐이다 — 도구가 오류를 돌려줬는지는 failed 로 알린다 (화면의 실시간 표시용)
+      onToolResult: (call, r) => emit('tool_result', { id: call.id, name: call.name, outcome: r.outcome, failed: r.outcome !== 'ok' || /^\s*\{\s*"error"/.test(r.content || '') }),
       onRound: async (roundMessages) => {
         conversation.messages.push(...stamp(roundMessages));
         await conversation.save();

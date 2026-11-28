@@ -93,7 +93,8 @@ export function applyChatEvent(turn, event, data) {
     // 가장 최근의, 아직 결과가 없는 호출에 잇는다 — 라운드마다 같은 id(call_0)를 다시 쓰는 서버가 있다
     const running = rows.flatMap((row) => (row.kind === 'tools' ? row.steps : [])).filter((s) => s.id === data?.id && s.status === 'running');
     const step = running[running.length - 1];
-    if (step) step.status = data?.outcome === 'ok' ? 'ok' : 'failed';
+    // outcome 'ok' 는 도구가 돌았다는 뜻일 뿐 — 도구가 오류를 돌려줬으면 failed 가 온다 (저장본을 읽었을 때의 표시와 같게)
+    if (step) step.status = (typeof data?.failed === 'boolean' ? data.failed : data?.outcome !== 'ok') ? 'failed' : 'ok';
     return next;
   }
   if (event === 'job') {

@@ -80,7 +80,7 @@ router.get('/workboards', requireAuth, async (req, res) => {
 router.get('/sessions', requireAuth, async (req, res) => {
   try {
     const page = Math.max(parseInt(req.query.page, 10) || 1, 1);
-    const limit = Math.min(parseInt(req.query.limit, 10) || 30, 100);
+    const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 30, 1), 100);
     const filter = { userId: req.user._id, kind: 'chat' };
     const [items, total] = await Promise.all([
       ConversationJob.find(filter)

@@ -183,6 +183,10 @@ async function readErrorMessage(err, timeoutMs = ERROR_BODY_TIMEOUT_MS) {
 // 스트리밍 버전 — `stream: true` 로 /v1/chat/completions 호출 후 토큰 delta 를 onToken 으로 흘려보낸다.
 // 첫 토큰이 즉시 나가므로 Cloudflare 등 앞단 프록시의 TTFB 타임아웃(예: 100초)을 회피한다 (#490).
 // 반환값은 비스트리밍 complete() 와 동일한 { content, usage } — 호출자가 누적/비용 계산에 사용.
+/** 스트림 조각 사이의 침묵 기한 · 스트림 전체 기한 */
+const STREAM_IDLE_TIMEOUT_MS = 5 * 60 * 1000;
+const STREAM_TOTAL_TIMEOUT_MS = 30 * 60 * 1000;
+
 const completeStream = async (serverUrl, apiKey, messages, options = {}, onToken) => {
   const resolvedServerUrl = (serverUrl || '').replace(/\/+$/, '');
   if (!resolvedServerUrl) {
@@ -241,44 +245,84 @@ const completeStream = async (serverUrl, apiKey, messages, options = {}, onToken
 
   // 청크 경계가 글자 중간(한글은 3바이트)에 올 수 있다 — 디코더가 남은 바이트를 다음 청크와 합친다 (#1293)
   const decoder = new StringDecoder('utf8');
+  const stream = response.data;
+  // axios 의 timeout 은 응답 머리까지만 본다. 조각 사이의 침묵과 전체 길이에 기한을 둔다 — 연결만 붙들고 있는 서버가
+  // 턴을 영영 잡아 두지 못하게 (#1340)
+  const idleMs = options.streamIdleTimeout || STREAM_IDLE_TIMEOUT_MS;
+  const totalMs = options.streamTotalTimeout || STREAM_TOTAL_TIMEOUT_MS;
+  let finishReason = null;
   await new Promise((resolve, reject) => {
-    response.data.on('data', (chunk) => {
-      buffer += typeof chunk === 'string' ? chunk : decoder.write(chunk);
-      let nl;
-      // SSE 는 줄 단위(`data: {...}`) — 청크 경계에서 잘린 줄은 buffer 에 남겨 다음 청크와 합친다.
-      while ((nl = buffer.indexOf('\n')) !== -1) {
-        const line = buffer.slice(0, nl).trim();
-        buffer = buffer.slice(nl + 1);
-        if (!line || !line.startsWith('data:')) continue;
-        const data = line.slice(5).trim();
-        if (data === '[DONE]') continue;
-        let json;
-        try { json = JSON.parse(data); } catch { continue; }
-        const delta = json.choices?.[0]?.delta?.content;
-        if (delta) {
-          content += delta;
-          if (typeof onToken === 'function') onToken(delta);
+    let settled = false;
+    let idle = null;
+    let total = null;
+    const finish = (err, { destroy = false } = {}) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(idle);
+      clearTimeout(total);
+      if ((err || destroy) && typeof stream.destroy === 'function') stream.destroy();
+      if (err) reject(err); else resolve();
+    };
+    const arm = () => {
+      clearTimeout(idle);
+      idle = setTimeout(() => finish(new Error(`LLM 서버가 ${Math.round(idleMs / 1000)}초 동안 응답을 보내지 않아 중단했습니다.`)), idleMs);
+    };
+    total = setTimeout(() => finish(new Error(`LLM 응답이 ${Math.round(totalMs / 60000)}분 넘게 이어져 중단했습니다.`)), totalMs);
+    arm();
+    const onLine = (line) => {
+      if (!line || !line.startsWith('data:')) return false;
+      const data = line.slice(5).trim();
+      // 끝 표시를 받았으면 연결이 닫히기를 기다리지 않는다 — 그 뒤로도 연결을 열어 두는 서버가 있다
+      if (data === '[DONE]') return true;
+      let json;
+      try { json = JSON.parse(data); } catch { return false; }
+      const choice = json.choices?.[0];
+      const delta = choice?.delta?.content;
+      if (typeof delta === 'string' && delta) {
+        content += delta;
+        if (typeof onToken === 'function') onToken(delta);
+      }
+      if (choice?.finish_reason) finishReason = choice.finish_reason;
+      const parts = wantsTools && Array.isArray(choice?.delta?.tool_calls) ? choice.delta.tool_calls : [];
+      for (const part of parts) {
+        if (!part || typeof part !== 'object') continue; // 틀린 꼴의 조각은 건너뛴다
+        // index 를 빼거나 전부 0 으로 주는 호환 서버가 있다 — 같은 자리에 다른 id 가 오면 새 호출이다
+        const idx = Number.isInteger(part.index) ? part.index : 0;
+        let slot = slotOfIndex.get(idx);
+        const current = slot !== undefined ? toolCallParts.get(slot) : null;
+        if (!current || (part.id && current.id && part.id !== current.id)) {
+          slot = toolCallParts.size;
+          slotOfIndex.set(idx, slot);
+          toolCallParts.set(slot, { id: '', name: '', arguments: '' });
         }
-        for (const part of (wantsTools ? (json.choices?.[0]?.delta?.tool_calls || []) : [])) {
-          // index 를 빼거나 전부 0 으로 주는 호환 서버가 있다 — 같은 자리에 다른 id 가 오면 새 호출이다
-          const idx = Number.isInteger(part.index) ? part.index : 0;
-          let slot = slotOfIndex.get(idx);
-          const current = slot !== undefined ? toolCallParts.get(slot) : null;
-          if (!current || (part.id && current.id && part.id !== current.id)) {
-            slot = toolCallParts.size;
-            slotOfIndex.set(idx, slot);
-            toolCallParts.set(slot, { id: '', name: '', arguments: '' });
-          }
-          const acc = toolCallParts.get(slot);
-          if (part.id) acc.id = part.id;
-          if (part.function?.name) acc.name += part.function.name;
-          if (typeof part.function?.arguments === 'string') acc.arguments += part.function.arguments;
+        const acc = toolCallParts.get(slot);
+        if (typeof part.id === 'string' && part.id) acc.id = part.id;
+        if (typeof part.function?.name === 'string') acc.name += part.function.name;
+        if (typeof part.function?.arguments === 'string') acc.arguments += part.function.arguments;
+      }
+      if (json.usage) usage = json.usage;
+      return false;
+    };
+    stream.on('data', (chunk) => {
+      if (settled) return;
+      arm();
+      // 이 콜백에서 새는 예외는 Promise 로 가지 않고 프로세스의 uncaughtException 으로 간다 (서버가 내려간다) —
+      // 여기서 잡아 이 호출의 실패로 돌린다 (#1340)
+      try {
+        buffer += typeof chunk === 'string' ? chunk : decoder.write(chunk);
+        let nl;
+        // SSE 는 줄 단위(`data: {...}`) — 청크 경계에서 잘린 줄은 buffer 에 남겨 다음 청크와 합친다.
+        while ((nl = buffer.indexOf('\n')) !== -1) {
+          const line = buffer.slice(0, nl).trim();
+          buffer = buffer.slice(nl + 1);
+          if (onLine(line)) { finish(null, { destroy: true }); return; }
         }
-        if (json.usage) usage = json.usage;
+      } catch (e) {
+        finish(e);
       }
     });
-    response.data.on('end', resolve);
-    response.data.on('error', reject);
+    stream.on('end', () => finish());
+    stream.on('error', (err) => finish(err));
   });
 
   const normalizedUsage = usage
@@ -293,6 +337,12 @@ const completeStream = async (serverUrl, apiKey, messages, options = {}, onToken
     .sort((a, b) => a[0] - b[0])
     .filter(([, c]) => c.name)
     .map(([idx, c]) => ({ id: c.id || `call_${idx}`, name: c.name, arguments: c.arguments || '{}' }));
+
+  // 출력 한도에서 끊긴 응답의 도구 호출은 실행하지 않는다 — 여러 호출 중 앞의 것만 온전히 왔을 수 있다 (Responses 경로와 같다)
+  if (finishReason === 'length' && toolCalls.length > 0) {
+    if (!content.trim()) throw new Error('LLM 응답이 출력 한도에서 끊겼습니다. 작업판의 최대 출력 토큰을 늘리거나 요청을 나눠 보세요.');
+    return { content, toolCalls: [], usage: normalizedUsage };
+  }
 
   return { content, toolCalls, usage: normalizedUsage };
 };
