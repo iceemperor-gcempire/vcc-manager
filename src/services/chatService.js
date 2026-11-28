@@ -127,6 +127,8 @@ async function toModelMessages(conversation, { vision }) {
 
 /** 턴이 도는 동안 대화의 갱신 시각을 찍는 간격 — STALE_TURN_MS 보다 훨씬 짧아야 한다 */
 const TURN_HEARTBEAT_MS = 60 * 1000;
+/** 갱신 시각을 찍어 주는 최대 시간 — 이보다 긴 턴은 죽은 턴과 구분하지 않는다 */
+const TURN_HEARTBEAT_MAX_MS = 30 * 60 * 1000;
 
 const stamp = (messages) => messages.map((m) => ({ ...m, createdAt: new Date() }));
 
@@ -164,7 +166,11 @@ async function runChatTurn({ user, conversation, workboard, emit = () => {}, log
 
   // 도구 없이 길게 이어지는 응답은 중간 저장이 없다. 도는 동안 갱신 시각을 찍어 죽은 턴으로 보이지 않게 한다 —
   // 안 찍으면 STALE_TURN_MS 뒤에 다른 탭의 삭제·재전송이 통과한다 (#1331). 문서 인스턴스는 건드리지 않는다
+  const turnStarted = Date.now();
   const heartbeat = setInterval(() => {
+    // 끝나지 않는 응답(서버가 연결만 붙들고 있는 경우)까지 살려 두지는 않는다 — 상한을 넘기면 찍지 않아,
+    // STALE_TURN_MS 뒤에는 예전처럼 삭제·재전송을 받는다
+    if (Date.now() - turnStarted > TURN_HEARTBEAT_MAX_MS) return;
     ConversationJob.updateOne({ _id: conversation._id, status: 'processing' }, { $set: { updatedAt: new Date() } })
       .catch((e) => log(`[chat] heartbeat 실패 conversation=${conversation._id}: ${e.message}`));
   }, TURN_HEARTBEAT_MS);
@@ -248,4 +254,5 @@ module.exports = {
   CHAT_MAX_ROUNDS,
   STALE_TURN_MS,
   TURN_HEARTBEAT_MS,
+  TURN_HEARTBEAT_MAX_MS,
 };

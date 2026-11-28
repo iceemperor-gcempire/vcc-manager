@@ -32,6 +32,8 @@ const conversationMessageSchema = new mongoose.Schema({
   },
   toolCallId: String,
   name: String,
+  // 이 메시지를 올린 전송 요청의 id (#1297) — 같은 요청이 다시 오면 한 번만 받는다. 채팅 대화의 사용자 메시지에만 있다
+  requestId: String,
   // 비전 LLM 첨부 이미지 (#517). imageId 참조 + 표시용 url 스냅샷.
   // LLM 호출 시엔 imageId 로 원본을 읽어 base64 로 변환해 전송, 다시보기는 url 로 표시.
   attachments: [new mongoose.Schema({
@@ -55,6 +57,8 @@ const conversationJobSchema = new mongoose.Schema({
     ref: 'Workboard',
     required: true,
   },
+  // 새 채팅 대화를 만든 전송 요청의 id (#1297). 아래 색인 참고
+  chatRequestId: String,
   // 채팅 화면의 대화인지 (#1282). 필드가 없는 옛 문서는 'prompt' 로 읽는다 — lean() 결과에는 기본값이
   // 안 붙으므로 판정은 utils/conversationView 의 isChatConversation 으로 한다.
   kind: {
@@ -119,6 +123,12 @@ const conversationJobSchema = new mongoose.Schema({
 }, { timestamps: true });
 
 conversationJobSchema.index({ userId: 1, createdAt: -1 });
+// 새 채팅 대화를 만든 전송 요청의 id (#1297) — 같은 요청이 다시 와도 대화가 하나만 생긴다.
+// 필드가 있는 문서만 묶는다 (옛 대화 · 프롬프트 대화는 필드가 없다)
+conversationJobSchema.index(
+  { userId: 1, chatRequestId: 1 },
+  { unique: true, partialFilterExpression: { chatRequestId: { $type: 'string' } } },
+);
 conversationJobSchema.index({ workboardId: 1, createdAt: -1 });
 conversationJobSchema.index({ projectId: 1, createdAt: -1 });
 

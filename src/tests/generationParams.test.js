@@ -47,6 +47,9 @@ describe('normalizeGenerationParams', () => {
     expect(r.filled).toEqual(['frames']);
     // 숫자 4 와 글자 "4" 는 같은 값이다 (값 검사와 같은 견줌)
     expect(r.additionalParams.frames).toEqual({ key: '넷', value: '4' });
+    // 표시 이름이 기본값과 우연히 같은 다른 선택지를 고르지 않는다
+    const tricky = { additionalInputFields: [{ name: 'length', type: 'select', defaultValue: 362, options: [{ key: '124', value: '124' }, { key: '362', value: '244' }] }] };
+    expect(normalizeGenerationParams(tricky, undefined).additionalParams).not.toHaveProperty('length');
     // 값을 직접 고르면 그대로 통과한다
     expect(normalizeGenerationParams(wb, { length: '244' }).additionalParams.length).toEqual({ key: '10초', value: '244' });
   });

@@ -247,7 +247,7 @@ describe('get_job', () => {
 
   test('지운 생성물의 id 는 돌려주지 않는다 — 작업에 적힌 순서는 지킨다 (#1331)', async () => {
     GeneratedImage.find.mockImplementation(having([id('c'), id('a')]));
-    ImageGenerationJob.findById.mockReturnValue(lean({ _id: id('j'), userId: user._id, status: 'completed', progress: 100, resultImages: [id('a'), id('b'), id('c')], resultVideos: [id('d')] }));
+    ImageGenerationJob.findById.mockReturnValue(lean({ _id: id('j'), userId: user._id, status: 'completed', progress: 100, resultImages: [id('a'), null, id('b'), id('c')], resultVideos: [id('d')], resultAudios: [null] }));
     const r = await make().handlers.get_job({ jobId: id('j') });
     expect(r.resultImageIds).toEqual([id('a'), id('c')]);
     expect(r.resultVideoIds).toEqual([]);

@@ -14,7 +14,7 @@ const { createChatTools } = require('../services/chatTools');
 const { loadVisionImages } = require('../utils/visionImages');
 const {
   runChatTurn, toModelMessages, buildSystemPrompt, defaultModelOf, titleFrom, isChatCapableWorkboard, isTurnInProgress,
-  CHAT_SYSTEM_PROMPT, CHAT_MAX_ROUNDS, STALE_TURN_MS, TURN_HEARTBEAT_MS,
+  CHAT_SYSTEM_PROMPT, CHAT_MAX_ROUNDS, STALE_TURN_MS, TURN_HEARTBEAT_MS, TURN_HEARTBEAT_MAX_MS,
 } = require('../services/chatService');
 const ConversationJob = require('../models/ConversationJob');
 
@@ -346,6 +346,20 @@ describe('긴 응답 중 갱신 시각 찍기 (#1331)', () => {
     expect((await running).ok).toBe(true);
     await jest.advanceTimersByTimeAsync(TURN_HEARTBEAT_MS * 3);
     expect(ConversationJob.updateOne).toHaveBeenCalledTimes(2);
+  });
+
+  test('끝나지 않는 응답은 상한까지만 살려 둔다 — 그 뒤에는 죽은 턴으로 보이게 둔다', async () => {
+    jest.useFakeTimers();
+    let release;
+    openAIChatService.completeStream.mockImplementation(() => new Promise((resolve) => { release = () => resolve({ content: '끝', toolCalls: [], usage: usage(1) }); }));
+    const running = turn(conversationDoc());
+    await jest.advanceTimersByTimeAsync(TURN_HEARTBEAT_MAX_MS + STALE_TURN_MS);
+    const beats = ConversationJob.updateOne.mock.calls.length;
+    expect(beats).toBe(Math.floor(TURN_HEARTBEAT_MAX_MS / TURN_HEARTBEAT_MS));
+    await jest.advanceTimersByTimeAsync(STALE_TURN_MS);
+    expect(ConversationJob.updateOne).toHaveBeenCalledTimes(beats);
+    release();
+    await running;
   });
 
   test('LLM 호출이 실패해도 멈춘다', async () => {
