@@ -1322,14 +1322,19 @@ const saveGeneratedMedia = async (jobId, mediaItems, inputData, mediaType, workb
   return savedItems;
 };
 
+// 워커 이벤트(시작 · 완료 · 실패)가 작업 상태를 쓴다. DB 의 지금 상태가 허용할 때만 바뀐다 (#1328) —
+// 취소된 작업을 failed 로 덮거나, 끝난 작업을 처리 중으로 되돌리지 않는다.
 const updateJobStatus = async (jobId, status, data = {}) => {
   try {
-    const job = await ImageGenerationJob.findById(jobId);
-    if (job) {
-      await job.updateStatus(status, data);
+    const updated = await ImageGenerationJob.transitionStatus(jobId, status, data);
+    if (!updated) {
+      const current = await ImageGenerationJob.findById(jobId).select('status').lean();
+      console.log(`↩️  Job ${jobId} 상태를 ${status} 로 바꾸지 않았다 — 지금 상태: ${current ? current.status : '기록 없음(지워짐)'}`);
     }
+    return updated;
   } catch (error) {
     console.error(`Error updating job status for ${jobId}:`, error);
+    return null;
   }
 };
 
@@ -1384,7 +1389,9 @@ const addImageGenerationJob = async (userId, workboardId, inputData, marker = {}
       priority: inputData.priority || 0
     });
     
-    await job.updateStatus('pending', { queueJobId: queueJob.id });
+    // 대기열 id 만 적는다. 상태는 건드리지 않는다 — 워커가 벌써 가져가 processing 으로 바꿨을 수 있다 (#1328)
+    job.queueJobId = String(queueJob.id);
+    await ImageGenerationJob.updateOne({ _id: job._id }, { $set: { queueJobId: job.queueJobId } });
     await workboard.incrementUsage();
     
     return job;

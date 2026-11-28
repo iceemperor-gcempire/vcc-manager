@@ -529,8 +529,13 @@ router.post('/:id/cancel', requireAuth, async (req, res) => {
       return res.status(400).json({ message: 'Job cannot be cancelled' });
     }
 
-    // DB 상태를 먼저 cancelled 로 — active 잡은 worker 체크포인트가 이 상태를 보고 중단 (#521)
-    await job.updateStatus('cancelled');
+    // DB 상태를 먼저 cancelled 로 — active 잡은 worker 체크포인트가 이 상태를 보고 중단 (#521).
+    // DB 의 지금 상태가 pending · processing 일 때만 바뀐다. 그 사이 끝났으면(완료 · 실패) 덮어쓰지 않고,
+    // 대기열 · 중단 신호도 건드리지 않는다 (#1328)
+    const cancelled = await ImageGenerationJob.transitionStatus(job._id, 'cancelled');
+    if (!cancelled) {
+      return res.status(400).json({ message: 'Job cannot be cancelled' });
+    }
 
     // 큐에서 제거 (waiting/delayed 면 실행 자체를 차단). 그 대기열 항목이 이 작업의 것일 때만 뺀다 (#1325)
     const { removed, state } = await cancelQueueJob(job.queueJobId, { expectedJobId: job._id });

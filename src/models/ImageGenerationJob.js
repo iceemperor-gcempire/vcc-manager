@@ -124,6 +124,63 @@ const imageGenerationJobSchema = new mongoose.Schema({
   timestamps: true
 });
 
+/**
+ * 상태마다 "어느 상태에서 올 수 있는가" (#1328).
+ *
+ * - 끝난 상태(completed · failed · cancelled)는 어디로도 가지 않는다
+ * - `processing` 은 `pending` 에서만 온다. 워커의 '시작' 기록이 '끝' 기록보다 늦게 도착해도 끝난 작업을
+ *   처리 중으로 되돌리지 못한다 (되돌아가면 지울 수도 없는 작업이 된다)
+ * - 끝 상태는 `pending` 에서도 온다 — '시작' 기록이 아직 안 쓰였을 수 있다
+ */
+const STATUS_FROM = Object.freeze({
+  processing: ['pending'],
+  completed: ['pending', 'processing'],
+  failed: ['pending', 'processing'],
+  cancelled: ['pending', 'processing'],
+});
+
+/** 상태 전이와 함께 쓸 수 있는 값 */
+const TRANSITION_DATA_FIELDS = ['progress', 'error', 'comfyJobId', 'resultImages', 'resultVideos', 'resultAudios', 'usage', 'costEstimate'];
+
+/**
+ * 작업 상태를 바꾼다 — **DB 에 있는 지금 상태가 허용될 때만**, 한 번의 갱신으로 (#1328).
+ *
+ * 문서를 읽고 → 고치고 → 저장하면, 그 사이 다른 쪽(취소 라우트 · 워커의 시작/완료/실패 기록)이 쓴 상태를
+ * 덮어쓴다. 취소한 작업이 failed 가 되거나, 실패한 작업을 취소가 덮는다. 조건을 갱신 쿼리에 넣어 DB 가 판정하게 한다.
+ *
+ * @returns {Promise<object|null>} 바뀐 문서. 지금 상태에서 갈 수 없으면(또는 문서가 없으면) null — 아무것도 쓰지 않는다
+ */
+imageGenerationJobSchema.statics.transitionStatus = async function(jobId, status, data = {}) {
+  const from = STATUS_FROM[status];
+  if (!from) throw new Error(`transitionStatus: 갈 수 없는 상태 '${status}'`);
+
+  const now = new Date();
+  const set = { status };
+  if (status === 'processing') set.startedAt = now;
+  if (status === 'completed' || status === 'failed') set.completedAt = now;
+  for (const field of TRANSITION_DATA_FIELDS) {
+    const value = data[field];
+    // updateStatus 와 같은 규칙: progress 는 0 도 쓰고, 나머지는 값이 있을 때만
+    if (field === 'progress' ? value !== undefined : Boolean(value)) set[field] = value;
+  }
+
+  const doc = await this.findOneAndUpdate({ _id: jobId, status: { $in: from } }, { $set: set }, { new: true });
+  if (!doc) return null;
+
+  if (set.completedAt && doc.startedAt) {
+    const actualTime = set.completedAt - doc.startedAt;
+    await this.updateOne({ _id: doc._id }, { $set: { actualTime } });
+    doc.actualTime = actualTime;
+  }
+  return doc;
+};
+
+imageGenerationJobSchema.statics.STATUS_FROM = STATUS_FROM;
+
+/**
+ * @deprecated 상태를 바꾸는 데 쓰지 않는다 — 읽고-고치고-저장이라 다른 쪽이 쓴 상태를 덮어쓴다 (#1328).
+ * 상태 전이는 `transitionStatus` 로 한다. `jobStatusWriters.test.js` 가 호출처가 생기면 실패한다.
+ */
 imageGenerationJobSchema.methods.updateStatus = function(status, data = {}) {
   // cancelled 는 종결 상태 — worker 의 active/completed/failed 이벤트가 덮어쓰지 않음 (#521)
   if (this.status === 'cancelled' && status !== 'cancelled') {

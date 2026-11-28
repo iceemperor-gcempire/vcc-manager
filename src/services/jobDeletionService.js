@@ -30,9 +30,24 @@ function checkDeletable(job, user) {
   return { ok: true };
 }
 
+/** 대기열에서 빼지 못했을 때, 작업 기록을 지워도 되는 대기열 상태 */
+const SAFE_TO_DELETE_WHEN_NOT_REMOVED = new Set([
+  null,          // 대기열에 그 항목이 없다 (복원 뒤 비워졌거나 이미 정리됨)
+  'mismatch',    // 그 번호의 항목이 다른 작업의 것이다 — 이 작업은 대기열에 없다
+  'completed',   // 대기열에서는 끝났다. 워커가 다시 가져가지 않는다
+  'failed',
+]);
+
 /**
  * 대기 중인 작업을 지우기 전에 대기열에서 뺀다 (#1325). 빼지 않으면 기록만 사라지고 생성은 그대로 돈다.
- * 그 사이 워커가 이미 가져갔으면(active) 지우지 않는다 — 처리 중인 작업과 같게 다룬다.
+ *
+ * 지워도 되는 경우는 둘뿐이다: **대기열에서 뺐다**, 또는 **워커가 가져갈 수 없는 상태임을 확인했다**.
+ * 그 밖에는 지우지 않는다 (#1333):
+ * - `active` — 워커가 이미 가져갔다. 처리 중인 작업과 같게 다룬다
+ * - `error` — 빼기가 실패했다. 대기 중으로 읽은 직후 워커가 가져가 잠근 경우가 여기로 온다
+ *   (Bull 은 잠긴 작업을 빼지 않고 실패시킨다). 대기열에 닿지 못한 경우도 같다 — 모르면 지우지 않는다
+ * - 처음 보는 상태 — 안전하다고 확인된 것만 통과시킨다
+ *
  * 대기 중이 아닌 작업은 아무것도 하지 않는다.
  * @returns {Promise<{ ok: true } | { ok: false, status: number, reason: string }>}
  */
@@ -41,11 +56,13 @@ async function dequeueIfPending(job) {
   // queueService 는 무거운 모듈이라 쓸 때 불러온다
   const { cancelQueueJob } = require('./queueService');
   const { removed, state } = await cancelQueueJob(job.queueJobId, { expectedJobId: job._id });
-  console.log(`🗑️  대기 중인 작업 ${job._id} 삭제 — 대기열: ${removed ? '뺐음' : (state || '없음')}`);
-  if (!removed && state === 'active') {
+  const queueState = state === undefined ? null : state;
+  console.log(`🗑️  대기 중인 작업 ${job._id} 삭제 — 대기열: ${removed ? '뺐음' : (queueState || '없음')}`);
+  if (removed || SAFE_TO_DELETE_WHEN_NOT_REMOVED.has(queueState)) return { ok: true };
+  if (queueState === 'active') {
     return { ok: false, status: 400, reason: 'Cannot delete job that is currently processing' };
   }
-  return { ok: true };
+  return { ok: false, status: 409, reason: 'Cannot delete job right now: it could not be removed from the queue (it may have just started). Try again shortly' };
 }
 
 /**

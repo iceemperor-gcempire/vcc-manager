@@ -95,10 +95,41 @@ describe('dequeueIfPending — 대기 중인 작업은 지우기 전에 대기�
 
   test.each([
     ['대기열에 없다', { removed: false, state: null }],
-    ['이미 끝났다', { removed: false, state: 'completed' }],
+    ['대기열 상태 값이 아예 없다', { removed: false }],
+    ['대기열에서 이미 끝났다', { removed: false, state: 'completed' }],
+    ['대기열에서 이미 실패했다', { removed: false, state: 'failed' }],
     ['대기열 번호가 다른 작업의 것이다 (복원 뒤)', { removed: false, state: 'mismatch' }],
   ])('%s → 대기열은 그대로 두고 기록은 지울 수 있다', async (_n, result) => {
     cancelQueueJob.mockResolvedValueOnce(result);
     expect(await dequeueIfPending(pending())).toEqual({ ok: true });
+  });
+
+  // #1333 — 대기 중으로 읽은 직후 워커가 가져가 잠그면 Bull 은 빼지 않고 실패시킨다 (state: 'error')
+  test('빼기가 실패했으면(error) 지우지 않는다 — 워커가 막 가져갔을 수 있다', async () => {
+    cancelQueueJob.mockResolvedValueOnce({ removed: false, state: 'error' });
+    const result = await dequeueIfPending(pending());
+    expect(result.ok).toBe(false);
+    expect(result.status).toBe(409);
+    expect(result.reason).toMatch(/could not be removed from the queue/);
+  });
+
+  test.each(['waiting', 'delayed', 'paused', 'stuck', 'unknown', 'ACTIVE', '', 0, true, {}])(
+    '뺐다는 확인 없이 대기열 상태가 %p 면 지우지 않는다 — 안전하다고 확인된 상태만 통과',
+    async (state) => {
+      cancelQueueJob.mockResolvedValueOnce({ removed: false, state });
+      expect((await dequeueIfPending(pending())).ok).toBe(false);
+    }
+  );
+
+  test('뺐으면(removed) 상태 값이 무엇이든 지울 수 있다', async () => {
+    for (const state of ['waiting', 'delayed', 'paused']) {
+      cancelQueueJob.mockResolvedValueOnce({ removed: true, state });
+      expect(await dequeueIfPending(pending())).toEqual({ ok: true });
+    }
+  });
+
+  test('대기열 확인이 던지면 그대로 던진다 — 지워도 된다고 답하지 않는다', async () => {
+    cancelQueueJob.mockRejectedValueOnce(new Error('redis down'));
+    await expect(dequeueIfPending(pending())).rejects.toThrow('redis down');
   });
 });
