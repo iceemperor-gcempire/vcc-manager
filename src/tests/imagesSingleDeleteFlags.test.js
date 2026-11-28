@@ -25,7 +25,7 @@ jest.mock('../models/UploadedImage', () => mockMediaModel());
 jest.mock('../models/UploadedVideo', () => mockMediaModel());
 jest.mock('../models/UploadedAudio', () => mockMediaModel());
 jest.mock('../models/Tag', () => ({ find: jest.fn(), updateMany: jest.fn(async () => ({})), updateOne: jest.fn(async () => ({})) }));
-jest.mock('../models/ImageGenerationJob', () => ({ find: jest.fn(), findByIdAndDelete: jest.fn(async () => ({})), deleteMany: jest.fn() }));
+jest.mock('../models/ImageGenerationJob', () => ({ find: jest.fn(), findByIdAndDelete: jest.fn(async () => ({})), deleteMany: jest.fn(async (filter) => ({ deletedCount: filter._id.$in.length })), countDocuments: jest.fn(async () => 0) }));
 jest.mock('../utils/fileUpload', () => ({
   upload: { single: () => (req, res, next) => next() },
   processAndSaveImage: jest.fn(), deleteFile: jest.fn(async () => {}), validateImageDimensions: jest.fn(),
@@ -80,14 +80,32 @@ describe.each(ROUTES)('DELETE %s/:id — deleteJob (#1323)', (_n, path, model) =
     const d = doc(); seed(d);
     const res = await del(d._id, '?deleteJob=true');
     expect(res.status).toBe(200);
-    expect(ImageGenerationJob.findByIdAndDelete.mock.calls).toEqual([[jobId]]);
+    // 끝난 작업일 때만 지워지는 조건부 삭제로 나간다 (#1336)
+    expect(ImageGenerationJob.deleteMany.mock.calls).toEqual([[{ _id: { $in: [String(jobId)] }, status: { $in: ['completed', 'failed', 'cancelled'] } }]]);
+    expect(ImageGenerationJob.findByIdAndDelete).not.toHaveBeenCalled();
     expect(model().findByIdAndDelete).toHaveBeenCalledWith(String(d._id));
+    expect(res.body.keptJobs).toBe(0);
+  });
+
+  test('true 인데 그 작업이 아직 진행 중이면 콘텐츠만 지우고 작업 기록은 남긴다 (#1336)', async () => {
+    const d = doc(); seed(d);
+    ImageGenerationJob.deleteMany.mockResolvedValueOnce({ deletedCount: 0 });   // 조건(끝난 작업)에 안 맞아 지워지지 않음
+    ImageGenerationJob.countDocuments.mockResolvedValueOnce(1);                 // 기록은 남아 있다
+    const res = await del(d._id, '?deleteJob=true');
+    expect(res.status).toBe(200);
+    expect(res.body.keptJobs).toBe(1);
+    expect(res.body.message).toMatch(/still running/);
+    expect(model().findByIdAndDelete).toHaveBeenCalledWith(String(d._id));
+    // 조건 없는 작업 삭제는 어디에서도 나가지 않는다
+    expect(ImageGenerationJob.findByIdAndDelete).not.toHaveBeenCalled();
+    for (const [filter] of ImageGenerationJob.deleteMany.mock.calls) expect(filter.status).toEqual({ $in: ['completed', 'failed', 'cancelled'] });
   });
 
   test('true 여도 작업 기록이 없는 콘텐츠는 콘텐츠만 지운다', async () => {
     const d = doc({ jobId: undefined }); seed(d);
     expect((await del(d._id, '?deleteJob=true')).status).toBe(200);
     expect(ImageGenerationJob.findByIdAndDelete).not.toHaveBeenCalled();
+    expect(ImageGenerationJob.deleteMany).not.toHaveBeenCalled();
   });
 
   test.each([

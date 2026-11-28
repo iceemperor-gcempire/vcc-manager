@@ -6,7 +6,7 @@ jest.mock('../models/UploadedImage', () => ({ findByIdAndUpdate: jest.fn().mockR
 jest.mock('../models/GeneratedImage', () => ({ findByIdAndDelete: jest.fn().mockResolvedValue(null), updateMany: jest.fn().mockResolvedValue({}) }));
 jest.mock('../models/GeneratedVideo', () => ({ findByIdAndDelete: jest.fn().mockResolvedValue(null), updateMany: jest.fn().mockResolvedValue({}) }));
 jest.mock('../models/GeneratedAudio', () => ({ findByIdAndDelete: jest.fn().mockResolvedValue(null), updateMany: jest.fn().mockResolvedValue({}) }));
-jest.mock('../models/ImageGenerationJob', () => ({ findByIdAndDelete: jest.fn().mockResolvedValue(null), transitionStatus: jest.fn(), findById: jest.fn() }));
+jest.mock('../models/ImageGenerationJob', () => ({ findByIdAndDelete: jest.fn().mockResolvedValue(null), transitionStatus: jest.fn(), findById: jest.fn(), deleteMany: jest.fn(), countDocuments: jest.fn() }));
 jest.mock('../utils/fileUpload', () => ({ deleteFile: jest.fn().mockResolvedValue(undefined) }));
 jest.mock('../services/queueService', () => ({ cancelQueueJob: jest.fn().mockResolvedValue({ removed: true, state: 'waiting' }), abortActiveJob: jest.fn().mockReturnValue(false) }));
 
@@ -16,7 +16,7 @@ const GeneratedAudio = require('../models/GeneratedAudio');
 const ImageGenerationJob = require('../models/ImageGenerationJob');
 const UploadedImage = require('../models/UploadedImage');
 const { deleteFile } = require('../utils/fileUpload');
-const { deleteJobRecord, checkDeletable, claimPendingForDeletion } = require('../services/jobDeletionService');
+const { deleteJobRecord, checkDeletable, claimPendingForDeletion, deleteFinishedJobRecords, FINISHED_STATUSES } = require('../services/jobDeletionService');
 const { cancelQueueJob, abortActiveJob } = require('../services/queueService');
 
 const job = () => ({
@@ -65,6 +65,63 @@ describe('deleteJobRecord', () => {
     const counts = await deleteJobRecord(job(), { deleteContent: true });
     expect(counts.deletedImagesCount).toBe(1);
     expect(GeneratedImage.findByIdAndDelete).toHaveBeenCalledWith('img-1');
+  });
+});
+
+describe('deleteFinishedJobRecords — 콘텐츠에 딸린 작업 기록은 끝난 것만 지운다 (#1336)', () => {
+  const FINISHED = { $in: ['completed', 'failed', 'cancelled'] };
+  beforeEach(() => {
+    jest.clearAllMocks();
+    jest.spyOn(console, 'log').mockImplementation(() => {});
+    ImageGenerationJob.deleteMany.mockResolvedValue({ deletedCount: 0 });
+    ImageGenerationJob.countDocuments.mockResolvedValue(0);
+  });
+  afterEach(() => console.log.mockRestore());
+
+  test('삭제 쿼리에 "끝난 작업" 조건이 들어간다 — 대기 중 · 처리 중은 조건에 없다', async () => {
+    ImageGenerationJob.deleteMany.mockResolvedValue({ deletedCount: 2 });
+    await deleteFinishedJobRecords(['j1', 'j2']);
+    expect(ImageGenerationJob.deleteMany.mock.calls).toEqual([[{ _id: { $in: ['j1', 'j2'] }, status: FINISHED }]]);
+    expect(FINISHED_STATUSES).toEqual(['completed', 'failed', 'cancelled']);
+    expect(FINISHED_STATUSES).not.toContain('pending');
+    expect(FINISHED_STATUSES).not.toContain('processing');
+    expect(Object.isFrozen(FINISHED_STATUSES)).toBe(true);
+  });
+
+  test('전부 지워졌으면 남은 것을 세지 않는다', async () => {
+    ImageGenerationJob.deleteMany.mockResolvedValue({ deletedCount: 2 });
+    expect(await deleteFinishedJobRecords(['j1', 'j2'])).toEqual({ deleted: 2, kept: 0 });
+    expect(ImageGenerationJob.countDocuments).not.toHaveBeenCalled();
+  });
+
+  test('덜 지워졌으면 실제로 남아 있는 기록 수를 센다 — 그것이 진행 중이라 남긴 작업이다', async () => {
+    ImageGenerationJob.deleteMany.mockResolvedValue({ deletedCount: 1 });
+    ImageGenerationJob.countDocuments.mockResolvedValue(1);
+    expect(await deleteFinishedJobRecords(['j1', 'j2', 'j3'])).toEqual({ deleted: 1, kept: 1 });   // j3 은 이미 없던 기록
+    expect(ImageGenerationJob.countDocuments).toHaveBeenCalledWith({ _id: { $in: ['j1', 'j2', 'j3'] } });
+  });
+
+  test('같은 작업 id 가 여러 번 와도 한 번만 묻는다', async () => {
+    ImageGenerationJob.deleteMany.mockResolvedValue({ deletedCount: 1 });
+    await deleteFinishedJobRecords(['j1', 'j1', { toString: () => 'j1' }]);
+    expect(ImageGenerationJob.deleteMany.mock.calls[0][0]._id.$in).toEqual(['j1']);
+  });
+
+  test.each([[[]], [undefined], [null], ['j1'], [{}], [[null, undefined, '', 0]]])('지울 작업 id 가 없으면(%j) DB 를 부르지 않는다', async (input) => {
+    expect(await deleteFinishedJobRecords(input)).toEqual({ deleted: 0, kept: 0 });
+    expect(ImageGenerationJob.deleteMany).not.toHaveBeenCalled();
+    expect(ImageGenerationJob.countDocuments).not.toHaveBeenCalled();
+  });
+
+  test('삭제가 던지면 그대로 던진다', async () => {
+    ImageGenerationJob.deleteMany.mockRejectedValue(new Error('db down'));
+    await expect(deleteFinishedJobRecords(['j1'])).rejects.toThrow('db down');
+  });
+
+  test('응답에 deletedCount 가 없어도 0 으로 읽고 남은 것을 센다', async () => {
+    ImageGenerationJob.deleteMany.mockResolvedValue({});
+    ImageGenerationJob.countDocuments.mockResolvedValue(1);
+    expect(await deleteFinishedJobRecords(['j1'])).toEqual({ deleted: 0, kept: 1 });
   });
 });
 
@@ -202,5 +259,28 @@ describe('claimPendingForDeletion — 대기 중인 작업은 작업 기록에�
   test('잡은 뒤 지우다 실패해도 다시 지울 수 있다 — cancelled 작업은 잡기 없이 통과한다', async () => {
     const job = pending({ status: 'cancelled' });
     expect(await claimPendingForDeletion(job)).toEqual({ ok: true, job });
+  });
+});
+
+describe('작업 기록을 지우는 곳 (#1336)', () => {
+  const fs = require('fs');
+  const path = require('path');
+  const root = path.join(__dirname, '..');
+  const walk = (dir) => fs.readdirSync(dir, { withFileTypes: true }).flatMap((d) => {
+    const p = path.join(dir, d.name);
+    if (d.isDirectory()) return d.name === 'tests' ? [] : walk(p);
+    return p.endsWith('.js') ? [p] : [];
+  });
+
+  test('작업 기록을 직접 지우는 코드는 jobDeletionService 에만 있다 — 다른 곳은 그 함수를 거친다', () => {
+    const offenders = walk(root)
+      .filter((f) => /ImageGenerationJob\.(deleteMany|deleteOne|findByIdAndDelete|findOneAndDelete)\(/.test(fs.readFileSync(f, 'utf8')))
+      .map((f) => path.relative(root, f));
+    expect(offenders).toEqual([path.join('services', 'jobDeletionService.js')]);
+  });
+
+  test('콘텐츠 삭제 라우트는 끝난 작업만 지우는 함수를 쓴다', () => {
+    const src = fs.readFileSync(path.join(root, 'routes', 'images.js'), 'utf8');
+    expect(src.match(/deleteFinishedJobRecords\(/g)).toHaveLength(4);   // 일괄 1 + 이미지 · 영상 · 오디오 단건
   });
 });

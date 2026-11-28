@@ -38,7 +38,7 @@ import MediaGrid from '../components/common/MediaGrid';
 import TextContentPanel from '../components/common/TextContentPanel';
 import PageHeader from '../components/common/PageHeader';
 import { useConfirm } from '../components/common/ConfirmDialog';
-import { BULK_DELETE_TYPES, snapshotForBulkDelete, buildBulkDeleteFilters, describeCondition } from '../utils/bulkDeleteByFilter';
+import { BULK_DELETE_TYPES, snapshotForBulkDelete, buildBulkDeleteFilters, describeCondition, keptJobsNote, describeBulkDeleteResult } from '../utils/bulkDeleteByFilter';
 
 // 필터 레일 (5c 후속) — 좌측 sticky. 프로젝트 / 일반 태그 그룹.
 // 클릭으로 selectedTagIds 토글. backend 변경 없이 기존 ?tags=... CSV 로 필터.
@@ -430,23 +430,23 @@ function MyImages() {
       onError: () => toast.error('삭제 실패') });
 
   const deleteGeneratedMutation = useMutation({ mutationFn: ({ id, deleteJob }) => imageAPI.deleteGenerated(id, deleteJob),
-      onSuccess: () => {
-        toast.success('이미지가 삭제되었습니다');
+      onSuccess: (response) => {
+        toast.success(`이미지가 삭제되었습니다${keptJobsNote(response?.data?.keptJobs)}`);
         queryClient.invalidateQueries({ queryKey: ['generatedImages'] });
       },
       onError: () => toast.error('삭제 실패') });
 
   const deleteVideoMutation = useMutation({ mutationFn: ({ id, deleteJob }) => imageAPI.deleteVideo(id, deleteJob),
-      onSuccess: () => {
-        toast.success('동영상이 삭제되었습니다');
+      onSuccess: (response) => {
+        toast.success(`동영상이 삭제되었습니다${keptJobsNote(response?.data?.keptJobs)}`);
         queryClient.invalidateQueries({ queryKey: ['generatedVideos'] });
       },
       onError: () => toast.error('삭제 실패') });
 
   // 오디오 삭제 (#805) — 생성물은 히스토리 연동, 업로드본은 단순 삭제
   const deleteAudioMutation = useMutation({ mutationFn: ({ id, deleteJob }) => imageAPI.deleteAudio(id, deleteJob),
-      onSuccess: () => {
-        toast.success('오디오가 삭제되었습니다');
+      onSuccess: (response) => {
+        toast.success(`오디오가 삭제되었습니다${keptJobsNote(response?.data?.keptJobs)}`);
         queryClient.invalidateQueries({ queryKey: ['generatedAudios'] });
       },
       onError: () => toast.error('삭제 실패') });
@@ -462,7 +462,7 @@ function MyImages() {
   const bulkDeleteMutation = useMutation({ mutationFn: ({ items, deleteJob }) => imageAPI.bulkDelete(items, deleteJob),
       onSuccess: (response) => {
         const result = response.data?.data || response.data;
-        toast.success(`${result.deleted}개 항목이 삭제되었습니다${result.failed ? ` (${result.failed}개 실패)` : ''}`);
+        toast.success(describeBulkDeleteResult(result));
         queryClient.invalidateQueries({ queryKey: Array.isArray(getQueryKeyForTab()) ? getQueryKeyForTab() : [getQueryKeyForTab()] });
         setBulkMode(false);
         setSelectedIds(new Set());
@@ -473,7 +473,7 @@ function MyImages() {
   const bulkDeleteByFilterMutation = useMutation({ mutationFn: ({ type, filters }) => imageAPI.bulkDeleteByFilter(type, filters),
       onSuccess: (response) => {
         const result = response.data?.data || response.data;
-        toast.success(`${result.deleted}개 항목이 삭제되었습니다${result.failed ? ` (${result.failed}개 실패)` : ''}`);
+        toast.success(describeBulkDeleteResult(result));
         queryClient.invalidateQueries({ queryKey: Array.isArray(getQueryKeyForTab()) ? getQueryKeyForTab() : [getQueryKeyForTab()] });
         setBulkMode(false);
         setSelectedIds(new Set());

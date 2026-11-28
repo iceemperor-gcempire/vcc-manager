@@ -84,6 +84,30 @@ async function claimPendingForDeletion(job) {
   return { ok: true, job: fresh };
 }
 
+/** 작업 기록을 지워도 되는 상태 — 끝난 작업뿐이다 */
+const FINISHED_STATUSES = Object.freeze(['completed', 'failed', 'cancelled']);
+
+/**
+ * 콘텐츠를 지우면서 "딸린 작업 기록도" 지울 때 쓴다 (#1336).
+ *
+ * **끝난 작업의 기록만 지운다.** 대기 중 · 처리 중인 작업의 기록은 남긴다 — 그 작업은 아직 돌고 있고
+ * 결과를 더 저장할 수 있다. 기록을 지우면 워커가 멈추지도 않은 채 나머지 결과가 주인 없이 쌓인다.
+ * 판정은 삭제 쿼리의 조건이 한다 (읽고 나서 지우지 않는다) — 그 사이 상태가 바뀌어도 어긋나지 않는다.
+ *
+ * @param {Array} jobIds 지우려는 콘텐츠들의 jobId (겹쳐도 되고, 빈 값이 섞여도 된다)
+ * @returns {Promise<{ deleted: number, kept: number }>} `kept` 는 아직 끝나지 않아 남긴 작업 수
+ */
+async function deleteFinishedJobRecords(jobIds) {
+  const ids = [...new Set((Array.isArray(jobIds) ? jobIds : []).filter(Boolean).map(String))];
+  if (!ids.length) return { deleted: 0, kept: 0 };
+  const result = await ImageGenerationJob.deleteMany({ _id: { $in: ids }, status: { $in: FINISHED_STATUSES } });
+  const deleted = result?.deletedCount || 0;
+  // 지워지지 않은 것 가운데 실제로 남아 있는 것 = 아직 끝나지 않은 작업 (이미 없던 기록은 세지 않는다)
+  const kept = deleted < ids.length ? await ImageGenerationJob.countDocuments({ _id: { $in: ids } }) : 0;
+  console.log(`🗑️  콘텐츠에 딸린 작업 기록: 요청 ${ids.length} → 삭제 ${deleted} · 진행 중이라 남김 ${kept}`);
+  return { deleted, kept };
+}
+
 /**
  * @param {Object} job — resultImages/resultVideos/resultAudios 가 populate 된 ImageGenerationJob
  * @param {{ deleteContent: boolean }} opts
@@ -127,4 +151,4 @@ async function deleteJobRecord(job, { deleteContent = false } = {}) {
   return counts;
 }
 
-module.exports = { deleteJobRecord, checkDeletable, claimPendingForDeletion, CONTENT_KINDS, QUEUE_CLEANUP_TIMEOUT_MS };
+module.exports = { deleteJobRecord, checkDeletable, claimPendingForDeletion, deleteFinishedJobRecords, CONTENT_KINDS, FINISHED_STATUSES, QUEUE_CLEANUP_TIMEOUT_MS };

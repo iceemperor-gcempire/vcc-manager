@@ -1,5 +1,5 @@
 import { describe, test, expect } from 'vitest';
-import { snapshotForBulkDelete, buildBulkDeleteFilters, describeCondition } from './bulkDeleteByFilter';
+import { snapshotForBulkDelete, buildBulkDeleteFilters, describeCondition, keptJobsNote, describeBulkDeleteResult } from './bulkDeleteByFilter';
 
 const state = (over = {}) => ({ search: 'cat', tags: '', pagination: { total: 5, digest: 'abc' }, isStale: false, ...over });
 
@@ -62,5 +62,33 @@ describe('describeCondition — 서버가 적용하는 조건을 그대로 적�
   });
   test('조건이 없으면 빈 문자열', () => {
     expect(describeCondition(null)).toBe('');
+  });
+});
+
+describe('keptJobsNote — 진행 중이라 기록을 남긴 작업 안내 (#1336)', () => {
+  it.each([undefined, null, 0, -1, 1.5, 'abc', NaN, {}])('%p 면 아무 말도 붙이지 않는다', (value) => {
+    expect(keptJobsNote(value)).toBe('');
+  });
+
+  it('1건이면 개수 없이 알린다', () => {
+    expect(keptJobsNote(1)).toBe(' · 진행 중인 작업의 기록은 남겼습니다');
+  });
+
+  it('여러 건이면 개수를 적는다', () => {
+    expect(keptJobsNote(3)).toBe(' · 진행 중인 작업 3개의 기록은 남겼습니다');
+  });
+});
+
+describe('describeBulkDeleteResult', () => {
+  it('지운 개수만 있으면 그것만 적는다', () => {
+    expect(describeBulkDeleteResult({ deleted: 4, failed: 0, keptJobs: 0 })).toBe('4개 항목이 삭제되었습니다');
+  });
+
+  it('실패와 남긴 작업을 함께 적는다', () => {
+    expect(describeBulkDeleteResult({ deleted: 4, failed: 2, keptJobs: 1 })).toBe('4개 항목이 삭제되었습니다 (2개 실패) · 진행 중인 작업의 기록은 남겼습니다');
+  });
+
+  it('keptJobs 가 없는 옛 응답도 그대로 읽는다', () => {
+    expect(describeBulkDeleteResult({ deleted: 1 })).toBe('1개 항목이 삭제되었습니다');
   });
 });

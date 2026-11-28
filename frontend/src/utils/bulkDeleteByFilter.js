@@ -58,3 +58,23 @@ export function describeCondition(condition, tagNames = {}) {
   }
   return parts.join(' · ');
 }
+
+/**
+ * 콘텐츠를 지우면서 "작업 기록도 삭제"를 켰는데, 아직 진행 중이라 기록을 남긴 작업이 있을 때의 안내 (#1336).
+ * 진행 중인 작업의 기록은 서버가 지우지 않는다.
+ * @param {number} [keptJobs] 서버 응답의 keptJobs
+ * @returns {string} 붙일 말이 없으면 빈 문자열
+ */
+export function keptJobsNote(keptJobs) {
+  const n = Number(keptJobs);
+  if (!Number.isInteger(n) || n <= 0) return '';
+  return n === 1
+    ? ' · 진행 중인 작업의 기록은 남겼습니다'
+    : ` · 진행 중인 작업 ${n}개의 기록은 남겼습니다`;
+}
+
+/** 일괄 삭제 결과 한 줄 */
+export function describeBulkDeleteResult(result = {}) {
+  const failed = result.failed ? ` (${result.failed}개 실패)` : '';
+  return `${result.deleted}개 항목이 삭제되었습니다${failed}${keptJobsNote(result.keptJobs)}`;
+}

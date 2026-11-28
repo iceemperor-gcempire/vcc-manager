@@ -13,6 +13,7 @@ const GeneratedAudio = require('../models/GeneratedAudio');
 const ImageGenerationJob = require('../models/ImageGenerationJob');
 const Tag = require('../models/Tag');
 const { readQueryFlag, misplacedFlag } = require('../utils/booleanFlag');
+const { deleteFinishedJobRecords } = require('../services/jobDeletionService');
 const {
   buildMediaListFilter, parseTagIds, isObjectIdString, digestOfIds, validateListCondition, MEDIA_TYPES,
 } = require('../utils/mediaSearchFilter');
@@ -51,7 +52,7 @@ async function findActivelyReferencedIds(docs) {
 
 // 찾아 둔 문서를 지운다. 여기까지 오면 대상은 이미 정해져 있다 (찾기 · 검증은 호출하는 쪽이 끝낸다)
 async function deleteMediaDocs(type, docs, { deleteJob }) {
-  if (!docs.length) return [];
+  if (!docs.length) return { ids: [], keptJobs: 0 };
   // 지우지 않는 다른 문서가 같은 파일을 쓰고 있으면 그 파일은 남긴다 — 문서만 지운다.
   // 예전에 저장된 결과 중에는 파일 이름이 겹쳐 한 파일을 나눠 가진 것이 있을 수 있다 (#1314)
   // 이 조회는 아무것도 바꾸기 전에 한다 — 여기서 실패하면 태그 횟수도 문서도 그대로다
@@ -64,13 +65,14 @@ async function deleteMediaDocs(type, docs, { deleteJob }) {
   await decrementTagCounts(docs);
   if (sharedPaths.size) console.warn(`⚠️ 일괄 삭제: 다른 문서가 함께 쓰는 파일 ${sharedPaths.size}개는 남깁니다 (${type})`);
   await Promise.allSettled(paths.filter(p => !sharedPaths.has(p)).map(p => deleteFile(p)));
+  // 딸린 작업 기록은 끝난 작업의 것만 지운다. 진행 중인 작업의 기록은 남긴다 (#1336)
+  let keptJobs = 0;
   if (deleteJob && type !== 'uploaded') {
-    const jobIds = docs.filter(d => d.jobId).map(d => d.jobId);
-    if (jobIds.length) await ImageGenerationJob.deleteMany({ _id: { $in: jobIds } });
+    ({ kept: keptJobs } = await deleteFinishedJobRecords(docs.map(d => d.jobId)));
   }
   const ids = docs.map(d => d._id);
   await MEDIA_MODELS[type].deleteMany({ _id: { $in: ids } });
-  return ids.map(id => id.toString());
+  return { ids: ids.map(id => id.toString()), keptJobs };
 }
 
 // 내 콘텐츠 목록 한 페이지.
@@ -160,13 +162,18 @@ router.post('/bulk-delete', requireAuth, async (req, res) => {
 
     // 2단계 — 지우기
     const deleted = [];
+    let keptJobs = 0;
     for (const type of MEDIA_TYPES) {
-      if (plan[type]) deleted.push(...await deleteMediaDocs(type, plan[type], { deleteJob }));
+      if (!plan[type]) continue;
+      const result = await deleteMediaDocs(type, plan[type], { deleteJob });
+      deleted.push(...result.ids);
+      keptJobs += result.keptJobs;
     }
 
     res.json({
       success: true,
-      data: { deleted: deleted.length, failed: failed.length, errors }
+      // keptJobs: 콘텐츠는 지웠지만 아직 진행 중이라 기록을 남긴 작업 수 (#1336)
+      data: { deleted: deleted.length, failed: failed.length, errors, keptJobs }
     });
   } catch (error) {
     console.error('Bulk delete error:', error);
@@ -260,11 +267,11 @@ router.post('/bulk-delete-by-filter', requireAuth, async (req, res) => {
       }
       toDelete = docs.filter(d => !activeRefIds.has(d._id.toString()));
     }
-    const deleted = await deleteMediaDocs(type, toDelete, { deleteJob });
+    const { ids: deleted, keptJobs } = await deleteMediaDocs(type, toDelete, { deleteJob });
 
     res.json({
       success: true,
-      data: { deleted: deleted.length, failed: failed.length, errors }
+      data: { deleted: deleted.length, failed: failed.length, errors, keptJobs }
     });
   } catch (error) {
     console.error('Bulk delete by filter error:', error);
@@ -731,14 +738,19 @@ router.delete('/generated/:id', requireAuth, async (req, res) => {
 
     await deleteFile(image.path);
 
+    let keptJobs = 0;
     if (deleteJob && image.jobId) {
-      await ImageGenerationJob.findByIdAndDelete(image.jobId);
+      // 끝난 작업의 기록만 지운다. 진행 중이면 남긴다 (#1336)
+      ({ kept: keptJobs } = await deleteFinishedJobRecords([image.jobId]));
     }
 
     await GeneratedImage.findByIdAndDelete(req.params.id);
 
     res.json({
-      message: `Image${deleteJob ? ' and job' : ''} deleted successfully`
+      message: keptJobs
+        ? 'Image deleted successfully (job is still running, so its record was kept)'
+        : `Image${deleteJob ? ' and job' : ''} deleted successfully`,
+      keptJobs
     });
   } catch (error) {
     res.status(500).json({ message: error.message });
@@ -920,14 +932,19 @@ router.delete('/videos/:id', requireAuth, async (req, res) => {
 
     await deleteFile(video.path);
     
+    let keptJobs = 0;
     if (deleteJob && video.jobId) {
-      await ImageGenerationJob.findByIdAndDelete(video.jobId);
+      // 끝난 작업의 기록만 지운다. 진행 중이면 남긴다 (#1336)
+      ({ kept: keptJobs } = await deleteFinishedJobRecords([video.jobId]));
     }
     
     await GeneratedVideo.findByIdAndDelete(req.params.id);
     
     res.json({
-      message: `Video${deleteJob ? ' and job' : ''} deleted successfully`
+      message: keptJobs
+        ? 'Video deleted successfully (job is still running, so its record was kept)'
+        : `Video${deleteJob ? ' and job' : ''} deleted successfully`,
+      keptJobs
     });
   } catch (error) {
     res.status(500).json({ message: error.message });
@@ -1073,14 +1090,19 @@ router.delete('/audios/:id', requireAuth, async (req, res) => {
 
     await deleteFile(audio.path);
     
+    let keptJobs = 0;
     if (deleteJob && audio.jobId) {
-      await ImageGenerationJob.findByIdAndDelete(audio.jobId);
+      // 끝난 작업의 기록만 지운다. 진행 중이면 남긴다 (#1336)
+      ({ kept: keptJobs } = await deleteFinishedJobRecords([audio.jobId]));
     }
     
     await GeneratedAudio.findByIdAndDelete(req.params.id);
     
     res.json({
-      message: `Audio${deleteJob ? ' and job' : ''} deleted successfully`
+      message: keptJobs
+        ? 'Audio deleted successfully (job is still running, so its record was kept)'
+        : `Audio${deleteJob ? ' and job' : ''} deleted successfully`,
+      keptJobs
     });
   } catch (error) {
     res.status(500).json({ message: error.message });
