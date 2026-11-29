@@ -6,6 +6,8 @@ jest.mock('../services/mediaFileCleanup', () => ({
   MEDIA_FILE_MODEL_NAMES: [],
 }));
 jest.mock('../models/Project', () => ({ find: jest.fn() }));
+// 계정 삭제 전에 진행 중인 작업을 취소한다 (#1316) — 이 테스트의 관심사가 아니다
+jest.mock('../services/jobDeletionService', () => ({ cancelActiveJobsOf: jest.fn().mockResolvedValue({ found: 0, cancelled: 0, failed: 0 }) }));
 
 const Project = require('../models/Project');
 const User = require('../models/User');

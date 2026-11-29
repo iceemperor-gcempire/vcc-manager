@@ -12,27 +12,15 @@ const GeneratedVideo = require('../models/GeneratedVideo');
 const GeneratedAudio = require('../models/GeneratedAudio');
 const ImageGenerationJob = require('../models/ImageGenerationJob');
 const Tag = require('../models/Tag');
-const { escapeRegex } = require('../utils/escapeRegex');
+const { readQueryFlag, misplacedFlag } = require('../utils/booleanFlag');
+const { deleteFinishedJobRecords } = require('../services/jobDeletionService');
+const { decrementTagCounts } = require('../utils/tagUsage');
 const {
   buildMediaListFilter, parseTagIds, isObjectIdString, digestOfIds, validateListCondition, MEDIA_TYPES,
 } = require('../utils/mediaSearchFilter');
 const router = express.Router();
 
 const MEDIA_MODELS = { uploaded: UploadedImage, generated: GeneratedImage, video: GeneratedVideo };
-
-// 지운 문서에 붙어 있던 태그의 사용 횟수를 줄인다 — 실제로 지우는 문서만 넘긴다
-async function decrementTagCounts(docs) {
-  const tagCountMap = {};
-  for (const doc of docs) {
-    for (const tagId of doc.tags || []) {
-      const key = tagId.toString();
-      tagCountMap[key] = (tagCountMap[key] || 0) + 1;
-    }
-  }
-  await Promise.allSettled(Object.entries(tagCountMap).map(([tagId, count]) =>
-    Tag.updateOne({ _id: tagId }, { $inc: { usageCount: -count } })
-  ));
-}
 
 // 실행 중인 작업이 쓰고 있는 업로드 이미지의 id — 이것들은 지우지 않는다
 async function findActivelyReferencedIds(docs) {
@@ -50,7 +38,7 @@ async function findActivelyReferencedIds(docs) {
 }
 
 // 찾아 둔 문서를 지운다. 여기까지 오면 대상은 이미 정해져 있다 (찾기 · 검증은 호출하는 쪽이 끝낸다)
-async function deleteMediaDocs(type, docs, { deleteJob }) {
+async function deleteMediaDocs(type, docs) {
   if (!docs.length) return [];
   // 지우지 않는 다른 문서가 같은 파일을 쓰고 있으면 그 파일은 남긴다 — 문서만 지운다.
   // 예전에 저장된 결과 중에는 파일 이름이 겹쳐 한 파일을 나눠 가진 것이 있을 수 있다 (#1314)
@@ -64,14 +52,13 @@ async function deleteMediaDocs(type, docs, { deleteJob }) {
   await decrementTagCounts(docs);
   if (sharedPaths.size) console.warn(`⚠️ 일괄 삭제: 다른 문서가 함께 쓰는 파일 ${sharedPaths.size}개는 남깁니다 (${type})`);
   await Promise.allSettled(paths.filter(p => !sharedPaths.has(p)).map(p => deleteFile(p)));
-  if (deleteJob && type !== 'uploaded') {
-    const jobIds = docs.filter(d => d.jobId).map(d => d.jobId);
-    if (jobIds.length) await ImageGenerationJob.deleteMany({ _id: { $in: jobIds } });
-  }
   const ids = docs.map(d => d._id);
   await MEDIA_MODELS[type].deleteMany({ _id: { $in: ids } });
   return ids.map(id => id.toString());
 }
+
+// 지울 콘텐츠들에 딸린 작업 id — 업로드본은 작업 기록과 무관하다
+const jobIdsOf = (type, docs) => (type === 'uploaded' ? [] : docs.map(d => d.jobId).filter(Boolean));
 
 // 내 콘텐츠 목록 한 페이지.
 // 조건(검색어 · 태그)이 있으면 조건에 맞는 id 전체를 한 번에 읽고, 페이지 항목 · 건수 · 대상 지문을
@@ -120,6 +107,8 @@ router.post('/bulk-delete', requireAuth, async (req, res) => {
     if (typeof deleteJob !== 'boolean') {
       return res.status(400).json({ message: 'deleteJob 은 true 또는 false 여야 합니다' });
     }
+    const misplacedJobFlag = misplacedFlag(req.query, 'deleteJob', '본문');
+    if (misplacedJobFlag) return res.status(400).json({ message: misplacedJobFlag });
     const badItem = items.find(item => !item || typeof item !== 'object'
       || !MEDIA_TYPES.includes(item.type) || !isObjectIdString(item.id));
     if (badItem !== undefined) {
@@ -157,14 +146,22 @@ router.post('/bulk-delete', requireAuth, async (req, res) => {
     }
 
     // 2단계 — 지우기
+    // 딸린 작업 기록은 요청 전체에서 한 번에, 끝난 작업의 것만 지운다 (#1336).
+    // 종류마다 따로 하면 한 작업의 이미지와 영상을 함께 지울 때 같은 작업을 두 번 센다
+    let keptJobs = 0;
+    if (deleteJob) {
+      const jobIds = MEDIA_TYPES.flatMap(type => jobIdsOf(type, plan[type] || []));
+      ({ kept: keptJobs } = await deleteFinishedJobRecords(jobIds, { userId }));
+    }
     const deleted = [];
     for (const type of MEDIA_TYPES) {
-      if (plan[type]) deleted.push(...await deleteMediaDocs(type, plan[type], { deleteJob }));
+      if (plan[type]) deleted.push(...await deleteMediaDocs(type, plan[type]));
     }
 
     res.json({
       success: true,
-      data: { deleted: deleted.length, failed: failed.length, errors }
+      // keptJobs: 콘텐츠는 지웠지만 아직 진행 중이라 기록을 남긴 작업 수 (#1336)
+      data: { deleted: deleted.length, failed: failed.length, errors, keptJobs }
     });
   } catch (error) {
     console.error('Bulk delete error:', error);
@@ -228,6 +225,8 @@ router.post('/bulk-delete-by-filter', requireAuth, async (req, res) => {
     if (typeof deleteJob !== 'boolean') {
       return res.status(400).json({ message: 'deleteJob 은 true 또는 false 여야 합니다' });
     }
+    const misplacedJobFlag = misplacedFlag(req.query, 'deleteJob', '본문');
+    if (misplacedJobFlag) return res.status(400).json({ message: misplacedJobFlag });
     if (typeof expectedDigest !== 'string' || !/^[0-9a-f]{64}$/.test(expectedDigest)) {
       return res.status(400).json({ message: 'expectedDigest 가 필요합니다 — 먼저 /bulk-delete-by-filter/preview 로 대상을 확인하세요' });
     }
@@ -256,11 +255,13 @@ router.post('/bulk-delete-by-filter', requireAuth, async (req, res) => {
       }
       toDelete = docs.filter(d => !activeRefIds.has(d._id.toString()));
     }
-    const deleted = await deleteMediaDocs(type, toDelete, { deleteJob });
+    let keptJobs = 0;
+    if (deleteJob) ({ kept: keptJobs } = await deleteFinishedJobRecords(jobIdsOf(type, toDelete), { userId: req.user._id }));
+    const deleted = await deleteMediaDocs(type, toDelete);
 
     res.json({
       success: true,
-      data: { deleted: deleted.length, failed: failed.length, errors }
+      data: { deleted: deleted.length, failed: failed.length, errors, keptJobs }
     });
   } catch (error) {
     console.error('Bulk delete by filter error:', error);
@@ -368,30 +369,15 @@ router.post('/upload-video', requireAuth, videoUpload.single('video'), async (re
 // 업로드한 참조 비디오 목록 (#753)
 router.get('/uploaded-videos', requireAuth, async (req, res) => {
   try {
-    const { page = 1, limit = 12, search = '' } = req.query;
-    const skip = (page - 1) * limit;
+    const { page = 1, limit = 12, search = '', tags = '' } = req.query;
 
-    const filter = { userId: req.user._id };
-    if (search) {
-      filter.originalName = { $regex: escapeRegex(search), $options: 'i' };
-    }
+    const invalidCondition = validateListCondition({ search, tags });
+    if (invalidCondition) return res.status(400).json({ message: invalidCondition });
+    // 이미지 목록과 같은 함수로 조건을 만든다 — 이름 · 태그 이름 검색과 태그 필터 (#1321)
+    const filter = await buildMediaListFilter('uploadedVideo', req.user._id, { search, tags });
+    const { items, pagination } = await listMediaPage(UploadedVideo, filter, { page, limit, search, tags, populate: [['tags']] });
 
-    const videos = await UploadedVideo.find(filter)
-      .populate('tags')
-      .sort({ createdAt: -1 })
-      .skip(skip)
-      .limit(parseInt(limit));
-
-    const total = await UploadedVideo.countDocuments(filter);
-
-    res.json({
-      videos,
-      pagination: {
-        current: parseInt(page),
-        pages: Math.ceil(total / limit),
-        total
-      }
-    });
+    res.json({ videos: items, pagination });
   } catch (error) {
     res.status(500).json({ message: error.message });
   }
@@ -465,30 +451,15 @@ router.post('/upload-audio', requireAuth, audioUpload.single('audio'), async (re
 // 업로드한 참조 오디오 목록 (#772)
 router.get('/uploaded-audios', requireAuth, async (req, res) => {
   try {
-    const { page = 1, limit = 12, search = '' } = req.query;
-    const skip = (page - 1) * limit;
+    const { page = 1, limit = 12, search = '', tags = '' } = req.query;
 
-    const filter = { userId: req.user._id };
-    if (search) {
-      filter.originalName = { $regex: escapeRegex(search), $options: 'i' };
-    }
+    const invalidCondition = validateListCondition({ search, tags });
+    if (invalidCondition) return res.status(400).json({ message: invalidCondition });
+    // 이미지 목록과 같은 함수로 조건을 만든다 — 이름 · 태그 이름 검색과 태그 필터 (#1321)
+    const filter = await buildMediaListFilter('uploadedAudio', req.user._id, { search, tags });
+    const { items, pagination } = await listMediaPage(UploadedAudio, filter, { page, limit, search, tags, populate: [['tags']] });
 
-    const audios = await UploadedAudio.find(filter)
-      .populate('tags')
-      .sort({ createdAt: -1 })
-      .skip(skip)
-      .limit(parseInt(limit));
-
-    const total = await UploadedAudio.countDocuments(filter);
-
-    res.json({
-      audios,
-      pagination: {
-        current: parseInt(page),
-        pages: Math.ceil(total / limit),
-        total
-      }
-    });
+    res.json({ audios: items, pagination });
   } catch (error) {
     res.status(500).json({ message: error.message });
   }
@@ -730,7 +701,12 @@ router.delete('/uploaded/:id', requireAuth, async (req, res) => {
 
 router.delete('/generated/:id', requireAuth, async (req, res) => {
   try {
-    const { deleteJob = false } = req.query;
+    // 쿼리 값은 true · false 만 받는다 — 틀린 값을 꺼짐으로 읽고 지나가지 않는다 (#1323)
+    const misplaced = misplacedFlag(req.body, 'deleteJob', '쿼리');
+    if (misplaced) return res.status(400).json({ message: misplaced });
+    const jobFlag = readQueryFlag(req.query.deleteJob, 'deleteJob');
+    if (!jobFlag.ok) return res.status(400).json({ message: jobFlag.message });
+    const deleteJob = jobFlag.value;
     
     const image = await GeneratedImage.findById(req.params.id);
     
@@ -752,14 +728,19 @@ router.delete('/generated/:id', requireAuth, async (req, res) => {
 
     await deleteFile(image.path);
 
-    if (deleteJob === 'true' && image.jobId) {
-      await ImageGenerationJob.findByIdAndDelete(image.jobId);
+    let keptJobs = 0;
+    if (deleteJob && image.jobId) {
+      // 끝난 작업의 기록만 지운다. 진행 중이면 남긴다 (#1336)
+      ({ kept: keptJobs } = await deleteFinishedJobRecords([image.jobId], { userId: req.user._id }));
     }
 
     await GeneratedImage.findByIdAndDelete(req.params.id);
 
     res.json({
-      message: `Image${deleteJob === 'true' ? ' and job' : ''} deleted successfully`
+      message: keptJobs
+        ? 'Image deleted successfully (job is still running, so its record was kept)'
+        : `Image${deleteJob ? ' and job' : ''} deleted successfully`,
+      keptJobs
     });
   } catch (error) {
     res.status(500).json({ message: error.message });
@@ -914,7 +895,12 @@ router.put('/videos/:id', requireAuth, async (req, res) => {
 
 router.delete('/videos/:id', requireAuth, async (req, res) => {
   try {
-    const { deleteJob = false } = req.query;
+    // 쿼리 값은 true · false 만 받는다 — 틀린 값을 꺼짐으로 읽고 지나가지 않는다 (#1323)
+    const misplaced = misplacedFlag(req.body, 'deleteJob', '쿼리');
+    if (misplaced) return res.status(400).json({ message: misplaced });
+    const jobFlag = readQueryFlag(req.query.deleteJob, 'deleteJob');
+    if (!jobFlag.ok) return res.status(400).json({ message: jobFlag.message });
+    const deleteJob = jobFlag.value;
     
     const video = await GeneratedVideo.findById(req.params.id);
     
@@ -936,14 +922,19 @@ router.delete('/videos/:id', requireAuth, async (req, res) => {
 
     await deleteFile(video.path);
     
-    if (deleteJob === 'true' && video.jobId) {
-      await ImageGenerationJob.findByIdAndDelete(video.jobId);
+    let keptJobs = 0;
+    if (deleteJob && video.jobId) {
+      // 끝난 작업의 기록만 지운다. 진행 중이면 남긴다 (#1336)
+      ({ kept: keptJobs } = await deleteFinishedJobRecords([video.jobId], { userId: req.user._id }));
     }
     
     await GeneratedVideo.findByIdAndDelete(req.params.id);
     
     res.json({
-      message: `Video${deleteJob === 'true' ? ' and job' : ''} deleted successfully`
+      message: keptJobs
+        ? 'Video deleted successfully (job is still running, so its record was kept)'
+        : `Video${deleteJob ? ' and job' : ''} deleted successfully`,
+      keptJobs
     });
   } catch (error) {
     res.status(500).json({ message: error.message });
@@ -973,35 +964,15 @@ router.post('/videos/:id/download', async (req, res) => {
 // ── 생성 오디오 (#805) — 생성 비디오와 대칭. 썸네일이 없어 thumbnailUrl 관련 처리가 없다 ──
 router.get('/audios', requireAuth, async (req, res) => {
   try {
-    const { page = 1, limit = 12, search = '' } = req.query;
-    const skip = (page - 1) * limit;
-    
-    const filter = { userId: req.user._id };
-    
-    if (search) {
-      filter.$or = [
-        { originalName: { $regex: escapeRegex(search), $options: 'i' } },
-        { 'generationParams.prompt': { $regex: escapeRegex(search), $options: 'i' } }
-      ];
-    }
-    
-    const audios = await GeneratedAudio.find(filter)
-      .populate('jobId', 'createdAt')
-      .populate('tags')
-      .sort({ createdAt: -1 })
-      .skip(skip)
-      .limit(parseInt(limit));
-    
-    const total = await GeneratedAudio.countDocuments(filter);
-    
-    res.json({
-      audios,
-      pagination: {
-        current: parseInt(page),
-        pages: Math.ceil(total / limit),
-        total
-      }
-    });
+    const { page = 1, limit = 12, search = '', tags = '' } = req.query;
+
+    const invalidCondition = validateListCondition({ search, tags });
+    if (invalidCondition) return res.status(400).json({ message: invalidCondition });
+    // 이미지 목록과 같은 함수로 조건을 만든다 — 이름 · 태그 이름 검색과 태그 필터 (#1321)
+    const filter = await buildMediaListFilter('audio', req.user._id, { search, tags });
+    const { items, pagination } = await listMediaPage(GeneratedAudio, filter, { page, limit, search, tags, populate: [['jobId', 'createdAt'], ['tags']] });
+
+    res.json({ audios: items, pagination });
   } catch (error) {
     res.status(500).json({ message: error.message });
   }
@@ -1082,7 +1053,12 @@ router.put('/audios/:id', requireAuth, async (req, res) => {
 
 router.delete('/audios/:id', requireAuth, async (req, res) => {
   try {
-    const { deleteJob = false } = req.query;
+    // 쿼리 값은 true · false 만 받는다 — 틀린 값을 꺼짐으로 읽고 지나가지 않는다 (#1323)
+    const misplaced = misplacedFlag(req.body, 'deleteJob', '쿼리');
+    if (misplaced) return res.status(400).json({ message: misplaced });
+    const jobFlag = readQueryFlag(req.query.deleteJob, 'deleteJob');
+    if (!jobFlag.ok) return res.status(400).json({ message: jobFlag.message });
+    const deleteJob = jobFlag.value;
     
     const audio = await GeneratedAudio.findById(req.params.id);
     
@@ -1104,14 +1080,19 @@ router.delete('/audios/:id', requireAuth, async (req, res) => {
 
     await deleteFile(audio.path);
     
-    if (deleteJob === 'true' && audio.jobId) {
-      await ImageGenerationJob.findByIdAndDelete(audio.jobId);
+    let keptJobs = 0;
+    if (deleteJob && audio.jobId) {
+      // 끝난 작업의 기록만 지운다. 진행 중이면 남긴다 (#1336)
+      ({ kept: keptJobs } = await deleteFinishedJobRecords([audio.jobId], { userId: req.user._id }));
     }
     
     await GeneratedAudio.findByIdAndDelete(req.params.id);
     
     res.json({
-      message: `Audio${deleteJob === 'true' ? ' and job' : ''} deleted successfully`
+      message: keptJobs
+        ? 'Audio deleted successfully (job is still running, so its record was kept)'
+        : `Audio${deleteJob ? ' and job' : ''} deleted successfully`,
+      keptJobs
     });
   } catch (error) {
     res.status(500).json({ message: error.message });

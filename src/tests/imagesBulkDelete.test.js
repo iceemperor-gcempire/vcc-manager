@@ -26,8 +26,11 @@ function mockMediaModel() {
 jest.mock('../models/UploadedImage', () => mockMediaModel());
 jest.mock('../models/GeneratedImage', () => mockMediaModel());
 jest.mock('../models/GeneratedVideo', () => mockMediaModel());
+jest.mock('../models/GeneratedAudio', () => mockMediaModel());
+jest.mock('../models/UploadedAudio', () => mockMediaModel());
+jest.mock('../models/UploadedVideo', () => mockMediaModel());
 jest.mock('../models/Tag', () => ({ find: jest.fn(), updateOne: jest.fn(async () => ({})) }));
-jest.mock('../models/ImageGenerationJob', () => ({ find: jest.fn(), deleteMany: jest.fn(async () => ({})) }));
+jest.mock('../models/ImageGenerationJob', () => ({ find: jest.fn(), deleteMany: jest.fn(async (filter) => ({ deletedCount: filter._id.$in.length })), countDocuments: jest.fn(async () => 0) }));
 jest.mock('../utils/fileUpload', () => ({
   upload: { single: () => (req, res, next) => next() },
   processAndSaveImage: jest.fn(), deleteFile: jest.fn(async () => {}), validateImageDimensions: jest.fn(),
@@ -36,12 +39,17 @@ jest.mock('../utils/fileUpload', () => ({
 const UploadedImage = require('../models/UploadedImage');
 const GeneratedImage = require('../models/GeneratedImage');
 const GeneratedVideo = require('../models/GeneratedVideo');
+const GeneratedAudio = require('../models/GeneratedAudio');
+const UploadedAudio = require('../models/UploadedAudio');
+const UploadedVideo = require('../models/UploadedVideo');
 const Tag = require('../models/Tag');
 const ImageGenerationJob = require('../models/ImageGenerationJob');
 const { deleteFile } = require('../utils/fileUpload');
 
 const MEDIA = { uploaded: UploadedImage, generated: GeneratedImage, video: GeneratedVideo };
 const ALL = Object.values(MEDIA);
+// 목록만 있고 일괄 삭제는 없는 종류
+const LIST_ONLY = { audio: GeneratedAudio, uploadedAudio: UploadedAudio, uploadedVideo: UploadedVideo };
 
 // find() 결과는 thenable 이면서 select().lean() · lean() 체인도 받는다 (두 라우트가 다르게 부른다)
 const found = (docs) => {
@@ -92,7 +100,7 @@ beforeAll(() => {
 beforeEach(() => {
   jest.clearAllMocks();
   Tag.find.mockReturnValue({ select: () => ({ lean: async () => [] }) });
-  for (const M of ALL) seed(M, []);
+  for (const M of [...ALL, ...Object.values(LIST_ONLY)]) seed(M, []);
   activeJobs([]);
   jest.spyOn(console, 'error').mockImplementation(() => {});
 });
@@ -394,6 +402,99 @@ describe('목록 API 와 일괄 삭제는 같은 범위를 본다', () => {
   });
 });
 
+describe('목록 검색 — 여섯 종류가 같은 방식으로 찾는다 (#1321)', () => {
+  const LISTS = [
+    ['생성 이미지', '/api/images/generated', 'images', () => GeneratedImage, true],
+    ['업로드 이미지', '/api/images/uploaded', 'images', () => UploadedImage, false],
+    ['영상', '/api/images/videos', 'videos', () => GeneratedVideo, true],
+    ['생성 음악', '/api/images/audios', 'audios', () => GeneratedAudio, true],
+    ['업로드 음악', '/api/images/uploaded-audios', 'audios', () => UploadedAudio, false],
+    ['업로드 영상', '/api/images/uploaded-videos', 'videos', () => UploadedVideo, false],
+  ];
+  const ids = (res, key) => res.body[key].map((d) => String(d._id)).sort();
+
+  describe.each(LISTS)('%s', (_n, path, key, model, hasPrompt) => {
+    test('검색어가 내 태그 이름과 맞으면 그 태그가 붙은 것이 나온다', async () => {
+      const tagId = oid();
+      Tag.find.mockReturnValue({ select: () => ({ lean: async () => [{ _id: tagId }] }) });
+      const tagged = mine({ originalName: 'dog.bin', tags: [tagId] });
+      seed(model(), [tagged, mine({ originalName: 'dog.bin' }), mine({ originalName: 'dog.bin', tags: [oid()] })]);
+      const res = await request(app).get(path).query({ search: '풍경' });
+      expect(res.status).toBe(200);
+      expect(Tag.find).toHaveBeenCalledWith({ userId: me, name: { $regex: '풍경', $options: 'i' } });
+      expect(ids(res, key)).toEqual([String(tagged._id)]);
+      expect(res.body.pagination.total).toBe(1);
+    });
+
+    test('이름으로 찾는다', async () => {
+      const hit = mine();
+      seed(model(), [hit, mine({ originalName: 'dog.bin' })]);
+      const res = await request(app).get(path).query({ search: 'CAT' });
+      expect(ids(res, key)).toEqual([String(hit._id)]);
+    });
+
+    test(hasPrompt ? '프롬프트로도 찾는다' : '프롬프트로는 찾지 않는다 (업로드한 것)', async () => {
+      const byPrompt = mine({ originalName: 'x.bin', generationParams: { prompt: 'a cat' } });
+      seed(model(), [byPrompt]);
+      const res = await request(app).get(path).query({ search: 'cat' });
+      expect(ids(res, key)).toEqual(hasPrompt ? [String(byPrompt._id)] : []);
+    });
+
+    test('태그 필터를 걸면 그 태그가 붙은 것만 나온다', async () => {
+      const tagId = oid();
+      const tagged = mine({ tags: [tagId] });
+      seed(model(), [tagged, mine(), mine({ tags: [oid()] })]);
+      const res = await request(app).get(path).query({ tags: String(tagId) });
+      expect(ids(res, key)).toEqual([String(tagged._id)]);
+    });
+
+    test('남의 것은 태그나 이름이 맞아도 나오지 않는다', async () => {
+      const tagId = oid();
+      Tag.find.mockReturnValue({ select: () => ({ lean: async () => [{ _id: tagId }] }) });
+      const own = mine({ tags: [tagId] });
+      seed(model(), [own, mine({ userId: oid(), tags: [tagId] })]);
+      const res = await request(app).get(path).query({ search: 'cat' });
+      expect(ids(res, key)).toEqual([String(own._id)]);
+    });
+
+    test('조건이 없으면 내 것이 모두 나오고, 형식이 틀린 조건은 400', async () => {
+      seed(model(), [mine(), mine({ originalName: 'dog.bin' }), mine({ userId: oid() })]);
+      expect((await request(app).get(path)).body.pagination.total).toBe(2);
+      expect((await request(app).get(`${path}?search=a&search=b`)).status).toBe(400);
+      expect((await request(app).get(path).query({ tags: 'nope' })).status).toBe(400);
+    });
+  });
+
+  test('영상: 태그 이름으로 찾은 목록과 일괄 삭제 대상이 같다', async () => {
+    const tagId = oid();
+    Tag.find.mockReturnValue({ select: () => ({ lean: async () => [{ _id: tagId }] }) });
+    const byTag = mine({ originalName: 'dog.mp4', tags: [tagId] });
+    const byName = mine({ originalName: '풍경.mp4' });
+    seed(GeneratedVideo, [byTag, byName, mine({ originalName: 'dog.mp4' })]);
+    const list = await request(app).get('/api/images/videos').query({ search: '풍경' });
+    expect(ids(list, 'videos')).toEqual([String(byTag._id), String(byName._id)].sort());
+    jest.clearAllMocks();
+    const res = await byFilterRaw({ type: 'video', search: '풍경', expectedDigest: list.body.pagination.digest });
+    expect(res.status).toBe(200);
+    expect(deletedIds(GeneratedVideo).sort()).toEqual([String(byTag._id), String(byName._id)].sort());
+  });
+
+  test('영상: 목록을 본 뒤 태그 이름이 바뀌어 검색 대상이 달라지면 지우지 않는다', async () => {
+    const tagId = oid();
+    Tag.find.mockReturnValue({ select: () => ({ lean: async () => [{ _id: tagId }] }) });
+    const byTag = mine({ originalName: 'dog.mp4', tags: [tagId] });
+    seed(GeneratedVideo, [byTag, mine({ originalName: 'dog.mp4' })]);
+    const list = await request(app).get('/api/images/videos').query({ search: '풍경' });
+    expect(ids(list, 'videos')).toEqual([String(byTag._id)]);
+
+    Tag.find.mockReturnValue({ select: () => ({ lean: async () => [] }) }); // 그 사이 태그 이름이 바뀌었다 — 이제 '풍경'과 맞는 태그가 없다
+    jest.clearAllMocks();
+    const res = await byFilterRaw({ type: 'video', search: '풍경', expectedDigest: list.body.pagination.digest });
+    expect(res.status).toBe(409);
+    expectNothingDeleted();
+  });
+});
+
 describe('POST /api/images/bulk-delete-by-filter — 대상 범위', () => {
   test.each(['uploaded', 'generated', 'video'])('%s: 조건에 늘 내 userId 가 들어가고, 그 종류의 모델만 건드린다', async (type) => {
     await preview({ type, search: 'cat' });
@@ -494,7 +595,7 @@ describe('POST /api/images/bulk-delete-by-filter — 지우는 것', () => {
       mine({ originalName: 'dog.png', jobId: keptJob }), // 조건 밖 — 이 작업 기록은 어느 경우에도 남는다
     ]);
     await byFilter({ type: 'generated', search: 'cat', ...(deleteJob === undefined ? {} : { deleteJob }) });
-    if (expectJobDelete) expect(ImageGenerationJob.deleteMany.mock.calls).toEqual([[{ _id: { $in: [jobId] } }]]);
+    if (expectJobDelete) expect(ImageGenerationJob.deleteMany.mock.calls).toEqual([[{ _id: { $in: [String(jobId)] }, userId: me, status: { $in: ['completed', 'failed', 'cancelled'] } }]]);
     else expect(ImageGenerationJob.deleteMany).not.toHaveBeenCalled();
   });
 
@@ -628,6 +729,176 @@ describe('POST /api/images/bulk-delete — 요청을 받지 않는 경우', () =
   });
 });
 
+describe('일괄 삭제: deleteJob 을 쿼리로 보내면 400 (#1323)', () => {
+  test('선택 삭제', async () => {
+    const d = mine(); seed(GeneratedImage, [d]);
+    const res = await request(app).post('/api/images/bulk-delete?deleteJob=false').send({ items: [{ id: String(d._id), type: 'generated' }] });
+    expect(res.status).toBe(400);
+    expectNothingDeleted();
+  });
+  test('조건 삭제', async () => {
+    seed(GeneratedImage, [mine()]);
+    const res = await request(app).post('/api/images/bulk-delete-by-filter?deleteJob=true').send({ type: 'generated', search: 'cat', expectedDigest: DIGEST });
+    expect(res.status).toBe(400);
+    expectNothingDeleted();
+  });
+});
+
+describe('콘텐츠에 딸린 작업 기록 — 진행 중인 작업의 기록은 지우지 않는다 (#1336)', () => {
+  const FINISHED = { $in: ['completed', 'failed', 'cancelled'] };
+  const someoneElse = oid();
+  const pick = (type, ...docs) => docs.map((d) => ({ id: String(d._id), type }));
+  afterEach(() => {
+    // 다른 테스트가 쓰는 기본 동작으로 되돌린다
+    ImageGenerationJob.deleteMany.mockImplementation(async (filter) => ({ deletedCount: filter._id.$in.length }));
+    ImageGenerationJob.countDocuments.mockImplementation(async () => 0);
+  });
+  /** 작업 상태를 가진 가짜 저장소: 조건(끝난 작업)에 맞는 것만 지워진다 */
+  const jobsWithStatus = (statusById, ownerById = {}) => {
+    const store = new Map(Object.entries(statusById));
+    const owner = (id) => ownerById[id] || me;
+    const mineOnly = (filter, id) => String(filter.userId) === String(owner(id));
+    ImageGenerationJob.deleteMany.mockImplementation(async (filter) => {
+      let n = 0;
+      for (const id of filter._id.$in) {
+        if (store.has(String(id)) && mineOnly(filter, id) && filter.status.$in.includes(store.get(String(id)))) { store.delete(String(id)); n += 1; }
+      }
+      return { deletedCount: n };
+    });
+    ImageGenerationJob.countDocuments.mockImplementation(async (filter) => filter._id.$in
+      .filter((id) => store.has(String(id)) && mineOnly(filter, id) && !filter.status.$nin.includes(store.get(String(id)))).length);
+    return store;
+  };
+
+  test.each(['pending', 'processing'])('고른 콘텐츠의 작업이 %s 면 콘텐츠만 지우고 작업 기록은 남긴다', async (status) => {
+    const jobId = oid();
+    const picked = mine({ jobId });
+    seed(GeneratedImage, [picked]);
+    const store = jobsWithStatus({ [jobId]: status });
+    const res = await bySelection({ items: pick('generated', picked), deleteJob: true });
+    expect(res.body.data).toMatchObject({ deleted: 1, keptJobs: 1 });
+    expect(store.has(String(jobId))).toBe(true);
+    expect(deletedIds(GeneratedImage)).toEqual([String(picked._id)]);
+  });
+
+  test.each(['completed', 'failed', 'cancelled'])('작업이 %s 면 작업 기록도 지운다', async (status) => {
+    const jobId = oid();
+    const picked = mine({ jobId });
+    seed(GeneratedImage, [picked]);
+    const store = jobsWithStatus({ [jobId]: status });
+    const res = await bySelection({ items: pick('generated', picked), deleteJob: true });
+    expect(res.body.data).toMatchObject({ deleted: 1, keptJobs: 0 });
+    expect(store.has(String(jobId))).toBe(false);
+  });
+
+  test('끝난 작업과 진행 중인 작업이 섞여 있으면 끝난 것의 기록만 지운다', async () => {
+    const done = oid(); const running = oid(); const waiting = oid();
+    const docs = [mine({ jobId: done }), mine({ jobId: running }), mine({ jobId: waiting }), mine()];
+    seed(GeneratedImage, docs);
+    const store = jobsWithStatus({ [done]: 'completed', [running]: 'processing', [waiting]: 'pending' });
+    const res = await bySelection({ items: pick('generated', ...docs), deleteJob: true });
+    expect(res.body.data).toMatchObject({ deleted: 4, keptJobs: 2 });
+    expect([...store.keys()].sort()).toEqual([String(running), String(waiting)].sort());
+  });
+
+  test('조건으로 지울 때도 진행 중인 작업의 기록은 남긴다', async () => {
+    const running = oid(); const done = oid();
+    seed(GeneratedImage, [mine({ jobId: running }), mine({ jobId: done })]);
+    const store = jobsWithStatus({ [running]: 'processing', [done]: 'completed' });
+    const res = await byFilter({ type: 'generated', search: 'cat', deleteJob: true });
+    expect(res.body.data).toMatchObject({ deleted: 2, keptJobs: 1 });
+    expect([...store.keys()]).toEqual([String(running)]);
+  });
+
+  test('작업 기록을 지우는 요청에는 언제나 "끝난 작업" 조건이 붙는다 — 조건 없는 삭제는 나가지 않는다', async () => {
+    const docs = [mine({ jobId: oid() }), mine({ jobId: oid() })];
+    seed(GeneratedImage, docs);
+    jobsWithStatus({});
+    await bySelection({ items: pick('generated', ...docs), deleteJob: true });
+    expect(ImageGenerationJob.deleteMany).toHaveBeenCalled();
+    for (const [filter] of ImageGenerationJob.deleteMany.mock.calls) {
+      expect(filter.status).toEqual(FINISHED);
+      expect(Object.keys(filter).sort()).toEqual(['_id', 'status', 'userId']);
+      expect(filter.userId).toBe(me);
+    }
+  });
+
+  test('콘텐츠의 jobId 가 남의 끝난 작업을 가리켜도 그 작업은 지우지 않는다', async () => {
+    const theirs = oid(); const minejob = oid();
+    const docs = [mine({ jobId: theirs }), mine({ jobId: minejob })];
+    seed(GeneratedImage, docs);
+    const store = jobsWithStatus({ [theirs]: 'completed', [minejob]: 'completed' }, { [theirs]: someoneElse });
+    const res = await bySelection({ items: pick('generated', ...docs), deleteJob: true });
+    expect(res.body.data).toMatchObject({ deleted: 2, keptJobs: 0 });   // 남의 작업은 "남긴 작업"으로도 세지 않는다
+    expect([...store.keys()]).toEqual([String(theirs)]);
+  });
+
+  test('한 작업의 이미지와 영상을 함께 지워도 작업 기록은 한 번만 묻고 한 번만 센다', async () => {
+    const running = oid();
+    const image = mine({ jobId: running }); const video = mine({ jobId: running });
+    seed(GeneratedImage, [image]); seed(GeneratedVideo, [video]);
+    jobsWithStatus({ [running]: 'processing' });
+    const res = await bySelection({ items: [...pick('generated', image), ...pick('video', video)], deleteJob: true });
+    expect(res.body.data).toMatchObject({ deleted: 2, keptJobs: 1 });
+    expect(ImageGenerationJob.deleteMany).toHaveBeenCalledTimes(1);
+    expect(ImageGenerationJob.deleteMany.mock.calls[0][0]._id.$in).toEqual([String(running)]);
+  });
+
+  test('남긴 작업 수를 세지 못해도 콘텐츠 삭제는 끝낸다', async () => {
+    const picked = mine({ jobId: oid() });
+    seed(GeneratedImage, [picked]);
+    ImageGenerationJob.deleteMany.mockImplementation(async () => ({ deletedCount: 0 }));
+    ImageGenerationJob.countDocuments.mockImplementation(async () => { throw new Error('db down'); });
+    const res = await bySelection({ items: pick('generated', picked), deleteJob: true });
+    expect(res.status).toBe(200);
+    expect(res.body.data).toMatchObject({ deleted: 1, keptJobs: 0 });
+    expect(deletedIds(GeneratedImage)).toEqual([String(picked._id)]);
+  });
+
+  test('작업 기록 삭제가 실패하면 콘텐츠도 지우지 않는다 — 파일 · 태그 횟수도 그대로', async () => {
+    const picked = mine({ jobId: oid(), tags: [oid()] });
+    seed(GeneratedImage, [picked]);
+    ImageGenerationJob.deleteMany.mockImplementation(async () => { throw new Error('db down'); });
+    const res = await bySelection({ items: pick('generated', picked), deleteJob: true });
+    expect(res.status).toBe(500);
+    expect(deletedIds(GeneratedImage)).toEqual([]);
+    expect(deleteFile).not.toHaveBeenCalled();
+    expect(Tag.updateOne).not.toHaveBeenCalled();
+  });
+
+  test('한 작업의 결과 여러 개를 지워도 그 작업 기록은 한 번만 묻는다', async () => {
+    const jobId = oid();
+    const docs = [mine({ jobId }), mine({ jobId }), mine({ jobId })];
+    seed(GeneratedImage, docs);
+    jobsWithStatus({ [jobId]: 'completed' });
+    await bySelection({ items: pick('generated', ...docs), deleteJob: true });
+    expect(ImageGenerationJob.deleteMany.mock.calls[0][0]._id.$in).toEqual([String(jobId)]);
+  });
+
+  test('이미 없는 작업 기록은 "남긴 작업"으로 세지 않는다', async () => {
+    const picked = mine({ jobId: oid() });
+    seed(GeneratedImage, [picked]);
+    jobsWithStatus({});
+    const res = await bySelection({ items: pick('generated', picked), deleteJob: true });
+    expect(res.body.data).toMatchObject({ deleted: 1, keptJobs: 0 });
+  });
+
+  test('옵션을 켜지 않으면 진행 중이든 끝났든 작업 기록을 건드리지 않는다', async () => {
+    const picked = mine({ jobId: oid() });
+    seed(GeneratedImage, [picked]);
+    await bySelection({ items: pick('generated', picked) });
+    expect(ImageGenerationJob.deleteMany).not.toHaveBeenCalled();
+    expect(ImageGenerationJob.countDocuments).not.toHaveBeenCalled();
+  });
+
+  test('업로드 이미지는 옵션을 켜도 작업 기록을 건드리지 않는다', async () => {
+    const picked = mine({ jobId: oid() });
+    seed(UploadedImage, [picked]);
+    await bySelection({ items: pick('uploaded', picked), deleteJob: true });
+    expect(ImageGenerationJob.deleteMany).not.toHaveBeenCalled();
+  });
+});
+
 describe('POST /api/images/bulk-delete — 고른 항목 삭제', () => {
   const pick = (type, ...docs) => docs.map((d) => ({ id: String(d._id), type }));
 
@@ -657,7 +928,7 @@ describe('POST /api/images/bulk-delete — 고른 항목 삭제', () => {
     const picked = mine();
     seed(GeneratedImage, [picked]);
     const res = await bySelection({ items: [{ id: String(picked._id).toUpperCase(), type: 'generated' }] });
-    expect(res.body.data).toEqual({ deleted: 1, failed: 0, errors: [] });
+    expect(res.body.data).toEqual({ deleted: 1, failed: 0, errors: [], keptJobs: 0 });
   });
 
   test('같은 id 를 두 번 보내도 한 번만 센다', async () => {
@@ -715,7 +986,7 @@ describe('POST /api/images/bulk-delete — 고른 항목 삭제', () => {
     const notPicked = mine({ jobId: oid() });
     seed(GeneratedImage, [picked, notPicked]);
     await bySelection({ items: pick('generated', picked), ...(deleteJob === undefined ? {} : { deleteJob }) });
-    if (expectJobDelete) expect(ImageGenerationJob.deleteMany.mock.calls).toEqual([[{ _id: { $in: [jobId] } }]]);
+    if (expectJobDelete) expect(ImageGenerationJob.deleteMany.mock.calls).toEqual([[{ _id: { $in: [String(jobId)] }, userId: me, status: { $in: ['completed', 'failed', 'cancelled'] } }]]);
     else expect(ImageGenerationJob.deleteMany).not.toHaveBeenCalled();
   });
 

@@ -10,6 +10,8 @@ const GeneratedVideo = require('../models/GeneratedVideo');
 const PromptData = require('../models/PromptData');
 const ImageGenerationJob = require('../models/ImageGenerationJob');
 const GeneratedAudio = require('../models/GeneratedAudio');
+const Pipeline = require('../models/Pipeline');
+const PipelineRun = require('../models/PipelineRun');
 const Workboard = require('../models/Workboard');
 const { buildProjectCounts } = require('../utils/projectCounts');   // #838 — 세 곳 공용
 const { excludeSequenceStepJobs } = require('../utils/historyFilters');
@@ -17,7 +19,12 @@ const { escapeRegex } = require('../utils/escapeRegex');
 const { validateBody, projectCreateSchema, projectUpdateSchema } = require('../utils/validation');
 const { WORKBOARD_EXPORT_VERSION, APP_VERSION, buildWorkboardExportEntry } = require('../utils/workboardExport');
 const { normalizePromptEnhance } = require('../utils/promptEnhance');
+const { removeTagFromAllItems } = require('../services/tagCleanup');
+const { isBuiltinTagName } = require('../services/deletionGuards');
 const router = express.Router();
+
+// 아직 끝나지 않은 파이프라인 실행의 상태
+const ACTIVE_RUN_STATUSES = ['pending', 'running'];
 
 // GET /favorites - 즐겨찾기 프로젝트 목록 (대시보드용) - 구체적 경로를 /:id 위에 배치
 router.get('/favorites', requireAuth, async (req, res) => {
@@ -120,6 +127,10 @@ router.post('/', requireAuth, validateBody(projectCreateSchema), async (req, res
 
     if (!tagName || !tagName.trim()) {
       return res.status(400).json({ success: false, message: '태그명은 필수입니다' });
+    }
+    // 기본 태그 이름은 프로젝트 태그로 쓸 수 없다 — 프로젝트를 지우면 그 태그도 지워진다 (#1316)
+    if (isBuiltinTagName(tagName)) {
+      return res.status(400).json({ success: false, message: `"${tagName.trim()}" 은 기본 태그 이름이라 프로젝트 태그로 쓸 수 없습니다` });
     }
 
     // 태그명 중복 체크
@@ -321,31 +332,24 @@ router.delete('/:id', requireAuth, async (req, res) => {
       return res.status(404).json({ success: false, message: '프로젝트를 찾을 수 없습니다' });
     }
 
+    // 파이프라인은 프로젝트에 딸린 것이라 함께 지운다. 남기는 것은 콘텐츠다 (#1319)
+    // 도는 실행이 있으면 지우지 않는다 — 지운 뒤에도 워커가 계속 돌며 주인 없는 결과를 만든다
+    const activeRuns = await PipelineRun.countDocuments({
+      projectId: project._id,
+      status: { $in: ACTIVE_RUN_STATUSES },
+    });
+    if (activeRuns > 0) {
+      return res.status(400).json({
+        success: false,
+        message: `실행 중인 파이프라인이 ${activeRuns}건 있습니다. 끝난 뒤에 다시 지워 주세요`,
+      });
+    }
+
     const tagId = project.tagId;
 
-    // 관련 아이템에서 태그 제거
-    await Promise.all([
-      GeneratedImage.updateMany(
-        { userId: req.user._id, tags: tagId },
-        { $pull: { tags: tagId } }
-      ),
-      GeneratedVideo.updateMany(
-        { userId: req.user._id, tags: tagId },
-        { $pull: { tags: tagId } }
-      ),
-      GeneratedAudio.updateMany(   // #838 — 오디오도 같은 규칙으로 태그 해제
-        { userId: req.user._id, tags: tagId },
-        { $pull: { tags: tagId } }
-      ),
-      PromptData.updateMany(
-        { createdBy: req.user._id, tags: tagId },
-        { $pull: { tags: tagId } }
-      ),
-      ImageGenerationJob.updateMany(
-        { userId: req.user._id, 'inputData.tags': tagId },
-        { $pull: { 'inputData.tags': tagId } }
-      )
-    ]);
+    // 관련 아이템에서 태그 제거 — 태그가 없는 옛 프로젝트는 건너뛴다 (빈 값으로 조건을 만들지 않는다)
+    // 프로젝트 태그는 멤버 모두의 결과에 붙는다 — 누구 것이든 뗀다 (#1316). 요청자 것에서만 떼면 남의 결과에 없어진 태그가 남는다
+    if (tagId) await removeTagFromAllItems(tagId);
 
     // 즐겨찾기에서 제거
     await User.updateMany(
@@ -353,13 +357,28 @@ router.delete('/:id', requireAuth, async (req, res) => {
       { $pull: { favoriteProjects: project._id } }
     );
 
+    // 이 프로젝트의 파이프라인과 그 실행 기록. 조건은 위에서 찾은 프로젝트의 id 다 — 요청 값으로 만들지 않는다.
+    // 다른 프로젝트의 파이프라인이 이 프로젝트를 결과 귀속처(targetProjectId)로 돌린 실행은 그쪽 것이라 남긴다.
+    // (파이프라인은 작업 절차로 옮길 예정이다. 옮길 때 이 묶음 삭제도 함께 옮긴다)
+    //
+    // 순서: 정의를 먼저 지운다 — 그 뒤로는 새 실행을 시작할 수 없다. 실행 기록은 끝난 것만 지운다.
+    // 위의 확인과 여기 사이에 시작된 실행이 있어도 도는 기록은 지우지 않는다 (워커가 "파이프라인이 삭제됨"으로 끝낸다).
+    // 어느 단계에서 실패해도 프로젝트는 남고, 다시 지우면 이어서 끝난다.
+    const pipelines = await Pipeline.deleteMany({ projectId: project._id });
+    const runs = await PipelineRun.deleteMany({ projectId: project._id, status: { $nin: ACTIVE_RUN_STATUSES } });
+    console.log(`🗑️  프로젝트 삭제 ${project._id}: 파이프라인 ${pipelines.deletedCount ?? 0}개 · 실행 기록 ${runs.deletedCount ?? 0}건`);
+
     // 전용 태그 삭제
-    await Tag.findByIdAndDelete(tagId);
+    if (tagId) await Tag.findByIdAndDelete(tagId);
 
     // 프로젝트 삭제
     await Project.findByIdAndDelete(project._id);
 
-    res.json({ success: true, message: '프로젝트가 삭제되었습니다' });
+    res.json({
+      success: true,
+      message: '프로젝트가 삭제되었습니다',
+      data: { deletedPipelines: pipelines.deletedCount ?? 0, deletedPipelineRuns: runs.deletedCount ?? 0 },
+    });
   } catch (error) {
     console.error('Delete project error:', error);
     res.status(500).json({ success: false, message: '프로젝트 삭제 실패' });
@@ -767,6 +786,9 @@ router.post('/import', requireAdmin, async (req, res) => {
 
     // 2) 프로젝트 태그 + 프로젝트 (기존 create 라우트와 동일 규칙)
     const normalizedTagName = tagName.trim().toLowerCase();
+    if (isBuiltinTagName(normalizedTagName)) {
+      return res.status(400).json({ success: false, message: `"${normalizedTagName}" 은 기본 태그 이름이라 프로젝트 태그로 쓸 수 없습니다` });
+    }
     const dupTag = await Tag.findOne({ userId: req.user._id, name: normalizedTagName });
     if (dupTag) {
       return res.status(400).json({ success: false, message: '이미 존재하는 태그명입니다' });
