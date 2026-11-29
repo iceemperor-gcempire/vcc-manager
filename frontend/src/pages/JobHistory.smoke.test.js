@@ -92,6 +92,49 @@ describe('JobHistory 페이지 렌더 스모크 (#902)', () => {
     expect(screen.getByText('GPT')).toBeInTheDocument();
   });
 
+  test('통합 목록 (#1348): 실패한 영상 작업은 결과물이 없어도 영상 줄이고, 화면이 모르는 종류는 그리지 않는다', async () => {
+    renderPage();
+    const failed = await screen.findByText('영상 판');
+    // 줄의 종류 표시는 서버가 준 종류다
+    const row = failed.closest('.MuiPaper-root');
+    expect(row).not.toBeNull();
+    expect(row.textContent).toContain('영상');
+    // 결과물이 없으므로 <video> 를 그리지 않는다 (이미지 주소를 영상에 넣지 않는다)
+    expect(row.querySelector('video')).toBeNull();
+    // 목록에는 넷이 왔지만 화면이 아는 셋만 그린다
+    expect(screen.queryAllByRole('checkbox', { hidden: true }).length).toBe(0);
+    fireEvent.click(screen.getByRole('button', { name: '선택' }));
+    // 줄마다 체크박스 하나 (맨 위의 '전체 선택'은 뺀다)
+    expect(screen.getAllByLabelText(/ 선택$/).filter((el) => el.getAttribute('aria-label') !== '전체 선택').length).toBe(3);
+  });
+
+  test('통합 목록 (#1348): 탭을 바꿔 새 목록을 기다리는 동안에는 목록을 누를 수 없고, 고르기도 열리지 않는다', async () => {
+    const { historyAPI } = await import('../services/api');
+    renderPage();
+    await screen.findByText('Text to Image - Z-Image');
+    // 영상 탭의 응답을 붙잡아 둔다
+    let release;
+    historyAPI.list.mockImplementationOnce(() => new Promise((resolve) => { release = () => resolve({ data: { success: true, data: { items: [], hasMore: false, nextBefore: null } } }); }));
+    fireEvent.click(screen.getByRole('tab', { name: /영상/ }));
+    // 앞의 목록이 아직 보이지만 막혀 있다
+    const stale = await screen.findByText('Text to Image - Z-Image');
+    const feed = stale.closest('[aria-busy]');
+    expect(feed.getAttribute('aria-busy')).toBe('true');
+    expect(feed.hasAttribute('inert')).toBe(true);
+    expect(screen.getByRole('button', { name: '선택' })).toBeDisabled();
+    release();
+    await waitFor(() => expect(screen.queryByText('Text to Image - Z-Image')).not.toBeInTheDocument());
+    await waitFor(() => expect(screen.getByRole('button', { name: '선택' })).not.toBeDisabled());
+  });
+
+  test('통합 목록 (#1348): 불러오지 못하면 "기록 없음"이 아니라 못 불러왔다고 알린다', async () => {
+    const { historyAPI } = await import('../services/api');
+    historyAPI.list.mockRejectedValueOnce(Object.assign(new Error('bad'), { response: { status: 400 } }));
+    renderPage();
+    expect(await screen.findByText(/불러오지 못했습니다/)).toBeInTheDocument();
+    expect(screen.queryByText('아직 작업 기록이 없습니다.')).not.toBeInTheDocument();
+  });
+
   test('대화 행에 삭제 버튼이 있다 (#1188)', async () => {
     renderPage();
     await screen.findByText('GPT');

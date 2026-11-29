@@ -11,6 +11,9 @@ export const HISTORY_PAGE_SIZE = 20;
 /** 검색어를 다 치고 나서 요청하기까지 기다리는 시간 */
 export const HISTORY_SEARCH_DELAY_MS = 300;
 
+/** 검색어 길이 상한 — 서버가 받는 길이와 같다 (넘으면 400) */
+export const HISTORY_QUERY_MAX = 200;
+
 /** 종류 탭 — 서버의 `type` 값과 같다. `all` 은 거르지 않는다 */
 export const HISTORY_SEGMENTS = ['all', 'pipeline', 'image', 'video', 'audio', 'text'];
 
@@ -25,7 +28,7 @@ export function historyListParams({ seg, q, before } = {}) {
   const params = { limit: HISTORY_PAGE_SIZE };
   const type = segmentOf(seg);
   if (type !== 'all') params.type = type;
-  const text = typeof q === 'string' ? q.trim() : '';
+  const text = typeof q === 'string' ? q.trim().slice(0, HISTORY_QUERY_MAX) : '';
   if (text) params.q = text;
   if (before) params.before = before;
   return params;
@@ -33,7 +36,7 @@ export function historyListParams({ seg, q, before } = {}) {
 
 /** 건수 요청의 쿼리 — 검색어만 */
 export function historyCountParams({ q } = {}) {
-  const text = typeof q === 'string' ? q.trim() : '';
+  const text = typeof q === 'string' ? q.trim().slice(0, HISTORY_QUERY_MAX) : '';
   return text ? { q: text } : {};
 }
 

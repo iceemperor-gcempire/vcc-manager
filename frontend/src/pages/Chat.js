@@ -134,7 +134,7 @@ export default function Chat() {
   const busy = isSessionBusy(detail) && !liveHere;
   const wasBusy = useRef(false);
   useEffect(() => {
-    if (wasBusy.current && !busy) queryClient.invalidateQueries({ queryKey: ['chatSessions'] });
+    if (wasBusy.current && !busy) queryClient.invalidateQueries({ queryKey: ['chatSessions'] }); queryClient.invalidateQueries({ queryKey: ['history'] });
     wasBusy.current = busy;
   }, [busy, queryClient]);
 
@@ -175,7 +175,7 @@ export default function Chat() {
         await queryClient.fetchQuery({ queryKey: sessionKey(sid), queryFn: sessionFetch(sid), staleTime: 0 });
       }
     } catch (_) { /* 다시 읽기 실패 — 아래에서 스트림 표시를 걷으면 쿼리가 스스로 다시 읽는다 */ }
-    queryClient.invalidateQueries({ queryKey: ['chatSessions'] });
+    queryClient.invalidateQueries({ queryKey: ['chatSessions'] }); queryClient.invalidateQueries({ queryKey: ['history'] });
     if (mounted.current) setLive(null);
   }, [queryClient]);
 
@@ -216,7 +216,7 @@ export default function Chat() {
             setLive((l) => (l ? { ...l, sessionId: sid } : l));
             // 새 대화를 보낸 그 화면에 아직 있을 때만 옮긴다 — 그 사이 다른 대화를 열었으면 끌고 가지 않는다
             if (!startedIn && routeRef.current === null) navigate(`/chat/${sid}`, { replace: true });
-            queryClient.invalidateQueries({ queryKey: ['chatSessions'] });
+            queryClient.invalidateQueries({ queryKey: ['chatSessions'] }); queryClient.invalidateQueries({ queryKey: ['history'] });
           } else if (event === 'duplicate') {
             // 앞선 전송이 이미 올라가 있었다 — 다시 올리지 않고 저장본을 읽는다 (응답 중이면 이어서 기다린다)
             toast('이미 보낸 메시지입니다. 저장된 대화를 불러옵니다.');
@@ -249,7 +249,7 @@ export default function Chat() {
             settled = true;
             setLive(null);
             if (sid) queryClient.invalidateQueries({ queryKey: sessionKey(sid) });
-            queryClient.invalidateQueries({ queryKey: ['chatSessions'] }); // 새 대화가 저장됐다면 목록에 보이게
+            queryClient.invalidateQueries({ queryKey: ['chatSessions'] }); queryClient.invalidateQueries({ queryKey: ['history'] }); // 새 대화가 저장됐다면 목록에 보이게
           } else {
             // 받는 도중 연결이 끊겼다 — 서버는 턴을 계속 돌린다. 저장본을 읽어 '응답 중'으로 이어 본다
             toast.error('연결이 끊겼습니다. 응답은 서버에서 계속 만들어집니다.');
@@ -265,7 +265,7 @@ export default function Chat() {
   const handleRename = async (s, title) => {
     try {
       await chatAPI.renameSession(s._id, title);
-      queryClient.invalidateQueries({ queryKey: ['chatSessions'] });
+      queryClient.invalidateQueries({ queryKey: ['chatSessions'] }); queryClient.invalidateQueries({ queryKey: ['history'] });
       queryClient.invalidateQueries({ queryKey: sessionKey(s._id) }); // 열어 둔 대화의 제목도
     } catch (err) {
       toast.error(err.response?.data?.message || '제목을 바꾸지 못했습니다.');

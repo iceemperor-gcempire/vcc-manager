@@ -988,7 +988,8 @@ function JobHistoryPanel({
   // 재시도/취소/삭제는 전역 피드(pages/JobHistory.js)와 동작을 공유한다 (#728).
   // 사용자 설정(deleteContentWithHistory 등)도 훅이 함께 제공 — 중복 조회 제거.
   const { continueSameWorkboard, continueCrossWorkboard } = useContinueJob();   // #808
-  const jobActions = useJobActions({ invalidateKeys: [queryKey] });
+  // 통합 히스토리(목록 · 탭 건수)도 함께 다시 읽게 한다 (#1348)
+  const jobActions = useJobActions({ invalidateKeys: [queryKey, 'history'] });
   const userPreferences = jobActions.preferences;
 
   const savePromptMutation = useMutation({ mutationFn: promptDataAPI.create,

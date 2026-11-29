@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
-  HISTORY_PAGE_SIZE, segmentOf, historyListParams, historyCountParams, entriesOfPage, nextBeforeOf, collectEntries, pollIntervalFor,
+  HISTORY_PAGE_SIZE, HISTORY_QUERY_MAX, segmentOf, historyListParams, historyCountParams, entriesOfPage, nextBeforeOf, collectEntries, pollIntervalFor,
 } from './historyFeed';
 
 const page = (items, { hasMore = false, nextBefore = null } = {}) => ({ data: { success: true, data: { items, hasMore, nextBefore } } });
@@ -28,6 +28,15 @@ describe('historyListParams', () => {
     expect(historyListParams({ seg: 'movie', q: '   ' })).toEqual({ limit: HISTORY_PAGE_SIZE });
     expect(historyListParams({ q: { $ne: 1 } })).toEqual({ limit: HISTORY_PAGE_SIZE });
     expect(historyListParams({ q: ['a'] })).toEqual({ limit: HISTORY_PAGE_SIZE });
+  });
+});
+
+describe('검색어 길이', () => {
+  it('서버가 받는 길이까지만 보낸다 — 넘겨 보내면 400 이라 "결과 없음"처럼 보인다', () => {
+    const long = 'a'.repeat(HISTORY_QUERY_MAX + 30);
+    expect(historyListParams({ q: long }).q).toHaveLength(HISTORY_QUERY_MAX);
+    expect(historyCountParams({ q: long }).q).toHaveLength(HISTORY_QUERY_MAX);
+    expect(HISTORY_QUERY_MAX).toBe(200);
   });
 });
 
