@@ -16,11 +16,16 @@ jest.mock('../services/historyKinds', () => {
     }),
   });
   const KINDS = [kind('generation'), kind('conversation'), kind('chat'), kind('pipelineRun'), kind('sequenceRun', false)];
+  KINDS.forEach((k) => { k.modelName = { generation: 'ImageGenerationJob', conversation: 'ConversationJob', chat: 'ConversationJob', pipelineRun: 'PipelineRun', sequenceRun: 'SequenceRun' }[k.kind]; });
   return { KINDS, LISTED_KINDS: KINDS.filter((k) => k.listed).map((k) => k.kind) };
 });
 
+let mockBusy = { backup: false, restore: false };
+jest.mock('../middleware/backupLock', () => ({ isBackupInProgress: () => mockBusy.backup, isRestoreInProgress: () => mockBusy.restore }));
+
 const mongoose = require('mongoose');
 const HistoryEntry = require('../models/HistoryEntry');
+const historyService = require('../services/historyService');
 const { listHistory, countHistory, parseListQuery, cursorOf, HistoryQueryError, MAX_LIMIT } = require('../services/historyList');
 
 const oid = () => new mongoose.Types.ObjectId();
@@ -29,10 +34,10 @@ const OTHER = String(oid());
 const T0 = new Date('2026-06-01T00:00:00Z').getTime();
 let seq = 0;
 /** 줄 하나와 그 원본 */
-function put({ userId = ME, kind = 'generation', mediaType = 'image', minutesAgo = 0, searchText = '', hidden = false, source = true, sourceOwner } = {}) {
+function put({ userId = ME, kind = 'generation', mediaType = 'image', minutesAgo = 0, searchText = '', hidden = false, source = true, sourceOwner, writtenAt = new Date(Date.now() - 3600e3) } = {}) {
   seq += 1;
   const refId = String(oid());
-  const entry = { _id: String(new mongoose.Types.ObjectId(seq.toString(16).padStart(24, '0'))), userId, kind, refId, mediaType, occurredAt: new Date(T0 - minutesAgo * 60000), searchText, hidden };
+  const entry = { _id: String(new mongoose.Types.ObjectId(seq.toString(16).padStart(24, '0'))), userId, kind, refId, mediaType, occurredAt: new Date(T0 - minutesAgo * 60000), searchText, hidden, createdAt: writtenAt };
   HistoryEntry.docs.push(entry);
   if (source) (mockHydrated.docs[kind] = mockHydrated.docs[kind] || []).push({ _id: refId, userId: sourceOwner || userId, label: `${kind}#${seq}` });
   return entry;
@@ -177,6 +182,39 @@ describe('listHistory', () => {
     expect(warn).toHaveBeenCalled();
   });
 
+  test('원본이 붙지 않은 기록은 그 자리에서 정리를 맡긴다 — 종류의 모델별로 한 번, 읽은 기록 · 내 것 · 유예 시각과 함께', async () => {
+    jest.spyOn(console, 'warn').mockImplementation(() => {});
+    historyService.forgetEntries.mockClear();
+    put({ minutesAgo: 1 });
+    const goneJob = put({ minutesAgo: 2, source: false });
+    const goneChat = put({ kind: 'chat', mediaType: 'text', minutesAgo: 3, source: false });
+    const goneConv = put({ kind: 'conversation', mediaType: 'text', minutesAgo: 4, source: false });
+    await list();
+    const calls = Object.fromEntries(historyService.forgetEntries.mock.calls.map(([model, entries]) => [model, entries.map((e) => String(e.refId)).sort()]));
+    expect(calls).toEqual({ ImageGenerationJob: [goneJob.refId], ConversationJob: [goneChat.refId, goneConv.refId].sort() });
+    for (const [, , scope] of historyService.forgetEntries.mock.calls) {
+      expect(scope.userId).toBe(ME);
+      expect(Date.now() - scope.before.getTime()).toBeGreaterThanOrEqual(historyService.ORPHAN_GRACE_MS);
+    }
+  });
+
+  test.each([['복원', { restore: true }], ['백업', { backup: true }]])('%s 중에는 원본 없는 기록을 지우지 않는다 (복원이 원본을 비웠다 다시 채우는 사이일 수 있다)', async (_label, busy) => {
+    historyService.forgetEntries.mockClear();
+    mockBusy = { backup: false, restore: false, ...busy };
+    put({ minutesAgo: 2, source: false });
+    const result = await list();
+    mockBusy = { backup: false, restore: false };
+    expect(result.items).toEqual([]);
+    expect(historyService.forgetEntries).not.toHaveBeenCalled();
+  });
+
+  test('원본이 다 붙으면 정리를 부르지 않는다', async () => {
+    historyService.forgetEntries.mockClear();
+    put({ minutesAgo: 1 }); put({ kind: 'chat', mediaType: 'text', minutesAgo: 2 });
+    await list();
+    expect(historyService.forgetEntries).not.toHaveBeenCalled();
+  });
+
   test('종류마다 원본 조회는 한 번이다 (줄마다 조회하지 않는다)', async () => {
     for (let i = 0; i < 6; i++) put({ kind: i % 2 ? 'generation' : 'conversation', mediaType: i % 2 ? 'image' : 'text', minutesAgo: i });
     await list();
@@ -194,7 +232,7 @@ describe('listHistory', () => {
       return q;
     });
     await list();
-    expect(selected).toEqual(['kind refId mediaType occurredAt']);
+    expect(selected).toEqual(['kind refId mediaType occurredAt createdAt']);
   });
 
   test('아무것도 없으면 빈 목록', async () => {

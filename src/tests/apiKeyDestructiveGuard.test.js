@@ -78,6 +78,8 @@ const MUST_STAY_OPEN = [
   ['admin', 'put', '/settings/lora'],
   ['admin', 'post', '/users/:id/approve'],
   ['admin', 'post', '/users/:id/reject'],
+  // 히스토리 기록을 원본에 맞춘다 (#1348) — 원본은 건드리지 않고 다시 돌려도 같다
+  ['admin', 'post', '/integrity/rebuild-history'],
   // 구성에 필요한 조회 (#1020) — 모델 ID 를 읽어야 작업판 기본 모델을 정한다
   ['servers', 'get', '/'],
   ['servers', 'get', '/:id/models'],

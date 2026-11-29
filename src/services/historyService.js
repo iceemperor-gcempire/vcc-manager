@@ -135,6 +135,31 @@ async function forget(modelName, ids) {
 }
 
 /**
+ * 목록이 만난 "원본이 붙지 않은 기록"을 지운다. forget 보다 좁다 — **넘겨받은 그 기록만**, 그 주인의 것만,
+ * 원본이 정말 없을 때만, 방금 쓴 것이 아닐 때만 지운다. 실패해도 던지지 않는다.
+ *
+ * @param {string} modelName 원본 모델 이름
+ * @param {Array<{ _id, refId }>} entries 목록이 읽은 기록
+ * @param {{ userId: *, before: Date }} scope 주인과, 이 시각보다 먼저 쓴 기록만
+ */
+async function forgetEntries(modelName, entries, { userId, before } = {}) {
+  const kinds = kindsOfModel(modelName);
+  const list = (Array.isArray(entries) ? entries : []).filter((e) => e && e._id && e.refId);
+  if (!kinds.length || !list.length || !userId || !before) return 0;
+  try {
+    const Model = kinds[0].load();
+    const alive = new Set((await Model.find({ _id: { $in: list.map((e) => e.refId) } }).distinct('_id')).map(String));
+    const gone = list.filter((e) => !alive.has(String(e.refId))).map((e) => e._id);
+    if (!gone.length) return 0;
+    const result = await HistoryEntry.deleteMany({ _id: { $in: gone }, userId, kind: { $in: kinds.map((k) => k.kind) }, createdAt: { $lt: before } });
+    return result?.deletedCount || 0;
+  } catch (error) {
+    console.error(`⚠️ 원본 없는 히스토리 기록 정리 실패 ${modelName} ${list.length}건: ${error.message}`);
+    return 0;
+  }
+}
+
+/**
  * 줄을 원본대로 고치는 갱신문. 주인 · 시각 · 글 · 숨김은 원본을 따른다.
  * **탭 기준 종류(mediaType)는 줄을 처음 쓸 때만 정한다** — 만들 때의 사실이라, 작업판의 출력 종류를 나중에 바꿔도
  * 옛 작업의 종류가 따라 바뀌지 않는다.
@@ -187,6 +212,11 @@ async function insertMissing(kind, docs, counts) {
   try {
     const done = await HistoryEntry.insertMany(rows, { ordered: false });
     counts.inserted += done.length;
+    // 검증에 걸린 줄은 오류 없이 빠진다 — 들어간 수가 모자라면 "넣지 못함"으로 센다 (판을 적지 않게)
+    if (done.length < rows.length) {
+      counts.failed += rows.length - done.length;
+      console.error(`⚠️ 히스토리 줄 ${kind.kind} ${rows.length - done.length}건이 검증에 걸려 들어가지 않았다`);
+    }
   } catch (error) {
     const writeErrors = Array.isArray(error?.writeErrors) ? error.writeErrors : null;
     if (!writeErrors && error?.code !== 11000) throw error;
@@ -218,12 +248,13 @@ async function rewriteAll(kind, docs, counts) {
   counts.rewritten += result?.modifiedCount || 0;
 }
 
-async function reconcileKind(kind, { now, full }) {
+async function reconcileKind(kind, { now, full, since }) {
   const Model = kind.load();
   const counts = { kind: kind.kind, sources: 0, inserted: 0, rewritten: 0, removed: 0, unclassified: 0, failed: 0 };
 
   // 1) 줄 없는 원본에 줄을 만든다. 먼저 id 와 주인만 읽어 빠진 것을 가리고, 줄을 만들 문서만 본문을 읽는다
-  let lastId = null;
+  // since 가 있으면 그 뒤에 만든 원본만 본다 (ObjectId 는 만든 시각 순이다)
+  let lastId = since ? mongoose.Types.ObjectId.createFromTime(Math.floor(since.getTime() / 1000)) : null;
   for (;;) {
     const page = await Model.find({ ...kind.filter, ...(lastId ? { _id: { $gt: lastId } } : {}) })
       .select(kind.occurredAt ? '_id userId createdAt updatedAt' : '_id userId').sort({ _id: 1 }).limit(BATCH).lean();
@@ -257,6 +288,9 @@ async function reconcileKind(kind, { now, full }) {
     if (page.length < BATCH) break;
   }
 
+  // 최근 것만 볼 때는 원본 없는 줄을 훑지 않는다 (목록이 만났을 때 지운다)
+  if (since) return counts;
+
   // 2) 원본 없는 줄을 지운다. 방금 쓴 줄은 두고 본다 — 원본 저장을 기다리는 중일 수 있다.
   //    복원 뒤에도 같다: 복원은 새 요청만 막고, 이미 들어와 도는 요청과 워커를 기다리지 않는다
   const settled = new Date(now.getTime() - ORPHAN_GRACE_MS);
@@ -281,7 +315,7 @@ async function reconcileKind(kind, { now, full }) {
 
 /**
  * 히스토리를 원본에 맞춘다 — 줄 없는 원본에 줄을 만들고, 원본 없는 줄을 지운다. 몇 번 돌려도 같다.
- * 서버가 뜰 때와 복원이 끝났을 때 돈다. 기존 기록을 히스토리로 옮기는 일도 이것이 한다.
+ * 기존 기록을 히스토리로 옮기는 일도 이것이 한다. 언제 도는지는 ensureBuilt · rebuild 를 본다.
  * 한 종류가 실패해도 나머지는 계속한다. 0건이어도 건수를 남긴다.
  *
  * @param {object} [options]
@@ -289,7 +323,7 @@ async function reconcileKind(kind, { now, full }) {
  *   주인이 어긋난 줄만 고친다
  * @returns {Promise<Array<{kind, sources, inserted, rewritten, removed, unclassified, failed, error?}>>}
  */
-async function reconcile({ now = new Date(), log = console.log, full = false } = {}) {
+async function reconcile({ now = new Date(), log = console.log, full = false, since = null } = {}) {
   const results = [];
   // 유일 색인(kind + refId)이 선 뒤에 쓴다 — 없으면 동시에 돈 맞추기가 같은 줄을 둘 만든다
   try {
@@ -300,7 +334,7 @@ async function reconcile({ now = new Date(), log = console.log, full = false } =
   }
   for (const kind of KINDS) {
     try {
-      results.push(await reconcileKind(kind, { now, full }));
+      results.push(await reconcileKind(kind, { now, full, since }));
     } catch (error) {
       console.error(`⚠️ 히스토리 맞추기 실패 ${kind.kind}: ${error.message}`);
       results.push({ kind: kind.kind, sources: 0, inserted: 0, rewritten: 0, removed: 0, unclassified: 0, failed: 0, error: error.message });
@@ -313,4 +347,82 @@ async function reconcile({ now = new Date(), log = console.log, full = false } =
   return results;
 }
 
-module.exports = { create, record, forget, refresh, reconcile, idsOf, ORPHAN_GRACE_MS };
+/** 맞추기가 빠짐없이 끝났는가 — 모든 종류가 돌았고 실패 · 넣지 못한 것이 없다 */
+const isComplete = (results) => results.length === KINDS.length && results.every((r) => !r.error && !r.failed);
+
+const STATE_KEY = { key: 'build' };
+// 서버가 뜰 때 최근 원본만 훑는 범위 — 그 사이 기록 쓰기가 실패했거나 쓰는 도중 서버가 내려간 작업을 채운다
+const RECENT_CHECK_MS = 7 * 24 * 60 * 60 * 1000;
+
+/** 히스토리를 지금 판까지 만들었다고 적는다 */
+async function markBuilt() {
+  const HistoryState = require('../models/HistoryState');
+  await HistoryState.updateOne(STATE_KEY, { $set: { builtVersion: ROW_VERSION, needsFull: false } }, { upsert: true });
+}
+
+/**
+ * 원본이 통째로 바뀌려 한다(복원) — 있는 기록까지 다시 써야 한다고 적어 둔다. **원본을 쓰기 전에** 부른다.
+ * 복원이 도중에 죽거나 다시 쓰기가 실패해도 이 표시가 남아, 다음 서버 시작이 전체를 다시 쓴다.
+ * (판 표시는 백업에 들어가지 않는 컬렉션에 있어 복원이 덮어쓰지 못한다)
+ */
+async function requireFullRebuild() {
+  const HistoryState = require('../models/HistoryState');
+  await HistoryState.updateOne(STATE_KEY, { $set: { needsFull: true } }, { upsert: true });
+}
+
+let rebuilding = false;
+
+/**
+ * 히스토리를 원본에 맞추고, 빠짐없이 끝났으면 판을 적는다. 복원 뒤(full) · 관리자의 수동 실행 · 첫 이전이 쓴다.
+ * 한 번에 하나만 돈다 — 도는 중에 또 부르면 409 로 던진다 (전체를 두 번 훑지 않는다).
+ * @returns {Promise<{ results: Array, complete: boolean }>}
+ */
+async function rebuild({ full = false, log = console.log, now } = {}) {
+  if (rebuilding) throw Object.assign(new Error('히스토리 맞추기가 이미 돌고 있습니다. 끝난 뒤 다시 시도하세요.'), { status: 409 });
+  rebuilding = true;
+  try {
+    const results = await reconcile({ full, log, ...(now ? { now } : {}) });
+    const complete = isComplete(results);
+    if (complete) await markBuilt();
+    else log('🧾 히스토리 맞추기가 다 끝나지 않았다 — 판을 적지 않는다 (다음 서버 시작 때 다시 맞춘다)');
+    return { results, complete };
+  } finally {
+    rebuilding = false;
+  }
+}
+
+/**
+ * 서버가 뜰 때: 히스토리가 지금 판까지 만들어져 있으면 전체를 훑지 않는다.
+ *
+ * 새 버전은 원본을 만들 때 반드시 기록을 쓰므로(create) 정상 경로에서는 어긋나지 않는다. 그래서 켤 때마다 전체를
+ * 훑지 않는다 — 기록이 수십만 건이면 그것만으로 시작이 몇 초씩 늦어진다. 전체 맞추기가 도는 때는
+ *   - 기존 기록을 처음 옮길 때, 줄을 만드는 규칙이 바뀐 배포의 첫 시작 (판이 다르다)
+ *   - 복원이 끝나지 못했을 때 (needsFull 이 남아 있다) — 있는 기록까지 다시 쓴다
+ * 그 밖에는 **최근 원본만** 본다: 기록 쓰기가 실패했거나 쓰는 도중 서버가 내려간 작업은 최근 것이다.
+ * 원본 없는 기록은 목록이 만났을 때 지우고(historyList), 더 오래된 어긋남은 관리자가 수동으로 다시 맞춘다.
+ *
+ * @returns {Promise<{ ran: 'full'|'build'|'recent', complete: boolean, results: Array }>}
+ */
+async function ensureBuilt({ log = console.log, now = new Date() } = {}) {
+  const HistoryState = require('../models/HistoryState');
+  const state = (await HistoryState.findOne(STATE_KEY).lean()) || {};
+  const built = state.builtVersion || 0;
+  if (state.needsFull) {
+    log('🧾 복원 뒤의 히스토리 다시 쓰기가 끝나지 않았다 — 전체를 다시 쓴다');
+    return { ran: 'full', ...(await rebuild({ full: true, log })) };
+  }
+  if (built !== ROW_VERSION) {
+    log(`🧾 히스토리를 판 ${built} → ${ROW_VERSION} 로 맞춘다 (기존 기록 이전 · 규칙 변경)`);
+    return { ran: 'build', ...(await rebuild({ log })) };
+  }
+  // 판이 같다 — 최근 것만 본다. 0건이어도 한 줄 남긴다
+  const since = new Date(now.getTime() - RECENT_CHECK_MS);
+  const results = await reconcile({ now, since, log: () => {} });
+  const added = results.reduce((n, r) => n + (r.inserted || 0), 0);
+  const fixed = results.reduce((n, r) => n + (r.rewritten || 0), 0);
+  const failed = results.filter((r) => r.error).map((r) => r.kind);
+  log(`🧾 히스토리 확인 (판 ${ROW_VERSION}, 최근 ${RECENT_CHECK_MS / 86400000}일): 원본 ${results.reduce((n, r) => n + (r.sources || 0), 0)} · 빠진 기록 추가 ${added} · 고침 ${fixed}${failed.length ? ` · 실패 ${failed.join(',')}` : ''}`);
+  return { ran: 'recent', complete: isComplete(results), results };
+}
+
+module.exports = { create, record, forget, forgetEntries, refresh, reconcile, rebuild, ensureBuilt, requireFullRebuild, idsOf, ORPHAN_GRACE_MS, RECENT_CHECK_MS, ROW_VERSION };

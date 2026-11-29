@@ -7,6 +7,7 @@ const mongoose = require('mongoose');
 const HistoryEntry = require('../models/HistoryEntry');
 const { HISTORY_MEDIA_TYPES } = require('../models/HistoryEntry');
 const { KINDS, LISTED_KINDS } = require('./historyKinds');
+const historyService = require('./historyService');
 const { escapeRegex } = require('../utils/escapeRegex');
 
 const DEFAULT_LIMIT = 20;
@@ -74,7 +75,7 @@ async function listHistory(userId, params) {
     filter.$or = [{ occurredAt: { $lt: params.before.at } }, { occurredAt: params.before.at, _id: { $lt: params.before.id } }];
   }
   // 검색용 글은 응답에 쓰지 않는다 — 읽지 않는다 (줄마다 최대 2만 자다)
-  const page = await HistoryEntry.find(filter).select('kind refId mediaType occurredAt')
+  const page = await HistoryEntry.find(filter).select('kind refId mediaType occurredAt createdAt')
     .sort({ occurredAt: -1, _id: -1 }).limit(params.limit + 1).lean();
   const hasMore = page.length > params.limit;
   const entries = hasMore ? page.slice(0, params.limit) : page;
@@ -92,15 +93,37 @@ async function listHistory(userId, params) {
   }));
 
   const items = [];
-  let missing = 0;
+  const missing = [];
   for (const entry of entries) {
     const item = itemByKey.get(`${entry.kind}:${entry.refId}`);
-    if (!item) { missing++; continue; }
+    if (!item) { missing.push(entry); continue; }
     items.push({ kind: entry.kind, mediaType: entry.mediaType, occurredAt: entry.occurredAt, item });
   }
-  if (missing) console.warn(`[history] 원본이 붙지 않은 줄 ${missing}건을 목록에서 뺐다 (user=${userId}) — 다음 맞추기가 정리한다`);
+  if (missing.length) await sweepMissing(missing, userId);
 
   return { items, nextBefore: hasMore ? cursorOf(entries[entries.length - 1]) : null, hasMore };
+}
+
+/**
+ * 원본이 붙지 않은 기록을 그 자리에서 정리한다 — 서버를 켤 때마다 전체를 훑는 대신, 만났을 때 지운다.
+ * 지우는 것은 **원본이 정말 없는** 기록뿐이다 (forget 이 확인한다). 주인이 어긋나 붙지 않은 것은 남는다.
+ * 방금 쓴 기록(원본 저장을 기다리는 중일 수 있다)은 두고 본다. 실패해도 목록은 그대로 준다
+ */
+async function sweepMissing(missing, userId) {
+  // 복원 · 백업 중에는 지우지 않는다 — 복원이 원본을 비웠다 다시 채우는 사이에 "없다"고 보고 지우게 된다
+  const { isBackupInProgress, isRestoreInProgress } = require('../middleware/backupLock');
+  if (isBackupInProgress() || isRestoreInProgress()) return;
+  const before = new Date(Date.now() - historyService.ORPHAN_GRACE_MS);
+  const byModel = new Map();
+  for (const entry of missing) {
+    const modelName = KINDS.find((k) => k.kind === entry.kind)?.modelName;
+    if (!modelName) continue;
+    if (!byModel.has(modelName)) byModel.set(modelName, []);
+    byModel.get(modelName).push(entry);
+  }
+  let removed = 0;
+  for (const [modelName, entries] of byModel) removed += await historyService.forgetEntries(modelName, entries, { userId, before });
+  console.warn(`[history] 원본이 붙지 않은 기록 ${missing.length}건을 목록에서 뺐다 (user=${userId}) — 그중 원본이 없는 오래된 ${removed}건을 지웠다`);
 }
 
 /**
