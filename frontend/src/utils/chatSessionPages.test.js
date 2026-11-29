@@ -56,6 +56,12 @@ describe('이어 읽어 둔 쪽에 더하기 (#1342)', () => {
     expect(out.find((x) => x._id === 'a').title).toBe('새');
   });
 
+  it('늦게 도착한 옛 사본은 이미 든 새 사본을 덮지 못한다', () => {
+    const out = appendSessions([s('a', 40, { title: '새' })], [s('a', 10, { title: '옛' })]);
+    expect(out).toHaveLength(1);
+    expect(out[0].title).toBe('새');
+  });
+
   it('이 화면에서 지운 대화는 다시 넣지 않는다 — 첫 쪽에서 밀려난 것으로 보여도', () => {
     const out = appendSessions([s('z', 5), s('d', 8)], [s('d', 8), s('a', 10)], new Set(['d']));
     expect(out.map((x) => x._id).sort()).toEqual(['a', 'z']);

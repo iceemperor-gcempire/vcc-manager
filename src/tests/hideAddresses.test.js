@@ -16,6 +16,8 @@ describe('hideAddresses', () => {
     ['(http://a.example.test/x) 와 "http://b.example.test/y"', `(${M}) 와 "${M}"`],
     ['GET http://[2001:db8::1]:8080/v1/models 실패', `GET ${M} 실패`],
     ['connect ECONNREFUSED ::1:6379', `connect ECONNREFUSED ${M}`],
+    ['getaddrinfo ENOTFOUND comfy', `getaddrinfo ENOTFOUND ${M}`],
+    ['connect ECONNREFUSED redis.example.test:6379 (재시도 3)', `connect ECONNREFUSED ${M} (재시도 3)`],
     ['connect ECONNREFUSED 2001:db8::7', `connect ECONNREFUSED ${M}`],
   ])('%s', (given, expected) => {
     expect(hideAddresses(given)).toBe(expected);
@@ -28,6 +30,10 @@ describe('hideAddresses', () => {
     '버전 1.2.3 은 지원하지 않습니다 (3.10 이상)',
     'context length 131072 exceeded: 140000 tokens',
     'read ECONNRESET',
+    'GET http:// 실패',
+    'read ECONNRESET while reading the response',
+    'connect ETIMEDOUT after 30000ms',
+    'ECONNRESET : upstream closed',
   ])('주소가 없는 문구는 그대로: %s', (text) => {
     expect(hideAddresses(text)).toBe(text);
   });

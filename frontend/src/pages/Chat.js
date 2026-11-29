@@ -16,7 +16,7 @@ import EmptyState from '../components/common/EmptyState';
 import ChatBubble from '../components/common/chat/ChatBubble';
 import ChatSessionList from '../components/chat/ChatSessionList';
 import ChatToolSteps from '../components/chat/ChatToolSteps';
-import { sendKey, mayHaveBeenSaved, newRequestId, findRetry } from '../utils/requestId';
+import { sendKey, mayHaveBeenSaved, newRequestId, findRetry, pruneRetries } from '../utils/requestId';
 import { MAX_LIVE_TURNS, liveFor, liveCount, canStartLive, addLive, patchLive, removeLive, markSent, sentRecently } from '../utils/liveTurns';
 import ChatComposer, { MAX_CHAT_ATTACHMENTS, addAttachments } from '../components/chat/ChatComposer';
 import ChatJobPanel from '../components/chat/ChatJobPanel';
@@ -189,9 +189,9 @@ export default function Chat() {
     retry: false,
     refetchInterval: (query) => (!query.state.data || query.state.data.some(isJobActive) ? config.monitoring.recentJobsInterval : false),
   });
-  // 이 턴에서 작업이 하나 더 등록되면 바로 다시 읽는다 (앞선 작업이 다 끝나 주기 조회가 멈춰 있을 수 있다)
+  // 이 턴에서 작업이 등록될 때마다 바로 다시 읽는다 (앞선 작업이 다 끝나 주기 조회가 멈춰 있을 수 있다)
   const refetchLiveJobs = liveJobsQuery.refetch;
-  useEffect(() => { if (liveJobCount > 1) refetchLiveJobs(); }, [liveJobCount, refetchLiveJobs]);
+  useEffect(() => { if (liveJobCount > 0) refetchLiveJobs(); }, [liveJobCount, refetchLiveJobs]);
   const detail = sessionId ? sessionQuery.data : null;
   const session = detail?.session || null;
   const serverJobs = detail?.jobs || null;
@@ -239,10 +239,12 @@ export default function Chat() {
         // 턴이 끝나기 전에 떠난 조회가 남아 있으면 그 옛 결과를 받게 된다 — 끊고 새로 읽는다
         await queryClient.cancelQueries({ queryKey: sessionKey(sid) });
         // 이 조회가 끝나지 않아도 입력란을 붙들어 두지 않는다 — 기한이 지나면 스트림 표시를 걷고, 쿼리가 스스로 다시 읽는다
-        await Promise.race([
-          queryClient.fetchQuery({ queryKey: sessionKey(sid), queryFn: sessionFetch(sid), staleTime: 0 }),
-          new Promise((resolve) => { setTimeout(resolve, SETTLE_TIMEOUT_MS); }),
+        const timedOut = await Promise.race([
+          queryClient.fetchQuery({ queryKey: sessionKey(sid), queryFn: sessionFetch(sid), staleTime: 0 }).then(() => false),
+          new Promise((resolve) => { setTimeout(() => resolve(true), SETTLE_TIMEOUT_MS); }),
         ]);
+        // 멈춘 조회를 버린다 — 남겨 두면 다시 켜진 쿼리가 그 조회에 얹혀 같이 멈춘다. 버리면 새로 읽는다
+        if (timedOut) await queryClient.cancelQueries({ queryKey: sessionKey(sid) });
       }
     } catch (_) { /* 다시 읽기 실패 — 아래에서 스트림 표시를 걷으면 쿼리가 스스로 다시 읽는다 */ }
     queryClient.invalidateQueries({ queryKey: ['chatSessions'] });
@@ -254,9 +256,10 @@ export default function Chat() {
   // 저장 여부를 모른 채 실패한 전송 — 보낸 곳(대화 id · 새 대화)마다 하나: { [draftKey]: { key, requestId, at, workboardId } }.
   // 한 벌만 두면 다른 대화로 보내는 순간 지워진다 (#1342)
   const retryRef = useRef({});
-  // 이 화면이 연 스트림들 — 화면을 떠날 때 끊는다. 서버는 끊겨도 턴을 끝까지 돌려 저장한다
+  // 이 화면이 연 스트림들 — 화면을 떠날 때 끊는다. 서버는 끊겨도 턴을 끝까지 돌려 저장한다.
+  // 이미 열린(서버가 받은) 것만 끊는다 — 아직 보내는 중인 요청을 끊으면 그 전송이 조용히 사라진다
   const streams = useRef(new Set());
-  useEffect(() => () => { for (const c of streams.current) c.abort(); streams.current.clear(); }, []);
+  useEffect(() => () => { for (const s of streams.current) if (s.isOpen()) s.controller.abort(); streams.current.clear(); }, []);
   const handleSend = () => {
     const body = text.trim();
     if (!body || !canStartLive(lives, sessionId)) return;
@@ -277,9 +280,9 @@ export default function Chat() {
     let opened = false; // 스트림이 열렸는가 — 열리기 전의 실패는 보낸 것이 저장되지 않은 것이다
     markSent();
     const liveKey = newRequestId(); // 이 전송의 턴을 가리키는 화면 안의 키 — 정리할 때 자기 것만 걷는다
-    const controller = new AbortController();
-    streams.current.add(controller);
-    const finish = () => { if (!settled) { settled = true; streams.current.delete(controller); settle(sid, liveKey); } };
+    const stream = { controller: new AbortController(), isOpen: () => opened };
+    streams.current.add(stream);
+    const finish = () => { if (!settled) { settled = true; streams.current.delete(stream); settle(sid, liveKey); } };
 
     setLives((all) => addLive(all, liveKey, {
       sessionId,
@@ -292,7 +295,7 @@ export default function Chat() {
     setAttachments([]);
 
     const handlers = {
-        signal: controller.signal,
+        signal: stream.controller.signal,
         onEvent: (event, data) => {
           opened = true;
           if (!mounted.current) return;
@@ -324,6 +327,7 @@ export default function Chat() {
             // 연결 자체가 안 된 경우는 저장됐는지 알 수 없다 — 입력은 되돌리되, 대화를 다시 읽어 올라갔는지 보이게 한다
             toast.error(err.status ? (err.message || '메시지를 보내지 못했습니다.') : '서버에 연결하지 못했습니다. 대화에 이미 올라갔는지 확인한 뒤 다시 보내세요.');
             // 서버가 거절한 것(4xx)은 저장되지 않았다. 그 밖에는 저장됐을 수 있다 — 같은 내용으로 다시 보내면 같은 요청으로 친다
+            pruneRetries(retryRef.current);
             if (mayHaveBeenSaved(err.status)) retryRef.current[draftKey] = { key, requestId, at: Date.now(), workboardId: startedIn ? null : target.workboardId };
             // 보낸 대화의 입력란으로 되돌린다 (이 setter 들은 보낸 대화에 묶여 있다 — 그사이 다른 대화를 열었어도 거기에 넣지 않는다).
             // 기다리는 동안 더 쓴 글 · 붙인 첨부는 버리지 않는다 (#1331)
@@ -332,7 +336,7 @@ export default function Chat() {
               return patchDraft(all, draftKey, { text: now.text || sent.text, attachments: addAttachments(sent.attachments, now.attachments) });
             });
             settled = true;
-            streams.current.delete(controller);
+            streams.current.delete(stream);
             setLives((all) => removeLive(all, liveKey));
             if (sid) queryClient.invalidateQueries({ queryKey: sessionKey(sid) });
             queryClient.invalidateQueries({ queryKey: ['chatSessions'] }); // 새 대화가 저장됐다면 목록에 보이게

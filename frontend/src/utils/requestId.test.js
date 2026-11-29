@@ -1,5 +1,5 @@
 import { describe, test, expect, vi, afterEach } from 'vitest';
-import { newRequestId, sendKey, pickRequestId, mayHaveBeenSaved, sameTarget, RETRY_WINDOW_MS, findRetry } from './requestId';
+import { newRequestId, sendKey, pickRequestId, mayHaveBeenSaved, sameTarget, RETRY_WINDOW_MS, findRetry, pruneRetries } from './requestId';
 
 const SERVER_FORMAT = /^[A-Za-z0-9_-]{8,64}$/; // src/routes/chat.js 의 REQUEST_ID 와 같다
 
@@ -103,5 +103,13 @@ describe('findRetry — 실패한 전송은 보낸 곳마다 따로 든다 (#134
   it('오래된 실패는 쓰지 않는다. 비어 있어도 된다', () => {
     expect(findRetry({ A: { ...A, at: NOW - 11 * 60 * 1000 } }, { draftKey: 'A', newKey: 'new', key: 'k-a', target: { sessionId: 'A' }, now: NOW })).toBeNull();
     expect(findRetry(undefined, { draftKey: 'A', newKey: 'new', key: 'k-a', target: { sessionId: 'A' }, now: NOW })).toBeNull();
+  });
+});
+
+describe('pruneRetries', () => {
+  it('기한이 지난 실패만 지운다', () => {
+    const now = 1_000_000;
+    const retries = { old: { at: now - 10 * 60 * 1000 }, fresh: { at: now - 1000 } };
+    expect(Object.keys(pruneRetries(retries, now))).toEqual(['fresh']);
   });
 });

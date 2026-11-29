@@ -9,11 +9,14 @@ const MASK = '[주소 가림]';
 
 // 순서가 있다: URL 을 먼저 통째로 가려야 그 안의 IP · 호스트가 따로 걸리지 않는다
 // 호스트가 대괄호 IPv6 인 URL(http://[2001:db8::1]:8080/x)도 포트 · 경로까지 한 덩어리로
-const URL_PATTERN = /\b(?:https?|wss?):\/\/(?:\[[0-9a-f:.]*\])?[^\s"'<>)\]}]*/gi;
+const URL_PATTERN = /\b(?:https?|wss?):\/\/(?:\[[0-9a-f:.]*\][^\s"'<>)\]}]*|[^\s"'<>)\]}]+)/gi;
 const IPV4_PATTERN = /\b(?:\d{1,3}\.){3}\d{1,3}(?::\d{1,5})?\b/g;
 const IPV6_HOST_PATTERN = /\[[0-9a-f:]{3,}\](?::\d{1,5})?/gi;
 // 연결 오류 코드 뒤에 오는 호스트 ("getaddrinfo ENOTFOUND comfy.internal", "connect ECONNREFUSED localhost:6379", "… ::1:6379")
-const AFTER_CODE_PATTERN = /\b(ENOTFOUND|EAI_AGAIN|ECONNREFUSED|ECONNRESET|ETIMEDOUT|EHOSTUNREACH|ENETUNREACH)\s+(?!\[주소 가림\])([A-Za-z0-9._:-]+)/g;
+// 이름 풀이 오류 뒤에는 늘 호스트 이름이 온다 (컨테이너 이름처럼 점 없는 것도)
+const AFTER_LOOKUP_PATTERN = /\b(ENOTFOUND|EAI_AGAIN)\s+(?!\[주소 가림\])(?=[^\s]*[A-Za-z0-9])([A-Za-z0-9._:-]+)/g;
+// 연결 오류 뒤에는 주소가 올 수도, 보통 낱말이 올 수도 있다 ("ECONNRESET while reading") — 주소 꼴(점 · 콜론 · localhost)만 가린다
+const AFTER_CONNECT_PATTERN = /\b(ECONNREFUSED|ECONNRESET|ETIMEDOUT|EHOSTUNREACH|ENETUNREACH)\s+(?!\[주소 가림\])(localhost\b(?::\d{1,5})?|(?=[^\s]*[A-Za-z0-9])[A-Za-z0-9_-]*[.:][A-Za-z0-9._:-]*)/g;
 
 /**
  * @param {unknown} text 오류 문구. 문자열이 아니면 문자열로 바꿔 본다
@@ -25,7 +28,8 @@ function hideAddresses(text) {
     .replace(URL_PATTERN, MASK)
     .replace(IPV6_HOST_PATTERN, MASK)
     .replace(IPV4_PATTERN, MASK)
-    .replace(AFTER_CODE_PATTERN, (_all, code) => `${code} ${MASK}`);
+    .replace(AFTER_LOOKUP_PATTERN, (_all, code) => `${code} ${MASK}`)
+    .replace(AFTER_CONNECT_PATTERN, (_all, code) => `${code} ${MASK}`);
 }
 
 module.exports = { hideAddresses, ADDRESS_MASK: MASK };

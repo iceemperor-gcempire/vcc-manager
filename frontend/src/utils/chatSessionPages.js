@@ -44,14 +44,17 @@ export function nextSessionCursor(sessions) {
 }
 
 /**
- * 이어 읽어 둔 쪽에 대화를 더한다. 같은 대화가 이미 있으면 새로 받은 것으로 바꾼다 — 옛 제목 · 시각이 되살아나지 않게.
+ * 이어 읽어 둔 쪽에 대화를 더한다. 같은 대화가 이미 있으면 더 새로 쓴 것을 남긴다 — 옛 제목 · 시각이 되살아나지 않게.
  * removedIds 에 든 대화(이 화면에서 지운 것)는 넣지 않는다.
  */
 export function appendSessions(current, incoming, removedIds = new Set()) {
   const byId = new Map();
   for (const s of [...(current || []), ...(incoming || [])]) {
     const id = String(s._id);
-    if (!removedIds.has(id)) byId.set(id, s);
+    if (removedIds.has(id)) continue;
+    // 더 새로 쓴 사본을 남긴다 — 늦게 도착한 옛 응답이 새 제목 · 시각을 되돌리지 않게. 같으면 나중에 받은 것
+    const had = byId.get(id);
+    if (!had || time(s) >= time(had)) byId.set(id, s);
   }
   return [...byId.values()];
 }

@@ -47,3 +47,9 @@ export function findRetry(retries, { draftKey, newKey, key, target, now = Date.n
   }
   return null;
 }
+
+/** 기한이 지난 실패를 지운다 (제자리에서) — 다시 보내지 않은 대화의 글 · 첨부 id 가 화면을 떠날 때까지 남지 않게 */
+export function pruneRetries(retries, now = Date.now()) {
+  for (const k of Object.keys(retries)) if (now - retries[k].at >= RETRY_WINDOW_MS) delete retries[k];
+  return retries;
+}
