@@ -34,6 +34,7 @@ vi.mock('../services/api', () => {
         return { data: { success: true, data: { items, hasMore: false, nextBefore: null } } };
       }),
       counts: vi.fn().mockResolvedValue({ data: { success: true, data: { counts: { all: 41, image: 30, video: 7, audio: 0, text: 4, pipeline: 0 } } } }),
+      bulkDelete: vi.fn(async (items) => ({ data: { success: true, data: { deleted: items.length, skipped: 0, results: items.map((i) => ({ ...i, status: 'deleted' })) } } })),
     },
     promptDataAPI: { create: vi.fn() },
     userAPI: { getProfile: vi.fn().mockResolvedValue({ data: { user: { preferences: {} } } }) },
@@ -165,5 +166,45 @@ describe('JobHistory 페이지 렌더 스모크 (#902)', () => {
     expect(screen.getByRole('button', { name: /선택 삭제 \(2\)/ })).toBeInTheDocument();
     fireEvent.keyDown(window, { key: 'Escape' });
     await waitFor(() => expect(screen.queryByLabelText('전체 선택')).not.toBeInTheDocument());
+  });
+
+  // 화면을 눌러 실제로 나가는 삭제 요청을 본다 (#1388) — 고른 것의 종류와 id 만 나가야 한다
+  describe('선택 삭제 — 나가는 요청', () => {
+    const openConfirm = async (...labels) => {
+      renderPage();
+      await screen.findByText('Text to Image - Z-Image');
+      fireEvent.click(screen.getByRole('button', { name: '선택' }));
+      for (const label of labels) fireEvent.click(screen.getByLabelText(label));
+      fireEvent.click(screen.getByRole('button', { name: /선택 삭제/ }));
+      return screen.findByRole('dialog');
+    };
+    const confirmButton = (dialog) => [...dialog.querySelectorAll('button')].find((b) => /삭제/.test(b.textContent));
+
+    test('하나만 고르면 그 하나의 종류와 id 만 보낸다 — 다른 종류 · 고르지 않은 것은 없다', async () => {
+      const { historyAPI } = await import('../services/api');
+      historyAPI.bulkDelete.mockClear();
+      const dialog = await openConfirm('표지 만들기 선택');
+      fireEvent.click(confirmButton(dialog));
+      await waitFor(() => expect(historyAPI.bulkDelete).toHaveBeenCalledTimes(1));
+      expect(historyAPI.bulkDelete).toHaveBeenCalledWith([{ kind: 'sequenceRun', id: 'seq-1' }], false);
+    });
+
+    test('종류를 섞어 고르면 각자의 종류로 보낸다', async () => {
+      const { historyAPI } = await import('../services/api');
+      historyAPI.bulkDelete.mockClear();
+      const dialog = await openConfirm('Text to Image - Z-Image 선택', 'GPT 선택');
+      fireEvent.click(confirmButton(dialog));
+      await waitFor(() => expect(historyAPI.bulkDelete).toHaveBeenCalledTimes(1));
+      expect(historyAPI.bulkDelete.mock.calls[0][0]).toEqual([{ kind: 'generation', id: 'job-1' }, { kind: 'conversation', id: 'conv-1' }]);
+    });
+
+    test('확인창을 취소하면 아무것도 보내지 않는다', async () => {
+      const { historyAPI } = await import('../services/api');
+      historyAPI.bulkDelete.mockClear();
+      const dialog = await openConfirm('GPT 선택');
+      fireEvent.click([...dialog.querySelectorAll('button')].find((b) => /취소/.test(b.textContent)));
+      await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+      expect(historyAPI.bulkDelete).not.toHaveBeenCalled();
+    });
   });
 });

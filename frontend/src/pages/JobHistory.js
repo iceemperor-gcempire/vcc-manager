@@ -684,7 +684,8 @@ function JobHistory() {
   // 예전에는 각자 구현이라 이 화면에만 재시도가 빠져 있었다.
   // 삭제 확인창을 연 때와 누른 때의 조건이 같은지 견줄 값 — 화면을 떠났으면 null (#1348)
   const viewRef = useRef('');
-  viewRef.current = `${seg}|${search}`;
+  // 목록 불러오기에 실패한 것도 화면이 바뀐 것이다 — 확인창을 연 뒤 목록이 오류로 바뀌면 지우지 않는다 (#1388)
+  viewRef.current = `${seg}|${search}|${historyQ.isError ? 'error' : 'ok'}`;
   const mountedRef = useRef(true);
   useEffect(() => { mountedRef.current = true; return () => { mountedRef.current = false; }; }, []);
   const jobActions = useJobActions({ invalidateKeys: ['history'], viewStamp: () => (mountedRef.current ? viewRef.current : null) });

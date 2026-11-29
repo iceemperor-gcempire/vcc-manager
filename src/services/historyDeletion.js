@@ -74,11 +74,13 @@ async function deleteConversationById(id, user, { ownerOnly = false, chatOnly = 
   // 응답을 받는 중이면 지우지 않는다 — 채팅이든 프롬프트 대화든. 지우면 도는 턴이 답을 저장할 곳이 없어진다
   if (isTurnInProgress(item)) return TURN_BUSY;
   // 판정과 삭제를 한 번에 — 위 검사 뒤에 다른 요청이 턴을 잡았으면 지우지 않는다
-  // 주인도 조건에 넣는다 — 검사한 뒤 같은 id 가 다른 주인의 대화로 바뀌었으면(복원) 지우지 않는다 (#1388)
-  const removed = await ConversationJob.deleteOne({ _id: item._id, userId: item.userId, ...idleTurnFilter() });
+  // 주인과 종류도 조건에 넣는다 — 검사한 뒤 같은 id 가 다른 주인의 대화나 다른 종류(채팅 ↔ 프롬프트 대화)로
+  // 바뀌었으면(복원) 지우지 않는다 (#1388). 검사 때 본 값으로 고정한다
+  const checked = { _id: item._id, userId: item.userId, kind: chat ? 'chat' : { $ne: 'chat' } };
+  const removed = await ConversationJob.deleteOne({ ...checked, ...idleTurnFilter() });
   if (!removed.deletedCount) {
-    // 0건 — 다른 요청이 그 사이 지웠거나 주인이 바뀌었으면 없는 대화, 그대로 있으면 턴을 잡힌 것이다
-    const still = await ConversationJob.countDocuments({ _id: item._id, userId: item.userId });
+    // 0건 — 다른 요청이 그 사이 지웠거나 주인 · 종류가 바뀌었으면 없는 대화, 그대로 있으면 턴을 잡힌 것이다
+    const still = await ConversationJob.countDocuments(checked);
     return still ? TURN_BUSY : NO_CONVERSATION;
   }
   await historyService.forget('ConversationJob', [item._id]);

@@ -208,14 +208,32 @@ describe('진행 중인 것은 지우지 않는다', () => {
     expectKept(ConversationJob, chat);
   });
 
+  // 복원은 문서를 새로 넣는다 — 조회해 둔 객체가 함께 바뀌지 않게 새 객체로 갈아 끼운다
+  const replaceDoc = (doc, fields) => { ConversationJob.docs = ConversationJob.docs.map((d) => (String(d._id) === String(doc._id) ? { ...d, ...fields } : d)); };
+
   test('확인한 뒤에 같은 id 가 남의 대화로 바뀌었으면(복원) 지우지 않는다 — 남의 대화와 그 작업 연결이 남는다', async () => {
     const chat = await make.chat(me);
     const theirJob = await make.job(other, { conversationId: chat._id });
-    changeBeforeDelete(() => Object.assign(ConversationJob.docs.find((d) => String(d._id) === String(chat._id)), { userId: other._id }));
-    const out = await run(me, [item('chat', chat)]);
-    expect(out).toMatchObject({ deleted: 0, skipped: 1 });
+    changeBeforeDelete(() => replaceDoc(chat, { userId: other._id }));
+    expect(await deleteConversationById(chat._id, me, { ownerOnly: true })).toMatchObject({ ok: false, status: 404 });
     expect(has(ConversationJob, chat)).toBe(true);
+    expect(String(ConversationJob.docs.find((d) => String(d._id) === String(chat._id)).userId)).toBe(String(other._id));
     expect(String(ImageGenerationJob.docs.find((d) => String(d._id) === String(theirJob._id)).conversationId)).toBe(String(chat._id));
+  });
+
+  test('확인한 뒤에 같은 id 가 다른 종류의 대화로 바뀌었으면(복원) 지우지 않는다 — 프롬프트 대화 → 채팅, 채팅 → 프롬프트 대화', async () => {
+    const conv = await make.conv(me);
+    changeBeforeDelete(() => replaceDoc(conv, { kind: 'chat' }));
+    expect(await deleteConversationById(conv._id, me, { ownerOnly: true })).toMatchObject({ ok: false, status: 404 });
+    expect(has(ConversationJob, conv)).toBe(true);
+
+    const chat = await make.chat(me);
+    const myJob = await make.job(me, { conversationId: chat._id });
+    changeBeforeDelete(() => replaceDoc(chat, { kind: 'prompt' }));
+    expect(await deleteConversationById(chat._id, me, { ownerOnly: true, chatOnly: true })).toMatchObject({ ok: false, status: 404 });
+    expect(has(ConversationJob, chat)).toBe(true);
+    // 지우지 않았으니 작업의 연결도 끊지 않는다
+    expect(String(ImageGenerationJob.docs.find((d) => String(d._id) === String(myJob._id)).conversationId)).toBe(String(chat._id));
   });
 
   test('대기 중인 작업은 먼저 취소로 잡고, 잡지 못하면 지우지 않는다', async () => {
