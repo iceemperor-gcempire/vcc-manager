@@ -1,0 +1,54 @@
+// 히스토리 목록 항목을 원본에서 읽는 법 (#1348).
+//
+// 목록에 싣는 필드를 여기 한 곳에서 정한다. 종류별 목록 API(/jobs/my · /conversations/my · /dashboard/pipeline-runs)와
+// 통합 히스토리(/history)가 같은 함수를 쓴다 — 한쪽만 고쳐 화면마다 항목 모양이 달라지지 않게.
+
+const { toConversationListItem } = require('../utils/conversationView');
+
+/** 생성 작업 목록 조회에 필드 선택 · 참조 붙이기를 건다 (워크플로 본문은 싣지 않는다) */
+function withJobListFields(query) {
+  return query
+    .select('-resolvedWorkflowData -workflowData')
+    .populate('workboardId', 'name')
+    .populate('resultImages')
+    .populate('resultVideos')
+    .populate('resultAudios')
+    .populate('inputData.tags', 'name color isProjectTag');
+}
+
+/** 대화 목록 조회에 참조 붙이기를 건다. 결과는 toConversationItems 로 줄인다 */
+function withConversationListFields(query) {
+  return query.populate('workboardId', 'name workboardType outputFormat').lean();
+}
+
+/** 대화 목록 항목 — 도구 결과 본문은 목록에서 줄인다 (#1282) */
+const toConversationItems = (conversations) => conversations.map(toConversationListItem);
+
+/** 파이프라인 실행 목록 조회에 참조 붙이기를 건다. 결과는 toRunItem 으로 바꾼다 */
+function withRunListFields(query) {
+  return query.populate('pipelineId', 'name').populate('projectId', 'name').lean();
+}
+
+/** 파이프라인 실행을 목록 항목으로 — 단계 완료 비율로 진행률을 낸다 */
+function toRunItem(run) {
+  const steps = run.steps || [];
+  const total = steps.length;
+  const done = steps.filter((s) => s.status === 'completed' || s.status === 'skipped').length;
+  const progress = total > 0 ? Math.round((done / total) * 100) : 0;
+  return {
+    _id: run._id,
+    projectId: run.projectId?._id || null,
+    projectName: run.projectId?.name || '',
+    pipelineName: run.pipelineId?.name || '파이프라인',
+    status: run.status,
+    progress,
+    stepTotal: total,
+    stepDone: done,
+    stepStatuses: steps.map((s) => s.status),
+    initialPrompt: run.initialPrompt || '',
+    startedAt: run.startedAt || run.createdAt,
+    createdAt: run.createdAt,
+  };
+}
+
+module.exports = { withJobListFields, withConversationListFields, toConversationItems, withRunListFields, toRunItem };

@@ -11,8 +11,13 @@
 //   select     줄을 만드는 데 읽는 필드
 //   context    (문서들) → Map(id → 덧붙일 정보). 다른 컬렉션을 봐야 할 때만
 //   describe   (문서, 덧붙일 정보) → { mediaType, searchText, hidden, unclassified? }
+//   listed     통합 목록(/history)에 내는가
+//   hydrate    (원본 id 들, 주인) → 목록 항목들. 화면이 종류별 목록 API 에서 받던 것과 같은 모양이다.
+//              **주인 조건을 함께 건다** — 줄의 주인과 원본의 주인이 어긋나 있어도 남의 원본을 싣지 않는다
 
-const SEARCH_TEXT_MAX = 4000;
+// 프롬프트는 수천 자가 넘기도 한다 — 짧게 자르면 뒤쪽 글로는 찾지 못한다 (옛 작업 검색은 프롬프트 전체를 봤다).
+// 채팅 메시지 하나의 상한(2만 자)에 맞춘다
+const SEARCH_TEXT_MAX = 20000;
 
 /** 검색용 글 — 빈 것을 빼고 줄바꿈으로 잇는다 */
 function joinSearchText(parts) {
@@ -33,6 +38,12 @@ function firstUserText(messages) {
   return first && typeof first.content === 'string' ? first.content : '';
 }
 
+/** 대화 · 채팅의 목록 항목 */
+async function hydrateConversations(ids, userId) {
+  const { withConversationListFields, toConversationItems } = require('./historyItems');
+  return toConversationItems(await withConversationListFields(require('../models/ConversationJob').find({ _id: { $in: ids }, userId })));
+}
+
 const KINDS = Object.freeze([
   {
     kind: 'generation',
@@ -41,6 +52,11 @@ const KINDS = Object.freeze([
     filter: {},
     matches: () => true,
     select: 'userId workboardId sequenceRunId inputData.prompt memo resultImages resultVideos resultAudios createdAt',
+    listed: true,
+    hydrate: (ids, userId) => {
+      const { withJobListFields } = require('./historyItems');
+      return withJobListFields(require('../models/ImageGenerationJob').find({ _id: { $in: ids }, userId }));
+    },
     // 종류는 작업판의 출력 종류다. 결과물로 판정하면 실패 · 취소된 영상 작업이 이미지로 보인다
     context: async (docs) => {
       const Workboard = require('../models/Workboard');
@@ -73,6 +89,8 @@ const KINDS = Object.freeze([
     filter: { kind: { $ne: 'chat' } },
     matches: (doc) => doc.kind !== 'chat',
     select: 'userId kind sequenceRunId messages.role messages.content createdAt',
+    listed: true,
+    hydrate: hydrateConversations,
     describe: (doc) => ({
       mediaType: 'text',
       searchText: joinSearchText([firstUserText(doc.messages)]),
@@ -86,6 +104,8 @@ const KINDS = Object.freeze([
     filter: { kind: 'chat' },
     matches: (doc) => doc.kind === 'chat',
     select: 'userId kind title createdAt',
+    listed: true,
+    hydrate: hydrateConversations,
     describe: (doc) => ({ mediaType: 'text', searchText: joinSearchText([doc.title]), hidden: false }),
   },
   {
@@ -95,6 +115,11 @@ const KINDS = Object.freeze([
     filter: {},
     matches: () => true,
     select: 'userId pipelineId initialPrompt createdAt',
+    listed: true,
+    hydrate: async (ids, userId) => {
+      const { withRunListFields, toRunItem } = require('./historyItems');
+      return (await withRunListFields(require('../models/PipelineRun').find({ _id: { $in: ids }, userId }))).map(toRunItem);
+    },
     context: async (docs) => {
       const Pipeline = require('../models/Pipeline');
       const ids = [...new Set(docs.map((d) => idOf(d.pipelineId)).filter(Boolean))];
@@ -115,6 +140,8 @@ const KINDS = Object.freeze([
     filter: {},
     matches: () => true,
     select: 'userId sequenceName initialPrompt createdAt',
+    // 지금의 히스토리 화면에는 작업 절차 실행이 없다 — 넣을지는 에픽(#1348)에서 정한다
+    listed: false,
     describe: (doc) => ({
       mediaType: 'pipeline',
       searchText: joinSearchText([doc.sequenceName, doc.initialPrompt]),
@@ -122,6 +149,9 @@ const KINDS = Object.freeze([
     }),
   },
 ]);
+
+/** 통합 목록에 내는 종류 이름 */
+const LISTED_KINDS = Object.freeze(KINDS.filter((k) => k.listed).map((k) => k.kind));
 
 const HISTORY_MODEL_NAMES = Object.freeze([...new Set(KINDS.map((k) => k.modelName))]);
 
@@ -135,4 +165,4 @@ function kindOfDoc(modelName, doc) {
   return kindsOfModel(modelName).find((k) => k.matches(doc)) || null;
 }
 
-module.exports = { KINDS, HISTORY_MODEL_NAMES, kindsOfModel, kindOfDoc, joinSearchText, SEARCH_TEXT_MAX };
+module.exports = { KINDS, LISTED_KINDS, HISTORY_MODEL_NAMES, kindsOfModel, kindOfDoc, joinSearchText, SEARCH_TEXT_MAX };

@@ -1,0 +1,110 @@
+// 통합 히스토리의 목록과 건수 (#1348).
+//
+// 히스토리 줄에서 한 쪽을 뽑고, 종류별로 id 묶음 한 번씩 원본을 붙인다. 종류별 목록을 따로 받아 합치지 않는다.
+// 거르기 · 정렬 · 건수 · 검색은 줄에서 하고, 화면에 보이는 것(상태 · 결과물 · 진행률)은 원본에서 온다.
+
+const mongoose = require('mongoose');
+const HistoryEntry = require('../models/HistoryEntry');
+const { HISTORY_MEDIA_TYPES } = require('../models/HistoryEntry');
+const { KINDS, LISTED_KINDS } = require('./historyKinds');
+const { escapeRegex } = require('../utils/escapeRegex');
+
+const DEFAULT_LIMIT = 20;
+const MAX_LIMIT = 100;
+const MAX_QUERY_CHARS = 200;
+const CURSOR = /^(\d{1,16})_([0-9a-f]{24})$/;
+
+class HistoryQueryError extends Error {
+  constructor(message) { super(message); this.status = 400; }
+}
+
+/** 요청 값을 읽는다. 형식이 틀리면 던진다 — "조건 없음"으로 읽지 않는다 */
+function parseListQuery(query = {}) {
+  const out = { type: null, q: null, before: null, limit: DEFAULT_LIMIT };
+
+  if (query.type !== undefined && query.type !== '' && query.type !== 'all') {
+    if (typeof query.type !== 'string' || !HISTORY_MEDIA_TYPES.includes(query.type)) throw new HistoryQueryError('type 값이 올바르지 않습니다.');
+    out.type = query.type;
+  }
+  if (query.q !== undefined && query.q !== '') {
+    if (typeof query.q !== 'string') throw new HistoryQueryError('q 는 문자열이어야 합니다.');
+    const q = query.q.trim();
+    if (q.length > MAX_QUERY_CHARS) throw new HistoryQueryError(`q 는 ${MAX_QUERY_CHARS}자까지입니다.`);
+    out.q = q || null;
+  }
+  if (query.before !== undefined && query.before !== '') {
+    const m = typeof query.before === 'string' ? CURSOR.exec(query.before) : null;
+    if (!m) throw new HistoryQueryError('before 값이 올바르지 않습니다.');
+    out.before = { at: new Date(Number(m[1])), id: new mongoose.Types.ObjectId(m[2]) };
+  }
+  if (query.limit !== undefined && query.limit !== '') {
+    const limit = typeof query.limit === 'string' && /^\d{1,4}$/.test(query.limit) ? Number(query.limit) : NaN;
+    if (!Number.isInteger(limit) || limit < 1 || limit > MAX_LIMIT) throw new HistoryQueryError(`limit 은 1~${MAX_LIMIT} 입니다.`);
+    out.limit = limit;
+  }
+  return out;
+}
+
+/** 줄 하나의 위치 — 다음 쪽을 이어 받을 때 before 로 보낸다 */
+const cursorOf = (entry) => `${new Date(entry.occurredAt).getTime()}_${entry._id}`;
+
+/** 목록 · 건수가 함께 쓰는 조건. 주인은 언제나 들어간다 */
+function baseFilter(userId, { type, q }) {
+  if (!userId) throw new Error('historyList: userId 가 없다');
+  const filter = { userId, hidden: false, kind: { $in: LISTED_KINDS } };
+  if (type) filter.mediaType = type;
+  if (q) filter.searchText = { $regex: escapeRegex(q), $options: 'i' };
+  return filter;
+}
+
+/**
+ * 히스토리 한 쪽.
+ *
+ * @returns {Promise<{ items: Array<{ kind, mediaType, occurredAt, item }>, nextBefore: string|null, hasMore: boolean }>}
+ *   `item` 은 종류별 목록 API 가 주던 것과 같은 모양이다. 원본이 없는 줄은 싣지 않는다
+ */
+async function listHistory(userId, params) {
+  const filter = baseFilter(userId, params);
+  if (params.before) {
+    // 같은 시각의 줄이 여럿이어도 겹치거나 빠지지 않게 시각 + id 로 넘긴다
+    filter.$or = [{ occurredAt: { $lt: params.before.at } }, { occurredAt: params.before.at, _id: { $lt: params.before.id } }];
+  }
+  const page = await HistoryEntry.find(filter).sort({ occurredAt: -1, _id: -1 }).limit(params.limit + 1).lean();
+  const hasMore = page.length > params.limit;
+  const entries = hasMore ? page.slice(0, params.limit) : page;
+
+  // 종류별로 한 번씩 원본을 붙인다
+  const byKind = new Map();
+  for (const entry of entries) {
+    if (!byKind.has(entry.kind)) byKind.set(entry.kind, []);
+    byKind.get(entry.kind).push(entry.refId);
+  }
+  const itemByKey = new Map();
+  await Promise.all([...byKind].map(async ([kindName, ids]) => {
+    const kind = KINDS.find((k) => k.kind === kindName);
+    for (const item of await kind.hydrate(ids, userId)) itemByKey.set(`${kindName}:${item._id}`, item);
+  }));
+
+  const items = [];
+  let missing = 0;
+  for (const entry of entries) {
+    const item = itemByKey.get(`${entry.kind}:${entry.refId}`);
+    if (!item) { missing++; continue; }
+    items.push({ kind: entry.kind, mediaType: entry.mediaType, occurredAt: entry.occurredAt, item });
+  }
+  if (missing) console.warn(`[history] 원본이 붙지 않은 줄 ${missing}건을 목록에서 뺐다 (user=${userId}) — 다음 맞추기가 정리한다`);
+
+  return { items, nextBefore: hasMore ? cursorOf(entries[entries.length - 1]) : null, hasMore };
+}
+
+/** 탭별 실제 건수 — { all, image, video, audio, text, pipeline } */
+async function countHistory(userId, params) {
+  const filter = baseFilter(userId, { q: params.q });
+  filter.userId = new mongoose.Types.ObjectId(String(userId)); // aggregate 는 형 변환을 하지 않는다
+  const rows = await HistoryEntry.aggregate([{ $match: filter }, { $group: { _id: '$mediaType', n: { $sum: 1 } } }]);
+  const counts = Object.fromEntries(HISTORY_MEDIA_TYPES.map((t) => [t, 0]));
+  for (const row of rows) if (row._id in counts) counts[row._id] = row.n;
+  return { all: Object.values(counts).reduce((a, b) => a + b, 0), ...counts };
+}
+
+module.exports = { listHistory, countHistory, parseListQuery, cursorOf, HistoryQueryError, DEFAULT_LIMIT, MAX_LIMIT, MAX_QUERY_CHARS };
