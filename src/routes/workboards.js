@@ -26,6 +26,7 @@ const { checkWorkboardReadiness } = require('../services/workboardReadiness');
 // Phase 2 (#181, #182) 마이그레이션과 동일 매핑. import 자동 매칭 1차 실패 시 시도.
 // 매핑의 단일 source 는 constants/serverTypes.js 의 deprecated spec (#745).
 const { SERVER_TYPE_LEGACY_FALLBACK } = require('../constants/serverTypes');
+const { findWorkboardUsers, describeUsers } = require('../services/deletionGuards');
 
 router.get('/', requireAuth, async (req, res) => {
   try {
@@ -1025,6 +1026,16 @@ router.delete('/:id', requireAdmin, async (req, res) => {
     if (activeJobs > 0) {
       return res.status(400).json({
         message: 'Cannot delete workboard with active jobs'
+      });
+    }
+
+    // 파이프라인 · 작업 절차가 단계로 쓰고 있으면 지우지 않는다 — 지우면 그 실행이 그 단계에서 깨진다 (#1316)
+    const users = await findWorkboardUsers(workboard._id);
+    if (users.inUse) {
+      const where = [describeUsers('파이프라인', users.pipelines), describeUsers('작업 절차', users.sequences)].filter(Boolean).join(', ');
+      return res.status(409).json({
+        message: `이 작업판을 단계로 쓰는 곳이 있어 지울 수 없습니다: ${where}. 그쪽에서 먼저 빼거나, 지우는 대신 비활성화하세요`,
+        inUse: { pipelines: users.pipelines, sequences: users.sequences },
       });
     }
 

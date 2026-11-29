@@ -74,6 +74,13 @@ jest.mock('../models/GeneratedAudio', () => mockStore());
 jest.mock('../models/PromptData', () => mockStore());
 jest.mock('../models/ImageGenerationJob', () => mockStore());
 jest.mock('../models/Workboard', () => mockStore());
+// 태그를 뗄 때 태그를 달 수 있는 모든 종류를 훑는다 (#1316)
+jest.mock('../models/UploadedImage', () => mockStore());
+jest.mock('../models/UploadedVideo', () => mockStore());
+jest.mock('../models/UploadedAudio', () => mockStore());
+jest.mock('../models/GeneratedText', () => mockStore());
+jest.mock('../models/UploadedText', () => mockStore());
+jest.mock('../models/ConversationJob', () => mockStore());
 
 const Project = require('../models/Project');
 const Tag = require('../models/Tag');
@@ -184,6 +191,28 @@ describe('DELETE /api/projects/:id — 지우는 것', () => {
     expect(ImageGenerationJob.docs[0].inputData.tags).toEqual([]);
   });
 
+  test('다른 멤버가 만든 결과에서도 프로젝트 태그를 뗀다 — 남의 결과에 없어진 태그가 남지 않는다 (#1316)', async () => {
+    const tagMine = mine.tagId; const tagOther = other.tagId;
+    GeneratedImage.docs.push({ _id: oid(), userId: member._id, tags: [tagMine, tagOther] });
+    GeneratedVideo.docs.push({ _id: oid(), userId: member._id, tags: [tagMine] });
+    await del(mine._id);
+    const memberImage = GeneratedImage.docs.find((d) => String(d.userId) === String(member._id));
+    expect(memberImage.tags.map(String)).toEqual([String(tagOther)]);   // 그 태그만 떼고 다른 태그는 그대로
+    expect(GeneratedVideo.docs.every((d) => d.tags.length === 0)).toBe(true);
+    expect(GeneratedImage.docs).toHaveLength(3);                        // 콘텐츠 자체는 지우지 않는다
+  });
+
+  test('태그를 떼는 조건은 그 프로젝트 태그의 id 하나뿐이다 — 다른 프로젝트의 태그는 건드리지 않는다', async () => {
+    await del(mine._id);
+    for (const s of [GeneratedImage, GeneratedVideo, GeneratedAudio, PromptData]) {
+      for (const [filter, update] of s.updateMany.mock.calls) {
+        expect(filter).toEqual({ tags: mine.tagId });
+        expect(update).toEqual({ $pull: { tags: mine.tagId } });
+      }
+    }
+    expect(GeneratedImage.docs.filter((d) => d.tags.map(String).includes(String(other.tagId)))).toHaveLength(2);
+  });
+
   test('모든 사용자의 즐겨찾기에서 그 프로젝트만 빠진다', async () => {
     await del(mine._id);
     expect(User.docs.map((u) => u.favoriteProjects.map(String))).toEqual([[String(other._id)], []]);
@@ -291,5 +320,15 @@ describe('DELETE /api/projects/:id — 지우지 않는 경우', () => {
     expect(ids(Project)).toEqual([String(other._id)]);
     expect(Pipeline.docs.every((p) => String(p.projectId) === String(other._id))).toBe(true);
     expect(PipelineRun.docs.every((r) => String(r.projectId) === String(other._id))).toBe(true);
+  });
+});
+
+describe('POST /api/projects — 기본 태그 이름은 프로젝트 태그로 쓸 수 없다 (#1316)', () => {
+  test.each(['세계관', '시스템 프롬프트', ' 세계관 '])('태그명 %p 는 거절하고 아무것도 만들지 않는다', async (tagName) => {
+    const res = await request(app).post('/api/projects').send({ name: '새 프로젝트', tagName });
+    expect(res.status).toBe(400);
+    expect(res.body.message).toMatch(/기본 태그/);
+    expect(Project.docs).toHaveLength(2);
+    expect(Tag.docs).toHaveLength(2);
   });
 });
