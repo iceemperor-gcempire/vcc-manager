@@ -189,7 +189,7 @@ VCC Manager 의 REST API 엔드포인트 목록. 모든 요청의 기본 URL 은
 
 | Method | Endpoint | Description | Auth |
 |:---:|---|---|:---:|
-| `GET` | `/chat/workboards` | 대화 상대로 쓸 수 있는 텍스트 작업판 (사용량 순). `textWorkboards` 는 접근 가능한 켜진 텍스트 판 전체 수 | Yes |
+| `GET` | `/chat/workboards` | 대화 상대로 쓸 수 있는 텍스트 작업판 (사용량 순). `textWorkboards` 는 접근 가능한 켜진 텍스트 판 전체 수. 판마다 `model`(기본 모델, 없으면 빈 문자열) · `canChooseModel`(새 대화에서 모델을 고를 수 있는가) · `server._id` 가 온다 | Yes |
 | `GET` | `/chat/sessions` | 내 채팅 대화 목록 (최근에 쓴 순, 메시지 제외) — `limit`(기본 30, 최대 100). 이어 읽기는 `before`(앞서 받은 마지막 항목의 `updatedAt`) + `beforeId`(그 항목의 id) — `page` 도 받지만 읽는 사이 순서가 밀리면 항목이 빠질 수 있다. 응답의 `pagination.total` 은 전체 대화 수. 항목마다 `turnInProgress` | Yes |
 | `GET` | `/chat/sessions/:id` | 대화 전체 + 이 대화에서 만든 작업(결과 미디어 포함) + `turnInProgress` | Yes |
 | `GET` | `/chat/sessions/:id/jobs` | 이 대화에서 만든 작업만 (결과 미디어 포함) — 응답을 스트림으로 받는 동안 작업 진행을 볼 때 | Yes |
@@ -210,6 +210,7 @@ MCP 전용 키(`vccm_`)로는 쓸 수 없다 (허용 목록에 없음).
 ```
 
 - 새 대화는 `workboardId`, 이어가기는 `sessionId` 를 준다 (`sessionId` 가 있으면 판은 대화에 저장된 것을 쓴다)
+- 새 대화에는 `model` 을 줄 수 있다 (선택). 그 판의 모델 선택 목록(`GET /servers/:id/models?detailed=true&workboardId=…`)에 있는 모델 이름이어야 하고, 아니면 400 이다. 안 주면 판의 기본 모델을 쓰고, 기본 모델이 없는 판은 `model` 이 있어야 시작된다. 이어가기에서는 무시한다 — 대화의 모델은 바뀌지 않는다
 - `text` 는 필수, 20000자까지. `imageIds` 는 내가 올리거나 만든 이미지의 id, 4개까지
 - `requestId` 는 선택이다 (영문·숫자·`-`·`_` 8~64자, 보통 UUID). 응답을 받기 전에 연결이 끊겨 저장됐는지 모를 때 **같은 `requestId` 로 다시 보내면** 한 번만 받는다 — 이미 받은 요청이면 메시지를 다시 붙이지도 턴을 다시 돌리지도 않고 `session` → `duplicate` 이벤트만 보내고 닫는다. 메시지만 저장되고 턴이 죽은 요청(저장 직후 서버가 내려간 경우)이면 메시지를 다시 붙이지 않고 그 턴을 돌린다. 다만 그 턴이 이미 생성 작업을 등록해 뒀으면 다시 돌리지 않고, 등록된 작업을 알리는 답(`job` → `token` → `done`)으로 턴을 닫는다. 새 전송마다 새 값을 쓴다
 - 스트림이 열리기 전의 거절은 보통 JSON 오류다: 400(입력·첨부, 채팅 상대로 못 쓰는 판, 이어가는 대화의 판이 없어졌거나 권한이 빠짐), 404(내 대화가 아님·없음, 새 대화의 판이 없거나 접근 불가), 409(그 대화가 아직 응답 중)

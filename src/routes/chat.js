@@ -9,6 +9,7 @@ const GeneratedImage = require('../models/GeneratedImage');
 const { MAX_IMAGES } = require('../utils/visionImages');
 const { isChatConversation, idleTurnFilter } = require('../utils/conversationView');
 const { hideAddresses } = require('../utils/hideAddresses');
+const { resolveChatModel, hasModelPicker } = require('../services/chatModelChoice');
 const {
   runChatTurn, finishInterruptedTurn, buildSystemPrompt, defaultModelOf, titleFrom,
   isChatCapableWorkboard, isTurnInProgress,
@@ -51,10 +52,10 @@ router.get('/workboards', requireAuth, async (req, res) => {
     const all = await Workboard.find({ ...buildWorkboardAccessFilter(req.user), isActive: true, outputFormat: 'text' })
       .sort({ usageCount: -1, name: 1 })
       .populate('serverId', 'name serverType isActive');
-    // 채팅에는 판의 입력 화면이 없어 모델을 고를 곳이 없다 — 기본 모델이 없는 판은 대화 상대가 못 된다
+    // 기본 모델이 있거나, 새 대화에서 모델을 고를 수 있는 판(서버 모델 목록에서 고르는 칸이 있는 판)이어야 한다 (#1385)
     const capable = all.filter(isChatCapableWorkboard);
-    const usable = capable.filter((wb) => defaultModelOf(wb));
-    console.log(`[chat] workboards accessibleText=${all.length} chatCapable=${capable.length} withDefaultModel=${usable.length}`);
+    const usable = capable.filter((wb) => defaultModelOf(wb) || hasModelPicker(wb));
+    console.log(`[chat] workboards accessibleText=${all.length} chatCapable=${capable.length} usable=${usable.length}`);
     res.json({
       success: true,
       data: {
@@ -64,7 +65,9 @@ router.get('/workboards', requireAuth, async (req, res) => {
           description: wb.description || '',
           usageCount: wb.usageCount || 0,
           model: defaultModelOf(wb),
-          server: { name: wb.serverId.name, serverType: wb.serverId.serverType },
+          // 새 대화에서 모델을 고를 수 있는가 — 선택 목록은 GET /servers/:id/models?detailed=true&workboardId=… (#1385)
+          canChooseModel: hasModelPicker(wb),
+          server: { _id: wb.serverId._id, name: wb.serverId.name, serverType: wb.serverId.serverType },
           acceptsImages: (wb.additionalInputFields || []).some((f) => f && f.type === 'image'),
         })),
         // 텍스트 판은 있는데 대화 상대로 못 쓰는 경우를 화면이 구분해 안내한다
@@ -338,8 +341,11 @@ router.post('/messages', requireAuth, async (req, res) => {
         return res.status(409).json({ message: '이 대화는 아직 응답을 받는 중입니다.' });
       }
     } else {
-      const model = defaultModelOf(workboard);
-      if (!model) return res.status(400).json({ message: '작업판에 기본 모델이 정해져 있지 않습니다.' });
+      // 모델 — 고르지 않으면 판의 기본 모델. 고른 모델은 그 판의 선택 목록에 있는 것만 받는다 (#1385).
+      // 대화가 시작된 뒤에는 바뀌지 않는다 — 이어가기 · 재전송은 여기로 오지 않고 저장된 모델을 쓴다
+      const chosen = await resolveChatModel(workboard, req.body?.model, defaultModelOf(workboard));
+      if (chosen.error) return res.status(400).json({ message: chosen.error });
+      const { model } = chosen;
       const systemPrompt = buildSystemPrompt(workboard);
       try {
         conversation = await ConversationJob.create({
