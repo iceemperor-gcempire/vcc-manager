@@ -58,10 +58,11 @@ const TURN_BUSY = { ok: false, status: 409, reason: '응답을 받는 중인 대
  *
  * @param {string} id
  * @param {object} user 요청한 사용자
- * @param {{ ownerOnly?: boolean, chatOnly?: boolean }} [options]
- *   ownerOnly: 관리자여도 남의 것은 못 지운다 (없는 것과 같은 404). chatOnly: 채팅 대화가 아니면 404
+ * @param {{ ownerOnly?: boolean, chatOnly?: boolean, promptOnly?: boolean }} [options]
+ *   ownerOnly: 관리자여도 남의 것은 못 지운다 (없는 것과 같은 404). chatOnly: 채팅 대화가 아니면 404.
+ *   promptOnly: 채팅 대화이면 404 (히스토리의 일괄 삭제가 '대화'로 고른 것)
  */
-async function deleteConversationById(id, user, { ownerOnly = false, chatOnly = false } = {}) {
+async function deleteConversationById(id, user, { ownerOnly = false, chatOnly = false, promptOnly = false } = {}) {
   // 채팅 화면의 삭제는 형식이 틀린 id 를 없는 대화로 본다 (조회가 던져 500 이 되지 않게)
   if (chatOnly && !isId(String(id))) return NO_CONVERSATION;
   const item = await ConversationJob.findById(id);
@@ -70,6 +71,7 @@ async function deleteConversationById(id, user, { ownerOnly = false, chatOnly = 
   if (!mine && (ownerOnly || !user.isAdmin)) return ownerOnly ? NO_CONVERSATION : { ok: false, status: 403, reason: '삭제 권한이 없습니다.' };
   const chat = isChatConversation(item);
   if (chatOnly && !chat) return NO_CONVERSATION;
+  if (promptOnly && chat) return NO_CONVERSATION;
 
   // 응답을 받는 중이면 지우지 않는다 — 채팅이든 프롬프트 대화든. 지우면 도는 턴이 답을 저장할 곳이 없어진다
   if (isTurnInProgress(item)) return TURN_BUSY;
@@ -227,7 +229,8 @@ const removeGeneration = async (id, user, { deleteContent } = {}) => {
 const removeConversationOfKind = (wantChat) => async (id, user) => {
   const item = isId(String(id)) && mongoose.isValidObjectId(id) ? await ConversationJob.findById(id).select('kind userId').lean() : null;
   if (!item || !sameId(item.userId, user._id) || isChatConversation(item) !== wantChat) return NO_CONVERSATION;
-  return deleteConversationById(id, user, { ownerOnly: true, chatOnly: wantChat });
+  // 종류를 삭제 쪽에도 넘긴다 — 위 조회와 삭제의 조회 사이에 같은 id 가 다른 종류로 바뀌었으면 지우지 않는다 (#1388)
+  return deleteConversationById(id, user, { ownerOnly: true, chatOnly: wantChat, promptOnly: !wantChat });
 };
 
 module.exports = {

@@ -19,7 +19,9 @@ export function isSelectable(item) {
  * 선택을 가리키는 열쇠 — 종류와 id 를 함께 쓴다. id 만 쓰면 다른 종류의 같은 id 가 한 번의 체크로 함께 골라져,
  * 고르지 않은 것(진행 중이라 체크가 막힌 것까지)이 삭제 요청에 들어간다 (#1388)
  */
-export const selectionKey = (item) => `${item.kind}:${item.id}`;
+// 서버의 종류(historyKind)가 있으면 그것으로 — 화면의 종류는 프롬프트 대화와 채팅이 같아(conv), 목록이 갱신되며
+// 같은 id 가 다른 종류로 바뀌었을 때 체크가 넘어간다
+export const selectionKey = (item) => `${item.historyKind || item.kind}:${item.id}`;
 
 export function selectableIds(items) {
   return (items || []).filter(isSelectable).map(selectionKey);

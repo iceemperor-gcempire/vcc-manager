@@ -236,6 +236,25 @@ describe('진행 중인 것은 지우지 않는다', () => {
     expect(String(ImageGenerationJob.docs.find((d) => String(d._id) === String(myJob._id)).conversationId)).toBe(String(chat._id));
   });
 
+  test('일괄 삭제: 종류를 확인한 조회와 삭제의 조회 사이에 다른 종류로 바뀌었으면 지우지 않는다 — 양방향', async () => {
+    // 일괄 삭제는 먼저 종류를 확인하고(첫 조회), 삭제 함수가 다시 읽는다(둘째 조회). 그 사이에 복원이 갈아 끼운다
+    const swapAfterFirstRead = (doc, fields) => {
+      const real = ConversationJob.findById.getMockImplementation();
+      ConversationJob.findById.mockImplementationOnce((id) => { const q = real(id); const exec = q.exec; q.exec = async () => { const got = await exec(); replaceDoc(doc, fields); return got; }; return q; });
+    };
+    const conv = await make.conv(me);
+    swapAfterFirstRead(conv, { kind: 'chat', title: '복원된 채팅' });
+    expect(await run(me, [item('conversation', conv)])).toMatchObject({ deleted: 0, skipped: 1 });
+    expect(has(ConversationJob, conv)).toBe(true);
+
+    const chat = await make.chat(me);
+    const myJob = await make.job(me, { conversationId: chat._id });
+    swapAfterFirstRead(chat, { kind: 'prompt' });
+    expect(await run(me, [item('chat', chat)])).toMatchObject({ deleted: 0, skipped: 1 });
+    expect(has(ConversationJob, chat)).toBe(true);
+    expect(String(ImageGenerationJob.docs.find((d) => String(d._id) === String(myJob._id)).conversationId)).toBe(String(chat._id));
+  });
+
   test('대기 중인 작업은 먼저 취소로 잡고, 잡지 못하면 지우지 않는다', async () => {
     const pending = await make.job(me, { status: 'pending' });
     jobDeletion.claimPendingForDeletion.mockResolvedValueOnce({ ok: false, status: 400, reason: 'Cannot delete job that is currently processing' });

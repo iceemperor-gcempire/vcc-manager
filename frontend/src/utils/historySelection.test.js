@@ -70,6 +70,15 @@ describe('historySelection (#902, #1188)', () => {
       expect(pickSelected(sel, [{ ...twins[0], status: 'running' }, twins[3]])).toEqual([]);
     });
 
+    test('프롬프트 대화를 고른 뒤 같은 id 가 채팅으로 바뀌면 체크가 넘어가지 않는다 (화면 종류는 둘 다 conv)', () => {
+      const prompt = { id: 'c1', kind: 'conv', historyKind: 'conversation', type: 'text', status: 'done' };
+      const chat = { ...prompt, historyKind: 'chat' };
+      const sel = toggleId(new Set(), selectionKey(prompt));
+      expect(pickSelected(sel, [prompt])).toEqual([prompt]);
+      expect(pickSelected(sel, [chat])).toEqual([]);
+      expect(pruneSelection(sel, [chat]).size).toBe(0);
+    });
+
     test('목록에 없는 것 · 빈 선택은 아무것도 내보내지 않는다', () => {
       expect(pickSelected(new Set(['job:gone']), twins)).toEqual([]);
       expect(pickSelected(new Set(), twins)).toEqual([]);

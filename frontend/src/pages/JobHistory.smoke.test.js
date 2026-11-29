@@ -228,6 +228,20 @@ describe('JobHistory 페이지 렌더 스모크 (#902)', () => {
       expect(historyAPI.bulkDelete).not.toHaveBeenCalled();
     });
 
+    test('확인창이 떠 있는 사이 목록이 실패했다가 다시 불러와져도, 앞의 확인으로는 보내지 않는다', async () => {
+      const { historyAPI } = await import('../services/api');
+      historyAPI.bulkDelete.mockClear();
+      const dialog = await openConfirm('GPT 선택');
+      historyAPI.list.mockRejectedValueOnce(Object.assign(new Error('down'), { response: { status: 500 } }));
+      await lastClient.refetchQueries({ queryKey: ['history', 'list'] });
+      await screen.findByText(/불러오지 못했습니다/);
+      await lastClient.refetchQueries({ queryKey: ['history', 'list'] }); // 다시 성공
+      await waitFor(() => expect(screen.queryByText(/불러오지 못했습니다/)).not.toBeInTheDocument());
+      fireEvent.click(confirmButton(dialog));
+      await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+      expect(historyAPI.bulkDelete).not.toHaveBeenCalled();
+    });
+
     test('확인창을 취소하면 아무것도 보내지 않는다', async () => {
       const { historyAPI } = await import('../services/api');
       historyAPI.bulkDelete.mockClear();
