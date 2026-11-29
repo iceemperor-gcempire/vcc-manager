@@ -185,7 +185,9 @@ VCC Manager 의 REST API 엔드포인트 목록. 모든 요청의 기본 URL 은
 
 ## 작업 히스토리 (History, #1348)
 
-생성 작업 · 대화 · 채팅 · 파이프라인 실행을 한 목록으로 준다. 본인 것만 본다. 종류별 목록(`/jobs/my`, `/conversations/my`, `/dashboard/pipeline-runs`)은 그대로 있다.
+생성 작업 · 대화 · 채팅 · 파이프라인 실행 · 작업 절차 실행을 한 목록으로 준다. 본인 것만 본다. 종류별 목록(`/jobs/my`, `/conversations/my`, `/dashboard/pipeline-runs`, `/sequence-runs`)은 그대로 있다.
+
+작업 절차의 단계가 만든 작업 · 대화는 목록에 따로 나오지 않고 그 실행 한 줄로 나온다. 파이프라인의 단계가 만든 작업은 실행과 별개로 각각 나온다.
 
 | Method | Endpoint | 설명 | 인증 |
 |---|---|---|---|
@@ -197,8 +199,8 @@ VCC Manager 의 REST API 엔드포인트 목록. 모든 요청의 기본 URL 은
 
 | 값 | 뜻 |
 |---|---|
-| `type` | `image` · `video` · `audio` · `text` · `pipeline`. 없거나 `all` 이면 전부. 생성 작업의 종류는 결과물이 아니라 작업판의 출력 종류다 (실패한 영상 작업도 `video`) |
-| `q` | 검색어 (200자까지, 글자 그대로 · 대소문자 무시). 찾는 곳: 프롬프트 · 메모(생성 작업), 첫 질문(대화), 제목(채팅), 파이프라인 이름 · 첫 입력(실행) |
+| `type` | `image` · `video` · `audio` · `text` · `pipeline`. 없거나 `all` 이면 전부. 생성 작업의 종류는 결과물이 아니라 작업판의 출력 종류다 (실패한 영상 작업도 `video`). 대화 · 채팅은 `text`, 파이프라인 실행 · 작업 절차 실행은 `pipeline` |
+| `q` | 검색어 (200자까지, 글자 그대로 · 대소문자 무시). 찾는 곳: 작업판 이름 · 모델 이름 · 프롬프트 · 메모(생성 작업), 작업판 이름 · 모델 이름 · 첫 질문(대화), 작업판 이름 · 모델 이름 · 제목(채팅), 파이프라인 · 작업 절차 이름과 첫 입력(실행). 작업판 이름은 만들 때의 이름이다 |
 | `before` | 앞 응답의 `nextBefore`. 쪽 번호가 아니라 마지막 항목의 위치로 이어 받는다 — 받는 사이 새 작업이 생겨도 겹치거나 빠지지 않는다 |
 | `limit` | 1~100, 기본 20 |
 
@@ -212,7 +214,8 @@ VCC Manager 의 REST API 엔드포인트 목록. 모든 요청의 기본 URL 은
 } }
 ```
 
-- `kind` 는 `generation` · `conversation` · `chat` · `pipelineRun`. `item` 은 그 종류의 목록 API 가 주는 항목과 같은 모양이다 (`/jobs/my` 의 작업, `/conversations/my` 의 대화, `/dashboard/pipeline-runs` 의 실행). 상태는 `item` 에 있다
+- `kind` 는 `generation` · `conversation` · `chat` · `pipelineRun` · `sequenceRun`. `item` 은 그 종류의 목록 API 가 주는 항목과 같은 모양이다 (`/jobs/my` 의 작업, `/conversations/my` 의 대화, `/dashboard/pipeline-runs` 의 실행, `/sequence-runs` 의 실행). 상태는 `item` 에 있다
+- 순서는 `occurredAt` 최근 순이다. 만든 시각이고, 채팅만 마지막으로 쓴 시각이다
 - 한 쪽의 `items` 가 `limit` 보다 적을 수 있다. 더 있는지는 `hasMore` 로 본다
 - `GET /history/counts` → `{ "counts": { "all", "image", "video", "audio", "text", "pipeline" } }`. 히스토리 기록을 센 값이라, 막 지운 직후처럼 잠깐 목록보다 하나쯤 많을 수 있다
 - MCP 전용 키(`vccm_`)로는 쓸 수 없다 (허용 목록에 없음)
@@ -335,6 +338,7 @@ SSE 이벤트 (`event:` + JSON `data:`):
 | Method | Path | 설명 |
 |---|---|---|
 | POST | `/api/projects/:projectId/pipeline-runs` | 실행 시작. body: `pipelineId`, `initialPrompt`, `targetProjectId?` |
+| DELETE | `/api/projects/:projectId/pipeline-runs/:runId` | 내 실행 기록 삭제. 실행 기록만 지운다 (단계가 만든 작업 · 결과물은 남는다). **진행 중이면 400** — 끝나거나 취소된 뒤에 지운다 |
 
 - `targetProjectId` (선택): 결과물(생성 이미지·대화 기록)에 붙을 프로젝트. 생략하면 파이프라인의 프로젝트. 실행자가 읽을 수 있는 프로젝트여야 하며 아니면 400 (존재 여부는 노출하지 않음).
 - 공유 프로젝트(#802)의 파이프라인을 독자가 실행하면 단계의 시스템 프롬프트·컨텍스트 문서·사전 첨부 이미지는 **프로젝트 소유자 기준**으로 주입된다 (#923). 문서 자체의 열람 권한은 열리지 않는다 — 실행 시 주입 전용.
