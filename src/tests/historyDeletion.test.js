@@ -194,6 +194,67 @@ describe('진행 중인 것은 지우지 않는다', () => {
     expectKept(ConversationJob, chat);
   });
 
+  // 위 테스트는 삭제가 0건이라고 정해 두고 본다. 아래 둘은 실제 삭제 조건이 걸러 내는지를 본다 (#1388)
+  const changeBeforeDelete = (change) => {
+    const real = ConversationJob.deleteOne.getMockImplementation();
+    ConversationJob.deleteOne.mockImplementationOnce(async (filter) => { change(); return real(filter); });
+  };
+
+  test('확인한 뒤에 턴이 돌기 시작했으면 삭제 조건이 걸러 낸다 — 대화가 남는다', async () => {
+    const chat = await make.chat(me);
+    changeBeforeDelete(() => Object.assign(ConversationJob.docs.find((d) => String(d._id) === String(chat._id)), { status: 'processing', updatedAt: new Date() }));
+    const out = await run(me, [item('chat', chat)]);
+    expect(out).toMatchObject({ deleted: 0, skipped: 1 });
+    expectKept(ConversationJob, chat);
+  });
+
+  // 복원은 문서를 새로 넣는다 — 조회해 둔 객체가 함께 바뀌지 않게 새 객체로 갈아 끼운다
+  const replaceDoc = (doc, fields) => { ConversationJob.docs = ConversationJob.docs.map((d) => (String(d._id) === String(doc._id) ? { ...d, ...fields } : d)); };
+
+  test('확인한 뒤에 같은 id 가 남의 대화로 바뀌었으면(복원) 지우지 않는다 — 남의 대화와 그 작업 연결이 남는다', async () => {
+    const chat = await make.chat(me);
+    const theirJob = await make.job(other, { conversationId: chat._id });
+    changeBeforeDelete(() => replaceDoc(chat, { userId: other._id }));
+    expect(await deleteConversationById(chat._id, me, { ownerOnly: true })).toMatchObject({ ok: false, status: 404 });
+    expect(has(ConversationJob, chat)).toBe(true);
+    expect(String(ConversationJob.docs.find((d) => String(d._id) === String(chat._id)).userId)).toBe(String(other._id));
+    expect(String(ImageGenerationJob.docs.find((d) => String(d._id) === String(theirJob._id)).conversationId)).toBe(String(chat._id));
+  });
+
+  test('확인한 뒤에 같은 id 가 다른 종류의 대화로 바뀌었으면(복원) 지우지 않는다 — 프롬프트 대화 → 채팅, 채팅 → 프롬프트 대화', async () => {
+    const conv = await make.conv(me);
+    changeBeforeDelete(() => replaceDoc(conv, { kind: 'chat' }));
+    expect(await deleteConversationById(conv._id, me, { ownerOnly: true })).toMatchObject({ ok: false, status: 404 });
+    expect(has(ConversationJob, conv)).toBe(true);
+
+    const chat = await make.chat(me);
+    const myJob = await make.job(me, { conversationId: chat._id });
+    changeBeforeDelete(() => replaceDoc(chat, { kind: 'prompt' }));
+    expect(await deleteConversationById(chat._id, me, { ownerOnly: true, chatOnly: true })).toMatchObject({ ok: false, status: 404 });
+    expect(has(ConversationJob, chat)).toBe(true);
+    // 지우지 않았으니 작업의 연결도 끊지 않는다
+    expect(String(ImageGenerationJob.docs.find((d) => String(d._id) === String(myJob._id)).conversationId)).toBe(String(chat._id));
+  });
+
+  test('일괄 삭제: 종류를 확인한 조회와 삭제의 조회 사이에 다른 종류로 바뀌었으면 지우지 않는다 — 양방향', async () => {
+    // 일괄 삭제는 먼저 종류를 확인하고(첫 조회), 삭제 함수가 다시 읽는다(둘째 조회). 그 사이에 복원이 갈아 끼운다
+    const swapAfterFirstRead = (doc, fields) => {
+      const real = ConversationJob.findById.getMockImplementation();
+      ConversationJob.findById.mockImplementationOnce((id) => { const q = real(id); const exec = q.exec; q.exec = async () => { const got = await exec(); replaceDoc(doc, fields); return got; }; return q; });
+    };
+    const conv = await make.conv(me);
+    swapAfterFirstRead(conv, { kind: 'chat', title: '복원된 채팅' });
+    expect(await run(me, [item('conversation', conv)])).toMatchObject({ deleted: 0, skipped: 1 });
+    expect(has(ConversationJob, conv)).toBe(true);
+
+    const chat = await make.chat(me);
+    const myJob = await make.job(me, { conversationId: chat._id });
+    swapAfterFirstRead(chat, { kind: 'prompt' });
+    expect(await run(me, [item('chat', chat)])).toMatchObject({ deleted: 0, skipped: 1 });
+    expect(has(ConversationJob, chat)).toBe(true);
+    expect(String(ImageGenerationJob.docs.find((d) => String(d._id) === String(myJob._id)).conversationId)).toBe(String(chat._id));
+  });
+
   test('대기 중인 작업은 먼저 취소로 잡고, 잡지 못하면 지우지 않는다', async () => {
     const pending = await make.job(me, { status: 'pending' });
     jobDeletion.claimPendingForDeletion.mockResolvedValueOnce({ ok: false, status: 400, reason: 'Cannot delete job that is currently processing' });

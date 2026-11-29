@@ -85,6 +85,7 @@ function mockModel(modelName, { uniqueKey } = {}) {
     q.exec = async () => (await exec())[0] || null;
     return q;
   });
+  M.exists = jest.fn(async (filter) => { const hit = M.docs.find((d) => matches(d, filter)); return hit ? { _id: hit._id } : null; });
   M.deleteOne = jest.fn(async (filter) => {
     const hit = M.docs.find((d) => matches(d, filter));
     if (hit) M.docs = M.docs.filter((d) => d !== hit);

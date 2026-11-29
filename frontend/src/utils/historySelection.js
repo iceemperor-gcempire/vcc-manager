@@ -15,10 +15,24 @@ export function isSelectable(item) {
   return item.kind === 'conv';
 }
 
+/**
+ * 선택을 가리키는 열쇠 — 종류와 id 를 함께 쓴다. id 만 쓰면 다른 종류의 같은 id 가 한 번의 체크로 함께 골라져,
+ * 고르지 않은 것(진행 중이라 체크가 막힌 것까지)이 삭제 요청에 들어간다 (#1388)
+ */
+// 서버의 종류(historyKind)가 있으면 그것으로 — 화면의 종류는 프롬프트 대화와 채팅이 같아(conv), 목록이 갱신되며
+// 같은 id 가 다른 종류로 바뀌었을 때 체크가 넘어간다
+export const selectionKey = (item) => `${item.historyKind || item.kind}:${item.id}`;
+
 export function selectableIds(items) {
-  return (items || []).filter(isSelectable).map((i) => i.id);
+  return (items || []).filter(isSelectable).map(selectionKey);
 }
 
+/** 고른 것 가운데 지금 보이고 지울 수 있는 항목만 — 삭제 요청은 이것으로만 만든다 */
+export function pickSelected(selected, items) {
+  return (items || []).filter((i) => isSelectable(i) && selected.has(selectionKey(i)));
+}
+
+/** id 자리에는 selectionKey 를 넣는다 */
 export function toggleId(selected, id) {
   const next = new Set(selected);
   if (next.has(id)) next.delete(id); else next.add(id);

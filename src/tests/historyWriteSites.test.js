@@ -61,7 +61,7 @@ describe('지우는 곳', () => {
     // USER_CONTENT_MODELS 를 돌며 주인 없는 것을 지운다 — 히스토리 줄도 같은 목록에 있다
     'services/integrityService.js': /USER_CONTENT_MODELS/,
     // 컬렉션을 통째로 갈아 끼운 뒤 맞추기를 돌린다
-    'services/restoreService.js': /historyService'\)\.rebuild\(\{ full: true \}\)/,
+    'services/restoreService.js': /historyService'\)\.rebuild\(\{ full: true, settledBefore: restoreStartedAt \}\)/,
   };
   const DELETE = new RegExp(`\\b(${MODELS})\\.(deleteOne|deleteMany|findByIdAndDelete|findOneAndDelete|findByIdAndRemove)\\(`);
 
@@ -143,10 +143,15 @@ describe('복원', () => {
     const restore = read(path.join(SRC, 'services/restoreService.js'));
     const flagAt = restore.indexOf("historyService').requireFullRebuild()");
     const writeAt = restore.indexOf('for (const config of BACKUP_COLLECTIONS)');
-    const rebuildAt = restore.indexOf("historyService').rebuild({ full: true })");
+    const rebuildAt = restore.indexOf("historyService').rebuild({ full: true, settledBefore: restoreStartedAt })");
     expect(flagAt).toBeGreaterThan(-1);
     expect(flagAt).toBeLessThan(writeAt);
     expect(rebuildAt).toBeGreaterThan(writeAt);
+  });
+
+  test('유예 없이 지우는 것은 복원뿐이다 — 관리자의 수동 맞추기 · 서버 시작은 시각을 주지 않는다 (#1388)', () => {
+    const users = sourceFiles().filter((f) => /settledBefore/.test(read(f))).map((f) => path.relative(SRC, f)).sort();
+    expect(users).toEqual(['services/historyService.js', 'services/restoreService.js']);
   });
 
   test('판 표시는 백업에 넣지 않는다 — 넣으면 기록 없이 "다 만들었다"고 적힌 DB 가 복원된다', () => {
