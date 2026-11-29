@@ -1,0 +1,34 @@
+// 전송 요청 id (#1297) — 서버가 같은 요청을 한 번만 받게 하는 표식.
+// crypto.randomUUID 는 보안 컨텍스트(HTTPS · localhost)에서만 있다. 내부망 HTTP 로 여는 설치도 있어 대신할 길을 둔다.
+export function newRequestId() {
+  const c = globalThis.crypto;
+  if (c && typeof c.randomUUID === 'function') return c.randomUUID();
+  const bytes = new Uint8Array(16);
+  if (c && typeof c.getRandomValues === 'function') c.getRandomValues(bytes);
+  else for (let i = 0; i < bytes.length; i += 1) bytes[i] = Math.floor(Math.random() * 256);
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+/** 저장 여부를 모른 채 실패한 전송을 "같은 전송" 으로 쳐 주는 시간 */
+export const RETRY_WINDOW_MS = 10 * 60 * 1000;
+
+/**
+ * 다시 보내는 것이 "같은 전송" 인지 가려 요청 id 를 고른다.
+ * 저장됐는지 모른 채 실패한 전송(pending)과 글 · 첨부가 같고 오래되지 않았으면 그 id 를 다시 쓴다 — 서버가 이미
+ * 받았으면 한 번 더 올리지 않는다. 어느 대화에서 보내는지는 보지 않는다: 새 대화의 첫 전송이 저장됐다면 다시 보낼 때는
+ * 그 대화가 열려 있을 수 있다 (서버는 대화 안의 메시지에서도 같은 id 를 찾는다).
+ */
+export const sendKey = ({ text, imageIds }) => JSON.stringify([text, imageIds || []]);
+
+export function pickRequestId(pending, key, make = newRequestId, now = Date.now()) {
+  return pending && pending.key === key && now - pending.at < RETRY_WINDOW_MS ? pending.requestId : make();
+}
+
+/** 실패한 전송의 id 를 다시 쓸 일이 있는가 — 서버가 거절한 것(4xx)은 저장되지 않았다. 409(응답 중)와 5xx · 연결 실패는 알 수 없다 */
+export const mayHaveBeenSaved = (status) => !status || status >= 500 || status === 409;
+
+/**
+ * 앞선 실패와 보내는 곳이 어긋나는가 — 새 대화의 첫 전송 둘이 서로 다른 작업판을 향하면 다른 전송이다.
+ * (새 대화 → 저장된 그 대화로 옮겨 다시 보내는 경우는 같은 전송일 수 있어 가르지 않는다)
+ */
+export const sameTarget = (pending, { sessionId, workboardId }) => !(pending && pending.workboardId && !sessionId && workboardId && pending.workboardId !== workboardId);
