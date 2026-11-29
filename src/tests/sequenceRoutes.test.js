@@ -308,6 +308,7 @@ describe('DELETE /api/sequence-runs/:runId', () => {
     const jobs = [{ _id: 'j1', status: 'completed' }, { _id: 'j2', status: 'failed' }];
     ImageGenerationJob.find.mockReturnValue(chain(jobs));
     ConversationJob.deleteMany.mockResolvedValue({ deletedCount: 1 });
+    require('../services/historyService').idsOf.mockResolvedValueOnce(['c1']);
 
     const res = await request(app).delete(`/api/sequence-runs/${RUN}`);
 
@@ -316,6 +317,11 @@ describe('DELETE /api/sequence-runs/:runId', () => {
     expect(deleteJobRecord).toHaveBeenCalledTimes(2);
     expect(deleteJobRecord).toHaveBeenCalledWith(jobs[0], { deleteContent: false });
     expect(ConversationJob.deleteMany).toHaveBeenCalledWith({ sequenceRunId: RUN, userId: 'u1' });
+    // 지운 단계 대화와 실행의 히스토리 줄을 거둔다 (#1348) — 읽어 둔 id 는 같은 조건으로 읽은 것이다
+    const historyService = require('../services/historyService');
+    expect(historyService.idsOf).toHaveBeenCalledWith(ConversationJob, { sequenceRunId: RUN, userId: 'u1' });
+    expect(historyService.forget).toHaveBeenCalledWith('ConversationJob', ['c1']);
+    expect(historyService.forget).toHaveBeenCalledWith('SequenceRun', [RUN]);
     expect(SequenceRun.deleteOne).toHaveBeenCalledWith({ _id: RUN });
     expect(res.body.data).toEqual({ deletedImageJobs: 2, deletedConversations: 1 });
   });

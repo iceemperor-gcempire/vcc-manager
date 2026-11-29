@@ -5,6 +5,7 @@ const ImageGenerationJob = require('../models/ImageGenerationJob');
 const { excludeSequenceStepJobs } = require('../utils/historyFilters');
 const { toConversationListItem, isChatConversation, isTurnInProgress, idleTurnFilter } = require('../utils/conversationView');
 
+const historyService = require('../services/historyService');
 const router = express.Router();
 
 // 텍스트(LLM) 대화 히스토리 (#373).
@@ -118,6 +119,7 @@ router.delete('/:id', requireAuth, async (req, res) => {
         if (!still) return res.status(404).json({ message: '대화를 찾을 수 없습니다.' });
         return res.status(409).json({ message: '응답을 받는 중인 대화는 지울 수 없습니다. 잠시 뒤 다시 시도하세요.' });
       }
+      await historyService.forget('ConversationJob', [item._id]);
       // 채팅 대화에서 만든 작업은 남긴다 — 연결만 끊는다 (#1284). 채팅 화면의 삭제(routes/chat.js)와 같다.
       // 대화는 이미 지워졌으므로 연결 끊기가 실패해도 삭제는 성공이다
       try {
@@ -127,6 +129,7 @@ router.delete('/:id', requireAuth, async (req, res) => {
       }
     } else {
       await item.deleteOne();
+      await historyService.forget('ConversationJob', [item._id]);
     }
     res.json({ success: true });
   } catch (error) {

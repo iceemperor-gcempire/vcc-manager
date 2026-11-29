@@ -12,6 +12,7 @@ const {
   runChatTurn, buildSystemPrompt, defaultModelOf, titleFrom,
   isChatCapableWorkboard, isTurnInProgress,
 } = require('../services/chatService');
+const historyService = require('../services/historyService');
 
 const router = express.Router();
 
@@ -130,6 +131,8 @@ router.patch('/sessions/:id', requireAuth, async (req, res) => {
     if (!conversation) return;
     // updateOne 으로 제목만 — 도는 턴이 있으면 문서 전체 저장이 그 턴의 메시지를 덮을 수 있다
     await ConversationJob.updateOne({ _id: conversation._id }, { $set: { title } }, { timestamps: false });
+    // 제목은 히스토리 검색 대상이다 (#1348)
+    await historyService.refresh('ConversationJob', conversation._id);
     res.json({ success: true, data: { _id: conversation._id, title } });
   } catch (error) {
     console.error('Chat session rename error:', error);
@@ -151,6 +154,7 @@ router.delete('/sessions/:id', requireAuth, async (req, res) => {
       if (!still) return res.status(404).json({ message: '대화를 찾을 수 없습니다.' });
       return res.status(409).json({ message: '응답을 받는 중인 대화는 지울 수 없습니다. 잠시 뒤 다시 시도하세요.' });
     }
+    await historyService.forget('ConversationJob', [conversation._id]);
     // 대화는 이미 지워졌다 — 연결 끊기가 실패해도 삭제는 성공이다. 남은 연결은 없는 대화를 가리킬 뿐 작업에는 해가 없다
     try {
       const unlinked = await ImageGenerationJob.updateMany({ conversationId: conversation._id }, { $unset: { conversationId: 1 } });
@@ -284,7 +288,7 @@ router.post('/messages', requireAuth, async (req, res) => {
       if (!model) return res.status(400).json({ message: '작업판에 기본 모델이 정해져 있지 않습니다.' });
       const systemPrompt = buildSystemPrompt(workboard);
       try {
-        conversation = await ConversationJob.create({
+        conversation = await historyService.create(ConversationJob, {
           userId: req.user._id,
           workboardId: workboard._id,
           kind: 'chat',
