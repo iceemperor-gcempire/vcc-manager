@@ -104,6 +104,7 @@ describe('지우는 곳', () => {
       jobDeletion: count('services/jobDeletionService.js'),
       userDeletion: count('services/userDeletionService.js'),
     }).toEqual({ projects: 1, historyDeletion: 4, jobDeletion: 2, userDeletion: 1 });
+    // historyDeletion 의 넷: 대화 · 작업 절차 실행 · 그 단계 대화 · 파이프라인 실행
     // 종류별 삭제 라우트에는 직접 지우는 코드가 없다
     for (const file of ['routes/chat.js', 'routes/conversations.js', 'routes/pipelineRuns.js', 'routes/sequenceRuns.js', 'routes/history.js', 'routes/jobs.js']) {
       expect({ file, deletes: count(file) }).toEqual({ file, deletes: 0 });
@@ -115,10 +116,8 @@ describe('지우는 곳', () => {
     const byDoc = [...new Set(hits(/\b\w+\.(deleteOne|remove)\(\)/).map((h) => h.file))].sort();
     expect(byDoc).toEqual([
       'routes/texts.js', // 글 문서 (UploadedText · GeneratedText) — 히스토리에 나오지 않는다
-      'services/historyDeletion.js', // 대화 — 바로 뒤에 forget
       'services/queueService.js', // 대기열 항목(Bull)의 remove — DB 문서가 아니다
     ]);
-    expect(read(path.join(SRC, 'services/historyDeletion.js'))).toMatch(/await item\.deleteOne\(\);\s*\n\s*await historyService\.forget\('ConversationJob', \[item\._id\]\)/);
   });
 });
 

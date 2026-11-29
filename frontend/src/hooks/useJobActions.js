@@ -81,11 +81,18 @@ export function useJobActions({ invalidateKeys, viewStamp }) {
     onSuccess: (totals) => {
       const { deleted = 0, skipped = 0, deletedImagesCount = 0, deletedVideosCount = 0, deletedAudiosCount = 0 } = totals || {};
       const content = deletedImagesCount + deletedVideosCount + deletedAudiosCount;
-      toast.success(`${deleted}개 삭제${content ? ` (콘텐츠 ${content}개 포함)` : ''}${skipped ? ` · ${skipped}개 건너뜀 (진행 중인 것은 지우지 않습니다)` : ''}`);
+      // 건너뛴 사유는 서버가 준 것을 보인다 (진행 중 · 이미 없음 등)
+      const why = (totals?.results || []).find((r) => r.status === 'skipped' && r.reason)?.reason;
+      toast.success(`${deleted}개 삭제${content ? ` (콘텐츠 ${content}개 포함)` : ''}${skipped ? ` · ${skipped}개 건너뜀${why ? ` (${why})` : ''}` : ''}`);
       if (content) {
         queryClient.invalidateQueries({ queryKey: ['generatedImages'] });
         queryClient.invalidateQueries({ queryKey: ['generatedVideos'] });
+        queryClient.invalidateQueries({ queryKey: ['generatedAudios'] });
       }
+      // 종류가 섞여 지워진다 — 대화 · 실행을 보여 주는 다른 화면도 다시 읽게 한다
+      invalidateConversations();
+      queryClient.invalidateQueries({ queryKey: ['pipelineRuns'] });
+      queryClient.invalidateQueries({ queryKey: ['sequenceRuns'] });
       invalidate();
     },
     onError: (error) => {
@@ -205,10 +212,20 @@ export function useJobActions({ invalidateKeys, viewStamp }) {
         }
     );
     if (!ok) return false;
+    // 콘텐츠까지 지우는 것은 **확인창에서 센 작업에만** 건다. 고를 때 결과가 없던 작업(대기 중 등)은 콘텐츠를 남기고
+    // 지운다 — 확인창이 떠 있는 사이 결과가 생겨도, 세지 않은 콘텐츠를 지우지 않는다
+    const hasContent = (p) => p.kind === 'generation' && ((p.raw?.resultImages?.length || 0) + (p.raw?.resultVideos?.length || 0) + (p.raw?.resultAudios?.length || 0)) > 0;
+    const asItems = (group) => group.map((p) => ({ kind: p.kind, id: p.id }));
+    const groups = withContent
+      ? [{ items: asItems(list.filter(hasContent)), deleteContent: true }, { items: asItems(list.filter((p) => !hasContent(p))), deleteContent: false }]
+      : [{ items: asItems(list), deleteContent: false }];
     try {
-      const totals = await bulkDeleteMutation.mutateAsync({ items: list.map((p) => ({ kind: p.kind, id: p.id })), deleteContent: withContent });
-      if (convs.length) invalidateConversations();
-      return (totals?.skipped || 0) === 0 && (totals?.deleted || 0) >= list.length;
+      let deleted = 0; let skipped = 0;
+      for (const group of groups.filter((g) => g.items.length)) {
+        const totals = await bulkDeleteMutation.mutateAsync(group);
+        deleted += totals?.deleted || 0; skipped += totals?.skipped || 0;
+      }
+      return skipped === 0 && deleted >= list.length;
     } catch (error) {
       // 알림은 onError 가 띄웠다 — 무엇이 남았는지 사람이 먼저 본다
       return false;

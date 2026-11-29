@@ -60,10 +60,7 @@ const OLD = new Date('2026-01-01T00:00:00Z');
 const make = {
   job: (owner, fields = {}) => historyService.create(ImageGenerationJob, { userId: owner._id, status: 'completed', inputData: {}, resultImages: ['i1', 'i2'], ...fields }, { outputFormat: 'image', workboardName: '판' }),
   conv: async (owner, fields = {}) => {
-    const doc = await historyService.create(ConversationJob, { userId: owner._id, status: 'completed', messages: [], updatedAt: OLD, ...fields }, { workboardName: '판', outputFormat: 'text' });
-    // 문서 메서드 — 보통 대화는 item.deleteOne() 으로 지운다
-    doc.deleteOne = jest.fn(async () => { ConversationJob.docs = ConversationJob.docs.filter((d) => d !== doc); });
-    return doc;
+    return historyService.create(ConversationJob, { userId: owner._id, status: 'completed', messages: [], updatedAt: OLD, ...fields }, { workboardName: '판', outputFormat: 'text' });
   },
   chat: (owner, fields = {}) => make.conv(owner, { kind: 'chat', title: 't', ...fields }),
   prun: (owner, fields = {}) => historyService.create(PipelineRun, { userId: owner._id, projectId: oid(), pipelineId: oid(), status: 'completed', ...fields }, { pipelineName: '파이프' }),
@@ -110,7 +107,6 @@ describe('고른 것만, 내 것만 지운다', () => {
     expect(out).toMatchObject({ deleted: 0, skipped: 5 });
     expect(snapshot()).toBe(before);
     expect(jobDeletion.deleteJobRecord).not.toHaveBeenCalled();
-    expect(theirs.conv.deleteOne).not.toHaveBeenCalled();
   });
 
   test('내 것과 남의 것이 섞여 있으면 내 것만 지운다', async () => {
@@ -160,6 +156,27 @@ describe('진행 중인 것은 지우지 않는다', () => {
     expectKept(SequenceRun, busy.srunRunning); expectKept(SequenceRun, busy.srunPending);
     expectGone(ImageGenerationJob, done);
     expect(out.results.filter((r) => r.status === 'skipped').every((r) => typeof r.reason === 'string' && r.reason)).toBe(true);
+  });
+
+  test('응답을 받는 중인 보통 대화(프롬프트 생성을 이어 가는 중)도 지우지 않는다', async () => {
+    const busyConv = await make.conv(me, { status: 'processing', updatedAt: new Date() });
+    const out = await run(me, [item('conversation', busyConv)]);
+    expect(out).toMatchObject({ deleted: 0, skipped: 1 });
+    expectKept(ConversationJob, busyConv);
+  });
+
+  test('확인한 뒤에 다시 실행된 작업 절차 실행은 지우지 않는다 — 단계 작업 · 대화도 그대로', async () => {
+    const srun = await make.srun(me);
+    const step = await make.job(me, { sequenceRunId: srun._id }); const stepConv = await make.conv(me, { sequenceRunId: srun._id });
+    // 단계 작업을 읽은 직후, 다른 탭이 다시 실행을 눌렀다
+    const realFind = ImageGenerationJob.find.getMockImplementation();
+    ImageGenerationJob.find.mockImplementationOnce((filter) => { SequenceRun.docs.find((d) => d._id === srun._id).status = 'pending'; return realFind(filter); });
+    const before = snapshot();
+    const out = await run(me, [item('sequenceRun', srun)]);
+    expect(out).toMatchObject({ deleted: 0, skipped: 1 });
+    expect(snapshot()).toBe(before);
+    expect(jobDeletion.deleteJobRecord).not.toHaveBeenCalled();
+    for (const [M, d] of [[SequenceRun, srun], [ImageGenerationJob, step], [ConversationJob, stepConv]]) expectKept(M, d);
   });
 
   test('오래 멈춘 채팅 턴(죽은 턴)은 지울 수 있다', async () => {
@@ -234,6 +251,23 @@ describe('딸린 것', () => {
     expect(out.deleted).toBe(1);
     expectGone(PipelineRun, prun); expectKept(ImageGenerationJob, job); expectKept(ConversationJob, conv);
     expect(jobDeletion.deleteJobRecord).not.toHaveBeenCalled();
+  });
+
+  test('채팅: 남의 작업이 그 대화 id 를 달고 있어도 건드리지 않는다 (연결 끊기에 주인 조건)', async () => {
+    const chat = await make.chat(me);
+    const foreign = await make.job(other, { conversationId: chat._id });
+    await run(me, [item('chat', chat)]);
+    expect(String(ImageGenerationJob.docs.find((d) => d._id === foreign._id).conversationId)).toBe(String(chat._id));
+  });
+
+  test('작업 절차 실행: 단계 기록을 지우다 실패해도 실행은 지워진 것으로 알린다 (이미 지워졌다)', async () => {
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+    const srun = await make.srun(me);
+    await make.job(me, { sequenceRunId: srun._id });
+    jobDeletion.deleteJobRecord.mockRejectedValueOnce(new Error('db down'));
+    const out = await run(me, [item('sequenceRun', srun)]);
+    expect(out).toMatchObject({ deleted: 1, skipped: 0 });
+    expect(has(SequenceRun, srun)).toBe(false);
   });
 
   test('채팅: 그 대화에서 만든 작업은 남기고 연결만 끊는다. 다른 대화의 작업은 그대로다', async () => {
@@ -313,6 +347,16 @@ describe('POST /api/history/bulk-delete', () => {
     const res = await request(app).post('/api/history/bulk-delete').send({ items: [item('generation', job)] });
     expect(res.status).toBe(401);
     expectKept(ImageGenerationJob, job);
+  });
+
+  test('deleteContent 를 쿼리에 보내면 무시하지 않고 400 — 아무것도 지우지 않는다', async () => {
+    const job = await make.job(me);
+    for (const qs of ['deleteContent=true', 'deleteContent=false']) {
+      const res = await request(app).post(`/api/history/bulk-delete?${qs}`).send({ items: [item('generation', job)], deleteContent: true });
+      expect(res.status).toBe(400);
+    }
+    expectKept(ImageGenerationJob, job);
+    expect(jobDeletion.deleteJobRecord).not.toHaveBeenCalled();
   });
 
   test('주인은 로그인한 사용자다 — 본문의 userId 로 남의 것을 지울 수 없다', async () => {

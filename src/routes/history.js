@@ -3,6 +3,7 @@ const { requireAuth } = require('../middleware/auth');
 const { listHistory, countHistory, parseListQuery, HistoryQueryError } = require('../services/historyList');
 const { bulkDelete, parseBulkDelete, HistoryDeleteError } = require('../services/historyDeletion');
 const { HISTORY_KINDS } = require('../models/HistoryEntry');
+const { misplacedFlag } = require('../utils/booleanFlag');
 
 const router = express.Router();
 
@@ -40,6 +41,9 @@ router.get('/counts', requireAuth, async (req, res) => {
 // 본인 것만 지운다. 형식이 틀린 요청은 아무것도 지우지 않고 400. 건별로 못 지운 것(진행 중 등)은 사유와 함께 돌려준다
 router.post('/bulk-delete', requireAuth, async (req, res) => {
   try {
+    // 플래그를 쿼리에 보내면 무시하지 않고 거절한다 — 본문 기본값(거짓)으로 읽고 지워 버리지 않게 (#1323 과 같다)
+    const misplaced = misplacedFlag(req.query, 'deleteContent', '본문');
+    if (misplaced) return res.status(400).json({ success: false, message: misplaced });
     const request = parseBulkDelete(req.body, HISTORY_KINDS);
     res.json({ success: true, data: await bulkDelete(req.user, request) });
   } catch (error) {

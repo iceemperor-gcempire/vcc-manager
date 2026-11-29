@@ -309,6 +309,7 @@ describe('DELETE /api/sequence-runs/:runId', () => {
     ImageGenerationJob.find.mockReturnValue(chain(jobs));
     ConversationJob.deleteMany.mockResolvedValue({ deletedCount: 1 });
     require('../services/historyService').idsOf.mockResolvedValueOnce(['c1']);
+    SequenceRun.deleteOne.mockResolvedValueOnce({ deletedCount: 1 });
 
     const res = await request(app).delete(`/api/sequence-runs/${RUN}`);
 
@@ -322,9 +323,26 @@ describe('DELETE /api/sequence-runs/:runId', () => {
     expect(historyService.idsOf).toHaveBeenCalledWith(ConversationJob, { sequenceRunId: RUN, userId: 'u1' });
     expect(historyService.forget).toHaveBeenCalledWith('ConversationJob', ['c1']);
     expect(historyService.forget).toHaveBeenCalledWith('SequenceRun', [RUN]);
-    // 지우는 조건에 주인이 들어간다 (#1378)
-    expect(SequenceRun.deleteOne).toHaveBeenCalledWith({ _id: RUN, userId: 'u1' });
+    // 지우는 조건에 주인과 "진행 중이 아님"이 들어간다 (#1378)
+    expect(SequenceRun.deleteOne).toHaveBeenCalledWith({ _id: RUN, userId: 'u1', status: { $nin: ['pending', 'running'] } });
+    // 실행 기록을 먼저 지워 확보한 뒤에 단계 기록을 지운다 — 그 사이 다시 실행된 것을 지우지 않는다
+    expect(SequenceRun.deleteOne.mock.invocationCallOrder[0]).toBeLessThan(deleteJobRecord.mock.invocationCallOrder[0]);
     expect(res.body.data).toEqual({ deletedImageJobs: 2, deletedConversations: 1 });
+  });
+
+  test('확인한 뒤에 다시 실행됐으면(조건 삭제가 0건) 아무것도 지우지 않는다 — 단계 작업 · 대화도 (#1378)', async () => {
+    mockCurrentUser = member;
+    SequenceRun.findOne.mockResolvedValue({ _id: RUN, status: 'completed' });
+    ImageGenerationJob.find.mockReturnValue(chain([{ _id: 'j1', status: 'completed' }]));
+    SequenceRun.deleteOne.mockResolvedValueOnce({ deletedCount: 0 }); // 그 사이 상태가 대기 · 진행으로 바뀌었다
+    SequenceRun.countDocuments.mockResolvedValueOnce(1);
+    deleteJobRecord.mockClear(); ConversationJob.deleteMany.mockClear();
+
+    const res = await request(app).delete(`/api/sequence-runs/${RUN}`);
+
+    expect(res.status).toBe(400);
+    expect(deleteJobRecord).not.toHaveBeenCalled();
+    expect(ConversationJob.deleteMany).not.toHaveBeenCalled();
   });
 
   test('생성 큐에서 아직 도는 단계 작업이 있으면 지우지 않는다', async () => {

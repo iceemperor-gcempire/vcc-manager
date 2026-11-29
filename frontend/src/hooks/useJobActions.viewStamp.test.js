@@ -126,6 +126,15 @@ describe('여러 건 삭제의 결과 (#1378)', () => {
     await act(async () => { await actions.current.removeMany([withImages]); });
     expect(historyAPI.bulkDelete).toHaveBeenLastCalledWith([{ kind: 'generation', id: 'job-2' }], true);
     expect(mockConfirm.mock.calls.at(-1)[0]).toMatchObject({ danger: true });
+    // 결과가 있는 작업과 없는 작업(대기 중 등)을 함께 고르면 — 콘텐츠 삭제는 확인창에서 센 작업에만 건다.
+    // 확인창이 떠 있는 사이 뒤의 작업에 결과가 생겨도, 세지 않은 콘텐츠를 지우지 않는다
+    historyAPI.bulkDelete.mockClear();
+    const pending = { kind: 'generation', id: 'job-3', raw: { resultImages: [], resultVideos: [], resultAudios: [] } };
+    await act(async () => { await actions.current.removeMany([withImages, pending, { kind: 'chat', id: 'conv-1', raw: conv }]); });
+    expect(historyAPI.bulkDelete.mock.calls).toEqual([
+      [[{ kind: 'generation', id: 'job-2' }], true],
+      [[{ kind: 'generation', id: 'job-3' }, { kind: 'chat', id: 'conv-1' }], false],
+    ]);
     // 콘텐츠가 없는 것만 고르면 켜져 있어도 보내지 않는다
     await act(async () => { await actions.current.removeMany([{ kind: 'chat', id: 'conv-1', raw: conv }]); });
     expect(historyAPI.bulkDelete).toHaveBeenLastCalledWith([{ kind: 'chat', id: 'conv-1' }], false);
