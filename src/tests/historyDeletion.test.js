@@ -194,6 +194,30 @@ describe('진행 중인 것은 지우지 않는다', () => {
     expectKept(ConversationJob, chat);
   });
 
+  // 위 테스트는 삭제가 0건이라고 정해 두고 본다. 아래 둘은 실제 삭제 조건이 걸러 내는지를 본다 (#1388)
+  const changeBeforeDelete = (change) => {
+    const real = ConversationJob.deleteOne.getMockImplementation();
+    ConversationJob.deleteOne.mockImplementationOnce(async (filter) => { change(); return real(filter); });
+  };
+
+  test('확인한 뒤에 턴이 돌기 시작했으면 삭제 조건이 걸러 낸다 — 대화가 남는다', async () => {
+    const chat = await make.chat(me);
+    changeBeforeDelete(() => Object.assign(ConversationJob.docs.find((d) => String(d._id) === String(chat._id)), { status: 'processing', updatedAt: new Date() }));
+    const out = await run(me, [item('chat', chat)]);
+    expect(out).toMatchObject({ deleted: 0, skipped: 1 });
+    expectKept(ConversationJob, chat);
+  });
+
+  test('확인한 뒤에 같은 id 가 남의 대화로 바뀌었으면(복원) 지우지 않는다 — 남의 대화와 그 작업 연결이 남는다', async () => {
+    const chat = await make.chat(me);
+    const theirJob = await make.job(other, { conversationId: chat._id });
+    changeBeforeDelete(() => Object.assign(ConversationJob.docs.find((d) => String(d._id) === String(chat._id)), { userId: other._id }));
+    const out = await run(me, [item('chat', chat)]);
+    expect(out).toMatchObject({ deleted: 0, skipped: 1 });
+    expect(has(ConversationJob, chat)).toBe(true);
+    expect(String(ImageGenerationJob.docs.find((d) => String(d._id) === String(theirJob._id)).conversationId)).toBe(String(chat._id));
+  });
+
   test('대기 중인 작업은 먼저 취소로 잡고, 잡지 못하면 지우지 않는다', async () => {
     const pending = await make.job(me, { status: 'pending' });
     jobDeletion.claimPendingForDeletion.mockResolvedValueOnce({ ok: false, status: 400, reason: 'Cannot delete job that is currently processing' });

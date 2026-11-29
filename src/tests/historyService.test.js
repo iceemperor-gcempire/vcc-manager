@@ -686,7 +686,9 @@ describe('ensureBuilt — 서버가 뜰 때', () => {
     const out = await historyService.ensureBuilt({ log: jest.fn(), now: NOW });
     expect(out).toMatchObject({ ran: 'build', complete: true });
     expect(rows()).toHaveLength(2);
-    expect(state()).toMatchObject({ builtVersion: historyService.ROW_VERSION, needsFull: false });
+    // 표시는 세운 적이 없다 — 첫 이전(전체 다시 쓰기 아님)은 표시를 건드리지 않는다 (실제 모델은 기본값 false 로 만든다)
+    expect(state()).toMatchObject({ builtVersion: historyService.ROW_VERSION });
+    expect(state().needsFull).toBeFalsy();
   });
 
   test('판이 같으면 최근 원본만 본다 — 오래된 원본은 기록이 빠져 있어도 훑지 않는다', async () => {
@@ -749,6 +751,31 @@ describe('ensureBuilt — 서버가 뜰 때', () => {
     expect(out.complete).toBe(false);
     expect(out.results.find((r) => r.kind === 'generation')).toMatchObject({ inserted: 1, failed: 1 });
     expect(state().builtVersion || 0).toBe(0);
+  });
+});
+
+describe('맞추기가 도는 동안 복원이 시작되면 "전부 다시 써야 한다" 표시를 내리지 않는다 (#1388)', () => {
+  const state = () => HistoryState.docs.find((d) => d.key === 'build') || {};
+
+  test('수동 전체 맞추기 도중 복원이 표시를 세웠으면, 맞추기가 끝나도 표시가 남는다', async () => {
+    HistoryState.docs.push({ _id: nextId(), key: 'build', builtVersion: historyService.ROW_VERSION, needsFull: false });
+    await historyService.create(ImageGenerationJob, { userId: ME, inputData: { prompt: 'p' } }, { outputFormat: 'image' });
+    // 맞추기가 원본을 읽는 도중 복원이 시작한다
+    const find = ImageGenerationJob.find.getMockImplementation();
+    ImageGenerationJob.find.mockImplementationOnce((...args) => { historyService.requireFullRebuild(); return find(...args); });
+
+    const out = await historyService.rebuild({ full: true, log: jest.fn(), now: NOW });
+
+    expect(out.complete).toBe(true);
+    expect(state()).toMatchObject({ needsFull: true });
+  });
+
+  test('끼어든 복원이 없으면 전체 맞추기가 표시를 내린다. 평소 맞추기(전체 아님)는 표시를 건드리지 않는다', async () => {
+    HistoryState.docs.push({ _id: nextId(), key: 'build', builtVersion: 0, needsFull: true });
+    await historyService.rebuild({ log: jest.fn(), now: NOW });
+    expect(state()).toMatchObject({ needsFull: true, builtVersion: historyService.ROW_VERSION });
+    await historyService.rebuild({ full: true, log: jest.fn(), now: NOW });
+    expect(state()).toMatchObject({ needsFull: false });
   });
 });
 

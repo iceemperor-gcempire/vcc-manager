@@ -70,7 +70,7 @@ import { relativeTime } from '../utils/relativeTime';
 import { formatDuration } from '../utils/formatDuration';   // #879
 import JobMemoDialog from '../components/common/JobMemoDialog';   // #879
 import { buildHistorySubtitle, canContinueHistoryItem, MEDIA_ITEM_TYPES } from '../utils/historyItems';
-import { isSelectable, selectableIds, toggleId, toggleAll, pruneSelection } from '../utils/historySelection';   // #902
+import { isSelectable, selectableIds, selectionKey, pickSelected, toggleId, toggleAll, pruneSelection } from '../utils/historySelection';   // #902
 import {
   HISTORY_SEARCH_DELAY_MS, HISTORY_QUERY_MAX, segmentOf, historyListParams, historyCountParams, nextBeforeOf, collectEntries, pollIntervalFor,
 } from '../utils/historyFeed';
@@ -326,7 +326,7 @@ function HistoryRow({ item, onOpenMedia, onMenu, onMemo, onContinue, onCross, on
   const selectable = selectMode && isSelectable(item);
   const clickable = MEDIA_ITEM_TYPES.includes(item.type);
   // 선택 모드에선 행 클릭이 선택 토글 (#902) — 미디어 열기는 체크박스 밖 더블클릭 대신 모드 해제 후
-  const handleClick = selectable ? () => onToggleSelect(item.id) : (clickable && !selectMode ? () => onOpenMedia(item) : undefined);
+  const handleClick = selectable ? () => onToggleSelect(item) : (clickable && !selectMode ? () => onOpenMedia(item) : undefined);
 
   return (
     <Paper
@@ -347,7 +347,7 @@ function HistoryRow({ item, onOpenMedia, onMenu, onMemo, onContinue, onCross, on
             size="small"
             checked={selected}
             disabled={!selectable}
-            onChange={() => onToggleSelect(item.id)}
+            onChange={() => onToggleSelect(item)}
             onClick={(e) => e.stopPropagation()}
             inputProps={{ 'aria-label': `${item.title} 선택` }}
             sx={{ p: 0.5, mt: 1.5 }}
@@ -478,7 +478,7 @@ function HistoryRow({ item, onOpenMedia, onMenu, onMemo, onContinue, onCross, on
 function HistoryCard({ item, onOpenMedia, onMenu, onMemo, onContinue, onCross, onTextContinue, onTextDetail, onTextDelete, onPipelineDetail, selectMode = false, selected = false, onToggleSelect }) {
   const selectable = selectMode && isSelectable(item);
   const clickable = MEDIA_ITEM_TYPES.includes(item.type);
-  const handleClick = selectable ? () => onToggleSelect(item.id) : (clickable && !selectMode ? () => onOpenMedia(item) : undefined);
+  const handleClick = selectable ? () => onToggleSelect(item) : (clickable && !selectMode ? () => onOpenMedia(item) : undefined);
   return (
     <Paper
       variant="outlined"
@@ -495,7 +495,7 @@ function HistoryCard({ item, onOpenMedia, onMenu, onMemo, onContinue, onCross, o
       <Box sx={{ position: 'relative', aspectRatio: '4 / 3', bgcolor: 'grey.100', display: 'grid', placeItems: 'center', overflow: 'hidden' }}>
         {selectMode && (
           <Box sx={{ position: 'absolute', top: 4, right: 4, zIndex: 1, bgcolor: 'background.paper', borderRadius: 1 }} onClick={(e) => e.stopPropagation()}>
-            <Checkbox size="small" checked={selected} disabled={!selectable} onChange={() => onToggleSelect(item.id)}
+            <Checkbox size="small" checked={selected} disabled={!selectable} onChange={() => onToggleSelect(item)}
               inputProps={{ 'aria-label': `${item.title} 선택` }} sx={{ p: 0.5 }} />
           </Box>
         )}
@@ -719,11 +719,12 @@ function JobHistory() {
   const handleDelete = (job) => { closeMenu(); if (!settling) jobActions.remove(job); };
   const handleMemo = (job) => { closeMenu(); setMemoJob(job); };
   const exitSelectMode = () => { setSelectMode(false); setSelected(new Set()); };
-  const handleToggleSelect = (id) => setSelected((prev) => toggleId(prev, id));
+  const handleToggleSelect = (item) => setSelected((prev) => toggleId(prev, selectionKey(item)));
   const handleToggleAll = () => setSelected((prev) => toggleAll(prev, visible));
   const handleBulkDelete = async () => {
-    if (settling) return; // 보이는 목록이 지금 조건의 것이 아니다
-    const picked = visible.filter((i) => selected.has(i.id));
+    // 보이는 목록이 지금 조건의 것이 아니거나, 불러오기에 실패해 목록 대신 오류가 떠 있으면 지우지 않는다
+    if (settling || historyQ.isError) return;
+    const picked = pickSelected(selected, visible);
     // 종류가 섞여도 한 번에 넘긴다 — 서버의 일괄 삭제가 종류마다 맞는 규칙으로 지운다 (#1378)
     const done = await jobActions.removeMany(picked.map((i) => ({ kind: i.historyKind, id: i.id, raw: i.raw })));
     if (done) exitSelectMode();
@@ -782,7 +783,7 @@ function JobHistory() {
               sx={{ p: 0.5 }}
             />
             <Typography variant="body2" sx={{ color: 'text.secondary', fontFamily: MONO }}>{selected.size}/{selectableCount}</Typography>
-            <Button variant="contained" color="error" startIcon={<Delete />} disabled={selected.size === 0 || jobActions.isPending || settling} onClick={handleBulkDelete}>
+            <Button variant="contained" color="error" startIcon={<Delete />} disabled={selected.size === 0 || jobActions.isPending || settling || historyQ.isError} onClick={handleBulkDelete}>
               선택 삭제{selected.size > 0 ? ` (${selected.size})` : ''}
             </Button>
             <Button onClick={exitSelectMode}>취소</Button>
@@ -829,7 +830,7 @@ function JobHistory() {
               key={`${item.kind}-${item.id}`}
               item={item}
               selectMode={selectMode}
-              selected={selected.has(item.id)}
+              selected={selected.has(selectionKey(item))}
               onToggleSelect={handleToggleSelect}
               onOpenMedia={openMedia}
               onMenu={handleMenu}
@@ -850,7 +851,7 @@ function JobHistory() {
               key={`${item.kind}-${item.id}`}
               item={item}
               selectMode={selectMode}
-              selected={selected.has(item.id)}
+              selected={selected.has(selectionKey(item))}
               onToggleSelect={handleToggleSelect}
               onOpenMedia={openMedia}
               onMenu={handleMenu}

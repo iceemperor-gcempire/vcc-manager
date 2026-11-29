@@ -1,9 +1,8 @@
 const express = require('express');
 const { requireAuth, requireAdmin } = require('../middleware/auth');
 const ConversationJob = require('../models/ConversationJob');
-const ImageGenerationJob = require('../models/ImageGenerationJob');
 const { excludeSequenceStepJobs } = require('../utils/historyFilters');
-const { toConversationListItem, isChatConversation, isTurnInProgress, idleTurnFilter } = require('../utils/conversationView');
+const { toConversationListItem } = require('../utils/conversationView');
 
 const { deleteConversationById } = require('../services/historyDeletion');
 const { withConversationListFields } = require('../services/historyItems');

@@ -364,10 +364,13 @@ const STATE_KEY = { key: 'build' };
 // 서버가 뜰 때 최근 원본만 훑는 범위 — 그 사이 기록 쓰기가 실패했거나 쓰는 도중 서버가 내려간 작업을 채운다
 const RECENT_CHECK_MS = 7 * 24 * 60 * 60 * 1000;
 
-/** 히스토리를 지금 판까지 만들었다고 적는다 */
-async function markBuilt() {
+/**
+ * 히스토리를 지금 판까지 만들었다고 적는다.
+ * clearFull: "전부 다시 써야 한다" 표시도 내린다 — 전체 다시 쓰기가, 도는 동안 새 복원이 끼어들지 않고 끝났을 때만
+ */
+async function markBuilt({ clearFull }) {
   const HistoryState = require('../models/HistoryState');
-  await HistoryState.updateOne(STATE_KEY, { $set: { builtVersion: ROW_VERSION, needsFull: false } }, { upsert: true });
+  await HistoryState.updateOne(STATE_KEY, { $set: { builtVersion: ROW_VERSION, ...(clearFull ? { needsFull: false } : {}) } }, { upsert: true });
 }
 
 /**
@@ -376,11 +379,15 @@ async function markBuilt() {
  * (판 표시는 백업에 들어가지 않는 컬렉션에 있어 복원이 덮어쓰지 못한다)
  */
 async function requireFullRebuild() {
+  fullDemands += 1;
   const HistoryState = require('../models/HistoryState');
   await HistoryState.updateOne(STATE_KEY, { $set: { needsFull: true } }, { upsert: true });
 }
 
 let rebuilding = false;
+// 복원이 "전부 다시 써야 한다"고 적은 횟수. 맞추기가 도는 동안 이 값이 바뀌었으면 그 맞추기는 복원 전의 원본을
+// 읽었을 수 있다 — 끝나도 표시를 내리지 않는다 (#1388: 수동 맞추기가 도는 중에 복원이 원본을 갈아 끼운 경우)
+let fullDemands = 0;
 
 /**
  * 히스토리를 원본에 맞추고, 빠짐없이 끝났으면 판을 적는다. 복원 뒤(full) · 관리자의 수동 실행 · 첫 이전이 쓴다.
@@ -391,10 +398,13 @@ async function rebuild({ full = false, log = console.log, now, settledBefore = n
   if (rebuilding) throw Object.assign(new Error('히스토리 맞추기가 이미 돌고 있습니다. 끝난 뒤 다시 시도하세요.'), { status: 409 });
   rebuilding = true;
   try {
+    const demandsAtStart = fullDemands;
     const results = await reconcile({ full, log, settledBefore, ...(now ? { now } : {}) });
     const complete = isComplete(results);
-    if (complete) await markBuilt();
+    const undisturbed = demandsAtStart === fullDemands;
+    if (complete) await markBuilt({ clearFull: full && undisturbed });
     else log('🧾 히스토리 맞추기가 다 끝나지 않았다 — 판을 적지 않는다 (다음 서버 시작 때 다시 맞춘다)');
+    if (complete && !undisturbed) log('🧾 히스토리 맞추기 도중 복원이 시작됐다 — 전체 다시 쓰기 표시를 남긴다 (다음 서버 시작 때 다시 쓴다)');
     return { results, complete };
   } finally {
     rebuilding = false;
