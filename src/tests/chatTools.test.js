@@ -190,8 +190,10 @@ describe('generate', () => {
         workboardId: id('a'), prompt: 'a cat', negativePrompt: undefined, randomSeed: true,
         additionalParams: { base_model: 'm.safetensors', size: { key: 'B', value: 'b' } },
       },
+      // 대화 연결은 등록과 함께 적는다 (#1342) — 등록 뒤에 따로 쓰지 않는다
+      marker: { conversationId: conversation._id },
     });
-    expect(ImageGenerationJob.updateOne).toHaveBeenCalledWith({ _id: id('j') }, { $set: { conversationId: conversation._id } });
+    expect(ImageGenerationJob.updateOne).not.toHaveBeenCalled();
     expect(r).toMatchObject({ jobId: id('j'), status: 'pending', workboard: { id: id('a'), name: '판 a', output: 'image' } });
     expect(tools.state).toEqual({ generations: 1, jobIds: [id('j')] });
     expect(onJob).toHaveBeenCalledTimes(1);
@@ -237,12 +239,6 @@ describe('generate', () => {
     expect(submitGenerationRequest).toHaveBeenCalledTimes(MAX_GENERATIONS_PER_TURN);
   });
 
-  test('대화 연결이 실패해도 등록된 작업은 돌려준다', async () => {
-    ImageGenerationJob.updateOne.mockRejectedValueOnce(new Error('write failed'));
-    const r = await make().handlers.generate({ workboardId: id('a'), prompt: 'p' });
-    expect(r.jobId).toBe(id('j'));
-    expect(logs.some((l) => l.includes('잇지 못함'))).toBe(true);
-  });
 });
 
 describe('get_job', () => {

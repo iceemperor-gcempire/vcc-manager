@@ -270,6 +270,8 @@ function createChatTools({ user, conversation, onJob, deadlineAt = Infinity, log
             additionalParams: normalized.additionalParams,
             randomSeed: true,
           },
+          // 대화와의 연결을 등록과 함께 적는다 (#1342) — 따로 적으면 그 사이 서버가 내려갔을 때 대화가 이 작업을 모른다
+          marker: { conversationId: conversation._id },
         });
       } catch (e) {
         // 검증 실패는 모델이 고쳐 다시 부를 수 있게 문구 그대로. 그 밖의 오류는 루프(runToolCall)가 handler_error 로 돌려준다
@@ -284,12 +286,6 @@ function createChatTools({ user, conversation, onJob, deadlineAt = Infinity, log
 
       state.generations += 1;
       state.jobIds.push(String(job._id));
-      // 대화와 잇는다. 등록은 이미 끝났으므로 연결 실패가 작업을 무르지 않는다 — 로그만 남긴다
-      try {
-        await ImageGenerationJob.updateOne({ _id: job._id }, { $set: { conversationId: conversation._id } });
-      } catch (e) {
-        log(`[chatTools] 작업 ${job._id} 를 대화 ${conversation._id} 에 잇지 못함: ${e.message}`);
-      }
       log(`[chatTools] generate 등록 job=${job._id} workboard=${wb._id} filledDefaults=${normalized.filled.length} turnGenerations=${state.generations}`);
       if (typeof onJob === 'function') onJob(job, wb);
       return {

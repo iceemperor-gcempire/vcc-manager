@@ -36,10 +36,11 @@ class GenerationRequestError extends Error {
  * @param {Object} args
  * @param {Object} args.user 요청자 (권한·첨부 소유 판정의 기준)
  * @param {Object} args.body `POST /api/jobs/generate` 의 요청 본문과 같은 꼴
+ * @param {Object} [args.marker] 작업 문서에 함께 적을 표시 — 요청 본문에서 받지 않는다 (호출자가 정한다). 채팅 도구의 { conversationId }
  * @returns {Promise<Object>} 등록된 작업 문서
  * @throws {GenerationRequestError} 검증 실패 (status 400/403/404)
  */
-async function submitGenerationRequest({ user, body }) {
+async function submitGenerationRequest({ user, body, marker }) {
   const {
     workboardId,
     prompt: rawPrompt,
@@ -178,7 +179,7 @@ async function submitGenerationRequest({ user, body }) {
   console.log('📦 Prepared inputData for job creation:', JSON.stringify(inputData, null, 2));
   
   // 첨부 주소는 서명을 떼고 /uploads 경로로 저장한다 (#966) — 응답에서 다시 서명하므로 만료가 남지 않는다.
-  const job = await addImageGenerationJob(user._id, workboardId, reverseUploadUrls(inputData));
+  const job = await addImageGenerationJob(user._id, workboardId, reverseUploadUrls(inputData), marker || {});
   
   console.log('✅ Job created successfully:', {
     jobId: job._id,

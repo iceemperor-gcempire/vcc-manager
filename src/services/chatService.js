@@ -242,8 +242,42 @@ async function runChatTurn({ user, conversation, workboard, emit = () => {}, log
   return { ok: true, content: result.content, usage: result.usage, jobIds: state.jobIds, rounds: result.rounds, limitReached: result.limitReached };
 }
 
+/** 끊긴 턴을 넘겨받았는데 그 턴이 이미 작업을 등록해 둔 경우의 답 */
+const interruptedTurnReply = (count) => `앞선 요청을 처리하던 중 서버가 중단됐습니다. 그때 이미 등록된 생성 작업 ${count}건이 있어 다시 만들지 않았습니다. `
+  + '진행과 결과는 작업 패널에서 확인하세요. 더 필요한 것이 있으면 다시 요청해 주세요.';
+
+/**
+ * 끊긴 턴을 LLM 을 다시 부르지 않고 끝낸다 (#1342).
+ *
+ * 작업을 등록한 직후, 그 라운드를 대화에 저장하기 전에 서버가 내려간 턴이다. 대화 기록에는 등록한 흔적이 없어서
+ * 턴을 처음부터 다시 돌리면 모델이 같은 생성을 한 번 더 등록한다 — ComfyUI 는 두 번 돌고 유료 API 는 두 번 과금된다.
+ * 하다 만 것은 다시 돌리지 않는다 (작업 쪽 #1338 과 같은 결정). 이미 등록된 작업을 알리고 턴을 닫는다.
+ *
+ * @param {Object} args.conversation 넘겨받은 대화 (status: 'processing')
+ * @param {Array} args.jobs 그 턴이 등록해 둔 작업 (workboardId populate)
+ */
+async function finishInterruptedTurn({ conversation, jobs, emit = () => {}, log = console.log }) {
+  const jobIds = jobs.map((j) => String(j._id));
+  const content = interruptedTurnReply(jobs.length);
+  for (const job of jobs) {
+    const wb = job.workboardId && job.workboardId._id ? job.workboardId : null;
+    emit('job', { jobId: String(job._id), status: job.status, workboard: wb ? { id: String(wb._id), name: wb.name, output: wb.outputFormat } : null });
+  }
+  conversation.messages.push(...stamp([{ role: 'assistant', content }]));
+  conversation.status = 'completed';
+  conversation.error = undefined;
+  conversation.completedAt = new Date();
+  await conversation.save();
+  log(`[chat] interrupted turn closed without rerun conversation=${conversation._id} jobs=${jobIds.length}`);
+  const usage = { promptTokens: 0, completionTokens: 0, totalTokens: 0 };
+  emit('token', { delta: content });
+  emit('done', { conversationId: String(conversation._id), content, usage, jobIds, limitReached: false });
+  return { ok: true, content, usage, jobIds, rounds: 0, limitReached: false };
+}
+
 module.exports = {
   runChatTurn,
+  finishInterruptedTurn,
   toModelMessages,
   buildSystemPrompt,
   defaultModelOf,

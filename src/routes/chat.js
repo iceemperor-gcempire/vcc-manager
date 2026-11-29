@@ -9,7 +9,7 @@ const GeneratedImage = require('../models/GeneratedImage');
 const { MAX_IMAGES } = require('../utils/visionImages');
 const { isChatConversation, idleTurnFilter } = require('../utils/conversationView');
 const {
-  runChatTurn, buildSystemPrompt, defaultModelOf, titleFrom,
+  runChatTurn, finishInterruptedTurn, buildSystemPrompt, defaultModelOf, titleFrom,
   isChatCapableWorkboard, isTurnInProgress,
 } = require('../services/chatService');
 
@@ -179,6 +179,20 @@ const isUnansweredDeadTurn = (conversation, requestId) => {
     && !!last && last.role === 'user' && last.requestId === requestId;
 };
 
+/**
+ * 죽은 턴이 등록해 둔 작업 — 그 턴의 사용자 메시지(대화의 마지막 메시지)보다 나중에 이 대화에서 만들어진 작업.
+ * 작업의 대화 연결은 등록과 함께 적히므로 (services/chatTools), 등록 직후 서버가 내려갔어도 여기서 찾는다
+ */
+async function jobsOfInterruptedTurn(conversation) {
+  const last = conversation.messages[conversation.messages.length - 1];
+  const since = last && last.createdAt ? new Date(last.createdAt) : null;
+  if (!since || Number.isNaN(since.getTime())) return [];
+  return ImageGenerationJob.find({ conversationId: conversation._id, userId: conversation.userId, createdAt: { $gte: since } })
+    .sort({ createdAt: 1 })
+    .select('status workboardId createdAt')
+    .populate('workboardId', 'name outputFormat');
+}
+
 // 이미 받은 전송 요청 (#1297) — 메시지를 다시 붙이지도, 턴을 다시 돌리지도 않는다. 화면이 평소처럼 읽도록 SSE 로
 // 어느 대화인지만 알려 주고 닫는다. 화면은 그 대화의 저장본(응답 중이면 turnInProgress)을 읽어 이어 본다
 function answerDuplicate(res, conversation, requestId) {
@@ -329,7 +343,11 @@ router.post('/messages', requireAuth, async (req, res) => {
     }, 15000);
 
     emit('session', { sessionId: String(conversation._id), title: conversation.title || '' });
-    await runChatTurn({ user: req.user, conversation, workboard, emit });
+    // 넘겨받은 죽은 턴이 이미 작업을 등록해 뒀으면 다시 돌리지 않는다 — 같은 생성이 한 번 더 등록된다 (#1342)
+    const leftover = resume ? await jobsOfInterruptedTurn(conversation) : [];
+    if (resume) console.log(`[chat] dead turn leftover jobs conversation=${conversation._id} found=${leftover.length}`);
+    if (leftover.length > 0) await finishInterruptedTurn({ conversation, jobs: leftover, emit });
+    else await runChatTurn({ user: req.user, conversation, workboard, emit });
 
     clearInterval(heartbeat);
     finished = true;

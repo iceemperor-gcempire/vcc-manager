@@ -539,6 +539,52 @@ describe('POST /messages — 메시지만 올라가고 턴이 죽은 요청을 �
     expect(runChatTurn).toHaveBeenCalledTimes(1);
   });
 
+  describe('그 턴이 이미 작업을 등록해 뒀으면 LLM 을 다시 부르지 않는다 (#1342)', () => {
+    const SENT_AT = new Date(Date.now() - 50 * 60 * 1000);
+    const withSentAt = (extra = {}) => dead({
+      messages: [{ role: 'system', content: 'sys' }, { role: 'user', content: '고양이', requestId: RID, createdAt: SENT_AT }],
+      ...extra,
+    });
+    const JOB = hex('j');
+
+    test('등록된 작업을 알리고 턴을 닫는다 — 같은 생성을 한 번 더 등록하지 않는다', async () => {
+      const claimed = withSentAt({ updatedAt: new Date() });
+      ConversationJob.findById.mockResolvedValue(withSentAt());
+      ConversationJob.findOneAndUpdate.mockResolvedValue(claimed);
+      ImageGenerationJob.find.mockReturnValue(chain([{ _id: JOB, status: 'processing', workboardId: { _id: WB, name: '그림 판', outputFormat: 'image' } }]));
+      const res = await send({ sessionId: CONV, text: '고양이', requestId: RID });
+      const events = sseEvents(res.text);
+      expect(events.map((e) => e[0])).toEqual(['session', 'job', 'token', 'done']);
+      expect(events[1][1]).toEqual({ jobId: JOB, status: 'processing', workboard: { id: WB, name: '그림 판', output: 'image' } });
+      expect(events[3][1].jobIds).toEqual([JOB]);
+      expect(runChatTurn).not.toHaveBeenCalled();
+      // 그 턴의 사용자 메시지 뒤에 이 대화에서 만든 내 작업만 본다
+      expect(ImageGenerationJob.find).toHaveBeenCalledWith({ conversationId: CONV, userId: ME, createdAt: { $gte: SENT_AT } });
+      const last = claimed.messages[claimed.messages.length - 1];
+      expect(last).toMatchObject({ role: 'assistant' });
+      expect(last.content).toMatch(/이미 등록된 생성 작업 1건/);
+      expect(claimed.status).toBe('completed');
+      expect(claimed.save).toHaveBeenCalledTimes(1);
+    });
+
+    test('등록된 작업이 없으면 예전처럼 턴을 다시 돌린다', async () => {
+      ConversationJob.findById.mockResolvedValue(withSentAt());
+      ConversationJob.findOneAndUpdate.mockResolvedValue(withSentAt({ updatedAt: new Date() }));
+      ImageGenerationJob.find.mockReturnValue(chain([]));
+      const res = await send({ sessionId: CONV, text: '고양이', requestId: RID });
+      expect(sseEvents(res.text).map((e) => e[0])).toEqual(['session', 'token', 'done']);
+      expect(runChatTurn).toHaveBeenCalledTimes(1);
+    });
+
+    test('이어 돌리기가 아닌 보통 전송에서는 작업을 찾아보지 않는다', async () => {
+      ConversationJob.findById.mockResolvedValue(chatDoc());
+      ConversationJob.findOneAndUpdate.mockResolvedValue(chatDoc({ status: 'processing' }));
+      await send({ sessionId: CONV, text: '하나 더', requestId: RID });
+      expect(ImageGenerationJob.find).not.toHaveBeenCalled();
+      expect(runChatTurn).toHaveBeenCalledTimes(1);
+    });
+  });
+
   test('같이 온 다른 재시도가 먼저 넘겨받았으면 "이미 받았다" 로 답한다 — 턴은 한 번만 돈다', async () => {
     ConversationJob.findById.mockResolvedValue(dead());
     ConversationJob.findOneAndUpdate.mockResolvedValue(null);
