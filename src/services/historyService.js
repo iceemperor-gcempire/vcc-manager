@@ -281,7 +281,7 @@ async function reconcileKind(kind, { now, full }) {
 
 /**
  * 히스토리를 원본에 맞춘다 — 줄 없는 원본에 줄을 만들고, 원본 없는 줄을 지운다. 몇 번 돌려도 같다.
- * 서버가 뜰 때와 복원이 끝났을 때 돈다. 기존 기록을 히스토리로 옮기는 일도 이것이 한다.
+ * 기존 기록을 히스토리로 옮기는 일도 이것이 한다. 언제 도는지는 ensureBuilt · rebuild 를 본다.
  * 한 종류가 실패해도 나머지는 계속한다. 0건이어도 건수를 남긴다.
  *
  * @param {object} [options]
@@ -313,4 +313,47 @@ async function reconcile({ now = new Date(), log = console.log, full = false } =
   return results;
 }
 
-module.exports = { create, record, forget, refresh, reconcile, idsOf, ORPHAN_GRACE_MS };
+/** 맞추기가 빠짐없이 끝났는가 — 모든 종류가 돌았고 실패 · 넣지 못한 것이 없다 */
+const isComplete = (results) => results.length === KINDS.length && results.every((r) => !r.error && !r.failed);
+
+/** 히스토리를 어느 판까지 만들어 두었는지 설정에 적는다 */
+async function markBuilt() {
+  const SystemSettings = require('../models/SystemSettings');
+  await SystemSettings.updateOne({ key: 'global' }, { $set: { 'history.builtVersion': ROW_VERSION } }, { upsert: true });
+}
+
+/**
+ * 히스토리를 원본에 맞추고, 빠짐없이 끝났으면 판을 적는다. 복원 뒤(full)와 관리자의 수동 실행이 쓴다.
+ * @returns {Promise<{ results: Array, complete: boolean }>}
+ */
+async function rebuild({ full = false, log = console.log, now } = {}) {
+  const results = await reconcile({ full, log, ...(now ? { now } : {}) });
+  const complete = isComplete(results);
+  if (complete) await markBuilt();
+  else log('🧾 히스토리 맞추기가 다 끝나지 않았다 — 판을 적지 않는다 (다음 서버 시작 때 다시 맞춘다)');
+  return { results, complete };
+}
+
+/**
+ * 서버가 뜰 때: 히스토리가 지금 판까지 만들어져 있으면 아무것도 하지 않는다.
+ *
+ * 새 버전은 원본을 만들 때 반드시 기록을 쓰므로(create) 정상 경로에서는 어긋나지 않는다. 그래서 켤 때마다 전체를
+ * 훑지 않는다 — 기록이 수십만 건이면 그것만으로 시작이 몇 초씩 늦어진다. 전체 맞추기가 도는 때는
+ * 기존 기록을 처음 옮길 때와, 줄을 만드는 규칙이 바뀐 배포의 첫 시작뿐이다 (복원 뒤는 rebuild 가 따로 돈다).
+ * 원본 없는 기록은 목록이 만났을 때 지우고(historyList), 드물게 빠진 기록은 관리자가 수동으로 다시 맞춘다.
+ *
+ * @returns {Promise<{ ran: boolean, complete: boolean, results: Array }>}
+ */
+async function ensureBuilt({ log = console.log } = {}) {
+  const SystemSettings = require('../models/SystemSettings');
+  const settings = await SystemSettings.getGlobal();
+  const built = settings?.history?.builtVersion || 0;
+  if (built === ROW_VERSION) {
+    log(`🧾 히스토리 맞추기 건너뜀: 판 ${ROW_VERSION} 까지 만들어져 있다`);
+    return { ran: false, complete: true, results: [] };
+  }
+  log(`🧾 히스토리를 판 ${built} → ${ROW_VERSION} 로 맞춘다 (기존 기록 이전 · 규칙 변경)`);
+  return { ran: true, ...(await rebuild({ log })) };
+}
+
+module.exports = { create, record, forget, refresh, reconcile, rebuild, ensureBuilt, idsOf, ORPHAN_GRACE_MS, ROW_VERSION };

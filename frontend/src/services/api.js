@@ -229,6 +229,8 @@ export const adminAPI = {
   // 데이터 정합성 (#662 P2)
   getIntegrity: (params) => api.get('/admin/integrity', { params }),
   cleanupOwnerOrphans: (apply) => api.post('/admin/integrity/cleanup-owner-orphans', { apply }),
+  // 작업 히스토리를 원본(작업 · 대화 · 실행)에 다시 맞춘다 (#1348)
+  rebuildHistory: () => api.post('/admin/integrity/rebuild-history'),
   // LoRA 설정 API
   getLoraSettings: () => api.get('/admin/settings/lora'),
   updateLoraSettings: (data) => api.put('/admin/settings/lora', data),

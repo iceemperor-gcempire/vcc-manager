@@ -11,5 +11,7 @@ jest.mock('../../services/historyService', () => ({
   idsOf: jest.fn(async () => []),
   refresh: jest.fn(async () => true),
   reconcile: jest.fn(async () => []),
+  rebuild: jest.fn(async () => ({ results: [], complete: true })),
+  ensureBuilt: jest.fn(async () => ({ ran: false, complete: true, results: [] })),
   ORPHAN_GRACE_MS: 10 * 60 * 1000,
 }));

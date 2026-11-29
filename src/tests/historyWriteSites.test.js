@@ -61,7 +61,7 @@ describe('지우는 곳', () => {
     // USER_CONTENT_MODELS 를 돌며 주인 없는 것을 지운다 — 히스토리 줄도 같은 목록에 있다
     'services/integrityService.js': /USER_CONTENT_MODELS/,
     // 컬렉션을 통째로 갈아 끼운 뒤 맞추기를 돌린다
-    'services/restoreService.js': /historyService'\)\.reconcile\(\{ full: true \}\)/,
+    'services/restoreService.js': /historyService'\)\.rebuild\(\{ full: true \}\)/,
   };
   const DELETE = new RegExp(`\\b(${MODELS})\\.(deleteOne|deleteMany|findByIdAndDelete|findOneAndDelete|findByIdAndRemove)\\(`);
 
@@ -131,9 +131,10 @@ describe('검색용 글을 고치는 곳', () => {
 });
 
 describe('맞추기가 도는 곳', () => {
-  test('서버가 뜰 때 대기열을 붙이기 전에 돈다', () => {
+  test('서버가 뜰 때는 판만 견준다 — 켤 때마다 전체를 훑지 않는다. 대기열을 붙이기 전이다', () => {
     const server = read(path.join(SRC, 'server.js'));
-    const reconcileAt = server.indexOf("historyService').reconcile()"); // 평소 맞추기 — 있는 줄은 다시 쓰지 않는다
+    expect(server).not.toMatch(/historyService'\)\.reconcile\(/);
+    const reconcileAt = server.indexOf("historyService').ensureBuilt()");
     expect(reconcileAt).toBeGreaterThan(-1);
     expect(reconcileAt).toBeLessThan(server.indexOf('await initializeQueues()'));
   });

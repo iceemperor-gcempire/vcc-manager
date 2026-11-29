@@ -9,6 +9,11 @@ jest.mock('../models/PipelineRun', () => require('./setup/memoryModel').mockMode
 jest.mock('../models/SequenceRun', () => require('./setup/memoryModel').mockModel('SequenceRun'));
 jest.mock('../models/Workboard', () => require('./setup/memoryModel').mockModel('Workboard'));
 jest.mock('../models/Pipeline', () => require('./setup/memoryModel').mockModel('Pipeline'));
+jest.mock('../models/SystemSettings', () => {
+  const M = require('./setup/memoryModel').mockModel('SystemSettings');
+  M.getGlobal = jest.fn(async () => M.docs.find((d) => d.key === 'global') || M.create({ key: 'global', history: { builtVersion: 0 } }));
+  return M;
+});
 
 const HistoryEntry = require('../models/HistoryEntry');
 const ImageGenerationJob = require('../models/ImageGenerationJob');
@@ -17,12 +22,13 @@ const PipelineRun = require('../models/PipelineRun');
 const SequenceRun = require('../models/SequenceRun');
 const Workboard = require('../models/Workboard');
 const Pipeline = require('../models/Pipeline');
+const SystemSettings = require('../models/SystemSettings');
 const { nextId } = require('./setup/memoryModel');
 const historyService = require('../services/historyService');
 
 const ME = nextId();
 const OTHER = nextId();
-const ALL = [HistoryEntry, ImageGenerationJob, ConversationJob, PipelineRun, SequenceRun, Workboard, Pipeline];
+const ALL = [HistoryEntry, ImageGenerationJob, ConversationJob, PipelineRun, SequenceRun, Workboard, Pipeline, SystemSettings];
 const OLD = new Date('2026-01-01T00:00:00Z');
 const NOW = new Date('2026-06-01T00:00:00Z');
 const rows = (filter = {}) => HistoryEntry.docs.filter((d) => Object.entries(filter).every(([k, v]) => String(d[k]) === String(v)));
@@ -627,5 +633,64 @@ describe('idsOf — 지우기 전에 원본 id 를 읽어 둔다', () => {
     PipelineRun.find.mockImplementationOnce(() => { throw new Error('db down'); });
     expect(await historyService.idsOf(PipelineRun, { projectId: 'p1' })).toEqual([]);
     expect(err).toHaveBeenCalled();
+  });
+});
+
+describe('ensureBuilt — 서버가 뜰 때는 판만 견준다', () => {
+  const builtVersion = () => SystemSettings.docs.find((d) => d.key === 'global')?.['history.builtVersion'] ?? SystemSettings.docs.find((d) => d.key === 'global')?.history?.builtVersion;
+  const at = (M, fields) => { const d = { _id: nextId(), createdAt: OLD, ...fields }; M.docs.push(d); return d; };
+
+  test('처음(판이 적혀 있지 않다): 기존 기록을 옮기고 판을 적는다', async () => {
+    at(ImageGenerationJob, { userId: ME, inputData: {}, resultImages: ['i'] });
+    at(ConversationJob, { userId: ME, kind: 'chat', title: 't' });
+    const out = await historyService.ensureBuilt({ log: jest.fn() });
+    expect(out).toMatchObject({ ran: true, complete: true });
+    expect(rows()).toHaveLength(2);
+    expect(builtVersion()).toBe(historyService.ROW_VERSION);
+  });
+
+  test('판이 지금과 같으면 아무것도 읽지도 쓰지도 않는다 — 기록이 빠져 있어도 켤 때는 훑지 않는다', async () => {
+    SystemSettings.docs.push({ _id: nextId(), key: 'global', history: { builtVersion: historyService.ROW_VERSION } });
+    at(ImageGenerationJob, { userId: ME, inputData: {}, resultImages: ['i'] }); // 기록이 빠진 원본
+    ImageGenerationJob.find.mockClear(); HistoryEntry.find.mockClear();
+    const log = jest.fn();
+    const out = await historyService.ensureBuilt({ log });
+    expect(out).toEqual({ ran: false, complete: true, results: [] });
+    expect(ImageGenerationJob.find).not.toHaveBeenCalled();
+    expect(HistoryEntry.find).not.toHaveBeenCalled();
+    expect(rows()).toHaveLength(0);
+    expect(log.mock.calls[0][0]).toContain('건너뜀');
+  });
+
+  test('판이 낮으면(규칙이 바뀐 배포) 옛 기록을 다시 쓰고 판을 올린다', async () => {
+    const job = await historyService.create(ImageGenerationJob, { userId: ME, inputData: { prompt: 'p' } }, { outputFormat: 'image', workboardName: '판' });
+    Object.assign(HistoryEntry.docs[0], { v: 1, searchText: 'p' });
+    SystemSettings.docs.push({ _id: nextId(), key: 'global', history: { builtVersion: 1 } });
+    const out = await historyService.ensureBuilt({ log: jest.fn() });
+    expect(out.ran).toBe(true);
+    expect(rows({ refId: job._id })[0].v).toBe(historyService.ROW_VERSION);
+    expect(builtVersion()).toBe(historyService.ROW_VERSION);
+  });
+
+  test('한 종류라도 실패하면 판을 적지 않는다 — 다음 시작에서 다시 맞춘다', async () => {
+    quiet();
+    at(ImageGenerationJob, { userId: ME, inputData: {}, resultImages: ['i'] });
+    ImageGenerationJob.find.mockImplementationOnce(() => { throw new Error('db down'); });
+    const out = await historyService.ensureBuilt({ log: jest.fn() });
+    expect(out).toMatchObject({ ran: true, complete: false });
+    expect(builtVersion() || 0).toBe(0);
+    // 다음 시작
+    const again = await historyService.ensureBuilt({ log: jest.fn() });
+    expect(again).toMatchObject({ ran: true, complete: true });
+    expect(rows()).toHaveLength(1);
+    expect(builtVersion()).toBe(historyService.ROW_VERSION);
+  });
+
+  test('rebuild (복원 뒤 · 수동 실행): 끝나면 판을 적는다', async () => {
+    at(PipelineRun, { userId: ME, initialPrompt: 'p' });
+    const out = await historyService.rebuild({ full: true, log: jest.fn(), now: NOW });
+    expect(out.complete).toBe(true);
+    expect(rows()).toHaveLength(1);
+    expect(builtVersion()).toBe(historyService.ROW_VERSION);
   });
 });

@@ -43,6 +43,14 @@ const systemSettingsSchema = new mongoose.Schema({
       type: String,
       default: null
     }
+  },
+  // 작업 히스토리 (#1348) — 히스토리 기록을 어느 규칙(판)까지 만들어 두었는가.
+  // 서버가 뜰 때 지금 코드의 판(services/historyKinds 의 ROW_VERSION)과 다르면 원본에서 맞추고, 같으면 건너뛴다
+  history: {
+    builtVersion: {
+      type: Number,
+      default: 0
+    }
   }
 }, {
   timestamps: true

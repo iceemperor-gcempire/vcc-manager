@@ -16,11 +16,13 @@ jest.mock('../services/historyKinds', () => {
     }),
   });
   const KINDS = [kind('generation'), kind('conversation'), kind('chat'), kind('pipelineRun'), kind('sequenceRun', false)];
+  KINDS.forEach((k) => { k.modelName = { generation: 'ImageGenerationJob', conversation: 'ConversationJob', chat: 'ConversationJob', pipelineRun: 'PipelineRun', sequenceRun: 'SequenceRun' }[k.kind]; });
   return { KINDS, LISTED_KINDS: KINDS.filter((k) => k.listed).map((k) => k.kind) };
 });
 
 const mongoose = require('mongoose');
 const HistoryEntry = require('../models/HistoryEntry');
+const historyService = require('../services/historyService');
 const { listHistory, countHistory, parseListQuery, cursorOf, HistoryQueryError, MAX_LIMIT } = require('../services/historyList');
 
 const oid = () => new mongoose.Types.ObjectId();
@@ -29,10 +31,10 @@ const OTHER = String(oid());
 const T0 = new Date('2026-06-01T00:00:00Z').getTime();
 let seq = 0;
 /** 줄 하나와 그 원본 */
-function put({ userId = ME, kind = 'generation', mediaType = 'image', minutesAgo = 0, searchText = '', hidden = false, source = true, sourceOwner } = {}) {
+function put({ userId = ME, kind = 'generation', mediaType = 'image', minutesAgo = 0, searchText = '', hidden = false, source = true, sourceOwner, writtenAt = new Date(Date.now() - 3600e3) } = {}) {
   seq += 1;
   const refId = String(oid());
-  const entry = { _id: String(new mongoose.Types.ObjectId(seq.toString(16).padStart(24, '0'))), userId, kind, refId, mediaType, occurredAt: new Date(T0 - minutesAgo * 60000), searchText, hidden };
+  const entry = { _id: String(new mongoose.Types.ObjectId(seq.toString(16).padStart(24, '0'))), userId, kind, refId, mediaType, occurredAt: new Date(T0 - minutesAgo * 60000), searchText, hidden, createdAt: writtenAt };
   HistoryEntry.docs.push(entry);
   if (source) (mockHydrated.docs[kind] = mockHydrated.docs[kind] || []).push({ _id: refId, userId: sourceOwner || userId, label: `${kind}#${seq}` });
   return entry;
@@ -177,6 +179,26 @@ describe('listHistory', () => {
     expect(warn).toHaveBeenCalled();
   });
 
+  test('원본이 붙지 않은 오래된 기록은 그 자리에서 정리를 맡긴다 — 종류의 모델별로 한 번, 방금 쓴 기록은 빼고', async () => {
+    jest.spyOn(console, 'warn').mockImplementation(() => {});
+    historyService.forget.mockClear();
+    put({ minutesAgo: 1 });
+    const goneJob = put({ minutesAgo: 2, source: false });
+    const goneChat = put({ kind: 'chat', mediaType: 'text', minutesAgo: 3, source: false });
+    const goneConv = put({ kind: 'conversation', mediaType: 'text', minutesAgo: 4, source: false });
+    put({ minutesAgo: 5, source: false, writtenAt: new Date() }); // 방금 쓴 기록 — 원본 저장을 기다리는 중일 수 있다
+    await list();
+    const calls = Object.fromEntries(historyService.forget.mock.calls.map(([model, ids]) => [model, ids.map(String).sort()]));
+    expect(calls).toEqual({ ImageGenerationJob: [goneJob.refId], ConversationJob: [goneChat.refId, goneConv.refId].sort() });
+  });
+
+  test('원본이 다 붙으면 정리를 부르지 않는다', async () => {
+    historyService.forget.mockClear();
+    put({ minutesAgo: 1 }); put({ kind: 'chat', mediaType: 'text', minutesAgo: 2 });
+    await list();
+    expect(historyService.forget).not.toHaveBeenCalled();
+  });
+
   test('종류마다 원본 조회는 한 번이다 (줄마다 조회하지 않는다)', async () => {
     for (let i = 0; i < 6; i++) put({ kind: i % 2 ? 'generation' : 'conversation', mediaType: i % 2 ? 'image' : 'text', minutesAgo: i });
     await list();
@@ -194,7 +216,7 @@ describe('listHistory', () => {
       return q;
     });
     await list();
-    expect(selected).toEqual(['kind refId mediaType occurredAt']);
+    expect(selected).toEqual(['kind refId mediaType occurredAt createdAt']);
   });
 
   test('아무것도 없으면 빈 목록', async () => {
