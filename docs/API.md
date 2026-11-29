@@ -183,6 +183,39 @@ VCC Manager 의 REST API 엔드포인트 목록. 모든 요청의 기본 URL 은
 }
 ```
 
+## 작업 히스토리 (History, #1348)
+
+생성 작업 · 대화 · 채팅 · 파이프라인 실행을 한 목록으로 준다. 본인 것만 본다. 종류별 목록(`/jobs/my`, `/conversations/my`, `/dashboard/pipeline-runs`)은 그대로 있다.
+
+| Method | Endpoint | 설명 | 인증 |
+|---|---|---|---|
+| `GET` | `/history` | 한 쪽 — 최근 것부터 | Yes |
+| `GET` | `/history/counts` | 종류별 건수 — `q` 를 주면 그 검색 결과 안에서 센다 | Yes |
+
+`GET /history` 의 쿼리:
+
+| 값 | 뜻 |
+|---|---|
+| `type` | `image` · `video` · `audio` · `text` · `pipeline`. 없거나 `all` 이면 전부. 생성 작업의 종류는 결과물이 아니라 작업판의 출력 종류다 (실패한 영상 작업도 `video`) |
+| `q` | 검색어 (200자까지, 글자 그대로 · 대소문자 무시). 찾는 곳: 프롬프트 · 메모(생성 작업), 첫 질문(대화), 제목(채팅), 파이프라인 이름 · 첫 입력(실행) |
+| `before` | 앞 응답의 `nextBefore`. 쪽 번호가 아니라 마지막 항목의 위치로 이어 받는다 — 받는 사이 새 작업이 생겨도 겹치거나 빠지지 않는다 |
+| `limit` | 1~100, 기본 20 |
+
+형식이 틀린 값은 400 이다.
+
+```json
+{ "success": true, "data": {
+  "items": [ { "kind": "generation", "mediaType": "image", "occurredAt": "…", "item": { } } ],
+  "nextBefore": "1795916002119_6b0b80e279b5d9245c718e14",
+  "hasMore": true
+} }
+```
+
+- `kind` 는 `generation` · `conversation` · `chat` · `pipelineRun`. `item` 은 그 종류의 목록 API 가 주는 항목과 같은 모양이다 (`/jobs/my` 의 작업, `/conversations/my` 의 대화, `/dashboard/pipeline-runs` 의 실행). 상태는 `item` 에 있다
+- 한 쪽의 `items` 가 `limit` 보다 적을 수 있다. 더 있는지는 `hasMore` 로 본다
+- `GET /history/counts` → `{ "counts": { "all", "image", "video", "audio", "text", "pipeline" } }`. 히스토리 기록을 센 값이라, 막 지운 직후처럼 잠깐 목록보다 하나쯤 많을 수 있다
+- MCP 전용 키(`vccm_`)로는 쓸 수 없다 (허용 목록에 없음)
+
 ## 채팅 (Chat, #1267)
 
 채팅 화면의 대화. 대화는 `ConversationJob`(`kind: 'chat'`)이고, 대화에서 만든 생성 작업은 보통 작업(`/jobs`)이다. 대화와 생성 작업은 본인 것만 다루고, 작업판은 계정의 접근 권한으로 거른다.

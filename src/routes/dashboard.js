@@ -11,41 +11,19 @@ const Workboard = require('../models/Workboard');
 
 const TZ = 'Asia/Seoul'; // 한국어 사용자 기준 — 일 경계를 KST 로 맞춘다
 
-// PipelineRun 문서를 대시보드/히스토리 행 형태로 정규화. 단계 완료비율로 progress 계산.
-function mapRun(run) {
-  const steps = run.steps || [];
-  const total = steps.length;
-  const done = steps.filter((s) => s.status === 'completed' || s.status === 'skipped').length;
-  const progress = total > 0 ? Math.round((done / total) * 100) : 0;
-  return {
-    _id: run._id,
-    projectId: run.projectId?._id || null,
-    projectName: run.projectId?.name || '',
-    pipelineName: run.pipelineId?.name || '파이프라인',
-    status: run.status,
-    progress,
-    stepTotal: total,
-    stepDone: done,
-    stepStatuses: steps.map((s) => s.status),
-    initialPrompt: run.initialPrompt || '',
-    startedAt: run.startedAt || run.createdAt,
-    createdAt: run.createdAt,
-  };
-}
+// 실행 목록 항목의 모양은 services/historyItems 에 있다 — 통합 히스토리(/history)와 같은 함수를 쓴다 (#1348)
+const { toRunItem: mapRun, withRunListFields } = require('../services/historyItems');
 
 // 1) 실행 중 파이프라인 — 요청 사용자의 전 프로젝트에서 pending/running 인 런.
 //    단계 완료 비율로 progress 를 계산해 함께 반환. 대시보드에서 polling.
 router.get('/active-pipeline-runs', requireAuth, async (req, res) => {
   try {
-    const runs = await PipelineRun.find({
+    const runs = await withRunListFields(PipelineRun.find({
       userId: req.user._id,
       status: { $in: ['pending', 'running'] },
     })
-      .populate('pipelineId', 'name')
-      .populate('projectId', 'name')
       .sort({ startedAt: -1, createdAt: -1 })
-      .limit(10)
-      .lean();
+      .limit(10));
 
     res.json({ success: true, data: { runs: runs.map(mapRun) } });
   } catch (error) {
@@ -63,13 +41,10 @@ router.get('/pipeline-runs', requireAuth, async (req, res) => {
 
     const [total, runs] = await Promise.all([
       PipelineRun.countDocuments(filter),
-      PipelineRun.find(filter)
-        .populate('pipelineId', 'name')
-        .populate('projectId', 'name')
+      withRunListFields(PipelineRun.find(filter)
         .sort({ createdAt: -1 })
         .skip((page - 1) * limit)
-        .limit(limit)
-        .lean(),
+        .limit(limit)),
     ]);
 
     res.json({

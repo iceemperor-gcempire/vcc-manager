@@ -6,6 +6,7 @@ const { excludeSequenceStepJobs } = require('../utils/historyFilters');
 const { toConversationListItem, isChatConversation, isTurnInProgress, idleTurnFilter } = require('../utils/conversationView');
 
 const historyService = require('../services/historyService');
+const { withConversationListFields } = require('../services/historyItems');
 const router = express.Router();
 
 // 텍스트(LLM) 대화 히스토리 (#373).
@@ -20,12 +21,10 @@ router.get('/my', requireAuth, async (req, res) => {
 
     const filter = excludeSequenceStepJobs({ userId: req.user._id });
     const [items, total] = await Promise.all([
-      ConversationJob.find(filter)
+      withConversationListFields(ConversationJob.find(filter)
         .sort({ createdAt: -1 })
         .skip(skip)
-        .limit(limit)
-        .populate('workboardId', 'name workboardType outputFormat')
-        .lean(),
+        .limit(limit)),
       ConversationJob.countDocuments(filter),
     ]);
 

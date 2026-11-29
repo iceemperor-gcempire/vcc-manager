@@ -42,6 +42,7 @@ const { findUnusableAttachments, describeUnusableAttachments } = require('../ser
 const { composeSystemPrompt, joinDocs } = require('../utils/promptComposition');
 const { loadGuidesForWorkboard } = require('../services/promptGuideService');
 const historyService = require('../services/historyService');
+const { withJobListFields } = require('../services/historyItems');
 
 // 프로젝트의 세계관 UploadedText 들 로드 (#396 → #400 일반화).
 // 더 이상 flag (isWorldviewTag) 가 아닌 name 으로 세계관 태그를 조회 — 일반화된 태그 시스템.
@@ -99,13 +100,7 @@ router.get('/my', requireAuth, async (req, res) => {
       filter.$or = [{ 'inputData.prompt': re }, { memo: re }];
     }
     
-    const jobs = await ImageGenerationJob.find(filter)
-      .select('-resolvedWorkflowData -workflowData')
-      .populate('workboardId', 'name')
-      .populate('resultImages')
-      .populate('resultVideos')
-      .populate('resultAudios')
-      .populate('inputData.tags', 'name color isProjectTag')
+    const jobs = await withJobListFields(ImageGenerationJob.find(filter))
       .sort({ createdAt: -1 })
       .skip(skip)
       .limit(parseInt(limit));
