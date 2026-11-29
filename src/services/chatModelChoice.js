@@ -45,9 +45,10 @@ async function resolveChatModel(workboard, requested, defaultModel, { log = cons
     return { error: hasModelPicker(workboard) ? '모델을 골라 주세요 — 이 작업판에는 기본 모델이 정해져 있지 않습니다.' : '작업판에 기본 모델이 정해져 있지 않습니다.' };
   }
   // 배열 · 객체 · 숫자는 받지 않는다 — 문자열로 바뀌며 판정을 비켜 갈 수 있다
-  if (typeof requested !== 'string' || requested.length > MAX_MODEL_NAME_CHARS || requested !== requested.trim()) {
+  if (typeof requested !== 'string' || requested.length > MAX_MODEL_NAME_CHARS) {
     return { error: '모델 값의 형식이 올바르지 않습니다. 모델 선택 목록에서 고른 이름을 그대로 보내 주세요.' };
   }
+  // 기본 모델의 이름을 그대로 보낸 것은 안 보낸 것과 같다 — 판이 정한 값이라 목록을 보지 않는다
   if (requested === defaultModel) return { model: defaultModel };
   if (!hasModelPicker(workboard)) return { error: '이 작업판은 모델을 고를 수 없습니다. 기본 모델로 대화합니다.' };
 

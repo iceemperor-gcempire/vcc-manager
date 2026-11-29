@@ -53,3 +53,10 @@ export function pruneRetries(retries, now = Date.now()) {
   for (const k of Object.keys(retries)) if (now - retries[k].at >= RETRY_WINDOW_MS) delete retries[k];
   return retries;
 }
+
+/**
+ * 실패한 전송(pending)을 다시 보내는 것으로 쳐도 되는가 — 모델 쪽 (#1385).
+ * 새 대화를 다른 모델로 다시 보낸 것은 새 요청이다: 같은 id 를 쓰면 앞서 저장된 대화가 옛 모델로 돌아온다.
+ * 이미 열린 대화로 보내는 것(sessionId)은 모델을 고르지 않으므로 따지지 않는다 — 그 대화의 모델은 정해져 있다.
+ */
+export const sameModelChoice = (pending, { sessionId, model } = {}) => !!sessionId || (pending?.model || '') === (model || '');

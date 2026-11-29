@@ -357,6 +357,7 @@ describe('POST /messages', () => {
     ])('%s 은(는) 400 — 대화를 만들지 않고 턴도 돌지 않는다', async (_, model) => {
       const res = await send({ workboardId: WB, text: 'hi', model });
       expect(res.status).toBe(400);
+      expect(res.body.code).toBe('CHAT_MODEL_REJECTED'); // 화면이 기억해 둔 낡은 선택을 지우는 신호
       expect(ConversationJob.create).not.toHaveBeenCalled();
       expect(runChatTurn).not.toHaveBeenCalled();
     });

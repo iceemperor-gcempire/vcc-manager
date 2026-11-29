@@ -16,7 +16,7 @@ import EmptyState from '../components/common/EmptyState';
 import ChatBubble from '../components/common/chat/ChatBubble';
 import ChatSessionList from '../components/chat/ChatSessionList';
 import ChatToolSteps from '../components/chat/ChatToolSteps';
-import { sendKey, mayHaveBeenSaved, newRequestId, findRetry, pruneRetries } from '../utils/requestId';
+import { sendKey, mayHaveBeenSaved, newRequestId, findRetry, pruneRetries, sameModelChoice } from '../utils/requestId';
 import { MAX_LIVE_TURNS, liveFor, liveCount, canStartLive, addLive, patchLive, removeLive, markSent, sentRecently } from '../utils/liveTurns';
 import ChatComposer, { MAX_CHAT_ATTACHMENTS, addAttachments } from '../components/chat/ChatComposer';
 import ChatJobPanel from '../components/chat/ChatJobPanel';
@@ -279,7 +279,9 @@ export default function Chat() {
     const payload = { ...(sessionId ? { sessionId } : { workboardId: board._id, ...(chosenModel ? { model: chosenModel } : {}) }), text: body, imageIds: attachments.map((a) => a.imageId) };
     const key = sendKey(payload);
     const target = { sessionId, workboardId: board?._id };
-    const retry = findRetry(retryRef.current, { draftKey, newKey: NEW_DRAFT, key, target });
+    const found = findRetry(retryRef.current, { draftKey, newKey: NEW_DRAFT, key, target });
+    // 새 대화를 다른 모델로 다시 보낸 것은 새 요청이다 (#1385)
+    const retry = found && sameModelChoice(found.pending, payload) ? found : null;
     const requestId = retry ? retry.pending.requestId : newRequestId();
     // 다시 쓴 실패와, 이 대화에 남아 있던 실패(다른 글을 보내면 옛 것은 끝난 일이다)만 지운다. 다른 대화의 것은 둔다
     if (retry) delete retryRef.current[retry.from];
@@ -335,9 +337,11 @@ export default function Chat() {
             // 스트림을 열지 못했다. 서버가 거절했으면(err.status: 검증 실패·이미 응답 중 등) 저장되지 않았다.
             // 연결 자체가 안 된 경우는 저장됐는지 알 수 없다 — 입력은 되돌리되, 대화를 다시 읽어 올라갔는지 보이게 한다
             toast.error(err.status ? (err.message || '메시지를 보내지 못했습니다.') : '서버에 연결하지 못했습니다. 대화에 이미 올라갔는지 확인한 뒤 다시 보내세요.');
+            // 기억해 둔 모델이 그 판에서 더는 고를 수 없는 것이면 기억을 지운다 — 안 지우면 보낼 때마다 거절된다 (#1385)
+            if (err.code === 'CHAT_MODEL_REJECTED' && payload.model) setModelChoices((all) => withModelChoice(all, { _id: payload.workboardId }, ''));
             // 서버가 거절한 것(4xx)은 저장되지 않았다. 그 밖에는 저장됐을 수 있다 — 같은 내용으로 다시 보내면 같은 요청으로 친다
             pruneRetries(retryRef.current);
-            if (mayHaveBeenSaved(err.status)) retryRef.current[draftKey] = { key, requestId, at: Date.now(), workboardId: startedIn ? null : target.workboardId };
+            if (mayHaveBeenSaved(err.status)) retryRef.current[draftKey] = { key, requestId, at: Date.now(), workboardId: startedIn ? null : target.workboardId, model: payload.model || '' };
             // 보낸 대화의 입력란으로 되돌린다 (이 setter 들은 보낸 대화에 묶여 있다 — 그사이 다른 대화를 열었어도 거기에 넣지 않는다).
             // 기다리는 동안 더 쓴 글 · 붙인 첨부는 버리지 않는다 (#1331)
             setDrafts((all) => {
@@ -519,7 +523,7 @@ export default function Chat() {
               select size="small" label="대화 상대" value={board?._id || ''}
               onChange={(e) => setBoardChoice(e.target.value)}
               disabled={liveHere}
-              sx={{ minWidth: 140, maxWidth: { xs: 170, sm: 260 } }}
+              sx={{ minWidth: { xs: 72, sm: 140 }, maxWidth: { xs: 170, sm: 260 }, flexShrink: 1 }}
             >
               {boards.map((b) => (
                 <MenuItem key={b._id} value={b._id}>{b.name}</MenuItem>
@@ -537,7 +541,7 @@ export default function Chat() {
                 onDelete={chosenModel && board.model ? () => setModelChoices((all) => withModelChoice(all, board, '')) : undefined}
                 disabled={liveHere}
                 aria-label="새 대화의 모델"
-                sx={{ maxWidth: { xs: 120, sm: 220 } }}
+                sx={{ maxWidth: { xs: 120, sm: 220 }, minWidth: 0, flexShrink: 1 }}
               />
             </Tooltip>
           )}

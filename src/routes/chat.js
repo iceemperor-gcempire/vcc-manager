@@ -344,7 +344,8 @@ router.post('/messages', requireAuth, async (req, res) => {
       // 모델 — 고르지 않으면 판의 기본 모델. 고른 모델은 그 판의 선택 목록에 있는 것만 받는다 (#1385).
       // 대화가 시작된 뒤에는 바뀌지 않는다 — 이어가기 · 재전송은 여기로 오지 않고 저장된 모델을 쓴다
       const chosen = await resolveChatModel(workboard, req.body?.model, defaultModelOf(workboard));
-      if (chosen.error) return res.status(400).json({ message: chosen.error });
+      // code — 화면이 기억해 둔 낡은 선택을 지우는 데 쓴다
+      if (chosen.error) return res.status(400).json({ message: chosen.error, code: 'CHAT_MODEL_REJECTED' });
       const { model } = chosen;
       const systemPrompt = buildSystemPrompt(workboard);
       try {

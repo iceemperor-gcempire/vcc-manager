@@ -62,6 +62,8 @@ describe('고른 모델', () => {
     ['서버에 없는 이름', 'no-such-model'],
     ['이름의 일부만 맞는 것', 'other'],
     ['대소문자가 다른 것', 'Other-Model'],
+    ['앞뒤에 공백이 붙은 것', ' other-model '],
+    ['공백만', '   '],
     ['다른 출력 형식의 모델', 'image-model'],
     ['형식을 모르는 모델 (공식 서버에서는 목록에 안 나온다)', 'unknown-kind-model'],
   ])('목록에 없는 모델은 거절한다: %s', async (_, requested) => {
@@ -115,8 +117,6 @@ describe('형식이 틀린 값', () => {
     ['객체', { value: 'other-model' }],
     ['숫자', 5],
     ['불리언', true],
-    ['앞뒤 공백', ' other-model '],
-    ['공백만', '   '],
     ['너무 긴 이름', 'm'.repeat(MAX_MODEL_NAME_CHARS + 1)],
   ])('%s 은(는) 거절한다 — 기본 모델로 조용히 바꾸지 않는다', async (_, requested) => {
     const r = await resolve(board(), requested);
