@@ -112,9 +112,9 @@ describe('JobHistory 페이지 렌더 스모크 (#902)', () => {
     // 줄마다 체크박스 하나 (맨 위의 '전체 선택'은 뺀다)
     const boxes = screen.getAllByLabelText(/ 선택$/).filter((el) => el.getAttribute('aria-label') !== '전체 선택');
     expect(boxes.map((el) => el.getAttribute('aria-label')).sort()).toEqual(['GPT 선택', 'Text to Image - Z-Image 선택', '영상 판 선택', '표지 만들기 선택'].sort());
-    // 실행은 여기서 지우는 경로가 아직 없어 고를 수 없다
-    expect(boxes.filter((el) => !el.disabled).length).toBe(3);
-    expect(screen.getByLabelText('표지 만들기 선택')).toBeDisabled();
+    // 끝난 실행도 고를 수 있다 (#1378)
+    expect(boxes.filter((el) => !el.disabled).length).toBe(4);
+    expect(screen.getByLabelText('표지 만들기 선택')).not.toBeDisabled();
   });
 
   test('통합 목록 (#1348): 탭을 바꿔 새 목록을 기다리는 동안에는 목록을 누를 수 없고, 고르기도 열리지 않는다', async () => {

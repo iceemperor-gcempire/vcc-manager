@@ -12,11 +12,12 @@ vi.mock('react-hot-toast', () => ({ default: { success: vi.fn(), error: vi.fn() 
 vi.mock('../services/api', () => ({
   jobAPI: { delete: vi.fn().mockResolvedValue({ data: {} }), bulkDelete: vi.fn().mockResolvedValue({ data: { deleted: 1, skipped: 0, results: [] } }), retry: vi.fn(), cancel: vi.fn(), updateMemo: vi.fn() },
   conversationAPI: { delete: vi.fn().mockResolvedValue({ data: {} }) },
+  historyAPI: { bulkDelete: vi.fn(async (items) => ({ data: { success: true, data: { deleted: items.length, skipped: 0, results: [] } } })) },
   userAPI: { getProfile: vi.fn().mockResolvedValue({ data: { user: { preferences: {} } } }) },
 }));
 
 import toast from 'react-hot-toast';
-import { jobAPI, conversationAPI } from '../services/api';
+import { jobAPI, conversationAPI, historyAPI } from '../services/api';
 import { useJobActions } from './useJobActions';
 
 const wrapper = ({ children }) => (
@@ -24,6 +25,7 @@ const wrapper = ({ children }) => (
 );
 const job = { _id: 'job-1', resultImages: [], resultVideos: [], resultAudios: [] };
 const conv = { _id: 'conv-1' };
+const picked = [{ kind: 'generation', id: 'job-1', raw: job }, { kind: 'chat', id: 'conv-1', raw: conv }, { kind: 'sequenceRun', id: 'run-1', raw: {} }];
 let view;
 const setup = (withStamp = true) => renderHook(() => useJobActions({ invalidateKeys: ['history'], ...(withStamp ? { viewStamp: () => view } : {}) }), { wrapper }).result;
 
@@ -38,10 +40,13 @@ describe('확인창을 연 때와 누른 때의 화면이 같을 때만 지운�
     const actions = setup();
     await act(async () => { await actions.current.remove(job); });
     await act(async () => { await actions.current.removeConversation(conv); });
-    await act(async () => { await actions.current.removeMany([job], [conv]); });
+    await act(async () => { await actions.current.removeMany(picked); });
     expect(jobAPI.delete).toHaveBeenCalledTimes(1);
-    expect(conversationAPI.delete).toHaveBeenCalledTimes(2);
-    expect(jobAPI.bulkDelete).toHaveBeenCalledTimes(1);
+    expect(conversationAPI.delete).toHaveBeenCalledTimes(1);
+    // 여러 건은 종류가 섞여도 통합 API 한 번이다 (#1378) — 종류와 id 만 보낸다
+    expect(historyAPI.bulkDelete).toHaveBeenCalledTimes(1);
+    expect(historyAPI.bulkDelete).toHaveBeenCalledWith([{ kind: 'generation', id: 'job-1' }, { kind: 'chat', id: 'conv-1' }, { kind: 'sequenceRun', id: 'run-1' }], false);
+    expect(jobAPI.bulkDelete).not.toHaveBeenCalled();
   });
 
   test.each([
@@ -55,10 +60,10 @@ describe('확인창을 연 때와 누른 때의 화면이 같을 때만 지운�
     await act(async () => { view = 'all|'; await actions.current.remove(job); });
     await act(async () => { view = 'all|'; await actions.current.removeConversation(conv); });
     let done;
-    await act(async () => { view = 'all|'; done = await actions.current.removeMany([job], [conv]); });
+    await act(async () => { view = 'all|'; done = await actions.current.removeMany(picked); });
     expect(done).toBe(false);
     expect(jobAPI.delete).not.toHaveBeenCalled();
-    expect(jobAPI.bulkDelete).not.toHaveBeenCalled();
+    expect(historyAPI.bulkDelete).not.toHaveBeenCalled();
     expect(conversationAPI.delete).not.toHaveBeenCalled();
     expect(toast.error).toHaveBeenCalledWith(expect.stringContaining('지우지 않았습니다'));
   });
@@ -67,9 +72,9 @@ describe('확인창을 연 때와 누른 때의 화면이 같을 때만 지운�
     const actions = setup();
     mockConfirm.mockResolvedValue(false);
     await act(async () => { await actions.current.remove(job); });
-    await act(async () => { await actions.current.removeMany([job], [conv]); });
+    await act(async () => { await actions.current.removeMany(picked); });
     expect(jobAPI.delete).not.toHaveBeenCalled();
-    expect(jobAPI.bulkDelete).not.toHaveBeenCalled();
+    expect(historyAPI.bulkDelete).not.toHaveBeenCalled();
     expect(toast.error).not.toHaveBeenCalled();
   });
 
@@ -77,5 +82,62 @@ describe('확인창을 연 때와 누른 때의 화면이 같을 때만 지운�
     const actions = setup(false);
     await act(async () => { await actions.current.remove(job); });
     expect(jobAPI.delete).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('여러 건 삭제의 결과 (#1378)', () => {
+  test('전부 지워졌을 때만 true — 건너뛴 것이 있으면 false (화면이 선택을 유지한다)', async () => {
+    const actions = setup();
+    let done;
+    await act(async () => { done = await actions.current.removeMany(picked); });
+    expect(done).toBe(true);
+    historyAPI.bulkDelete.mockResolvedValueOnce({ data: { success: true, data: { deleted: 2, skipped: 1, results: [] } } });
+    await act(async () => { done = await actions.current.removeMany(picked); });
+    expect(done).toBe(false);
+  });
+
+  test('요청이 실패하면 false 이고 오류를 알린다', async () => {
+    const actions = setup();
+    historyAPI.bulkDelete.mockRejectedValueOnce(Object.assign(new Error('boom'), { response: { data: { message: '서버 오류' } } }));
+    let done;
+    await act(async () => { done = await actions.current.removeMany(picked); });
+    expect(done).toBe(false);
+    expect(toast.error).toHaveBeenCalled();
+  });
+
+  test('종류나 id 가 없는 항목은 보내지 않는다. 고른 것이 없으면 확인도 묻지 않는다', async () => {
+    const actions = setup();
+    await act(async () => { await actions.current.removeMany([{ kind: 'generation', id: 'job-1', raw: job }, { id: 'x' }, { kind: 'chat' }, null]); });
+    expect(historyAPI.bulkDelete).toHaveBeenCalledWith([{ kind: 'generation', id: 'job-1' }], false);
+    mockConfirm.mockClear(); historyAPI.bulkDelete.mockClear();
+    let done;
+    await act(async () => { done = await actions.current.removeMany([]); });
+    expect(done).toBe(false);
+    expect(mockConfirm).not.toHaveBeenCalled();
+    expect(historyAPI.bulkDelete).not.toHaveBeenCalled();
+  });
+
+  test('콘텐츠 함께 삭제는 설정이 켜져 있고 지울 콘텐츠가 있을 때만 보낸다', async () => {
+    const { userAPI } = await import('../services/api');
+    userAPI.getProfile.mockResolvedValue({ data: { user: { preferences: { deleteContentWithHistory: true } } } });
+    const actions = setup();
+    await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+    const withImages = { kind: 'generation', id: 'job-2', raw: { resultImages: ['a', 'b'] } };
+    await act(async () => { await actions.current.removeMany([withImages]); });
+    expect(historyAPI.bulkDelete).toHaveBeenLastCalledWith([{ kind: 'generation', id: 'job-2' }], true);
+    expect(mockConfirm.mock.calls.at(-1)[0]).toMatchObject({ danger: true });
+    // 결과가 있는 작업과 없는 작업(대기 중 등)을 함께 고르면 — 콘텐츠 삭제는 확인창에서 센 작업에만 건다.
+    // 확인창이 떠 있는 사이 뒤의 작업에 결과가 생겨도, 세지 않은 콘텐츠를 지우지 않는다
+    historyAPI.bulkDelete.mockClear();
+    const pending = { kind: 'generation', id: 'job-3', raw: { resultImages: [], resultVideos: [], resultAudios: [] } };
+    await act(async () => { await actions.current.removeMany([withImages, pending, { kind: 'chat', id: 'conv-1', raw: conv }]); });
+    expect(historyAPI.bulkDelete.mock.calls).toEqual([
+      [[{ kind: 'generation', id: 'job-2' }], true],
+      [[{ kind: 'generation', id: 'job-3' }, { kind: 'chat', id: 'conv-1' }], false],
+    ]);
+    // 콘텐츠가 없는 것만 고르면 켜져 있어도 보내지 않는다
+    await act(async () => { await actions.current.removeMany([{ kind: 'chat', id: 'conv-1', raw: conv }]); });
+    expect(historyAPI.bulkDelete).toHaveBeenLastCalledWith([{ kind: 'chat', id: 'conv-1' }], false);
+    userAPI.getProfile.mockResolvedValue({ data: { user: { preferences: {} } } });
   });
 });

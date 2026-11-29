@@ -404,6 +404,8 @@ export const sequenceRunAPI = {
 export const historyAPI = {
   list: (params) => api.get('/history', { params }),
   counts: (params) => api.get('/history/counts', { params }),
+  // 고른 것을 한 번에 지운다 — items: [{ kind, id }] (200개까지), deleteContent: 생성 작업의 결과물도 지울지
+  bulkDelete: (items, deleteContent = false) => api.post('/history/bulk-delete', { items, deleteContent }),
 };
 
 // 대시보드 위젯 전용 집계 (#453)

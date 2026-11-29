@@ -191,6 +191,7 @@ VCC Manager 의 REST API 엔드포인트 목록. 모든 요청의 기본 URL 은
 |---|---|---|---|
 | `GET` | `/history` | 한 쪽 — 최근 것부터 | Yes |
 | `GET` | `/history/counts` | 종류별 건수 — `q` 를 주면 그 검색 결과 안에서 센다 | Yes |
+| `POST` | `/history/bulk-delete` | 고른 것을 한 번에 지운다 (종류가 섞여도 된다) | Yes |
 
 `GET /history` 의 쿼리:
 
@@ -215,6 +216,23 @@ VCC Manager 의 REST API 엔드포인트 목록. 모든 요청의 기본 URL 은
 - 한 쪽의 `items` 가 `limit` 보다 적을 수 있다. 더 있는지는 `hasMore` 로 본다
 - `GET /history/counts` → `{ "counts": { "all", "image", "video", "audio", "text", "pipeline" } }`. 히스토리 기록을 센 값이라, 막 지운 직후처럼 잠깐 목록보다 하나쯤 많을 수 있다
 - MCP 전용 키(`vccm_`)로는 쓸 수 없다 (허용 목록에 없음)
+
+### `POST /history/bulk-delete`
+
+```json
+{ "items": [ { "kind": "generation", "id": "<id>" }, { "kind": "chat", "id": "<id>" } ], "deleteContent": false }
+```
+
+- `items` 는 1~200개. `kind` 는 `generation` · `conversation` · `chat` · `pipelineRun` · `sequenceRun`, `id` 는 그 원본의 id 다. `kind` 와 `id` 가 어긋나면 그 항목은 지우지 않는다
+- **본인 것만 지운다** — 관리자 계정이어도 남의 것은 없는 것으로 본다
+- `deleteContent` (참 · 거짓, 기본 거짓): 생성 작업의 결과물(이미지 · 영상 · 오디오)도 함께 지울지. 다른 종류에는 영향이 없다
+- 형식이 틀린 요청(목록이 아님 · 비어 있음 · 200개 초과 · 모르는 종류 · id 형식 · `deleteContent` 가 참 · 거짓이 아님)은 **아무것도 지우지 않고** 400 이다
+- 건별로 종류의 삭제 규칙을 따른다. 못 지운 항목은 건너뛰고 사유를 돌려준다:
+  - 생성 작업: 처리 중이면 건너뛴다. 대기 중이면 먼저 취소한 뒤 지운다
+  - 대화 · 채팅: 응답을 받는 중인 채팅은 건너뛴다. 채팅에서 만든 작업은 남고 연결만 끊긴다
+  - 작업 절차 실행: 진행 중이거나 아직 도는 단계 작업이 있으면 건너뛴다. 단계의 작업 기록 · 대화를 함께 지우고 **만든 콘텐츠는 남긴다**
+  - 파이프라인 실행: 진행 중이면 건너뛴다. 실행 기록만 지운다 (단계가 만든 작업은 히스토리에 따로 남는다)
+- 응답: `{ "success": true, "data": { "deleted", "skipped", "deletedImagesCount", "deletedVideosCount", "deletedAudiosCount", "results": [ { "kind", "id", "status": "deleted" | "skipped", "reason"? } ] } }`
 
 ## 채팅 (Chat, #1267)
 

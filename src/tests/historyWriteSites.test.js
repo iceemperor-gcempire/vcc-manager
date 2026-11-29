@@ -68,12 +68,10 @@ describe('지우는 곳', () => {
   test('네 모델을 지우는 파일은 줄도 맞춘다', () => {
     const files = [...new Set(hits(DELETE).map((h) => h.file))].sort();
     const direct = files.filter((f) => !WITHOUT_FORGET[f]);
+    // 종류별 삭제 규칙은 historyDeletion 한 곳에 있다 (#1378) — 라우트는 그것을 부른다
     expect(direct).toEqual([
-      'routes/chat.js',
-      'routes/conversations.js',
-      'routes/pipelineRuns.js',
       'routes/projects.js',
-      'routes/sequenceRuns.js',
+      'services/historyDeletion.js',
       'services/jobDeletionService.js',
     ]);
     for (const file of direct) {
@@ -98,28 +96,28 @@ describe('지우는 곳', () => {
     expect(missing).toEqual([]);
   });
 
-  test('지우는 호출은 아홉 곳이다 — 늘면 줄을 거두는지 본다', () => {
+  test('지우는 호출의 자리를 파일별로 고정한다 — 늘면 줄을 거두는지 본다', () => {
     const count = (file) => hits(DELETE).filter((h) => h.file === file).length;
     expect({
-      chat: count('routes/chat.js'),
-      conversations: count('routes/conversations.js'),
-      pipelineRuns: count('routes/pipelineRuns.js'),
       projects: count('routes/projects.js'),
-      sequenceRuns: count('routes/sequenceRuns.js'),
+      historyDeletion: count('services/historyDeletion.js'),
       jobDeletion: count('services/jobDeletionService.js'),
       userDeletion: count('services/userDeletionService.js'),
-    }).toEqual({ chat: 1, conversations: 1, pipelineRuns: 1, projects: 1, sequenceRuns: 2, jobDeletion: 2, userDeletion: 1 });
+    }).toEqual({ projects: 1, historyDeletion: 4, jobDeletion: 2, userDeletion: 1 });
+    // historyDeletion 의 넷: 대화 · 작업 절차 실행 · 그 단계 대화 · 파이프라인 실행
+    // 종류별 삭제 라우트에는 직접 지우는 코드가 없다
+    for (const file of ['routes/chat.js', 'routes/conversations.js', 'routes/pipelineRuns.js', 'routes/sequenceRuns.js', 'routes/history.js', 'routes/jobs.js']) {
+      expect({ file, deletes: count(file) }).toEqual({ file, deletes: 0 });
+    }
   });
 
   test('문서를 읽어서 지우는 곳(doc.deleteOne())은 정해진 파일뿐이다', () => {
     // 모델 이름 없이 지우는 호출은 위의 검사에 안 걸린다 — 파일 단위로 고정하고, 새로 생기면 무엇을 지우는지 본다
     const byDoc = [...new Set(hits(/\b\w+\.(deleteOne|remove)\(\)/).map((h) => h.file))].sort();
     expect(byDoc).toEqual([
-      'routes/conversations.js', // 대화 — 바로 뒤에 forget
       'routes/texts.js', // 글 문서 (UploadedText · GeneratedText) — 히스토리에 나오지 않는다
       'services/queueService.js', // 대기열 항목(Bull)의 remove — DB 문서가 아니다
     ]);
-    expect(read(path.join(SRC, 'routes/conversations.js'))).toMatch(/await item\.deleteOne\(\);\s*\n\s*await historyService\.forget\('ConversationJob', \[item\._id\]\)/);
   });
 });
 
