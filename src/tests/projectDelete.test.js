@@ -154,6 +154,29 @@ const expectNothingChanged = (before) => {
 };
 
 describe('DELETE /api/projects/:id — 지우는 것', () => {
+  test('히스토리 줄: 이 프로젝트의 실행 id 만 거두라고 넘긴다 — 다른 프로젝트의 실행은 넘기지 않는다 (#1348)', async () => {
+    const historyService = require('../services/historyService');
+    historyService.idsOf.mockImplementationOnce((Model, filter) => Model.find(filter).distinct('_id'));
+    const mineRuns = PipelineRun.docs.filter((r) => String(r.projectId) === String(mine._id)).map((r) => r._id);
+
+    const res = await del(mine._id);
+
+    expect(res.status).toBe(200);
+    expect(historyService.idsOf).toHaveBeenCalledWith(PipelineRun, { projectId: mine._id });
+    expect(historyService.forget).toHaveBeenCalledTimes(1);
+    expect(historyService.forget).toHaveBeenCalledWith('PipelineRun', mineRuns);
+    // 실행 기록을 지운 뒤에 줄을 거둔다
+    expect(PipelineRun.deleteMany.mock.invocationCallOrder[0]).toBeLessThan(historyService.forget.mock.invocationCallOrder[0]);
+  });
+
+  test('히스토리 줄: 실행 id 를 읽지 못해도 프로젝트 삭제는 끝난다 (#1348)', async () => {
+    const historyService = require('../services/historyService');
+    historyService.idsOf.mockResolvedValueOnce([]);
+    const res = await del(mine._id);
+    expect(res.status).toBe(200);
+    expect(ids(Project)).toEqual([String(other._id)]);
+  });
+
   test('프로젝트 · 전용 태그 · 그 프로젝트의 파이프라인과 실행 기록을 지운다', async () => {
     const res = await del(mine._id);
     expect(res.status).toBe(200);

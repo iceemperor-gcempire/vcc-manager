@@ -90,12 +90,30 @@ describe('create — 줄 먼저, 원본 나중', () => {
 
   test('줄 쓰기가 실패해도 원본은 만든다 — 히스토리 때문에 생성이 실패하지 않는다', async () => {
     const err = quiet();
-    HistoryEntry.updateOne.mockRejectedValueOnce(new Error('history down'));
+    HistoryEntry.updateOne.mockRejectedValueOnce(new Error('history down')).mockRejectedValueOnce(new Error('history down'));
     const job = await historyService.create(ImageGenerationJob, { userId: ME, inputData: {} }, { outputFormat: 'image' });
     expect(ImageGenerationJob.docs).toHaveLength(1);
     expect(job.userId).toBe(ME);
     expect(rows()).toHaveLength(0);
     expect(err).toHaveBeenCalled();
+  });
+
+  test('줄 쓰기가 한 번 실패했으면 원본을 만든 뒤 다시 쓴다 — 줄 없는 원본을 남기지 않는다', async () => {
+    quiet();
+    HistoryEntry.updateOne.mockRejectedValueOnce(new Error('history down'));
+    const job = await historyService.create(ImageGenerationJob, { userId: ME, inputData: { prompt: 'p' } }, { outputFormat: 'video' });
+    expect(rows()).toHaveLength(1);
+    expect(rows()[0]).toMatchObject({ kind: 'generation', mediaType: 'video', occurredAt: job.createdAt });
+    expect(String(rows()[0].refId)).toBe(String(job._id));
+  });
+
+  test('원본 만들기가 실패했으면 다시 쓰지 않는다', async () => {
+    quiet();
+    HistoryEntry.updateOne.mockRejectedValueOnce(new Error('history down'));
+    ImageGenerationJob.create.mockRejectedValueOnce(new Error('db down'));
+    await expect(historyService.create(ImageGenerationJob, { userId: ME, inputData: {} }, { outputFormat: 'image' })).rejects.toThrow('db down');
+    expect(rows()).toHaveLength(0);
+    expect(HistoryEntry.updateOne).toHaveBeenCalledTimes(1);
   });
 
   test('같은 원본의 줄을 두 번 쓰지 않는다', async () => {
@@ -206,10 +224,32 @@ describe('refresh — 검색용 글을 원본에서 다시 읽는다', () => {
     expect(rows().map((r) => r.searchText)).toEqual(['새 제목', '다른 대화']);
   });
 
-  test('원본이 없으면 아무것도 고치지 않는다', async () => {
+  test('원본이 없으면 아무것도 고치지 않는다 — 있던 줄도 그대로다', async () => {
+    const job = await historyService.create(ImageGenerationJob, { userId: ME, inputData: { prompt: '고양이' } }, { outputFormat: 'image' });
+    HistoryEntry.updateOne.mockClear();
+    const before = JSON.stringify(rows());
     expect(await historyService.refresh('ImageGenerationJob', nextId())).toBe(false);
-    expect(await historyService.refresh('Workboard', nextId())).toBe(false);
+    expect(await historyService.refresh('Workboard', job._id)).toBe(false);
     expect(await historyService.refresh('ImageGenerationJob', undefined)).toBe(false);
+    expect(HistoryEntry.updateOne).not.toHaveBeenCalled();
+    expect(JSON.stringify(rows())).toBe(before);
+  });
+
+  test('줄이 빠져 있던 원본이면 줄을 만든다 (쓰기가 실패했던 작업)', async () => {
+    const board = { _id: nextId(), outputFormat: 'audio' }; Workboard.docs.push(board);
+    const job = { _id: nextId(), userId: ME, workboardId: board._id, createdAt: OLD, inputData: { prompt: 'p' }, memo: 'm' };
+    ImageGenerationJob.docs.push(job);
+    expect(await historyService.refresh('ImageGenerationJob', job._id)).toBe(true);
+    expect(rows()).toHaveLength(1);
+    expect(rows()[0]).toMatchObject({ userId: ME, kind: 'generation', mediaType: 'audio', occurredAt: OLD, searchText: 'p\nm', hidden: false });
+  });
+
+  test('있는 줄은 글과 숨김만 고친다 — 주인 · 종류 · 시각은 건드리지 않는다', async () => {
+    const job = await historyService.create(ImageGenerationJob, { userId: ME, inputData: { prompt: 'p' } }, { outputFormat: 'video' });
+    ImageGenerationJob.docs[0].userId = OTHER; // 원본이 어긋나 있어도 평소 고치기는 주인을 옮기지 않는다
+    ImageGenerationJob.docs[0].memo = 'm';
+    await historyService.refresh('ImageGenerationJob', job._id);
+    expect(rows()[0]).toMatchObject({ userId: ME, mediaType: 'video', searchText: 'p\nm' });
   });
 });
 
@@ -312,6 +352,38 @@ describe('reconcile — 히스토리를 원본에 맞춘다', () => {
     expect(new Set(rows().map((r) => String(r.refId))).size).toBe(1203);
   });
 
+  test('원본 없는 줄이 한 번에 읽는 양보다 많아도 전부 지우고, 사이에 낀 살아 있는 줄은 남긴다', async () => {
+    HistoryEntry.now = () => OLD;
+    const alive = [];
+    for (let i = 0; i < 1203; i++) {
+      const _id = nextId();
+      if (i % 400 === 7) alive.push(at(ImageGenerationJob, { _id, userId: ME, inputData: {}, resultImages: ['i'] }));
+      await historyService.record('ImageGenerationJob', { _id, userId: ME, createdAt: OLD, inputData: {} }, { outputFormat: 'image' });
+    }
+    const { generation } = byKind(await run());
+    expect(generation.removed).toBe(1203 - alive.length);
+    expect(rows().map((r) => String(r.refId)).sort()).toEqual(alive.map((d) => String(d._id)).sort());
+  });
+
+  test('넣다가 유일 색인이 아닌 이유로 실패한 줄은 "넣지 못함"으로 센다', async () => {
+    const err = quiet();
+    at(ImageGenerationJob, { userId: ME, inputData: {}, resultImages: ['i'] });
+    at(ImageGenerationJob, { userId: ME, inputData: {}, resultImages: ['i'] });
+    HistoryEntry.insertMany.mockRejectedValueOnce(Object.assign(new Error('validation'), { writeErrors: [{ index: 0, code: 121 }] }));
+    const { generation } = byKind(await run());
+    expect(generation).toMatchObject({ inserted: 1, failed: 1 });
+    expect(err).toHaveBeenCalled();
+  });
+
+  test('색인을 확인하지 못하면 아무것도 쓰지 않는다', async () => {
+    const err = quiet();
+    at(ImageGenerationJob, { userId: ME, inputData: {}, resultImages: ['i'] });
+    HistoryEntry.init.mockRejectedValueOnce(new Error('index build failed'));
+    expect(await run()).toEqual([]);
+    expect(rows()).toHaveLength(0);
+    expect(err).toHaveBeenCalled();
+  });
+
   test('다른 쪽이 먼저 쓴 줄(유일 색인)은 넘기고 나머지를 넣는다', async () => {
     const a = at(ImageGenerationJob, { userId: ME, inputData: {}, resultImages: ['i'] });
     at(ImageGenerationJob, { userId: ME, inputData: {}, resultImages: ['i'] });
@@ -346,5 +418,83 @@ describe('reconcile — 히스토리를 원본에 맞춘다', () => {
     for (const kind of ['generation', 'conversation', 'chat', 'pipelineRun', 'sequenceRun']) {
       expect(line).toContain(`${kind} 원본 0 · 줄 추가 0 · 줄 삭제 0`);
     }
+  });
+});
+
+describe('reconcile({ full }) — 복원 뒤: 원본대로 전부 다시 쓴다', () => {
+  const at = (M, fields) => { const d = { _id: nextId(), createdAt: OLD, ...fields }; M.docs.push(d); return d; };
+  const full = () => historyService.reconcile({ now: NOW, log: jest.fn(), full: true });
+  const byKind = (results) => Object.fromEntries(results.map((r) => [r.kind, r]));
+
+  test('같은 id 의 원본이 다른 주인 · 다른 내용으로 바뀌었으면 줄도 그 주인 · 그 내용이 된다', async () => {
+    const job = await historyService.create(ImageGenerationJob, { userId: ME, inputData: { prompt: '옛 글' } }, { outputFormat: 'image' });
+    // 복원이 같은 id 로 남의 작업을 덮어썼다
+    Object.assign(ImageGenerationJob.docs[0], { userId: OTHER, createdAt: OLD, inputData: { prompt: '새 글' }, resultVideos: ['v'] });
+
+    const { generation } = byKind(await full());
+
+    expect(rows()).toHaveLength(1);
+    expect(rows()[0]).toMatchObject({ userId: OTHER, occurredAt: OLD, searchText: '새 글', mediaType: 'video' });
+    expect(String(rows()[0].refId)).toBe(String(job._id));
+    expect(generation).toMatchObject({ rewritten: 1, inserted: 0, removed: 0 });
+  });
+
+  test('평소 맞추기는 있는 줄을 고치지 않는다 (복원 뒤에만 다시 쓴다)', async () => {
+    await historyService.create(ImageGenerationJob, { userId: ME, inputData: { prompt: '옛 글' } }, { outputFormat: 'image' });
+    Object.assign(ImageGenerationJob.docs[0], { userId: OTHER });
+    await historyService.reconcile({ now: NOW, log: jest.fn() });
+    expect(rows()[0].userId).toBe(ME);
+  });
+
+  test('종류가 바뀐 대화는 옛 종류의 줄을 지우고 새 종류의 줄 하나만 남긴다 — 방금 쓴 줄이어도', async () => {
+    const conv = await historyService.create(ConversationJob, { userId: ME, messages: [{ role: 'user', content: 'q' }] });
+    Object.assign(ConversationJob.docs[0], { kind: 'chat', title: '복원된 채팅' });
+
+    const results = byKind(await full());
+
+    expect(rows().map((r) => [r.kind, String(r.refId), r.searchText])).toEqual([['chat', String(conv._id), '복원된 채팅']]);
+    expect(results.conversation.removed).toBe(1);
+    expect(results.chat.inserted).toBe(1);
+  });
+
+  test('원본이 없어진 줄은 기다리지 않고 지운다. 원본이 있는 줄 · 남의 줄은 남는다', async () => {
+    const kept = await historyService.create(ImageGenerationJob, { userId: OTHER, inputData: {} }, { outputFormat: 'image' });
+    const gone = await historyService.create(ImageGenerationJob, { userId: ME, inputData: {} }, { outputFormat: 'image' });
+    ImageGenerationJob.docs = ImageGenerationJob.docs.filter((d) => d._id !== gone._id);
+    const { generation } = byKind(await full());
+    expect(generation.removed).toBe(1);
+    expect(rows().map((r) => [String(r.refId), r.userId])).toEqual([[String(kept._id), OTHER]]);
+  });
+
+  test('줄이 하나도 없던 DB(옛 백업)도 전부 채운다', async () => {
+    at(ImageGenerationJob, { userId: ME, inputData: {}, resultImages: ['i'] });
+    at(PipelineRun, { userId: ME, initialPrompt: 'p' });
+    const results = byKind(await full());
+    expect([results.generation.inserted, results.pipelineRun.inserted]).toEqual([1, 1]);
+    expect(rows()).toHaveLength(2);
+  });
+
+  test('다시 돌려도 달라지지 않는다', async () => {
+    at(ImageGenerationJob, { userId: ME, inputData: {}, resultImages: ['i'] });
+    await full();
+    const before = JSON.stringify(rows());
+    const again = byKind(await full());
+    expect(again.generation).toMatchObject({ inserted: 0, rewritten: 0, removed: 0 });
+    expect(JSON.stringify(rows())).toBe(before);
+  });
+});
+
+describe('idsOf — 지우기 전에 원본 id 를 읽어 둔다', () => {
+  test('조건에 맞는 id 를 돌려준다', async () => {
+    const a = await historyService.create(PipelineRun, { userId: ME, projectId: 'p1' });
+    await historyService.create(PipelineRun, { userId: ME, projectId: 'p2' });
+    expect((await historyService.idsOf(PipelineRun, { projectId: 'p1' })).map(String)).toEqual([String(a._id)]);
+  });
+
+  test('읽지 못하면 빈 목록이다 — 삭제를 막지 않는다', async () => {
+    const err = quiet();
+    PipelineRun.find.mockImplementationOnce(() => { throw new Error('db down'); });
+    expect(await historyService.idsOf(PipelineRun, { projectId: 'p1' })).toEqual([]);
+    expect(err).toHaveBeenCalled();
   });
 });

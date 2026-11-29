@@ -8,6 +8,7 @@ jest.mock('../../services/historyService', () => ({
   create: jest.fn((Model, fields) => Model.create(fields)),
   record: jest.fn(async () => true),
   forget: jest.fn(async () => 0),
+  idsOf: jest.fn(async () => []),
   refresh: jest.fn(async () => true),
   reconcile: jest.fn(async () => []),
   ORPHAN_GRACE_MS: 10 * 60 * 1000,

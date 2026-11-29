@@ -25,7 +25,7 @@ jest.mock('../models/Workboard', () => ({ find: jest.fn() }));
 jest.mock('../models/Group', () => ({ find: jest.fn() }));
 jest.mock('../models/Project', () => ({ findById: jest.fn() }));
 jest.mock('../models/ImageGenerationJob', () => ({ find: jest.fn() }));
-jest.mock('../models/ConversationJob', () => ({ deleteMany: jest.fn(), find: jest.fn(() => ({ distinct: async () => ['c1'] })) }));
+jest.mock('../models/ConversationJob', () => ({ deleteMany: jest.fn() }));
 jest.mock('../services/pipelineRunService', () => ({ startSequenceRun: jest.fn(), retrySequenceRun: jest.fn() }));
 jest.mock('../services/jobDeletionService', () => ({ deleteJobRecord: jest.fn() }));
 jest.mock('../services/attachmentOwnership', () => ({
@@ -308,6 +308,7 @@ describe('DELETE /api/sequence-runs/:runId', () => {
     const jobs = [{ _id: 'j1', status: 'completed' }, { _id: 'j2', status: 'failed' }];
     ImageGenerationJob.find.mockReturnValue(chain(jobs));
     ConversationJob.deleteMany.mockResolvedValue({ deletedCount: 1 });
+    require('../services/historyService').idsOf.mockResolvedValueOnce(['c1']);
 
     const res = await request(app).delete(`/api/sequence-runs/${RUN}`);
 
@@ -318,7 +319,7 @@ describe('DELETE /api/sequence-runs/:runId', () => {
     expect(ConversationJob.deleteMany).toHaveBeenCalledWith({ sequenceRunId: RUN, userId: 'u1' });
     // 지운 단계 대화와 실행의 히스토리 줄을 거둔다 (#1348) — 읽어 둔 id 는 같은 조건으로 읽은 것이다
     const historyService = require('../services/historyService');
-    expect(ConversationJob.find).toHaveBeenCalledWith({ sequenceRunId: RUN, userId: 'u1' });
+    expect(historyService.idsOf).toHaveBeenCalledWith(ConversationJob, { sequenceRunId: RUN, userId: 'u1' });
     expect(historyService.forget).toHaveBeenCalledWith('ConversationJob', ['c1']);
     expect(historyService.forget).toHaveBeenCalledWith('SequenceRun', [RUN]);
     expect(SequenceRun.deleteOne).toHaveBeenCalledWith({ _id: RUN });

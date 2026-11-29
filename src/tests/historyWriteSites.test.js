@@ -56,12 +56,12 @@ describe('만드는 곳', () => {
 describe('지우는 곳', () => {
   // 지운 뒤 줄을 맞추는 방식이 forget 이 아닌 곳. 사유를 적는다
   const WITHOUT_FORGET = {
-    // 주인의 히스토리 줄을 통째로 지운다 (HistoryEntry 가 USER_CONTENT_MODELS 에 있다)
-    'services/userDeletionService.js': /HistoryEntry\.deleteMany\(\{ userId \}\)/,
+    // 원본을 다 지운 뒤 주인의 히스토리 줄을 통째로 지운다. 그 뒤의 훑기는 forget 을 쓴다
+    'services/userDeletionService.js': /Model !== HistoryEntry\)\.map\(\(Model\) => Model\.deleteMany\(\{ userId \}\)\)\);\s*\n\s*await HistoryEntry\.deleteMany\(\{ userId \}\);/,
     // USER_CONTENT_MODELS 를 돌며 주인 없는 것을 지운다 — 히스토리 줄도 같은 목록에 있다
     'services/integrityService.js': /USER_CONTENT_MODELS/,
     // 컬렉션을 통째로 갈아 끼운 뒤 맞추기를 돌린다
-    'services/restoreService.js': /historyService'\)\.reconcile\(\)/,
+    'services/restoreService.js': /historyService'\)\.reconcile\(\{ full: true \}\)/,
   };
   const DELETE = new RegExp(`\\b(${MODELS})\\.(deleteOne|deleteMany|findByIdAndDelete|findOneAndDelete|findByIdAndRemove)\\(`);
 
@@ -84,14 +84,31 @@ describe('지우는 곳', () => {
     }
   });
 
-  test('지우는 호출마다 그 모델의 forget 이 같은 파일에 있다', () => {
+  test('지우는 호출마다 바로 뒤(열 줄 안)에 그 모델의 forget 이 있다', () => {
+    // 같은 파일 어딘가에 있는 것으로는 부족하다 — 삭제 경로가 둘인 파일에서 한쪽만 빠져도 걸려야 한다
+    const WINDOW = 10;
     const missing = hits(DELETE)
-      .filter((h) => !WITHOUT_FORGET[h.file])
+      .filter((h) => !WITHOUT_FORGET[h.file] || h.file === 'services/userDeletionService.js' && /swept/.test(h.text))
       .filter((h) => {
         const model = h.text.match(DELETE)[1];
-        return !new RegExp(`\\.forget\\('${model}'`).test(read(path.join(SRC, h.file)));
-      });
+        const after = read(path.join(SRC, h.file)).split('\n').slice(h.line, h.line + WINDOW).join('\n');
+        return !new RegExp(`\\.forget\\('${model}'`).test(after);
+      })
+      .map((h) => `${h.file}:${h.line} ${h.text}`);
     expect(missing).toEqual([]);
+  });
+
+  test('지우는 호출은 아홉 곳이다 — 늘면 줄을 거두는지 본다', () => {
+    const count = (file) => hits(DELETE).filter((h) => h.file === file).length;
+    expect({
+      chat: count('routes/chat.js'),
+      conversations: count('routes/conversations.js'),
+      pipelineRuns: count('routes/pipelineRuns.js'),
+      projects: count('routes/projects.js'),
+      sequenceRuns: count('routes/sequenceRuns.js'),
+      jobDeletion: count('services/jobDeletionService.js'),
+      userDeletion: count('services/userDeletionService.js'),
+    }).toEqual({ chat: 1, conversations: 1, pipelineRuns: 1, projects: 1, sequenceRuns: 2, jobDeletion: 2, userDeletion: 1 });
   });
 
   test('문서를 읽어서 지우는 곳(doc.deleteOne())은 정해진 파일뿐이다', () => {
@@ -102,7 +119,7 @@ describe('지우는 곳', () => {
       'routes/texts.js', // 글 문서 (UploadedText · GeneratedText) — 히스토리에 나오지 않는다
       'services/queueService.js', // 대기열 항목(Bull)의 remove — DB 문서가 아니다
     ]);
-    expect(read(path.join(SRC, 'routes/conversations.js'))).toMatch(/await item\.deleteOne\(\);\s*\n\s*\}\s*\n\s*await historyService\.forget\('ConversationJob', \[item\._id\]\)/);
+    expect(read(path.join(SRC, 'routes/conversations.js'))).toMatch(/await item\.deleteOne\(\);\s*\n\s*await historyService\.forget\('ConversationJob', \[item\._id\]\)/);
   });
 });
 
@@ -116,7 +133,7 @@ describe('검색용 글을 고치는 곳', () => {
 describe('맞추기가 도는 곳', () => {
   test('서버가 뜰 때 대기열을 붙이기 전에 돈다', () => {
     const server = read(path.join(SRC, 'server.js'));
-    const reconcileAt = server.indexOf("historyService').reconcile()");
+    const reconcileAt = server.indexOf("historyService').reconcile()"); // 평소 맞추기 — 있는 줄은 다시 쓰지 않는다
     expect(reconcileAt).toBeGreaterThan(-1);
     expect(reconcileAt).toBeLessThan(server.indexOf('await initializeQueues()'));
   });

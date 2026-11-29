@@ -80,6 +80,19 @@ function mockModel(modelName, { uniqueKey } = {}) {
     insert({ ...(update.$setOnInsert || {}), ...(update.$set || {}) });
     return { matchedCount: 0, upsertedCount: 1 };
   });
+  M.init = jest.fn(async () => M);
+  M.bulkWrite = jest.fn(async (ops) => {
+    let upsertedCount = 0; let modifiedCount = 0;
+    for (const { updateOne } of ops) {
+      const hit = M.docs.find((d) => matches(d, updateOne.filter));
+      if (hit) {
+        const before = JSON.stringify(hit);
+        Object.assign(hit, updateOne.update.$set || {});
+        if (JSON.stringify(hit) !== before) modifiedCount++;
+      } else if (updateOne.upsert) { insert({ ...(updateOne.update.$setOnInsert || {}), ...(updateOne.update.$set || {}) }); upsertedCount++; }
+    }
+    return { upsertedCount, modifiedCount };
+  });
   M.deleteMany = jest.fn(async (filter) => {
     const before = M.docs.length;
     M.docs = M.docs.filter((d) => !matches(d, filter));

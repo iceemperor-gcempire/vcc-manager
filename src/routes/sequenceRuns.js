@@ -256,10 +256,10 @@ router.delete('/:runId', requireAuth, async (req, res) => {
       await deleteJobRecord(job, { deleteContent: false });
     }
     // 지우려는 단계 대화의 id 를 먼저 읽어 둔다 — 지운 뒤에 그 줄을 거둔다 (#1348)
-    const conversationIds = await ConversationJob.find(marker).distinct('_id');
+    const conversationIds = await historyService.idsOf(ConversationJob, marker);
     const conversations = await ConversationJob.deleteMany(marker);
-    await SequenceRun.deleteOne({ _id: run._id });
     await historyService.forget('ConversationJob', conversationIds);
+    await SequenceRun.deleteOne({ _id: run._id });
     await historyService.forget('SequenceRun', [run._id]);
 
     res.json({

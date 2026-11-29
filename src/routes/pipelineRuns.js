@@ -113,7 +113,7 @@ router.post('/', requireAuth, async (req, res) => {
         workboardId: s.workboardId,
         status: 'pending',
       })),
-    });
+    }, { pipelineName: pipeline.name }); // 히스토리 검색용 글에 이름을 넣는다 — 맞추기가 만드는 줄과 같게
 
     // Bull queue 에 추가 (백그라운드 처리)
     await startPipelineRun(run._id);
