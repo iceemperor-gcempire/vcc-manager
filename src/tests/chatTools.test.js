@@ -199,6 +199,16 @@ describe('generate', () => {
     expect(onJob).toHaveBeenCalledTimes(1);
   });
 
+  test('판을 읽는 사이 턴이 넘어갔으면 등록하지 않는다 — 등록 직전에 한 번 더 본다 (#1342)', async () => {
+    ConversationJob.exists.mockResolvedValueOnce(true).mockResolvedValueOnce(null);
+    const tools = make();
+    const r = await tools.handlers.generate({ workboardId: id('a'), prompt: 'p' });
+    expect(r.error).toMatch(/더는 유효하지 않습니다/);
+    expect(ConversationJob.exists).toHaveBeenCalledTimes(2);
+    expect(submitGenerationRequest).not.toHaveBeenCalled();
+    expect(tools.state.generations).toBe(0);
+  });
+
   test('없는 칸·선택지 밖 값은 등록하지 않고 무엇이 틀렸는지 돌려준다', async () => {
     const tools = make();
     const r = await tools.handlers.generate({ workboardId: id('a'), prompt: 'p', params: { size: 'huge', cfg: 7 } });

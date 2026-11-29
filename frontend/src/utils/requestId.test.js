@@ -1,5 +1,5 @@
 import { describe, test, expect, vi, afterEach } from 'vitest';
-import { newRequestId, sendKey, pickRequestId, mayHaveBeenSaved, sameTarget, RETRY_WINDOW_MS } from './requestId';
+import { newRequestId, sendKey, pickRequestId, mayHaveBeenSaved, sameTarget, RETRY_WINDOW_MS, findRetry } from './requestId';
 
 const SERVER_FORMAT = /^[A-Za-z0-9_-]{8,64}$/; // src/routes/chat.js 의 REQUEST_ID 와 같다
 
@@ -69,5 +69,39 @@ describe('sameTarget — 다른 작업판으로 여는 새 대화는 다른 전�
     ['앞선 실패 없음', null, { sessionId: null, workboardId: 'w1' }, true],
   ])('%s → %s', (_n, pend, target, same) => {
     expect(sameTarget(pend, target)).toBe(same);
+  });
+});
+
+describe('findRetry — 실패한 전송은 보낸 곳마다 따로 든다 (#1342)', () => {
+  const NOW = 1_000_000;
+  const at = NOW - 1000;
+  const A = { key: 'k-a', requestId: 'rid-a', at, workboardId: null };
+  const NEW = { key: 'k-new', requestId: 'rid-new', at, workboardId: 'wb1' };
+
+  it('다른 대화로 보낸 뒤에도 그 대화의 실패는 남아 있다 — 돌아와 같은 것을 보내면 같은 요청이다', () => {
+    const retries = { A, B: { key: 'k-b', requestId: 'rid-b', at, workboardId: null } };
+    expect(findRetry(retries, { draftKey: 'A', newKey: 'new', key: 'k-a', target: { sessionId: 'A' }, now: NOW })).toEqual({ from: 'A', pending: A });
+  });
+
+  it('글이 다르면 같은 전송이 아니다', () => {
+    expect(findRetry({ A }, { draftKey: 'A', newKey: 'new', key: 'other', target: { sessionId: 'A' }, now: NOW })).toBeNull();
+  });
+
+  it('남의 대화에서 실패한 것은 쓰지 않는다', () => {
+    expect(findRetry({ A }, { draftKey: 'B', newKey: 'new', key: 'k-a', target: { sessionId: 'B' }, now: NOW })).toBeNull();
+  });
+
+  it('새 대화에서 실패한 첫 전송은, 저장돼 열린 그 대화에서 다시 보내도 같은 요청이다', () => {
+    expect(findRetry({ new: NEW }, { draftKey: 'S', newKey: 'new', key: 'k-new', target: { sessionId: 'S', workboardId: 'wb1' }, now: NOW })).toEqual({ from: 'new', pending: NEW });
+  });
+
+  it('새 대화의 재전송이 다른 작업판을 향하면 다른 전송이다', () => {
+    expect(findRetry({ new: NEW }, { draftKey: 'new', newKey: 'new', key: 'k-new', target: { sessionId: null, workboardId: 'wb2' }, now: NOW })).toBeNull();
+    expect(findRetry({ new: NEW }, { draftKey: 'new', newKey: 'new', key: 'k-new', target: { sessionId: null, workboardId: 'wb1' }, now: NOW }).pending).toBe(NEW);
+  });
+
+  it('오래된 실패는 쓰지 않는다. 비어 있어도 된다', () => {
+    expect(findRetry({ A: { ...A, at: NOW - 11 * 60 * 1000 } }, { draftKey: 'A', newKey: 'new', key: 'k-a', target: { sessionId: 'A' }, now: NOW })).toBeNull();
+    expect(findRetry(undefined, { draftKey: 'A', newKey: 'new', key: 'k-a', target: { sessionId: 'A' }, now: NOW })).toBeNull();
   });
 });

@@ -8,11 +8,12 @@
 const MASK = '[주소 가림]';
 
 // 순서가 있다: URL 을 먼저 통째로 가려야 그 안의 IP · 호스트가 따로 걸리지 않는다
-const URL_PATTERN = /\b(?:https?|wss?):\/\/[^\s"'<>)\]}]+/gi;
+// 호스트가 대괄호 IPv6 인 URL(http://[2001:db8::1]:8080/x)도 포트 · 경로까지 한 덩어리로
+const URL_PATTERN = /\b(?:https?|wss?):\/\/(?:\[[0-9a-f:.]*\])?[^\s"'<>)\]}]*/gi;
 const IPV4_PATTERN = /\b(?:\d{1,3}\.){3}\d{1,3}(?::\d{1,5})?\b/g;
 const IPV6_HOST_PATTERN = /\[[0-9a-f:]{3,}\](?::\d{1,5})?/gi;
-// 연결 오류 코드 뒤에 오는 호스트 이름 ("getaddrinfo ENOTFOUND comfy.internal", "connect ECONNREFUSED localhost:6379")
-const AFTER_CODE_PATTERN = /\b(ENOTFOUND|EAI_AGAIN|ECONNREFUSED|ECONNRESET|ETIMEDOUT|EHOSTUNREACH|ENETUNREACH)\s+(?!\[주소 가림\])([A-Za-z0-9._-]+(?::\d{1,5})?)/g;
+// 연결 오류 코드 뒤에 오는 호스트 ("getaddrinfo ENOTFOUND comfy.internal", "connect ECONNREFUSED localhost:6379", "… ::1:6379")
+const AFTER_CODE_PATTERN = /\b(ENOTFOUND|EAI_AGAIN|ECONNREFUSED|ECONNRESET|ETIMEDOUT|EHOSTUNREACH|ENETUNREACH)\s+(?!\[주소 가림\])([A-Za-z0-9._:-]+)/g;
 
 /**
  * @param {unknown} text 오류 문구. 문자열이 아니면 문자열로 바꿔 본다

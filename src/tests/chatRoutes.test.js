@@ -194,6 +194,18 @@ describe('대화 목록·상세·제목·삭제', () => {
     expect(res.body.data).toEqual({ jobs: [{ _id: hex('j'), status: 'processing' }] });
   });
 
+  test('작업 오류 문구의 서버 주소는 가려서 보낸다 — 대화 상세와 작업 조회 둘 다 (#1342)', async () => {
+    const failed = () => chain([{ _id: hex('j'), status: 'failed', error: { message: 'connect ECONNREFUSED 192.0.2.20:8188', code: 'X' } }, { _id: hex('k'), status: 'completed' }]);
+    ConversationJob.findById.mockResolvedValue(chatDoc());
+    ImageGenerationJob.find.mockReturnValue(failed());
+    const jobsOnly = await request(app).get(`/api/chat/sessions/${CONV}/jobs`);
+    expect(jobsOnly.body.data.jobs[0].error).toEqual({ message: 'connect ECONNREFUSED [주소 가림]', code: 'X' });
+    expect(jobsOnly.body.data.jobs[1].error).toBeUndefined();
+    ImageGenerationJob.find.mockReturnValue(failed());
+    const detail = await request(app).get(`/api/chat/sessions/${CONV}`);
+    expect(detail.body.data.jobs[0].error.message).toBe('connect ECONNREFUSED [주소 가림]');
+  });
+
   test.each([
     ['남의 대화', () => chatDoc({ userId: hex('9') })],
     ['채팅이 아닌 대화', () => chatDoc({ kind: undefined })],

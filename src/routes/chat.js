@@ -119,14 +119,23 @@ router.get('/sessions', requireAuth, async (req, res) => {
   }
 });
 
-/** 이 대화에서 만든 내 작업 (만든 순, 결과 미디어 포함) — 대화 상세와 작업만 읽는 조회가 같은 꼴을 쓴다 */
-const findChatJobs = (conversationId, userId) => ImageGenerationJob.find({ conversationId, userId })
-  .sort({ createdAt: 1 })
-  .select('-workflowData -resolvedWorkflowData')
-  .populate('workboardId', 'name outputFormat')
-  .populate('resultImages')
-  .populate('resultVideos')
-  .populate('resultAudios');
+/**
+ * 이 대화에서 만든 내 작업 (만든 순, 결과 미디어 포함) — 대화 상세와 작업만 읽는 조회가 같은 꼴을 쓴다.
+ * 작업 오류 문구의 서버 주소는 가려서 보낸다 (#1342) — 채팅 화면이 그 문구를 그대로 보인다. 작업 기록은 고치지 않는다
+ */
+async function findChatJobs(conversationId, userId) {
+  const jobs = await ImageGenerationJob.find({ conversationId, userId })
+    .sort({ createdAt: 1 })
+    .select('-workflowData -resolvedWorkflowData')
+    .populate('workboardId', 'name outputFormat')
+    .populate('resultImages')
+    .populate('resultVideos')
+    .populate('resultAudios');
+  for (const job of jobs) {
+    if (job.error && job.error.message) job.error.message = hideAddresses(job.error.message);
+  }
+  return jobs;
+}
 
 // GET /sessions/:id — 대화 전체 + 이 대화에서 만든 작업 (작업 패널용, 결과 미디어 포함)
 router.get('/sessions/:id', requireAuth, async (req, res) => {
@@ -395,7 +404,7 @@ router.post('/messages', requireAuth, async (req, res) => {
       try { res.write(`event: error\ndata: ${JSON.stringify({ message: hideAddresses(error.message) })}\n\n`); } catch (_) {}
       return res.end();
     }
-    res.status(500).json({ message: error.message });
+    res.status(500).json({ message: hideAddresses(error.message) });
   }
 });
 

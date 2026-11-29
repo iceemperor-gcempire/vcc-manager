@@ -14,6 +14,9 @@ describe('hideAddresses', () => {
     ['connect ETIMEDOUT [2001:db8::1]:443', `connect ETIMEDOUT ${M}`],
     ['ws://192.0.2.3:8188/ws 연결 실패 (192.0.2.3)', `${M} 연결 실패 (${M})`],
     ['(http://a.example.test/x) 와 "http://b.example.test/y"', `(${M}) 와 "${M}"`],
+    ['GET http://[2001:db8::1]:8080/v1/models 실패', `GET ${M} 실패`],
+    ['connect ECONNREFUSED ::1:6379', `connect ECONNREFUSED ${M}`],
+    ['connect ECONNREFUSED 2001:db8::7', `connect ECONNREFUSED ${M}`],
   ])('%s', (given, expected) => {
     expect(hideAddresses(given)).toBe(expected);
   });

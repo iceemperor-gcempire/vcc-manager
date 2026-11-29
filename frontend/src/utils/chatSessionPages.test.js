@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { mergeSessionPages, pushedOutSessions, nextSessionCursor } from './chatSessionPages';
+import { mergeSessionPages, pushedOutSessions, nextSessionCursor, appendSessions } from './chatSessionPages';
 
 const s = (id, minute, extra = {}) => ({ _id: id, updatedAt: `2026-11-01T00:${String(minute).padStart(2, '0')}:00.000Z`, ...extra });
 
@@ -46,5 +46,22 @@ describe('채팅 대화 목록 — 더 보기 (#1342)', () => {
     expect(nextSessionCursor([s('c', 30), s('a', 10)])).toEqual({ before: '2026-11-01T00:10:00.000Z', beforeId: 'a' });
     expect(nextSessionCursor([])).toBeNull();
     expect(nextSessionCursor(undefined)).toBeNull();
+  });
+});
+
+describe('이어 읽어 둔 쪽에 더하기 (#1342)', () => {
+  it('같은 대화가 다시 오면 새로 받은 것으로 바꾼다 — 옛 사본이 되살아나지 않는다', () => {
+    const out = appendSessions([s('a', 10, { title: '옛' }), s('z', 5)], [s('a', 40, { title: '새' })]);
+    expect(out).toHaveLength(2);
+    expect(out.find((x) => x._id === 'a').title).toBe('새');
+  });
+
+  it('이 화면에서 지운 대화는 다시 넣지 않는다 — 첫 쪽에서 밀려난 것으로 보여도', () => {
+    const out = appendSessions([s('z', 5), s('d', 8)], [s('d', 8), s('a', 10)], new Set(['d']));
+    expect(out.map((x) => x._id).sort()).toEqual(['a', 'z']);
+  });
+
+  it('비어 있는 입력을 받는다', () => {
+    expect(appendSessions(undefined, undefined)).toEqual([]);
   });
 });

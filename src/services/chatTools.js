@@ -247,10 +247,13 @@ function createChatTools({ user, conversation, onJob, deadlineAt = Infinity, log
         return { error: '서버가 백업 또는 복원 중이라 지금은 만들 수 없습니다. 사용자에게 잠시 뒤 다시 요청해 달라고 알리세요.' };
       }
       // 이 턴이 아직 이 대화의 턴인가 — 너무 오래 돈 턴은 죽은 턴으로 보여 대화가 지워졌거나 다른 요청이 넘겨받았을 수 있다
-      if (Date.now() > deadlineAt || !(await ConversationJob.exists({ _id: conversation._id, status: 'processing' }))) {
+      const turnGone = async () => {
+        if (Date.now() <= deadlineAt && (await ConversationJob.exists({ _id: conversation._id, status: 'processing' }))) return null;
         log(`[chatTools] generate 거절 — 턴이 더는 유효하지 않다 conversation=${conversation._id}`);
         return { error: '이 대화의 요청이 더는 유효하지 않습니다 (너무 오래 걸렸거나 대화가 지워졌습니다). 만들지 않았습니다.' };
-      }
+      };
+      const goneEarly = await turnGone();
+      if (goneEarly) return goneEarly;
       const { wb, error } = await loadWorkboard(workboardId);
       if (error) return { error };
 
@@ -259,6 +262,10 @@ function createChatTools({ user, conversation, onJob, deadlineAt = Infinity, log
         log(`[chatTools] generate 입력 오류 workboard=${wb._id} errors=${normalized.errors.length}`);
         return { error: '입력 값이 작업판과 맞지 않습니다.', details: normalized.errors };
       }
+
+      // 등록 직전에 한 번 더 본다 (#1342) — 위 검사 뒤 판 조회 · 입력 검사에 걸린 시간만큼 틈이 있다
+      const goneLate = await turnGone();
+      if (goneLate) return goneLate;
 
       let job;
       try {
