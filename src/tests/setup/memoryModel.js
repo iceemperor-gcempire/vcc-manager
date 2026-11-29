@@ -9,6 +9,7 @@ const getPath = (doc, path) => path.split('.').reduce((o, k) => (o === undefined
 
 function matchValue(value, cond) {
   if (cond && typeof cond === 'object' && !(cond instanceof Date) && Object.keys(cond).some((k) => k.startsWith('$'))) {
+    if ('$regex' in cond) return new RegExp(cond.$regex, cond.$options || '').test(String(value ?? ''));
     return Object.entries(cond).every(([op, arg]) => {
       const v = comparable(value);
       if (op === '$in') return arg.map(comparable).includes(v);
@@ -21,7 +22,9 @@ function matchValue(value, cond) {
   }
   return comparable(value) === comparable(cond);
 }
-const matches = (doc, filter = {}) => Object.entries(filter).every(([path, cond]) => matchValue(getPath(doc, path), cond));
+const matches = (doc, filter = {}) => Object.entries(filter).every(([path, cond]) => (path === '$or'
+  ? cond.some((alt) => matches(doc, alt))
+  : matchValue(getPath(doc, path), cond)));
 
 function query(run) {
   const state = { sort: null, limit: null };
@@ -33,8 +36,14 @@ function query(run) {
     exec: async () => {
       let rows = run();
       if (state.sort) {
-        const [[field, dir]] = Object.entries(state.sort);
-        rows = [...rows].sort((a, b) => (comparable(getPath(a, field)) > comparable(getPath(b, field)) ? dir : -dir));
+        const keys = Object.entries(state.sort);
+        rows = [...rows].sort((a, b) => {
+          for (const [field, dir] of keys) {
+            const x = comparable(getPath(a, field)); const y = comparable(getPath(b, field));
+            if (x !== y) return x > y ? dir : -dir;
+          }
+          return 0;
+        });
       }
       return state.limit ? rows.slice(0, state.limit) : rows;
     },
@@ -50,6 +59,8 @@ function query(run) {
  */
 function mockModel(modelName, { uniqueKey } = {}) {
   const M = { modelName, docs: [], now: () => new Date() };
+  // 실제 Mongo 처럼, 새로 넣을 때는 조건의 등호 값이 문서에 들어간다
+  const equalities = (filter) => Object.fromEntries(Object.entries(filter || {}).filter(([k, v]) => !k.startsWith('$') && !(v && typeof v === 'object' && !(v instanceof Date) && Object.keys(v).some((x) => x.startsWith('$')))));
   const dupError = () => Object.assign(new Error('E11000 duplicate key'), { code: 11000 });
   const insert = (fields) => {
     const doc = { _id: nextId(), createdAt: M.now(), ...fields };
@@ -77,7 +88,7 @@ function mockModel(modelName, { uniqueKey } = {}) {
     const hit = M.docs.find((d) => matches(d, filter));
     if (hit) { Object.assign(hit, update.$set || {}); return { matchedCount: 1, upsertedCount: 0 }; }
     if (!options.upsert) return { matchedCount: 0, upsertedCount: 0 };
-    insert({ ...(update.$setOnInsert || {}), ...(update.$set || {}) });
+    insert({ ...equalities(filter), ...(update.$setOnInsert || {}), ...(update.$set || {}) });
     return { matchedCount: 0, upsertedCount: 1 };
   });
   M.init = jest.fn(async () => M);
@@ -89,7 +100,7 @@ function mockModel(modelName, { uniqueKey } = {}) {
         const before = JSON.stringify(hit);
         Object.assign(hit, updateOne.update.$set || {});
         if (JSON.stringify(hit) !== before) modifiedCount++;
-      } else if (updateOne.upsert) { insert({ ...(updateOne.update.$setOnInsert || {}), ...(updateOne.update.$set || {}) }); upsertedCount++; }
+      } else if (updateOne.upsert) { insert({ ...equalities(updateOne.filter), ...(updateOne.update.$setOnInsert || {}), ...(updateOne.update.$set || {}) }); upsertedCount++; }
     }
     return { upsertedCount, modifiedCount };
   });

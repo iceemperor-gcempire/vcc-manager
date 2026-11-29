@@ -116,7 +116,17 @@ async function forget(modelName, ids) {
 }
 
 /**
- * 원본에서 검색용 글 · 숨김을 다시 읽어 줄에 적는다 (메모 수정 · 제목 변경 뒤). 줄이 빠져 있었으면 만든다.
+ * 줄을 원본대로 고치는 갱신문. 주인 · 시각 · 글 · 숨김은 원본을 따른다.
+ * **탭 기준 종류(mediaType)는 줄을 처음 쓸 때만 정한다** — 만들 때의 사실이라, 작업판의 출력 종류를 나중에 바꿔도
+ * 옛 작업의 종류가 따라 바뀌지 않는다.
+ */
+function rewriteUpdate(fields) {
+  const { mediaType, kind, refId, ...follow } = fields;
+  return { $set: follow, $setOnInsert: { mediaType } };
+}
+
+/**
+ * 원본을 다시 읽어 줄을 원본대로 고친다 (메모 수정 · 제목 변경 뒤). 줄이 빠져 있었으면 만든다.
  * 실패해도 던지지 않는다
  */
 async function refresh(modelName, id) {
@@ -130,8 +140,7 @@ async function refresh(modelName, id) {
     const kind = kinds.find((k) => k.matches(doc));
     const ctx = kind.context ? (await kind.context([doc])).get(String(doc._id)) : undefined;
     const { fields } = entryFields(kind, doc, ctx);
-    const { searchText, hidden, ...whenMissing } = fields;
-    await HistoryEntry.updateOne({ kind: kind.kind, refId: doc._id }, { $set: { searchText, hidden }, $setOnInsert: whenMissing }, { upsert: true });
+    await HistoryEntry.updateOne({ kind: kind.kind, refId: doc._id }, rewriteUpdate(fields), { upsert: true });
     return true;
   } catch (error) {
     console.error(`⚠️ 히스토리 줄 고치기 실패 ${modelName}:${id}: ${error.message}`);
@@ -171,7 +180,7 @@ async function insertMissing(kind, docs, counts) {
   }
 }
 
-/** 원본대로 줄을 다시 쓴다 (없으면 만든다) — 주인 · 종류 · 시각 · 글 · 숨김 전부 */
+/** 원본대로 줄을 다시 쓴다 (없으면 만든다) — 주인 · 시각 · 글 · 숨김. 탭 기준 종류는 새 줄에만 정한다 */
 async function rewriteAll(kind, docs, counts) {
   if (!docs.length) return;
   const { rows, unclassified } = await rowsFor(kind, docs);
@@ -181,7 +190,7 @@ async function rewriteAll(kind, docs, counts) {
   const result = await HistoryEntry.bulkWrite(rows.map((row) => ({
     updateOne: {
       filter: { kind: row.kind, refId: row.refId },
-      update: { $set: row, $setOnInsert: { createdAt: stamp, updatedAt: stamp } },
+      update: { $set: rewriteUpdate(row).$set, $setOnInsert: { mediaType: row.mediaType, createdAt: stamp, updatedAt: stamp } },
       upsert: true,
       timestamps: false,
     },
@@ -194,11 +203,11 @@ async function reconcileKind(kind, { now, full }) {
   const Model = kind.load();
   const counts = { kind: kind.kind, sources: 0, inserted: 0, rewritten: 0, removed: 0, unclassified: 0, failed: 0 };
 
-  // 1) 줄 없는 원본에 줄을 만든다. 먼저 id 만 읽어 빠진 것을 가리고, 줄을 만들 문서만 본문을 읽는다
+  // 1) 줄 없는 원본에 줄을 만든다. 먼저 id 와 주인만 읽어 빠진 것을 가리고, 줄을 만들 문서만 본문을 읽는다
   let lastId = null;
   for (;;) {
     const page = await Model.find({ ...kind.filter, ...(lastId ? { _id: { $gt: lastId } } : {}) })
-      .select('_id').sort({ _id: 1 }).limit(BATCH).lean();
+      .select('_id userId').sort({ _id: 1 }).limit(BATCH).lean();
     if (!page.length) break;
     lastId = page[page.length - 1]._id;
     counts.sources += page.length;
@@ -207,16 +216,19 @@ async function reconcileKind(kind, { now, full }) {
       // 복원 뒤: 같은 id 의 원본이 다른 주인 · 다른 내용으로 바뀌었을 수 있다 — 전부 원본대로 다시 쓴다
       await rewriteAll(kind, await Model.find({ ...kind.filter, _id: { $in: ids } }).select(kind.select).lean(), counts);
     } else {
-      const have = new Set((await HistoryEntry.find({ kind: kind.kind, refId: { $in: ids } }).distinct('refId')).map(String));
-      const missing = ids.filter((id) => !have.has(String(id)));
+      const have = new Map((await HistoryEntry.find({ kind: kind.kind, refId: { $in: ids } }).select('refId userId').lean()).map((e) => [String(e.refId), String(e.userId)]));
+      const missing = page.filter((d) => !have.has(String(d._id))).map((d) => d._id);
       if (missing.length) await insertMissing(kind, await Model.find({ ...kind.filter, _id: { $in: missing } }).select(kind.select).lean(), counts);
+      // 줄의 주인이 원본과 다르면 고친다 — 복원이 맞추기 전에 끊겼을 때 남의 줄로 남지 않게
+      const misowned = page.filter((d) => have.has(String(d._id)) && have.get(String(d._id)) !== String(d.userId)).map((d) => d._id);
+      if (misowned.length) await rewriteAll(kind, await Model.find({ ...kind.filter, _id: { $in: misowned } }).select(kind.select).lean(), counts);
     }
     if (page.length < BATCH) break;
   }
 
-  // 2) 원본 없는 줄을 지운다. 평소에는 방금 쓴 줄(원본 저장을 기다리는 중일 수 있다)을 두고 본다.
-  //    복원 뒤에는 쓰기가 막혀 있으므로 기다릴 줄이 없다 — 종류가 바뀐 원본의 옛 줄까지 바로 지운다
-  const settled = full ? null : new Date(now.getTime() - ORPHAN_GRACE_MS);
+  // 2) 원본 없는 줄을 지운다. 방금 쓴 줄은 두고 본다 — 원본 저장을 기다리는 중일 수 있다.
+  //    복원 뒤에도 같다: 복원은 새 요청만 막고, 이미 들어와 도는 요청과 워커를 기다리지 않는다
+  const settled = new Date(now.getTime() - ORPHAN_GRACE_MS);
   let lastRef = null;
   for (;;) {
     const page = await HistoryEntry.find({ kind: kind.kind, ...(lastRef ? { refId: { $gt: lastRef } } : {}) })
@@ -225,7 +237,7 @@ async function reconcileKind(kind, { now, full }) {
     lastRef = page[page.length - 1].refId;
     const alive = new Set((await Model.find({ ...kind.filter, _id: { $in: page.map((e) => e.refId) } }).distinct('_id')).map(String));
     const orphans = page
-      .filter((e) => !alive.has(String(e.refId)) && (!settled || e.createdAt < settled))
+      .filter((e) => !alive.has(String(e.refId)) && e.createdAt < settled)
       .map((e) => e._id);
     if (orphans.length) {
       const result = await HistoryEntry.deleteMany({ _id: { $in: orphans }, kind: kind.kind });
@@ -242,8 +254,8 @@ async function reconcileKind(kind, { now, full }) {
  * 한 종류가 실패해도 나머지는 계속한다. 0건이어도 건수를 남긴다.
  *
  * @param {object} [options]
- * @param {boolean} [options.full] 이미 있는 줄도 원본대로 다시 쓴다 (복원 뒤). 쓰기가 막혀 있을 때만 쓴다 —
- *   원본 없는 줄을 기다리지 않고 지운다
+ * @param {boolean} [options.full] 이미 있는 줄도 원본대로 다시 쓴다 (복원 뒤). 평소에는 빠진 줄을 채우고
+ *   주인이 어긋난 줄만 고친다
  * @returns {Promise<Array<{kind, sources, inserted, rewritten, removed, unclassified, failed, error?}>>}
  */
 async function reconcile({ now = new Date(), log = console.log, full = false } = {}) {

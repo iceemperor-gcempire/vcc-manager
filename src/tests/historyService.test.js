@@ -244,12 +244,23 @@ describe('refresh — 검색용 글을 원본에서 다시 읽는다', () => {
     expect(rows()[0]).toMatchObject({ userId: ME, kind: 'generation', mediaType: 'audio', occurredAt: OLD, searchText: 'p\nm', hidden: false });
   });
 
-  test('있는 줄은 글과 숨김만 고친다 — 주인 · 종류 · 시각은 건드리지 않는다', async () => {
+  test('줄의 주인이 원본과 어긋나 있었으면 원본의 주인으로 고친다 (남의 줄에 내 글이 적히지 않는다)', async () => {
     const job = await historyService.create(ImageGenerationJob, { userId: ME, inputData: { prompt: 'p' } }, { outputFormat: 'video' });
-    ImageGenerationJob.docs[0].userId = OTHER; // 원본이 어긋나 있어도 평소 고치기는 주인을 옮기지 않는다
+    ImageGenerationJob.docs[0].userId = OTHER; // 복원이 같은 id 를 남의 작업으로 덮었고, 맞추기가 돌기 전이다
     ImageGenerationJob.docs[0].memo = 'm';
     await historyService.refresh('ImageGenerationJob', job._id);
-    expect(rows()[0]).toMatchObject({ userId: ME, mediaType: 'video', searchText: 'p\nm' });
+    expect(rows()).toHaveLength(1);
+    expect(rows()[0]).toMatchObject({ userId: OTHER, searchText: 'p\nm' });
+  });
+
+  test('탭 기준 종류는 처음 값 그대로다 — 작업판의 출력 종류를 나중에 바꿔도 옛 작업은 따라 바뀌지 않는다', async () => {
+    const board = { _id: nextId(), outputFormat: 'video' }; Workboard.docs.push(board);
+    const job = await historyService.create(ImageGenerationJob, { userId: ME, workboardId: board._id, inputData: { prompt: 'p' } }, { outputFormat: 'video' });
+    board.outputFormat = 'image';
+    await historyService.refresh('ImageGenerationJob', job._id);
+    expect(rows()[0].mediaType).toBe('video');
+    await historyService.reconcile({ now: NOW, log: jest.fn(), full: true });
+    expect(rows()[0].mediaType).toBe('video');
   });
 });
 
@@ -369,9 +380,15 @@ describe('reconcile — 히스토리를 원본에 맞춘다', () => {
     const err = quiet();
     at(ImageGenerationJob, { userId: ME, inputData: {}, resultImages: ['i'] });
     at(ImageGenerationJob, { userId: ME, inputData: {}, resultImages: ['i'] });
-    HistoryEntry.insertMany.mockRejectedValueOnce(Object.assign(new Error('validation'), { writeErrors: [{ index: 0, code: 121 }] }));
+    // 첫 줄은 검증에 걸리고 둘째 줄만 실제로 들어간다
+    const realInsert = HistoryEntry.insertMany.getMockImplementation();
+    HistoryEntry.insertMany.mockImplementationOnce(async (rowsToInsert) => {
+      await realInsert(rowsToInsert.slice(1));
+      throw Object.assign(new Error('validation'), { writeErrors: [{ index: 0, code: 121 }] });
+    });
     const { generation } = byKind(await run());
     expect(generation).toMatchObject({ inserted: 1, failed: 1 });
+    expect(rows()).toHaveLength(1);
     expect(err).toHaveBeenCalled();
   });
 
@@ -434,19 +451,24 @@ describe('reconcile({ full }) — 복원 뒤: 원본대로 전부 다시 쓴다'
     const { generation } = byKind(await full());
 
     expect(rows()).toHaveLength(1);
-    expect(rows()[0]).toMatchObject({ userId: OTHER, occurredAt: OLD, searchText: '새 글', mediaType: 'video' });
+    // 종류는 처음 쓴 값(이미지) 그대로다 — 결과물이 달라졌다고 바꾸지 않는다
+    expect(rows()[0]).toMatchObject({ userId: OTHER, occurredAt: OLD, searchText: '새 글', mediaType: 'image' });
     expect(String(rows()[0].refId)).toBe(String(job._id));
     expect(generation).toMatchObject({ rewritten: 1, inserted: 0, removed: 0 });
   });
 
-  test('평소 맞추기는 있는 줄을 고치지 않는다 (복원 뒤에만 다시 쓴다)', async () => {
+  test('평소 맞추기는 주인이 어긋난 줄만 고친다 — 주인이 맞는 줄은 글이 달라도 그대로 둔다', async () => {
     await historyService.create(ImageGenerationJob, { userId: ME, inputData: { prompt: '옛 글' } }, { outputFormat: 'image' });
-    Object.assign(ImageGenerationJob.docs[0], { userId: OTHER });
-    await historyService.reconcile({ now: NOW, log: jest.fn() });
-    expect(rows()[0].userId).toBe(ME);
+    await historyService.create(ImageGenerationJob, { userId: ME, inputData: { prompt: '둘째' } }, { outputFormat: 'image' });
+    Object.assign(ImageGenerationJob.docs[0], { userId: OTHER, inputData: { prompt: '남의 글' } }); // 복원이 맞추기 전에 끊겼다
+    Object.assign(ImageGenerationJob.docs[1], { inputData: { prompt: '글만 바뀜' } });
+    const { generation } = byKind(await historyService.reconcile({ now: NOW, log: jest.fn() }));
+    expect(rows().map((r) => [r.userId, r.searchText])).toEqual([[OTHER, '남의 글'], [ME, '둘째']]);
+    expect(generation).toMatchObject({ rewritten: 1, inserted: 0, removed: 0 });
   });
 
-  test('종류가 바뀐 대화는 옛 종류의 줄을 지우고 새 종류의 줄 하나만 남긴다 — 방금 쓴 줄이어도', async () => {
+  test('종류가 바뀐 대화는 옛 종류의 줄을 지우고 새 종류의 줄 하나만 남긴다', async () => {
+    HistoryEntry.now = () => OLD;
     const conv = await historyService.create(ConversationJob, { userId: ME, messages: [{ role: 'user', content: 'q' }] });
     Object.assign(ConversationJob.docs[0], { kind: 'chat', title: '복원된 채팅' });
 
@@ -457,13 +479,22 @@ describe('reconcile({ full }) — 복원 뒤: 원본대로 전부 다시 쓴다'
     expect(results.chat.inserted).toBe(1);
   });
 
-  test('원본이 없어진 줄은 기다리지 않고 지운다. 원본이 있는 줄 · 남의 줄은 남는다', async () => {
+  test('원본이 없어진 줄을 지운다. 원본이 있는 줄 · 남의 줄은 남는다', async () => {
+    HistoryEntry.now = () => OLD;
     const kept = await historyService.create(ImageGenerationJob, { userId: OTHER, inputData: {} }, { outputFormat: 'image' });
     const gone = await historyService.create(ImageGenerationJob, { userId: ME, inputData: {} }, { outputFormat: 'image' });
     ImageGenerationJob.docs = ImageGenerationJob.docs.filter((d) => d._id !== gone._id);
     const { generation } = byKind(await full());
     expect(generation.removed).toBe(1);
     expect(rows().map((r) => [String(r.refId), r.userId])).toEqual([[String(kept._id), OTHER]]);
+  });
+
+  test('복원 뒤에도 방금 쓴 줄은 원본이 없어도 둔다 — 복원은 이미 도는 요청 · 워커를 기다리지 않는다', async () => {
+    // 줄을 쓰고 원본 저장을 기다리는 생성이 있는 채로 복원 뒤 맞추기가 돈다
+    await historyService.record('ImageGenerationJob', { _id: nextId(), userId: ME, createdAt: NOW, inputData: {} }, { outputFormat: 'image' });
+    const { generation } = byKind(await full());
+    expect(generation.removed).toBe(0);
+    expect(rows()).toHaveLength(1);
   });
 
   test('줄이 하나도 없던 DB(옛 백업)도 전부 채운다', async () => {
