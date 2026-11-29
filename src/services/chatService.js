@@ -228,7 +228,10 @@ async function runChatTurn({ user, conversation, workboard, emit = () => {}, log
     completionTokens: (prev.completionTokens || 0) + (result.usage.completionTokens || 0),
     totalTokens: (prev.totalTokens || 0) + (result.usage.totalTokens || 0),
   };
-  const cost = CHAT_MODEL_SERVICES[server.serverType].computeCost(model, result.usage);
+  // 호출마다 계산해 더한다 — 입력이 길면 단가가 오르는 모델이 있어, 한 턴의 합계로 계산하면 단가 구간이 틀린다
+  const { computeCost } = CHAT_MODEL_SERVICES[server.serverType];
+  const costs = (result.usages || [result.usage]).map((u) => computeCost(model, u)).filter(Boolean);
+  const cost = costs.length > 0 ? { ...costs[0], amount: costs.reduce((sum, c) => sum + c.amount, 0) } : null;
   if (cost) {
     conversation.costEstimate = {
       amount: +((conversation.costEstimate?.amount || 0) + cost.amount).toFixed(6),

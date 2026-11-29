@@ -239,6 +239,15 @@ describe('completeStream — 스트림 방어 (#1340)', () => {
     expect((await run()).toolCalls).toHaveLength(1);
   });
 
+  test('끝 표시도 정상 종료도 없이 연결만 닫히면 받다 만 응답이다 — 도구 호출을 돌려주지 않고 실패한다 (#769)', async () => {
+    const calls = { tool_calls: [{ index: 0, id: 'a', function: { name: 'generate', arguments: '{}' } }] };
+    emitLater((st) => { st.emit('data', Buffer.from(raw({ choices: [{ delta: calls }] }))); st.emit('close'); });
+    await expect(run()).rejects.toThrow('연결이 응답 도중 끊겼습니다');
+    // 정상으로 끝난 뒤의 close 는 그대로 성공이다
+    emitLater((st) => { st.emit('data', Buffer.from(raw({ choices: [{ delta: { content: '네' } }] }))); st.emit('end'); st.emit('close'); });
+    expect((await run()).content).toBe('네');
+  });
+
   test('조각이 오다 멈추면 침묵 기한에, 끊이지 않고 오면 전체 기한에 중단한다', async () => {
     const quiet = emitLater((st) => st.emit('data', Buffer.from(raw({ choices: [{ delta: { content: '가' } }] }))));
     await expect(run({ streamIdleTimeout: 30 })).rejects.toThrow(/응답을 보내지 않아 중단/);

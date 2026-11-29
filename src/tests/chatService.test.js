@@ -122,6 +122,19 @@ describe('서버 종류별 호출 경로 (#1293)', () => {
     expect(conversation.costEstimate.amount).toBeGreaterThan(0);
   });
 
+  test('비용은 호출마다 계산해 더한다 — 입력이 길면 단가가 오르는 모델에서 턴 합계로 계산하면 구간이 틀린다', async () => {
+    const gemini = workboard({ serverId: { isActive: true, serverType: 'Gemini', serverUrl: 'https://gemini.invalid', configuration: { apiKey: 'enc' } } });
+    const big = { promptTokens: 120000, completionTokens: 0, totalTokens: 120000 }; // 한 번은 긴 입력 구간(20만) 아래, 둘을 더하면 위
+    geminiService.completeStream
+      .mockImplementationOnce(async () => ({ content: '', toolCalls: [call('c1', 'find_workboards')], usage: big }))
+      .mockImplementationOnce(async () => ({ content: '했어요', toolCalls: [], usage: big }));
+    const conversation = conversationDoc();
+    conversation.model = 'gemini-3.1-pro-preview';
+    expect((await turn(conversation, gemini)).ok).toBe(true);
+    expect(conversation.costEstimate.amount).toBeCloseTo(0.48, 6); // 12만 × $2/1M × 2회. 합계로 계산하면 24만 × $4/1M = 0.96
+    expect(conversation.usage.promptTokens).toBe(240000);
+  });
+
   test('저장된 Gemini 대화를 다시 읽어도 서명이 실린다', async () => {
     const out = await toModelMessages({ userId: 'user-1', messages: [
       { role: 'user', content: 'hi' },

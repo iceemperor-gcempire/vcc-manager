@@ -242,7 +242,7 @@ const completeStream = async (serverUrl, apiKey, messages, options = {}, onToken
 
   let finishReason = null;
   // 줄 읽기 · 침묵/전체 기한 · 콜백 예외 처리는 utils/sseStream 에 있다
-  await readSSEData(response.data, {
+  const ended = await readSSEData(response.data, {
     idleMs: options.streamIdleTimeout || undefined,
     totalMs: options.streamTotalTimeout || undefined,
     onData: (data) => {
@@ -278,6 +278,9 @@ const completeStream = async (serverUrl, apiKey, messages, options = {}, onToken
       return false;
     },
   });
+
+  // 끝 표시도 정상 종료도 없이 연결만 닫혔다 — 받다 만 응답이다. 도구 호출을 실행하거나 잘린 글을 답으로 저장하지 않는다
+  if (ended === 'close') throw new Error('LLM 서버와의 연결이 응답 도중 끊겼습니다.');
 
   const normalizedUsage = usage
     ? {

@@ -286,6 +286,9 @@ const toGeminiTools = (tools) => (Array.isArray(tools) && tools.length > 0
     }
   : {});
 
+/** 서버가 준 오류 문구에 키가 그대로 들어 있으면 가린다 — 문구는 로그 · 대화 기록 · 화면으로 간다 */
+const withoutKey = (text, apiKey) => (apiKey ? String(text).split(apiKey).join('[키 가림]') : String(text));
+
 /** 응답이 글 없이 끝난 사유를 사용자가 읽을 문구로 */
 const describeFinish = (reason) => ({
   MAX_TOKENS: '출력 한도에서 끊겼습니다. 작업판의 최대 출력 토큰을 늘리거나 요청을 나눠 보세요.',
@@ -331,12 +334,14 @@ const completeStream = async (serverUrl, apiKey, messages, options = {}, onToken
         headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
         timeout: options.timeout || 60000,
         responseType: 'stream',
+        // 다른 곳으로 넘기는 응답을 따라가지 않는다 — 키 헤더가 넘겨받은 곳으로 함께 간다
+        maxRedirects: 0,
       },
     );
   } catch (err) {
     // 스트림 요청이 실패하면 오류 본문도 stream 으로 온다 — 모아서 읽는다
     const apiMessage = await readErrorMessage(err);
-    if (apiMessage) throw new Error(`Gemini: ${apiMessage}`);
+    if (apiMessage) throw new Error(`Gemini: ${withoutKey(apiMessage, apiKey)}`);
     throw err;
   }
 
@@ -384,7 +389,7 @@ const completeStream = async (serverUrl, apiKey, messages, options = {}, onToken
     },
   });
 
-  if (failure) throw new Error(`Gemini: ${failure}`);
+  if (failure) throw new Error(`Gemini: ${withoutKey(failure, apiKey)}`);
   if (blockReason) throw new Error(`Gemini: 요청이 정책에 걸려 막혔습니다 (${blockReason}).`);
 
   // 생각 토큰은 출력으로 과금된다 — 출력에 더한다. 도구 정의에 쓰인 입력은 입력에 더한다
@@ -394,8 +399,11 @@ const completeStream = async (serverUrl, apiKey, messages, options = {}, onToken
     totalTokens: usage?.totalTokenCount || 0,
   };
 
+  // 종료 사유는 마지막 조각에 온다 (실호출). 없이 끝났으면 받다 만 응답이다 — 도구 호출을 실행하거나 잘린 글을 답으로 저장하지 않는다
+  if (!finishReason) throw new Error('Gemini: 응답이 중간에 끊겼습니다.');
+
   // 정상 종료가 아닌 응답의 도구 호출은 실행하지 않는다 — 여러 호출 중 앞의 것만 온전히 왔을 수 있다 (OpenAI 경로와 같다)
-  const stopped = !finishReason || finishReason === 'STOP';
+  const stopped = finishReason === 'STOP';
   if (!stopped && (toolCalls.length > 0 || !content.trim())) {
     if (!content.trim()) throw new Error(`Gemini: ${describeFinish(finishReason)}`);
     return { content, toolCalls: [], usage: normalizedUsage };

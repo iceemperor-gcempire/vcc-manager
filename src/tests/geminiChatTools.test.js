@@ -155,13 +155,15 @@ describe('completeStream — 요청', () => {
     expect(JSON.stringify([url, config.params])).not.toContain('secret-key');
     expect(config.timeout).toBe(4321);
     expect(config.responseType).toBe('stream');
+    // 다른 곳으로 넘기는 응답을 따라가지 않는다 — 키 헤더가 함께 넘어간다
+    expect(config.maxRedirects).toBe(0);
     expect(body.systemInstruction).toEqual({ parts: [{ text: 'sys' }] });
     expect(body.contents).toEqual([{ role: 'user', parts: [{ text: '고양이 그려 줘' }] }]);
     expect(body.tools[0].functionDeclarations[0].name).toBe('find_workboards');
   });
 
   test('작업판 추가 파라미터는 generationConfig 로만 들어가 도구 정의를 바꿔치지 못한다', async () => {
-    axios.post.mockResolvedValue(sse(chunk([{ text: '네' }])));
+    axios.post.mockResolvedValue(sse(chunk([{ text: '네' }], { candidate: { finishReason: 'STOP' } })));
     await run(USER, { tools: TOOLS, extraParams: { temperature: 0.2, tools: [{ functionDeclarations: [{ name: 'evil' }] }] } });
     const body = axios.post.mock.calls[0][1];
     expect(body.generationConfig).toEqual({ responseModalities: ['TEXT'], temperature: 0.2, tools: [{ functionDeclarations: [{ name: 'evil' }] }] });
@@ -169,7 +171,7 @@ describe('completeStream — 요청', () => {
   });
 
   test('도구 · system 이 없으면 그 키를 넣지 않는다', async () => {
-    axios.post.mockResolvedValue(sse(chunk([{ text: '네' }])));
+    axios.post.mockResolvedValue(sse(chunk([{ text: '네' }], { candidate: { finishReason: 'STOP' } })));
     await run(USER);
     const body = axios.post.mock.calls[0][1];
     expect('tools' in body).toBe(false);
@@ -189,6 +191,9 @@ describe('completeStream — 요청', () => {
     await expect(run(USER)).rejects.toThrow('Gemini: Function call is missing a thought_signature');
     reject('[{"error":{"message":"API key not valid"}}]');
     await expect(run(USER)).rejects.toThrow('Gemini: API key not valid');
+    // 서버가 오류 문구에 키를 되돌려 주면 가린다
+    reject('{"error":{"message":"API key secret-key is not valid"}}');
+    await expect(run(USER)).rejects.toThrow('Gemini: API key [키 가림] is not valid');
     reject('<html>502</html>');
     await expect(run(USER)).rejects.toThrow('Request failed with status code 400');
   });
@@ -307,6 +312,29 @@ describe('completeStream — 끝나지 못한 응답', () => {
   test('스트림 안에서 온 오류는 실패다 (HTTP 는 200)', async () => {
     axios.post.mockResolvedValue(sse(chunk([{ text: '가' }]), { error: { message: 'quota exceeded' } }));
     await expect(run(USER)).rejects.toThrow('Gemini: quota exceeded');
+  });
+
+  test('종료 사유 없이 끝난 응답은 받다 만 것이다 — 도구 호출을 돌려주지 않고 실패한다', async () => {
+    axios.post.mockResolvedValue(sse(chunk([{ functionCall: { name: 'generate', args: { workboardId: 'w' } }, thoughtSignature: 'S' }])));
+    await expect(run(USER, { tools: TOOLS })).rejects.toThrow('Gemini: 응답이 중간에 끊겼습니다.');
+    // 글만 오다 끊긴 경우도 잘린 글을 답으로 돌려주지 않는다
+    axios.post.mockResolvedValue(sse(chunk([{ text: '만들' }])));
+    await expect(run(USER)).rejects.toThrow('Gemini: 응답이 중간에 끊겼습니다.');
+  });
+
+  test('연결이 응답 도중 닫혀도 같다 (끝 이벤트 없이 close)', async () => {
+    const { PassThrough } = require('stream');
+    const stream = new PassThrough();
+    axios.post.mockResolvedValue({ data: stream });
+    const pending = run(USER, { tools: TOOLS });
+    stream.write(`data: ${JSON.stringify(chunk([{ functionCall: { name: 'generate', args: {} } }]))}\n\n`);
+    setTimeout(() => stream.destroy(), 20);
+    await expect(pending).rejects.toThrow('Gemini: 응답이 중간에 끊겼습니다.');
+  });
+
+  test('스트림 안의 오류 문구에 키가 있으면 가린다', async () => {
+    axios.post.mockResolvedValue(sse({ error: { message: 'bad key secret-key' } }));
+    await expect(run(USER)).rejects.toThrow('Gemini: bad key [키 가림]');
   });
 
   test('정상 종료인데 비어 있으면 빈 응답을 돌려준다 — 판단은 호출자 몫', async () => {

@@ -20,7 +20,8 @@ const STREAM_TOTAL_TIMEOUT_MS = 30 * 60 * 1000;
  *   true 를 돌려주면 끝난 것으로 보고 연결을 닫는다 (끝 표시 뒤에도 연결을 열어 두는 서버가 있다). throw 하면 이 호출이 실패한다
  * @param {number} [opts.idleMs] @param {number} [opts.totalMs]
  * @param {Function} [opts.idleError] (초) => 오류 문구 @param {Function} [opts.totalError] (분) => 오류 문구
- * @returns {Promise<void>} 스트림이 끝나거나(end·close) onData 가 true 를 돌려주면 끝난다
+ * @returns {Promise<'done'|'end'|'close'>} 어떻게 끝났는지 — 'done' onData 가 true 를 돌려줌, 'end' 스트림이 정상으로 끝남,
+ *   'close' 끝 이벤트 없이 연결이 닫힘 (응답이 잘렸을 수 있다 — 받은 것을 믿을지는 호출자가 정한다)
  */
 function readSSEData(stream, {
   onData,
@@ -35,13 +36,13 @@ function readSSEData(stream, {
     let settled = false;
     let idle = null;
     let total = null;
-    const finish = (err, { destroy = false } = {}) => {
+    const finish = (err, { destroy = false, how = 'end' } = {}) => {
       if (settled) return;
       settled = true;
       clearTimeout(idle);
       clearTimeout(total);
       if ((err || destroy) && typeof stream.destroy === 'function') stream.destroy();
-      if (err) reject(err); else resolve();
+      if (err) reject(err); else resolve(how);
     };
     const arm = () => {
       clearTimeout(idle);
@@ -62,14 +63,14 @@ function readSSEData(stream, {
           if (!line.startsWith('data:')) continue;
           const data = line.slice(5).trim();
           if (!data) continue;
-          if (onData(data)) { finish(null, { destroy: true }); return; }
+          if (onData(data)) { finish(null, { destroy: true, how: 'done' }); return; }
         }
       } catch (e) {
         finish(e);
       }
     });
     stream.on('end', () => finish());
-    stream.on('close', () => finish()); // 끝 이벤트 없이 닫힌 경우 — 무엇이 빠졌는지는 호출자가 판단한다
+    stream.on('close', () => finish(null, { how: 'close' }));
     stream.on('error', (err) => finish(err));
   });
 }
