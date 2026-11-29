@@ -361,9 +361,11 @@ router.post('/integrity/cleanup-orphan-files', requireAdmin, requireNonApiKeyAut
 // 드물게 빠진 기록이 있을 때 여기서 수동으로 돌린다. 기록이 많으면 수십 초 걸린다
 router.post('/integrity/rebuild-history', requireAdmin, async (req, res) => {
   try {
-    const { results, complete } = await require('../services/historyService').rebuild();
+    // 있는 기록도 원본대로 다시 쓴다 — 검색용 글이 어긋난 기록까지 고친다
+    const { results, complete } = await require('../services/historyService').rebuild({ full: true });
     res.json({ success: true, data: { results, complete } });
   } catch (error) {
+    if (error.status === 409) return res.status(409).json({ success: false, message: error.message });
     console.error('History rebuild error:', error);
     res.status(500).json({ success: false, message: '히스토리를 다시 맞추지 못했습니다.' });
   }

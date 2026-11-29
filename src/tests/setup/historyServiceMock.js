@@ -12,6 +12,8 @@ jest.mock('../../services/historyService', () => ({
   refresh: jest.fn(async () => true),
   reconcile: jest.fn(async () => []),
   rebuild: jest.fn(async () => ({ results: [], complete: true })),
-  ensureBuilt: jest.fn(async () => ({ ran: false, complete: true, results: [] })),
+  ensureBuilt: jest.fn(async () => ({ ran: 'recent', complete: true, results: [] })),
+  requireFullRebuild: jest.fn(async () => {}),
+  forgetEntries: jest.fn(async () => 0),
   ORPHAN_GRACE_MS: 10 * 60 * 1000,
 }));

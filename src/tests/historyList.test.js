@@ -20,6 +20,9 @@ jest.mock('../services/historyKinds', () => {
   return { KINDS, LISTED_KINDS: KINDS.filter((k) => k.listed).map((k) => k.kind) };
 });
 
+let mockBusy = { backup: false, restore: false };
+jest.mock('../middleware/backupLock', () => ({ isBackupInProgress: () => mockBusy.backup, isRestoreInProgress: () => mockBusy.restore }));
+
 const mongoose = require('mongoose');
 const HistoryEntry = require('../models/HistoryEntry');
 const historyService = require('../services/historyService');
@@ -179,24 +182,37 @@ describe('listHistory', () => {
     expect(warn).toHaveBeenCalled();
   });
 
-  test('원본이 붙지 않은 오래된 기록은 그 자리에서 정리를 맡긴다 — 종류의 모델별로 한 번, 방금 쓴 기록은 빼고', async () => {
+  test('원본이 붙지 않은 기록은 그 자리에서 정리를 맡긴다 — 종류의 모델별로 한 번, 읽은 기록 · 내 것 · 유예 시각과 함께', async () => {
     jest.spyOn(console, 'warn').mockImplementation(() => {});
-    historyService.forget.mockClear();
+    historyService.forgetEntries.mockClear();
     put({ minutesAgo: 1 });
     const goneJob = put({ minutesAgo: 2, source: false });
     const goneChat = put({ kind: 'chat', mediaType: 'text', minutesAgo: 3, source: false });
     const goneConv = put({ kind: 'conversation', mediaType: 'text', minutesAgo: 4, source: false });
-    put({ minutesAgo: 5, source: false, writtenAt: new Date() }); // 방금 쓴 기록 — 원본 저장을 기다리는 중일 수 있다
     await list();
-    const calls = Object.fromEntries(historyService.forget.mock.calls.map(([model, ids]) => [model, ids.map(String).sort()]));
+    const calls = Object.fromEntries(historyService.forgetEntries.mock.calls.map(([model, entries]) => [model, entries.map((e) => String(e.refId)).sort()]));
     expect(calls).toEqual({ ImageGenerationJob: [goneJob.refId], ConversationJob: [goneChat.refId, goneConv.refId].sort() });
+    for (const [, , scope] of historyService.forgetEntries.mock.calls) {
+      expect(scope.userId).toBe(ME);
+      expect(Date.now() - scope.before.getTime()).toBeGreaterThanOrEqual(historyService.ORPHAN_GRACE_MS);
+    }
+  });
+
+  test.each([['복원', { restore: true }], ['백업', { backup: true }]])('%s 중에는 원본 없는 기록을 지우지 않는다 (복원이 원본을 비웠다 다시 채우는 사이일 수 있다)', async (_label, busy) => {
+    historyService.forgetEntries.mockClear();
+    mockBusy = { backup: false, restore: false, ...busy };
+    put({ minutesAgo: 2, source: false });
+    const result = await list();
+    mockBusy = { backup: false, restore: false };
+    expect(result.items).toEqual([]);
+    expect(historyService.forgetEntries).not.toHaveBeenCalled();
   });
 
   test('원본이 다 붙으면 정리를 부르지 않는다', async () => {
-    historyService.forget.mockClear();
+    historyService.forgetEntries.mockClear();
     put({ minutesAgo: 1 }); put({ kind: 'chat', mediaType: 'text', minutesAgo: 2 });
     await list();
-    expect(historyService.forget).not.toHaveBeenCalled();
+    expect(historyService.forgetEntries).not.toHaveBeenCalled();
   });
 
   test('종류마다 원본 조회는 한 번이다 (줄마다 조회하지 않는다)', async () => {

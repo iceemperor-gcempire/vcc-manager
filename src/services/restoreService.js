@@ -367,6 +367,9 @@ async function executeRestore(jobId, zipPath, options = {}) {
 
     // 데이터베이스 복구
     if (!options.skipDatabase) {
+      // 원본을 쓰기 전에 "히스토리를 전부 다시 써야 한다"고 적어 둔다 (#1348). 복원이 도중에 죽거나 다시 쓰기가
+      // 실패해도 표시가 남아 다음 서버 시작이 다시 쓴다. 표시는 백업에 없는 컬렉션에 있어 복원이 덮지 못한다
+      await require('./historyService').requireFullRebuild();
       for (const config of BACKUP_COLLECTIONS) {
         const name = config.name;
         currentStep++;

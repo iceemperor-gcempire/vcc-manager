@@ -139,3 +139,22 @@ describe('맞추기가 도는 곳', () => {
     expect(reconcileAt).toBeLessThan(server.indexOf('await initializeQueues()'));
   });
 });
+
+describe('복원', () => {
+  test('원본을 쓰기 전에 "히스토리를 전부 다시 써야 한다"고 적고, 끝에서 다시 쓴다', () => {
+    const restore = read(path.join(SRC, 'services/restoreService.js'));
+    const flagAt = restore.indexOf("historyService').requireFullRebuild()");
+    const writeAt = restore.indexOf('for (const config of BACKUP_COLLECTIONS)');
+    const rebuildAt = restore.indexOf("historyService').rebuild({ full: true })");
+    expect(flagAt).toBeGreaterThan(-1);
+    expect(flagAt).toBeLessThan(writeAt);
+    expect(rebuildAt).toBeGreaterThan(writeAt);
+  });
+
+  test('판 표시는 백업에 넣지 않는다 — 넣으면 기록 없이 "다 만들었다"고 적힌 DB 가 복원된다', () => {
+    const { BACKUP_COLLECTIONS } = require('../services/backupCollections');
+    const names = BACKUP_COLLECTIONS.map((c) => c.name);
+    expect(names).not.toContain('HistoryState');
+    expect(names).not.toContain('HistoryEntry');
+  });
+});

@@ -110,18 +110,20 @@ async function listHistory(userId, params) {
  * 방금 쓴 기록(원본 저장을 기다리는 중일 수 있다)은 두고 본다. 실패해도 목록은 그대로 준다
  */
 async function sweepMissing(missing, userId) {
-  const settled = Date.now() - historyService.ORPHAN_GRACE_MS;
+  // 복원 · 백업 중에는 지우지 않는다 — 복원이 원본을 비웠다 다시 채우는 사이에 "없다"고 보고 지우게 된다
+  const { isBackupInProgress, isRestoreInProgress } = require('../middleware/backupLock');
+  if (isBackupInProgress() || isRestoreInProgress()) return;
+  const before = new Date(Date.now() - historyService.ORPHAN_GRACE_MS);
   const byModel = new Map();
   for (const entry of missing) {
-    if (!entry.createdAt || new Date(entry.createdAt).getTime() >= settled) continue;
     const modelName = KINDS.find((k) => k.kind === entry.kind)?.modelName;
     if (!modelName) continue;
     if (!byModel.has(modelName)) byModel.set(modelName, []);
-    byModel.get(modelName).push(entry.refId);
+    byModel.get(modelName).push(entry);
   }
   let removed = 0;
-  for (const [modelName, ids] of byModel) removed += await historyService.forget(modelName, ids);
-  console.warn(`[history] 원본이 붙지 않은 기록 ${missing.length}건을 목록에서 뺐다 (user=${userId}) — 그중 원본이 없는 ${removed}건을 지웠다`);
+  for (const [modelName, entries] of byModel) removed += await historyService.forgetEntries(modelName, entries, { userId, before });
+  console.warn(`[history] 원본이 붙지 않은 기록 ${missing.length}건을 목록에서 뺐다 (user=${userId}) — 그중 원본이 없는 오래된 ${removed}건을 지웠다`);
 }
 
 /**
