@@ -76,25 +76,42 @@ router.get('/workboards', requireAuth, async (req, res) => {
   }
 });
 
-// GET /sessions — 내 채팅 대화 목록 (최근에 쓴 순). 메시지는 싣지 않는다
+// GET /sessions — 내 채팅 대화 목록 (최근에 쓴 순). 메시지는 싣지 않는다.
+//   이어 읽기는 before(앞서 받은 마지막 항목의 updatedAt) + beforeId(그 항목의 id)로 한다 (#1342) —
+//   page 로 건너뛰면 읽는 사이 대화가 갱신돼 순서가 밀릴 때 항목이 빠지거나 두 번 나온다
 router.get('/sessions', requireAuth, async (req, res) => {
   try {
     const page = Math.max(parseInt(req.query.page, 10) || 1, 1);
     const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 30, 1), 100);
-    const filter = { userId: req.user._id, kind: 'chat' };
+    const mine = { userId: req.user._id, kind: 'chat' };
+    let filter = mine;
+    let cursor = false;
+    if (req.query.before !== undefined) {
+      const before = new Date(String(req.query.before));
+      if (Number.isNaN(before.getTime())) return res.status(400).json({ message: 'before 는 시각(ISO 8601)이어야 합니다.' });
+      const { beforeId } = req.query;
+      if (beforeId !== undefined && !isId(beforeId)) return res.status(400).json({ message: 'beforeId 가 올바르지 않습니다.' });
+      cursor = true;
+      // 같은 시각의 항목은 id 로 가른다 — beforeId 가 없으면 그 시각의 항목은 모두 이미 받은 것으로 친다
+      filter = {
+        ...mine,
+        $or: [{ updatedAt: { $lt: before } }, ...(beforeId ? [{ updatedAt: before, _id: { $lt: new mongoose.Types.ObjectId(beforeId) } }] : [])],
+      };
+    }
     const [items, total] = await Promise.all([
       ConversationJob.find(filter)
         .select('title status model workboardId createdAt updatedAt')
-        .sort({ updatedAt: -1 })
-        .skip((page - 1) * limit)
+        .sort({ updatedAt: -1, _id: -1 })
+        .skip(cursor ? 0 : (page - 1) * limit)
         .limit(limit)
         .populate('workboardId', 'name')
         .lean(),
-      ConversationJob.countDocuments(filter),
+      ConversationJob.countDocuments(mine),
     ]);
     // turnInProgress — 응답을 받는 중인지는 서버가 판정해 준다 (죽은 턴 기준이 여기 한 곳에만 있게)
     const sessions = items.map((s) => ({ ...s, turnInProgress: isTurnInProgress(s) }));
-    res.json({ success: true, data: { sessions, pagination: { current: page, pages: Math.ceil(total / limit), total } } });
+    console.log(`[chat] sessions ${cursor ? 'cursor' : `page=${page}`} limit=${limit} returned=${sessions.length} total=${total}`);
+    res.json({ success: true, data: { sessions, pagination: { current: cursor ? null : page, pages: Math.ceil(total / limit), total } } });
   } catch (error) {
     console.error('Chat sessions error:', error);
     res.status(500).json({ message: error.message });

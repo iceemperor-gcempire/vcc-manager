@@ -20,6 +20,7 @@ import { sendKey, pickRequestId, mayHaveBeenSaved, sameTarget, newRequestId } fr
 import { MAX_LIVE_TURNS, liveFor, liveCount, canStartLive, addLive, patchLive, removeLive } from '../utils/liveTurns';
 import ChatComposer, { MAX_CHAT_ATTACHMENTS, addAttachments } from '../components/chat/ChatComposer';
 import ChatJobPanel from '../components/chat/ChatJobPanel';
+import { SESSION_PAGE_SIZE, mergeSessionPages, pushedOutSessions, nextSessionCursor } from '../utils/chatSessionPages';
 import config from '../config';
 import {
   toChatRows, applyChatEvent, emptyLiveTurn, mergeJobs, isJobActive, isSessionBusy,
@@ -105,13 +106,39 @@ export default function Chat() {
   const boardsQuery = useQuery({ queryKey: ['chatWorkboards'], queryFn: () => chatAPI.getWorkboards().then((r) => r.data.data), staleTime: 60 * 1000 });
   const sessionsQuery = useQuery({
     queryKey: ['chatSessions'],
-    queryFn: () => chatAPI.getSessions({ limit: 100 }).then((r) => r.data.data),
+    queryFn: () => chatAPI.getSessions({ limit: SESSION_PAGE_SIZE }).then((r) => r.data.data),
     staleTime: 0,
     // '응답 중' 인 대화가 있으면 걷힐 때까지 다시 읽는다 — 그 대화를 열어 두지 않아도 (다른 탭 · 새 대화 화면)
     refetchInterval: (query) => ((query.state.data?.sessions || []).some((x) => x.turnInProgress) ? config.monitoring.recentJobsInterval : false),
   });
   const boards = boardsQuery.data?.workboards || [];
-  const sessions = sessionsQuery.data?.sessions || [];
+  // 첫 쪽은 위 조회가 주기적으로 다시 읽고, 그보다 오래된 대화는 "더 보기"로 이어 읽어 따로 든다 (#1342)
+  const firstSessions = sessionsQuery.data?.sessions;
+  const [olderSessions, setOlderSessions] = useState([]);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const prevFirst = useRef(null);
+  useEffect(() => {
+    if (!firstSessions) return;
+    // 새 대화가 생겨 첫 쪽 끝에서 밀려난 대화는 이어 읽은 쪽으로 옮긴다 — 목록 사이가 비지 않게
+    const pushed = pushedOutSessions(prevFirst.current, firstSessions);
+    prevFirst.current = firstSessions;
+    if (pushed.length > 0) setOlderSessions((cur) => [...cur, ...pushed]);
+  }, [firstSessions]);
+  const sessions = useMemo(() => mergeSessionPages(firstSessions, olderSessions), [firstSessions, olderSessions]);
+  const hasMoreSessions = sessions.length < (sessionsQuery.data?.pagination?.total || 0);
+  const loadMoreSessions = async () => {
+    const cursor = nextSessionCursor(sessions);
+    if (!cursor || loadingMore) return;
+    setLoadingMore(true);
+    try {
+      const more = await chatAPI.getSessions({ limit: SESSION_PAGE_SIZE, ...cursor }).then((r) => r.data.data.sessions || []);
+      if (mounted.current) setOlderSessions((cur) => [...cur, ...more]);
+    } catch (err) {
+      toast.error(err.response?.data?.message || '대화 목록을 더 불러오지 못했습니다.');
+    } finally {
+      if (mounted.current) setLoadingMore(false);
+    }
+  };
 
   const liveHere = !!live;
   const sessionQuery = useQuery({
@@ -286,6 +313,7 @@ export default function Chat() {
   const handleRename = async (s, title) => {
     try {
       await chatAPI.renameSession(s._id, title);
+      setOlderSessions((cur) => cur.map((x) => (x._id === s._id ? { ...x, title } : x)));
       queryClient.invalidateQueries({ queryKey: ['chatSessions'] });
       queryClient.invalidateQueries({ queryKey: sessionKey(s._id) }); // 열어 둔 대화의 제목도
     } catch (err) {
@@ -296,6 +324,7 @@ export default function Chat() {
     if (!(await confirm(DELETE_CONFIRM))) return;
     try {
       await chatAPI.deleteSession(s._id);
+      setOlderSessions((cur) => cur.filter((x) => x._id !== s._id));
       queryClient.removeQueries({ queryKey: sessionKey(s._id) });
       queryClient.invalidateQueries({ queryKey: ['chatSessions'] });
       queryClient.invalidateQueries({ queryKey: ['historyConvs'] });
@@ -318,6 +347,9 @@ export default function Chat() {
       onNew={handleNew}
       onRename={handleRename}
       onDelete={handleDelete}
+      hasMore={hasMoreSessions}
+      loadingMore={loadingMore}
+      onLoadMore={loadMoreSessions}
     />
   );
   const jobPanel = (

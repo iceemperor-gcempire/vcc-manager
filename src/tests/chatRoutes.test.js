@@ -126,6 +126,55 @@ describe('대화 목록·상세·제목·삭제', () => {
     expect(seen).toEqual({ limit: used, skip: used });
   });
 
+  describe('GET /sessions — 이어 읽기 (#1342)', () => {
+    const capture = () => {
+      const seen = {};
+      const c = chain([]); c.limit = (n) => { seen.limit = n; return c; }; c.skip = (n) => { seen.skip = n; return c; }; c.sort = (o) => { seen.sort = o; return c; };
+      ConversationJob.find.mockImplementation((f) => { seen.filter = f; return c; });
+      ConversationJob.countDocuments.mockResolvedValue(250);
+      return seen;
+    };
+    const AT = '2026-11-01T00:00:00.000Z';
+
+    test('before + beforeId — 그 항목보다 오래된 내 채팅 대화만, 건너뛰기 없이', async () => {
+      const seen = capture();
+      const res = await request(app).get(`/api/chat/sessions?before=${AT}&beforeId=${CONV}&limit=30&page=4`);
+      expect(res.status).toBe(200);
+      expect(seen.skip).toBe(0); // page 는 무시한다
+      expect(seen.sort).toEqual({ updatedAt: -1, _id: -1 });
+      expect(seen.filter.userId).toBe(ME);
+      expect(seen.filter.kind).toBe('chat');
+      expect(seen.filter.$or[0]).toEqual({ updatedAt: { $lt: new Date(AT) } });
+      expect(seen.filter.$or[1].updatedAt).toEqual(new Date(AT));
+      expect(String(seen.filter.$or[1]._id.$lt)).toBe(CONV);
+      // 전체 수는 이어 읽기 조건 없이 센다 — 화면이 더 있는지 판단한다
+      expect(ConversationJob.countDocuments).toHaveBeenCalledWith({ userId: ME, kind: 'chat' });
+      expect(res.body.data.pagination.total).toBe(250);
+    });
+
+    test('beforeId 없이 before 만 — 그 시각보다 앞선 것만', async () => {
+      const seen = capture();
+      await request(app).get(`/api/chat/sessions?before=${AT}`);
+      expect(seen.filter.$or).toEqual([{ updatedAt: { $lt: new Date(AT) } }]);
+    });
+
+    test.each([['before=어제', /before/], [`before=${AT}&beforeId=abc`, /beforeId/]])('틀린 값 %s 은 400 — 조건 없이 전부 읽지 않는다', async (query, message) => {
+      capture();
+      const res = await request(app).get(`/api/chat/sessions?${encodeURI(query)}`);
+      expect(res.status).toBe(400);
+      expect(res.body.message).toMatch(message);
+      expect(ConversationJob.find).not.toHaveBeenCalled();
+    });
+
+    test('before 가 없으면 예전처럼 page 로 읽는다', async () => {
+      const seen = capture();
+      const res = await request(app).get('/api/chat/sessions?limit=30&page=2');
+      expect(seen.skip).toBe(30);
+      expect(seen.filter).toEqual({ userId: ME, kind: 'chat' });
+      expect(res.body.data.pagination).toEqual({ current: 2, pages: 9, total: 250 });
+    });
+  });
+
   test('GET /sessions/:id — 대화와 그 대화에서 만든 내 작업', async () => {
     ConversationJob.findById.mockResolvedValue(chatDoc());
     ImageGenerationJob.find.mockReturnValue(chain([{ _id: hex('j'), status: 'completed' }]));
