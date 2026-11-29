@@ -136,6 +136,26 @@ describe('대화 목록·상세·제목·삭제', () => {
     expect(res.body.data.jobs).toEqual([{ _id: hex('j'), status: 'completed' }]);
   });
 
+  test('GET /sessions/:id/jobs — 그 대화에서 만든 내 작업만, 메시지는 싣지 않는다 (#1342)', async () => {
+    ConversationJob.findById.mockResolvedValue(chatDoc());
+    ImageGenerationJob.find.mockReturnValue(chain([{ _id: hex('j'), status: 'processing' }]));
+    const res = await request(app).get(`/api/chat/sessions/${CONV}/jobs`);
+    expect(res.status).toBe(200);
+    expect(ImageGenerationJob.find).toHaveBeenCalledWith({ conversationId: CONV, userId: ME });
+    expect(res.body.data).toEqual({ jobs: [{ _id: hex('j'), status: 'processing' }] });
+  });
+
+  test.each([
+    ['남의 대화', () => chatDoc({ userId: hex('9') })],
+    ['채팅이 아닌 대화', () => chatDoc({ kind: undefined })],
+    ['없는 대화', () => null],
+  ])('GET /sessions/:id/jobs — %s 는 404, 작업을 읽지 않는다', async (_n, doc) => {
+    ConversationJob.findById.mockResolvedValue(doc());
+    const res = await request(app).get(`/api/chat/sessions/${CONV}/jobs`);
+    expect(res.status).toBe(404);
+    expect(ImageGenerationJob.find).not.toHaveBeenCalled();
+  });
+
   test('응답을 받는 중인지는 서버가 알려 준다 — 오래 멈춘 processing 은 아니다 (#1288)', async () => {
     ImageGenerationJob.find.mockReturnValue(chain([]));
     ConversationJob.findById.mockResolvedValue(chatDoc({ status: 'processing', updatedAt: new Date() }));

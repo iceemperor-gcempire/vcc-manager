@@ -58,6 +58,7 @@ function useFillHeight(bottomGap) {
 
 const sessionKey = (id) => ['chatSession', id];
 const sessionFetch = (id) => () => chatAPI.getSession(id).then((r) => r.data.data);
+const sessionJobsKey = (id) => ['chatSessionJobs', id];
 
 const NEW_DRAFT = 'new';
 const EMPTY_DRAFT = Object.freeze({ text: '', attachments: [] });
@@ -126,6 +127,20 @@ export default function Chat() {
       return d && (isSessionBusy(d) || (d.jobs || []).some(isJobActive)) ? config.monitoring.recentJobsInterval : false;
     },
   });
+  // 받는 동안의 작업 패널 (#1342) — 대화 전체는 다시 읽지 못하므로(위) 작업만 따로 읽는다.
+  // 이 턴에서 작업이 등록된 뒤부터, 끝나지 않은 작업이 있는 동안 계속 읽는다
+  const liveJobCount = liveHere ? live.turn.jobs.length : 0;
+  const liveJobsQuery = useQuery({
+    queryKey: sessionJobsKey(sessionId),
+    queryFn: () => chatAPI.getSessionJobs(sessionId).then((r) => r.data.data.jobs),
+    enabled: !!sessionId && liveHere && liveJobCount > 0,
+    staleTime: 0,
+    retry: false,
+    refetchInterval: (query) => (!query.state.data || query.state.data.some(isJobActive) ? config.monitoring.recentJobsInterval : false),
+  });
+  // 이 턴에서 작업이 하나 더 등록되면 바로 다시 읽는다 (앞선 작업이 다 끝나 주기 조회가 멈춰 있을 수 있다)
+  const refetchLiveJobs = liveJobsQuery.refetch;
+  useEffect(() => { if (liveJobCount > 1) refetchLiveJobs(); }, [liveJobCount, refetchLiveJobs]);
   const detail = sessionId ? sessionQuery.data : null;
   const session = detail?.session || null;
   const serverJobs = detail?.jobs || null;
@@ -153,8 +168,8 @@ export default function Chat() {
   }, [session, liveHere, live]);
   const jobs = useMemo(
     // 작업은 가장 새로 읽은 목록을 쓴다 — 받는 동안 도착한 조회가 앞선 작업의 완료를 담고 있을 수 있다
-    () => (liveHere ? mergeJobs(serverJobs || live.baseJobs, live.turn.jobs) : mergeJobs(serverJobs, [])),
-    [serverJobs, liveHere, live],
+    () => (liveHere ? mergeJobs(liveJobsQuery.data || serverJobs || live.baseJobs, live.turn.jobs) : mergeJobs(serverJobs, [])),
+    [serverJobs, liveHere, live, liveJobsQuery.data],
   );
   const activeJobs = jobs.filter(isJobActive).length;
 
@@ -176,6 +191,8 @@ export default function Chat() {
       }
     } catch (_) { /* 다시 읽기 실패 — 아래에서 스트림 표시를 걷으면 쿼리가 스스로 다시 읽는다 */ }
     queryClient.invalidateQueries({ queryKey: ['chatSessions'] });
+    // 받는 동안 읽어 둔 작업 목록은 버린다 — 다음 턴이 저장본보다 옛 목록을 잠깐 보이지 않게
+    if (sid) queryClient.removeQueries({ queryKey: sessionJobsKey(sid) });
     if (mounted.current) setLive(null);
   }, [queryClient]);
 

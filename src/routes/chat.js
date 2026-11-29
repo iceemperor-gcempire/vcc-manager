@@ -101,22 +101,39 @@ router.get('/sessions', requireAuth, async (req, res) => {
   }
 });
 
+/** 이 대화에서 만든 내 작업 (만든 순, 결과 미디어 포함) — 대화 상세와 작업만 읽는 조회가 같은 꼴을 쓴다 */
+const findChatJobs = (conversationId, userId) => ImageGenerationJob.find({ conversationId, userId })
+  .sort({ createdAt: 1 })
+  .select('-workflowData -resolvedWorkflowData')
+  .populate('workboardId', 'name outputFormat')
+  .populate('resultImages')
+  .populate('resultVideos')
+  .populate('resultAudios');
+
 // GET /sessions/:id — 대화 전체 + 이 대화에서 만든 작업 (작업 패널용, 결과 미디어 포함)
 router.get('/sessions/:id', requireAuth, async (req, res) => {
   try {
     const conversation = await loadMyChat(req, res);
     if (!conversation) return;
     await conversation.populate('workboardId', 'name isActive');
-    const jobs = await ImageGenerationJob.find({ conversationId: conversation._id, userId: req.user._id })
-      .sort({ createdAt: 1 })
-      .select('-workflowData -resolvedWorkflowData')
-      .populate('workboardId', 'name outputFormat')
-      .populate('resultImages')
-      .populate('resultVideos')
-      .populate('resultAudios');
+    const jobs = await findChatJobs(conversation._id, req.user._id);
     res.json({ success: true, data: { session: conversation, jobs, turnInProgress: isTurnInProgress(conversation) } });
   } catch (error) {
     console.error('Chat session get error:', error);
+    res.status(500).json({ message: error.message });
+  }
+});
+
+// GET /sessions/:id/jobs — 이 대화에서 만든 작업만 (#1342). 화면이 응답을 스트림으로 받는 동안에는 대화 전체를
+// 다시 읽지 않는다 (저장본과 스트림이 같은 메시지를 두 번 그린다) — 그동안 작업 패널은 이 조회로 갱신한다
+router.get('/sessions/:id/jobs', requireAuth, async (req, res) => {
+  try {
+    const conversation = await loadMyChat(req, res);
+    if (!conversation) return;
+    const jobs = await findChatJobs(conversation._id, req.user._id);
+    res.json({ success: true, data: { jobs } });
+  } catch (error) {
+    console.error('Chat session jobs error:', error);
     res.status(500).json({ message: error.message });
   }
 });
