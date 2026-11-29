@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import {
   Box,
   Paper,
@@ -45,13 +45,12 @@ import {
   Notes,
   CheckBox as CheckBoxIcon,
 } from '@mui/icons-material';
-import { useInfiniteQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import { useInfiniteQuery, useQuery, useMutation, useQueryClient, keepPreviousData } from '@tanstack/react-query';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import toast from 'react-hot-toast';
 import {
   jobAPI,
-  conversationAPI,
-  dashboardAPI,
+  historyAPI,
   workboardAPI,
   promptDataAPI,
   userAPI,
@@ -72,7 +71,9 @@ import { formatDuration } from '../utils/formatDuration';   // #879
 import JobMemoDialog from '../components/common/JobMemoDialog';   // #879
 import { buildHistorySubtitle, canContinueHistoryItem, MEDIA_ITEM_TYPES } from '../utils/historyItems';
 import { isSelectable, selectableIds, toggleId, toggleAll, pruneSelection } from '../utils/historySelection';   // #902
-import { mergeHistory, nextPageOf, collectPages, pollIntervalFor, HISTORY_PAGE_SIZE } from '../utils/historyMerge';
+import {
+  HISTORY_SEARCH_DELAY_MS, segmentOf, historyListParams, historyCountParams, nextBeforeOf, collectEntries, pollIntervalFor,
+} from '../utils/historyFeed';
 import {
   buildWorkboardPickerContinue,
   storeContinueJobData,
@@ -129,18 +130,19 @@ function projectFromTags(tags = []) {
 }
 
 // ---- 정규화 -------------------------------------------------------------
-function jobToItem(job) {
+function jobToItem(job, mediaType) {
   // 오디오 (#805) — 썸네일이 없어 type 을 따로 둔다
   const isAudio = (job.resultAudios?.length || 0) > 0;
   const isVideo = (job.resultVideos?.length || 0) > 0;
-  const type = isAudio ? 'audio' : isVideo ? 'video' : 'image';
+  // 종류는 서버가 정한 것(작업판의 출력 종류)을 쓴다 — 결과물로 보면 실패한 영상 작업이 이미지가 된다 (#1348)
+  const type = mediaType || (isAudio ? 'audio' : isVideo ? 'video' : 'image');
   const results = isAudio ? job.resultAudios : isVideo ? job.resultVideos : job.resultImages;
   return {
     id: job._id,
     kind: 'job',
     type,
     time: new Date(job.createdAt),
-    title: job.workboardId?.name || (isAudio ? '오디오 생성' : isVideo ? '영상 생성' : '이미지 생성'),
+    title: job.workboardId?.name || (type === 'audio' ? '오디오 생성' : type === 'video' ? '영상 생성' : '이미지 생성'),
     projectName: projectFromTags(job.inputData?.tags),
     model: extractModel(job.inputData?.aiModel),
     res: extractSize(job),
@@ -191,6 +193,14 @@ function runToItem(run) {
     status: mapStatus(run.status),
     raw: run,
   };
+}
+
+/** 통합 목록의 항목을 화면 항목으로. 모르는 종류는 버린다 */
+function entryToItem(entry) {
+  if (entry.kind === 'generation') return jobToItem(entry.item, entry.mediaType);
+  if (entry.kind === 'conversation' || entry.kind === 'chat') return convToItem(entry.item);
+  if (entry.kind === 'pipelineRun') return runToItem(entry.item);
+  return null;
 }
 
 // ---- 좌측 비주얼 --------------------------------------------------------
@@ -572,60 +582,48 @@ function JobHistory() {
   const setSeg = (v) => setParam('seg', v === 'all' ? '' : v);
   const setSearch = (v) => setParam('q', v);
 
-  // 데이터 — 세 기록을 따로, 페이지 단위로 이어 받는다 (#1317)
-  const pickJobs = (r) => r?.data?.jobs;
-  const pickConvs = (r) => r?.data?.data?.conversations;
-  const pickRuns = (r) => r?.data?.data?.runs;
-  // poll: 주기적으로 다시 읽을 기록이면 목록을 꺼내는 함수를 준다 (여러 페이지를 펼쳤을 때는 진행 중인 것이 있을 때만 돈다)
-  const pager = (key, fetchPage, pickPagination, pollList) => ({
-    queryKey: [key],
-    queryFn: ({ pageParam }) => fetchPage({ limit: HISTORY_PAGE_SIZE, page: pageParam }),
-    initialPageParam: 1,
-    getNextPageParam: (lastPage) => nextPageOf(pickPagination(lastPage)),
-    ...(pollList ? { refetchInterval: (query) => pollIntervalFor(query.state.data, pollList, config.monitoring.recentJobsInterval) } : {}),
+  // 검색어는 다 치고 나서 보낸다 — 글자마다 요청하지 않는다
+  const [searchSent, setSearchSent] = useState(search);
+  useEffect(() => {
+    const timer = setTimeout(() => setSearchSent(search), HISTORY_SEARCH_DELAY_MS);
+    return () => clearTimeout(timer);
+  }, [search]);
+
+  // 데이터 — 서버가 한 목록으로 준다 (#1348). 종류 · 검색은 서버가 거르고, 마지막 항목의 위치로 이어 받는다
+  const view = { seg: segmentOf(seg), q: searchSent };
+  const historyQ = useInfiniteQuery({
+    queryKey: ['history', 'list', view.seg, view.q.trim()],
+    queryFn: ({ pageParam }) => historyAPI.list(historyListParams({ ...view, before: pageParam })),
+    initialPageParam: null,
+    getNextPageParam: nextBeforeOf,
+    // 탭 · 검색어를 바꾸는 동안 앞의 목록을 그대로 둔다 (빈 화면이 깜빡이지 않게)
+    placeholderData: keepPreviousData,
+    refetchInterval: (query) => pollIntervalFor(query.state.data, config.monitoring.recentJobsInterval),
   });
-  const jobsQ = useInfiniteQuery(pager('historyJobs', jobAPI.getMy, (r) => r?.data?.pagination, pickJobs));
-  const convsQ = useInfiniteQuery(pager('historyConvs', conversationAPI.getMy, (r) => r?.data?.data?.pagination));
-  const runsQ = useInfiniteQuery(pager('historyRuns', dashboardAPI.getAllPipelineRuns, (r) => r?.data?.data?.pagination, pickRuns));
+  const countsQ = useQuery({
+    queryKey: ['history', 'counts', view.q.trim()],
+    queryFn: () => historyAPI.counts(historyCountParams(view)),
+    placeholderData: keepPreviousData,
+    refetchInterval: config.monitoring.queueStatusInterval,
+  });
 
-  const loading = jobsQ.isLoading || convsQ.isLoading || runsQ.isLoading;
-  const loadingMore = jobsQ.isFetchingNextPage || convsQ.isFetchingNextPage || runsQ.isFetchingNextPage;
+  const loading = historyQ.isLoading;
+  const loadingMore = historyQ.isFetchingNextPage;
+  const hasMore = !!historyQ.hasNextPage;
+  // 탭 · 검색어를 바꿔 새 목록을 기다리는 중 — 보이는 것은 **앞의 조건의** 목록이다.
+  // 이 동안에는 고르기 · 지우기를 열지 않는다: 화면에 보이는 것과 지금 조건이 다르다 (#1314)
+  const settling = historyQ.isPlaceholderData || search.trim() !== searchSent.trim();
 
-  // 세 기록을 따로 받아 오므로, 모두 빠짐없이 받아진 구간까지만 보여 준다.
-  // 그냥 합치면 드문드문한 기록(대화)의 옛 항목이 최근 작업 사이에 끼고, 더 불러올 때마다 목록이 다시 섞인다
-  const { items, hasMore, loadNext } = useMemo(() => mergeHistory([
-    { items: collectPages(jobsQ.data?.pages, pickJobs).map(jobToItem), hasMore: !!jobsQ.hasNextPage },
-    { items: collectPages(convsQ.data?.pages, pickConvs).map(convToItem), hasMore: !!convsQ.hasNextPage },
-    { items: collectPages(runsQ.data?.pages, pickRuns).map(runToItem), hasMore: !!runsQ.hasNextPage },
-  ]), [jobsQ.data, convsQ.data, runsQ.data, jobsQ.hasNextPage, convsQ.hasNextPage, runsQ.hasNextPage]);
+  const items = useMemo(() => collectEntries(historyQ.data?.pages).map(entryToItem).filter(Boolean), [historyQ.data]);
 
-  // 가장 덜 내려간 기록만 한 페이지 더 받는다 (mergeHistory 에 넘긴 순서와 같다)
-  const loadMore = () => {
-    [jobsQ, convsQ, runsQ].forEach((q, i) => {
-      // 돌고 있는 다시 읽기를 끊지 않는다 — 끊으면 그 사이 바뀐 상태를 놓친다
-      if (loadNext[i] && q.hasNextPage && !q.isFetchingNextPage) q.fetchNextPage({ cancelRefetch: false });
-    });
-  };
+  // 돌고 있는 다시 읽기를 끊지 않는다 — 끊으면 그 사이 바뀐 상태를 놓친다
+  const loadMore = () => { if (hasMore && !loadingMore) historyQ.fetchNextPage({ cancelRefetch: false }); };
 
-  const counts = useMemo(() => ({
-    all: items.length,
-    pipeline: items.filter((i) => i.type === 'pipeline').length,
-    image: items.filter((i) => i.type === 'image').length,
-    video: items.filter((i) => i.type === 'video').length,
-    audio: items.filter((i) => i.type === 'audio').length,   // #818
-    text: items.filter((i) => i.type === 'text').length,
-  }), [items]);
+  // 탭의 수는 받아 온 구간이 아니라 실제 건수다
+  const counts = countsQ.data?.data?.data?.counts || {};
 
-  const visible = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    return items
-      .filter((i) => seg === 'all' || i.type === seg)
-      .filter((i) => {
-        if (!q) return true;
-        return [i.title, i.projectName, i.model, i.preview, i.input, i.memo]
-          .filter(Boolean).join(' ').toLowerCase().includes(q);
-      });
-  }, [items, seg, search]);
+  // 종류 · 검색은 서버가 걸렀다 — 받은 것이 곧 보이는 것이다
+  const visible = items;
 
   // ---- 메뉴 / 다이얼로그 상태 ----
   const [menuAnchor, setMenuAnchor] = useState(null);
@@ -644,6 +642,8 @@ function JobHistory() {
 
   // 목록이 바뀌면 사라진 항목을 선택에서 뺀다 (#902)
   React.useEffect(() => { setSelected((prev) => pruneSelection(prev, visible)); }, [visible]);
+  // 탭 · 검색어를 바꾸면 고른 것을 버린다 — 앞의 조건에서 고른 것을 새 조건의 목록에서 지우지 않는다
+  React.useEffect(() => { setSelectMode(false); setSelected(new Set()); }, [seg, search]);
   // ESC 로 선택 모드 종료
   React.useEffect(() => {
     if (!selectMode) return undefined;
@@ -658,7 +658,7 @@ function JobHistory() {
   // ---- mutations ----
   // 재시도/취소/삭제는 프로젝트 상세 패널(JobHistoryPanel)과 동작을 공유한다 (#728).
   // 예전에는 각자 구현이라 이 화면에만 재시도가 빠져 있었다.
-  const jobActions = useJobActions({ invalidateKeys: ['historyJobs', 'historyConvs'] });
+  const jobActions = useJobActions({ invalidateKeys: ['history'] });
   const { continueSameWorkboard, continueCrossWorkboard } = useContinueJob();   // #808
   const savePromptMutation = useMutation({ mutationFn: promptDataAPI.create,
     onSuccess: () => { toast.success('프롬프트 데이터가 저장되었습니다'); setSaveJob(null); },
@@ -692,6 +692,7 @@ function JobHistory() {
   const handleToggleSelect = (id) => setSelected((prev) => toggleId(prev, id));
   const handleToggleAll = () => setSelected((prev) => toggleAll(prev, visible));
   const handleBulkDelete = async () => {
+    if (settling) return; // 보이는 목록이 지금 조건의 것이 아니다
     const picked = visible.filter((i) => selected.has(i.id));
     // 작업과 대화는 삭제 API 가 다르다 — 갈라서 넘기고 확인은 한 번만 받는다 (#1188)
     const jobs = picked.filter((i) => i.kind === 'job').map((i) => i.raw);
@@ -750,13 +751,13 @@ function JobHistory() {
               sx={{ p: 0.5 }}
             />
             <Typography variant="body2" sx={{ color: 'text.secondary', fontFamily: MONO }}>{selected.size}/{selectableCount}</Typography>
-            <Button variant="contained" color="error" startIcon={<Delete />} disabled={selected.size === 0 || jobActions.isPending} onClick={handleBulkDelete}>
+            <Button variant="contained" color="error" startIcon={<Delete />} disabled={selected.size === 0 || jobActions.isPending || settling} onClick={handleBulkDelete}>
               선택 삭제{selected.size > 0 ? ` (${selected.size})` : ''}
             </Button>
             <Button onClick={exitSelectMode}>취소</Button>
           </Box>
         ) : (
-          <Button startIcon={<CheckBoxIcon />} onClick={() => setSelectMode(true)} sx={{ ml: { sm: 'auto' } }}>
+          <Button startIcon={<CheckBoxIcon />} onClick={() => setSelectMode(true)} disabled={settling} sx={{ ml: { sm: 'auto' } }}>
             선택
           </Button>
         )}
@@ -768,7 +769,7 @@ function JobHistory() {
 
       {/* 세그먼트 — 언더라인 탭 (목업 28, #548) */}
       <SegmentTabs
-        value={seg}
+        value={segmentOf(seg)}
         onChange={setSeg}
         items={[
           { value: 'all', label: '전체', count: counts.all },
@@ -780,7 +781,8 @@ function JobHistory() {
         ]}
       />
 
-      {/* 피드 */}
+      {/* 피드 — 새 조건의 목록을 기다리는 동안에는 흐리게 두고 누르지 못하게 한다 */}
+      <Box aria-busy={settling} sx={settling ? { opacity: 0.5, pointerEvents: 'none' } : undefined}>
       {loading && items.length === 0 ? (
         <Box display="flex" justifyContent="center" mt={8}><CircularProgress /></Box>
       ) : visible.length === 0 ? (
@@ -828,9 +830,10 @@ function JobHistory() {
           ))}
         </Stack>
       )}
+      </Box>
 
       {/* 더 보기 */}
-      {!loading && hasMore && (
+      {!loading && hasMore && !settling && (
         <Box sx={{ display: 'flex', justifyContent: 'center', mt: 3 }}>
           <Button variant="outlined" onClick={loadMore} disabled={loadingMore}>{loadingMore ? '불러오는 중…' : '더 보기'}</Button>
         </Box>

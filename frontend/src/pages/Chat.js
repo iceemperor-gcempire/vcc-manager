@@ -277,7 +277,7 @@ export default function Chat() {
       await chatAPI.deleteSession(s._id);
       queryClient.removeQueries({ queryKey: sessionKey(s._id) });
       queryClient.invalidateQueries({ queryKey: ['chatSessions'] });
-      queryClient.invalidateQueries({ queryKey: ['historyConvs'] });
+      queryClient.invalidateQueries({ queryKey: ['history'] });
       if (s._id === sessionId) navigate('/chat', { replace: true });
     } catch (err) {
       toast.error(err.response?.data?.message || '대화를 지우지 못했습니다.');
