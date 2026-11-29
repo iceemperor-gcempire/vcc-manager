@@ -47,8 +47,10 @@ vi.mock('../config', () => ({ default: { monitoring: { recentJobsInterval: false
 
 import JobHistory from './JobHistory';
 
+let lastClient;
 function renderPage() {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  lastClient = qc;
   return render(
     <QueryClientProvider client={qc}>
       <ConfirmProvider>
@@ -196,6 +198,34 @@ describe('JobHistory 페이지 렌더 스모크 (#902)', () => {
       fireEvent.click(confirmButton(dialog));
       await waitFor(() => expect(historyAPI.bulkDelete).toHaveBeenCalledTimes(1));
       expect(historyAPI.bulkDelete.mock.calls[0][0]).toEqual([{ kind: 'generation', id: 'job-1' }, { kind: 'conversation', id: 'conv-1' }]);
+    });
+
+    test('다른 종류의 같은 id 가 한 화면에 있어도, 체크한 것만 보낸다', async () => {
+      const { historyAPI } = await import('../services/api');
+      historyAPI.bulkDelete.mockClear();
+      const twin = (kind, mediaType, item) => ({ kind, mediaType, occurredAt: '2026-08-30T10:00:00.000Z', item });
+      historyAPI.list.mockResolvedValueOnce({ data: { success: true, data: { hasMore: false, nextBefore: null, items: [
+        twin('generation', 'image', { _id: 'same-id', status: 'completed', createdAt: '2026-08-30T10:00:00.000Z', workboardId: { _id: 'wb-1', name: 'Text to Image - Z-Image' }, inputData: { prompt: 'a', tags: [] }, resultImages: [], resultVideos: [], resultAudios: [] }),
+        twin('conversation', 'text', { _id: 'same-id', status: 'completed', createdAt: '2026-08-30T10:00:00.000Z', model: 'gpt', messages: [{ role: 'assistant', content: 'hi' }], workboardId: { _id: 'wb-2', name: 'GPT' } }),
+        twin('sequenceRun', 'pipeline', { _id: 'same-id', status: 'running', sequenceName: '표지 만들기', createdAt: '2026-08-30T10:00:00.000Z', initialPrompt: '봄', stepStatuses: ['running'], stepTotal: 1, stepDone: 0, progress: 0, targetProjectName: '' }),
+      ] } } });
+      const dialog = await openConfirm('GPT 선택');
+      expect(screen.getByLabelText('표지 만들기 선택')).toBeDisabled(); // 진행 중인 실행 — 고를 수 없다
+      fireEvent.click(confirmButton(dialog));
+      await waitFor(() => expect(historyAPI.bulkDelete).toHaveBeenCalledTimes(1));
+      expect(historyAPI.bulkDelete).toHaveBeenCalledWith([{ kind: 'conversation', id: 'same-id' }], false);
+    });
+
+    test('확인창을 연 뒤 목록 불러오기가 실패하면, 확인을 눌러도 보내지 않는다', async () => {
+      const { historyAPI } = await import('../services/api');
+      historyAPI.bulkDelete.mockClear();
+      const dialog = await openConfirm('GPT 선택');
+      historyAPI.list.mockRejectedValueOnce(Object.assign(new Error('down'), { response: { status: 500 } }));
+      await lastClient.refetchQueries({ queryKey: ['history', 'list'] });
+      await screen.findByText(/불러오지 못했습니다/);
+      fireEvent.click(confirmButton(dialog));
+      await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+      expect(historyAPI.bulkDelete).not.toHaveBeenCalled();
     });
 
     test('확인창을 취소하면 아무것도 보내지 않는다', async () => {
