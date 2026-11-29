@@ -322,7 +322,8 @@ describe('DELETE /api/sequence-runs/:runId', () => {
     expect(historyService.idsOf).toHaveBeenCalledWith(ConversationJob, { sequenceRunId: RUN, userId: 'u1' });
     expect(historyService.forget).toHaveBeenCalledWith('ConversationJob', ['c1']);
     expect(historyService.forget).toHaveBeenCalledWith('SequenceRun', [RUN]);
-    expect(SequenceRun.deleteOne).toHaveBeenCalledWith({ _id: RUN });
+    // 지우는 조건에 주인이 들어간다 (#1378)
+    expect(SequenceRun.deleteOne).toHaveBeenCalledWith({ _id: RUN, userId: 'u1' });
     expect(res.body.data).toEqual({ deletedImageJobs: 2, deletedConversations: 1 });
   });
 

@@ -13,6 +13,8 @@
 //   contextKeys context 가 채우는 값의 이름. 줄을 만드는 쪽이 이 값들을 이미 넘겼으면 다시 조회하지 않는다
 //   describe   (문서, 덧붙일 정보) → { mediaType, searchText, hidden, unclassified? }
 //   occurredAt (문서) → 목록에서의 자리(정렬 시각). 없으면 원본의 생성 시각
+//   remove     (id, 사용자, 옵션) → { ok, reason? }. 히스토리에서 고른 것을 지우는 법 — 본인 것만 지운다.
+//              규칙은 services/historyDeletion 한 곳에 있고, 종류별 삭제 라우트도 같은 함수를 쓴다
 //   listed     통합 목록(/history)에 내는가
 //   hydrate    (원본 id 들, 주인) → 목록 항목들. 화면이 종류별 목록 API 에서 받던 것과 같은 모양이다.
 //              **주인 조건을 함께 건다** — 줄의 주인과 원본의 주인이 어긋나 있어도 남의 원본을 싣지 않는다
@@ -73,9 +75,13 @@ async function hydrateConversations(ids, userId) {
   return toConversationItems(await withConversationListFields(require('../models/ConversationJob').find({ _id: { $in: ids }, userId })));
 }
 
+/** 종류의 삭제 함수 — 필요할 때 부른다 (historyDeletion 이 이 모듈을 쓴다) */
+const remover = (kind) => (...args) => require('./historyDeletion').removers[kind](...args);
+
 const KINDS = Object.freeze([
   {
     kind: 'generation',
+    remove: remover('generation'),
     modelName: 'ImageGenerationJob',
     load: () => require('../models/ImageGenerationJob'),
     filter: {},
@@ -108,6 +114,7 @@ const KINDS = Object.freeze([
   },
   {
     kind: 'conversation',
+    remove: remover('conversation'),
     modelName: 'ConversationJob',
     load: () => require('../models/ConversationJob'),
     // 옛 문서에는 kind 가 없다 — 채팅이 아닌 것 전부
@@ -126,6 +133,7 @@ const KINDS = Object.freeze([
   },
   {
     kind: 'chat',
+    remove: remover('chat'),
     modelName: 'ConversationJob',
     load: () => require('../models/ConversationJob'),
     filter: { kind: 'chat' },
@@ -141,6 +149,7 @@ const KINDS = Object.freeze([
   },
   {
     kind: 'pipelineRun',
+    remove: remover('pipelineRun'),
     modelName: 'PipelineRun',
     load: () => require('../models/PipelineRun'),
     filter: {},
@@ -167,6 +176,7 @@ const KINDS = Object.freeze([
   },
   {
     kind: 'sequenceRun',
+    remove: remover('sequenceRun'),
     modelName: 'SequenceRun',
     load: () => require('../models/SequenceRun'),
     filter: {},

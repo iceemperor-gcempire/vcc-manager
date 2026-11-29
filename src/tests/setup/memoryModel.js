@@ -17,6 +17,8 @@ function matchValue(value, cond) {
       if (op === '$ne') return v !== comparable(arg);
       if (op === '$gt') return v > comparable(arg);
       if (op === '$lt') return v < comparable(arg);
+      if (op === '$lte') return v <= comparable(arg);
+      if (op === '$gte') return v >= comparable(arg);
       throw new Error(`memoryModel: 모르는 연산자 ${op}`);
     });
   }
@@ -31,6 +33,7 @@ function query(run) {
   const q = {
     select: () => q,
     lean: () => q,
+    populate: () => q,
     sort: (spec) => { state.sort = spec; return q; },
     limit: (n) => { state.limit = n; return q; },
     exec: async () => {
@@ -75,6 +78,25 @@ function mockModel(modelName, { uniqueKey } = {}) {
     const exec = q.exec;
     q.exec = async () => (await exec())[0] || null;
     return q;
+  });
+  M.findOne = jest.fn((filter) => {
+    const q = query(() => M.docs.filter((d) => matches(d, filter)));
+    const exec = q.exec;
+    q.exec = async () => (await exec())[0] || null;
+    return q;
+  });
+  M.deleteOne = jest.fn(async (filter) => {
+    const hit = M.docs.find((d) => matches(d, filter));
+    if (hit) M.docs = M.docs.filter((d) => d !== hit);
+    return { deletedCount: hit ? 1 : 0 };
+  });
+  M.updateMany = jest.fn(async (filter, update) => {
+    const hits = M.docs.filter((d) => matches(d, filter));
+    for (const d of hits) {
+      Object.assign(d, update.$set || {});
+      for (const key of Object.keys(update.$unset || {})) delete d[key];
+    }
+    return { modifiedCount: hits.length };
   });
   M.countDocuments = jest.fn(async (filter) => M.docs.filter((d) => matches(d, filter)).length);
   M.create = jest.fn(async (fields) => insert(fields));

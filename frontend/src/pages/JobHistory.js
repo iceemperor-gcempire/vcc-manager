@@ -219,7 +219,9 @@ function entryToItem(entry) {
     : entry.kind === 'pipelineRun' ? runToItem(entry.item)
     : entry.kind === 'sequenceRun' ? sequenceRunToItem(entry.item)
     : null;
-  if (item && entry.occurredAt) item.time = new Date(entry.occurredAt);
+  if (!item) return null;
+  if (entry.occurredAt) item.time = new Date(entry.occurredAt);
+  item.historyKind = entry.kind; // 서버의 종류 — 일괄 삭제 때 그대로 보낸다 (#1378)
   return item;
 }
 
@@ -722,10 +724,8 @@ function JobHistory() {
   const handleBulkDelete = async () => {
     if (settling) return; // 보이는 목록이 지금 조건의 것이 아니다
     const picked = visible.filter((i) => selected.has(i.id));
-    // 작업과 대화는 삭제 API 가 다르다 — 갈라서 넘기고 확인은 한 번만 받는다 (#1188)
-    const jobs = picked.filter((i) => i.kind === 'job').map((i) => i.raw);
-    const convs = picked.filter((i) => i.kind === 'conv').map((i) => i.raw);
-    const done = await jobActions.removeMany(jobs, convs);
+    // 종류가 섞여도 한 번에 넘긴다 — 서버의 일괄 삭제가 종류마다 맞는 규칙으로 지운다 (#1378)
+    const done = await jobActions.removeMany(picked.map((i) => ({ kind: i.historyKind, id: i.id, raw: i.raw })));
     if (done) exitSelectMode();
   };
   const handleTextDelete = (item) => { if (!settling) jobActions.removeConversation(item.raw); };

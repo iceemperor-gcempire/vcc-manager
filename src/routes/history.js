@@ -1,6 +1,8 @@
 const express = require('express');
 const { requireAuth } = require('../middleware/auth');
 const { listHistory, countHistory, parseListQuery, HistoryQueryError } = require('../services/historyList');
+const { bulkDelete, parseBulkDelete, HistoryDeleteError } = require('../services/historyDeletion');
+const { HISTORY_KINDS } = require('../models/HistoryEntry');
 
 const router = express.Router();
 
@@ -8,7 +10,7 @@ const router = express.Router();
 // 본인 것만 본다 — 조건의 주인은 요청 값이 아니라 로그인한 사용자다.
 
 const fail = (res, error, label) => {
-  if (error instanceof HistoryQueryError) return res.status(400).json({ success: false, message: error.message });
+  if (error instanceof HistoryQueryError || error instanceof HistoryDeleteError) return res.status(400).json({ success: false, message: error.message });
   console.error(`${label}:`, error);
   return res.status(500).json({ success: false, message: error.message });
 };
@@ -30,6 +32,18 @@ router.get('/counts', requireAuth, async (req, res) => {
     res.json({ success: true, data: { counts: await countHistory(req.user._id, { q }) } });
   } catch (error) {
     fail(res, error, 'History counts error');
+  }
+});
+
+// POST /bulk-delete — 히스토리에서 고른 것을 지운다. 종류가 섞여도 된다.
+//   body: { items: [{ kind, id }] (1~200개), deleteContent?: boolean (생성 작업의 결과물도 지울지) }
+// 본인 것만 지운다. 형식이 틀린 요청은 아무것도 지우지 않고 400. 건별로 못 지운 것(진행 중 등)은 사유와 함께 돌려준다
+router.post('/bulk-delete', requireAuth, async (req, res) => {
+  try {
+    const request = parseBulkDelete(req.body, HISTORY_KINDS);
+    res.json({ success: true, data: await bulkDelete(req.user, request) });
+  } catch (error) {
+    fail(res, error, 'History bulk delete error');
   }
 });
 

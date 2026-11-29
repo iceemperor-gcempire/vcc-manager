@@ -29,6 +29,7 @@ const { findLoraFolderViolation, findLoraFieldViolation } = require('../services
 const { findFieldValueViolation } = require('../services/fieldValueGuard');
 const { normalizeJobMemo } = require('../constants/jobMemo');
 const { deleteJobRecord, checkDeletable, claimPendingForDeletion } = require('../services/jobDeletionService');
+const { deleteJobById } = require('../services/historyDeletion');
 const { readBodyFlag, readQueryFlag, misplacedFlag } = require('../utils/booleanFlag');
 const { excludeSequenceStepJobs } = require('../utils/historyFilters');
 const { submitGenerationRequest, GenerationRequestError } = require('../services/generationRequest');
@@ -202,27 +203,12 @@ router.post('/bulk-delete', requireAuth, async (req, res) => {
     const results = [];
     const totals = { deleted: 0, skipped: 0, deletedImagesCount: 0, deletedVideosCount: 0, deletedAudiosCount: 0 };
     for (const id of [...new Set(ids)]) {
-      let job = null;
-      try {
-        job = await ImageGenerationJob.findById(id).populate('resultImages').populate('resultVideos').populate('resultAudios');
-      } catch (e) {
-        results.push({ id, status: 'skipped', reason: 'invalid id' });
+      const { status, reason, ...counts } = await deleteJobById(id, req.user, { deleteContent });
+      if (status !== 'deleted') {
+        results.push({ id, status: 'skipped', reason });
         totals.skipped++;
         continue;
       }
-      const check = checkDeletable(job, req.user);
-      if (!check.ok) {
-        results.push({ id, status: 'skipped', reason: check.reason });
-        totals.skipped++;
-        continue;
-      }
-      const claim = await claimPendingForDeletion(job);
-      if (!claim.ok) {
-        results.push({ id, status: 'skipped', reason: claim.reason });
-        totals.skipped++;
-        continue;
-      }
-      const counts = await deleteJobRecord(claim.job, { deleteContent });
       results.push({ id, status: 'deleted', ...counts });
       totals.deleted++;
       totals.deletedImagesCount += counts.deletedImagesCount;
