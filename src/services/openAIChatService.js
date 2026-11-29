@@ -1,5 +1,5 @@
 const axios = require('axios');
-const { StringDecoder } = require('string_decoder');
+const { readSSEData } = require('../utils/sseStream');
 
 const extractValue = (input) => {
   if (input && typeof input === 'object' && input.value !== undefined) {
@@ -171,7 +171,9 @@ async function readErrorMessage(err, timeoutMs = ERROR_BODY_TIMEOUT_MS) {
       if (size > MAX_ERROR_BODY_BYTES) break;
       chunks.push(buf);
     }
-    const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    // 스트림 요청의 오류를 배열로 감싸 주는 서버가 있다 (Gemini)
+    const parsed = Array.isArray(body) ? body[0] : body;
     return parsed?.error?.message || (typeof parsed?.error === 'string' ? parsed.error : undefined);
   } catch (_) {
     return undefined;
@@ -183,10 +185,6 @@ async function readErrorMessage(err, timeoutMs = ERROR_BODY_TIMEOUT_MS) {
 // 스트리밍 버전 — `stream: true` 로 /v1/chat/completions 호출 후 토큰 delta 를 onToken 으로 흘려보낸다.
 // 첫 토큰이 즉시 나가므로 Cloudflare 등 앞단 프록시의 TTFB 타임아웃(예: 100초)을 회피한다 (#490).
 // 반환값은 비스트리밍 complete() 와 동일한 { content, usage } — 호출자가 누적/비용 계산에 사용.
-/** 스트림 조각 사이의 침묵 기한 · 스트림 전체 기한 */
-const STREAM_IDLE_TIMEOUT_MS = 5 * 60 * 1000;
-const STREAM_TOTAL_TIMEOUT_MS = 30 * 60 * 1000;
-
 const completeStream = async (serverUrl, apiKey, messages, options = {}, onToken) => {
   const resolvedServerUrl = (serverUrl || '').replace(/\/+$/, '');
   if (!resolvedServerUrl) {
@@ -236,42 +234,18 @@ const completeStream = async (serverUrl, apiKey, messages, options = {}, onToken
 
   let content = '';
   let usage = null;
-  let buffer = '';
   // 스트림의 tool_calls 는 index 별 조각으로 온다 (#769) — id·name 은 첫 조각에, arguments 는 나뉘어서.
   // 모은 순서(slot)대로 둔다. 도구를 안 준 호출에서는 모으지 않는다 (complete 와 같은 이유).
   const toolCallParts = new Map();
   const slotOfIndex = new Map();
   const wantsTools = Array.isArray(options.tools) && options.tools.length > 0;
 
-  // 청크 경계가 글자 중간(한글은 3바이트)에 올 수 있다 — 디코더가 남은 바이트를 다음 청크와 합친다 (#1293)
-  const decoder = new StringDecoder('utf8');
-  const stream = response.data;
-  // axios 의 timeout 은 응답 머리까지만 본다. 조각 사이의 침묵과 전체 길이에 기한을 둔다 — 연결만 붙들고 있는 서버가
-  // 턴을 영영 잡아 두지 못하게 (#1340)
-  const idleMs = options.streamIdleTimeout || STREAM_IDLE_TIMEOUT_MS;
-  const totalMs = options.streamTotalTimeout || STREAM_TOTAL_TIMEOUT_MS;
   let finishReason = null;
-  await new Promise((resolve, reject) => {
-    let settled = false;
-    let idle = null;
-    let total = null;
-    const finish = (err, { destroy = false } = {}) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(idle);
-      clearTimeout(total);
-      if ((err || destroy) && typeof stream.destroy === 'function') stream.destroy();
-      if (err) reject(err); else resolve();
-    };
-    const arm = () => {
-      clearTimeout(idle);
-      idle = setTimeout(() => finish(new Error(`LLM 서버가 ${Math.round(idleMs / 1000)}초 동안 응답을 보내지 않아 중단했습니다.`)), idleMs);
-    };
-    total = setTimeout(() => finish(new Error(`LLM 응답이 ${Math.round(totalMs / 60000)}분 넘게 이어져 중단했습니다.`)), totalMs);
-    arm();
-    const onLine = (line) => {
-      if (!line || !line.startsWith('data:')) return false;
-      const data = line.slice(5).trim();
+  // 줄 읽기 · 침묵/전체 기한 · 콜백 예외 처리는 utils/sseStream 에 있다
+  await readSSEData(response.data, {
+    idleMs: options.streamIdleTimeout || undefined,
+    totalMs: options.streamTotalTimeout || undefined,
+    onData: (data) => {
       // 끝 표시를 받았으면 연결이 닫히기를 기다리지 않는다 — 그 뒤로도 연결을 열어 두는 서버가 있다
       if (data === '[DONE]') return true;
       let json;
@@ -302,27 +276,7 @@ const completeStream = async (serverUrl, apiKey, messages, options = {}, onToken
       }
       if (json.usage) usage = json.usage;
       return false;
-    };
-    stream.on('data', (chunk) => {
-      if (settled) return;
-      arm();
-      // 이 콜백에서 새는 예외는 Promise 로 가지 않고 프로세스의 uncaughtException 으로 간다 (서버가 내려간다) —
-      // 여기서 잡아 이 호출의 실패로 돌린다 (#1340)
-      try {
-        buffer += typeof chunk === 'string' ? chunk : decoder.write(chunk);
-        let nl;
-        // SSE 는 줄 단위(`data: {...}`) — 청크 경계에서 잘린 줄은 buffer 에 남겨 다음 청크와 합친다.
-        while ((nl = buffer.indexOf('\n')) !== -1) {
-          const line = buffer.slice(0, nl).trim();
-          buffer = buffer.slice(nl + 1);
-          if (onLine(line)) { finish(null, { destroy: true }); return; }
-        }
-      } catch (e) {
-        finish(e);
-      }
-    });
-    stream.on('end', () => finish());
-    stream.on('error', (err) => finish(err));
+    },
   });
 
   const normalizedUsage = usage

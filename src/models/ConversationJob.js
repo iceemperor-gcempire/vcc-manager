@@ -27,6 +27,8 @@ const conversationMessageSchema = new mongoose.Schema({
       id: { type: String, required: true },
       name: { type: String, required: true },
       arguments: { type: String, default: '{}' },
+      // Gemini 가 호출과 함께 준 서명 (#769) — 뜻을 알 수 없는 값이고, 다음 요청에 그대로 돌려보내야 한다 (없으면 거절된다)
+      thoughtSignature: String,
     }, { _id: false })],
     default: undefined,
   },

@@ -4,12 +4,14 @@
 jest.mock('../models/ConversationJob', () => ({ updateOne: jest.fn(async () => ({})) }));
 jest.mock('../services/openAIChatService', () => ({ completeStream: jest.fn() }));
 jest.mock('../services/openAIResponsesService', () => ({ completeStream: jest.fn() }));
+jest.mock('../services/geminiService', () => ({ completeStream: jest.fn() }));
 jest.mock('../services/chatTools', () => ({ createChatTools: jest.fn() }));
 jest.mock('../utils/visionImages', () => ({ loadVisionImages: jest.fn(async (ids) => ids.map((i) => ({ imageId: i, url: `/uploads/${i}`, base64: `b64-${i}`, mimeType: 'image/jpeg' }))) }));
 jest.mock('../utils/secretCrypto', () => ({ decryptSecret: (v) => (v ? `dec:${v}` : v) }));
 
 const openAIChatService = require('../services/openAIChatService');
 const openAIResponsesService = require('../services/openAIResponsesService');
+const geminiService = require('../services/geminiService');
 const { createChatTools } = require('../services/chatTools');
 const { loadVisionImages } = require('../utils/visionImages');
 const {
@@ -93,6 +95,39 @@ describe('서버 종류별 호출 경로 (#1293)', () => {
     expect(opts.tools.map((t) => t.name)).toEqual(['find_workboards', 'generate']);
     expect(events.filter(([e]) => e === 'token')).toEqual([['token', { delta: '했어요' }]]);
     expect(conversation.messages.map((m) => m.role)).toEqual(['system', 'user', 'assistant', 'tool', 'assistant']);
+  });
+
+  test('Gemini 서버는 generateContent 로 — 받은 서명을 저장하고 다음 호출에 그대로 싣는다 (#769)', async () => {
+    const gemini = workboard({ serverId: { isActive: true, serverType: 'Gemini', serverUrl: 'https://gemini.invalid', configuration: { apiKey: 'enc' } } });
+    const seen = [];
+    geminiService.completeStream
+      .mockImplementationOnce(async (url, key, msgs) => { seen.push(JSON.parse(JSON.stringify(msgs))); return { content: '', toolCalls: [{ ...call('call_1', 'find_workboards'), thoughtSignature: 'SIG-A' }, call('call_2', 'find_workboards')], usage: usage(10) }; })
+      .mockImplementationOnce(async (url, key, msgs, opts, onDelta) => { seen.push(JSON.parse(JSON.stringify(msgs))); onDelta('했어요'); return { content: '했어요', toolCalls: [], usage: { promptTokens: 1000, completionTokens: 2000, totalTokens: 3000 } }; });
+    const conversation = conversationDoc();
+    conversation.model = 'gemini-3.1-flash-lite';
+
+    const result = await turn(conversation, gemini);
+
+    expect(result.ok).toBe(true);
+    expect(openAIChatService.completeStream).not.toHaveBeenCalled();
+    expect(openAIResponsesService.completeStream).not.toHaveBeenCalled();
+    const [url, key, , opts] = geminiService.completeStream.mock.calls[0];
+    expect([url, key]).toEqual(['https://gemini.invalid', 'dec:enc']);
+    expect(opts).toEqual(expect.objectContaining({ model: 'gemini-3.1-flash-lite', extraParams: { temperature: 1 } }));
+    // 저장된 호출에 서명이 남고 (서명이 없던 호출에는 생기지 않는다), 두 번째 호출이 그것을 받는다
+    expect(conversation.messages[2].toolCalls).toEqual([{ ...call('call_1', 'find_workboards'), thoughtSignature: 'SIG-A' }, call('call_2', 'find_workboards')]);
+    expect(seen[1][2].toolCalls).toEqual(conversation.messages[2].toolCalls);
+    // 비용은 Gemini 요금표로 (입력 1000 · 출력 2000 토큰은 마지막 호출의 것만이 아니라 합산)
+    expect(conversation.costEstimate).toEqual(expect.objectContaining({ currency: 'USD' }));
+    expect(conversation.costEstimate.amount).toBeGreaterThan(0);
+  });
+
+  test('저장된 Gemini 대화를 다시 읽어도 서명이 실린다', async () => {
+    const out = await toModelMessages({ userId: 'user-1', messages: [
+      { role: 'user', content: 'hi' },
+      { role: 'assistant', content: '', toolCalls: [{ id: 'c1', name: 'generate', arguments: '{}', thoughtSignature: 'SIG' }, { id: 'c2', name: 'get_job', arguments: '{}' }] },
+    ] }, { vision: false });
+    expect(out[1].toolCalls).toEqual([{ id: 'c1', name: 'generate', arguments: '{}', thoughtSignature: 'SIG' }, { id: 'c2', name: 'get_job', arguments: '{}' }]);
   });
 
   test('호환 서버는 Chat Completions 그대로', async () => {
@@ -304,7 +339,10 @@ describe('판정·보조', () => {
   test('isChatCapableWorkboard — 살아 있는 텍스트 판 + 도구 호출을 받는 서버 종류', () => {
     expect(isChatCapableWorkboard(workboard())).toBe(true);
     expect(isChatCapableWorkboard(workboard({ serverId: { isActive: true, serverType: 'OpenAI' } }))).toBe(true);
-    expect(isChatCapableWorkboard(workboard({ serverId: { isActive: true, serverType: 'Gemini' } }))).toBe(false);
+    expect(isChatCapableWorkboard(workboard({ serverId: { isActive: true, serverType: 'Gemini' } }))).toBe(true);
+    expect(isChatCapableWorkboard(workboard({ serverId: { isActive: true, serverType: 'ComfyUI' } }))).toBe(false);
+    expect(isChatCapableWorkboard(workboard({ serverId: { isActive: true, serverType: 'd-ice-all' } }))).toBe(false);
+    expect(isChatCapableWorkboard(workboard({ serverId: { isActive: true, serverType: 'toString' } }))).toBe(false);
     expect(isChatCapableWorkboard(workboard({ serverId: { isActive: false, serverType: 'OpenAI' } }))).toBe(false);
     expect(isChatCapableWorkboard(workboard({ outputFormat: 'image' }))).toBe(false);
     expect(isChatCapableWorkboard(workboard({ isActive: false }))).toBe(false);
