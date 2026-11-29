@@ -62,6 +62,12 @@ const sessionKey = (id) => ['chatSession', id];
 const sessionFetch = (id) => () => chatAPI.getSession(id).then((r) => r.data.data);
 const sessionJobsKey = (id) => ['chatSessionJobs', id];
 
+/**
+ * 열어 둔 대화를 다시 읽는 간격. 서버가 주는 미디어 주소는 서명돼 있고 기본 1시간 뒤 만료된다 (SIGNED_URL_EXPIRY) —
+ * 그 절반마다 다시 읽어 새 주소로 바꾼다. 탭이 뒤에 있는 동안에는 읽지 않는다 (돌아오면 다시 읽는다).
+ */
+const MEDIA_URL_REFRESH_MS = 30 * 60 * 1000;
+
 const NEW_DRAFT = 'new';
 const EMPTY_DRAFT = Object.freeze({ text: '', attachments: [] });
 export const patchDraft = (all, key, patch) => ({ ...all, [key]: { ...(all[key] || EMPTY_DRAFT), ...patch } });
@@ -147,6 +153,8 @@ export default function Chat() {
     // 스트림으로 받는 동안은 다시 읽지 않는다 — 저장본과 스트림이 같은 메시지를 두 번 그리게 된다
     enabled: !!sessionId && !liveHere,
     staleTime: 0,
+    // 뒤에 두었던 탭으로 돌아왔을 때, 읽은 지 오래됐으면 다시 읽는다 — 그동안 주기 조회가 쉬어 주소가 만료됐을 수 있다
+    refetchOnWindowFocus: (query) => Date.now() - query.state.dataUpdatedAt > MEDIA_URL_REFRESH_MS,
     // 없는 대화(404)는 다시 묻지 않는다. 그 밖의 오류는 잠깐의 장애일 수 있다
     retry: (count, err) => err?.response?.status !== 404 && count < 2,
     // 서버에서 턴이 아직 돌거나(화면을 떠났다 돌아온 경우) 끝나지 않은 작업이 있으면 계속 읽는다
@@ -154,7 +162,9 @@ export default function Chat() {
       // 그사이 지워진 대화 — 남아 있는 예전 데이터를 보고 계속 묻지 않는다
       if (query.state.error?.response?.status === 404) return false;
       const d = query.state.data;
-      return d && (isSessionBusy(d) || (d.jobs || []).some(isJobActive)) ? config.monitoring.recentJobsInterval : false;
+      if (d && (isSessionBusy(d) || (d.jobs || []).some(isJobActive))) return config.monitoring.recentJobsInterval;
+      // 한가한 대화도 가끔 다시 읽는다 (#1342) — 이미지 · 영상 주소에는 기한이 있어, 오래 열어 두면 깨져 보인다
+      return d ? MEDIA_URL_REFRESH_MS : false;
     },
   });
   // 받는 동안의 작업 패널 (#1342) — 대화 전체는 다시 읽지 못하므로(위) 작업만 따로 읽는다.
