@@ -5,6 +5,15 @@
 
 const { toConversationListItem } = require('../utils/conversationView');
 
+// 아래 조회가 참조로 붙이는 모델을 여기서 불러 둔다 — 다른 모듈이 먼저 불렀기를 기대하지 않는다
+require('../models/Workboard');
+require('../models/GeneratedImage');
+require('../models/GeneratedVideo');
+require('../models/GeneratedAudio');
+require('../models/Tag');
+require('../models/Pipeline');
+require('../models/Project');
+
 /** 생성 작업 목록 조회에 필드 선택 · 참조 붙이기를 건다 (워크플로 본문은 싣지 않는다) */
 function withJobListFields(query) {
   return query

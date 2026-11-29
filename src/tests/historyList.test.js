@@ -69,6 +69,8 @@ describe('parseListQuery — 형식이 틀리면 조건 없음으로 읽지 않�
     ['q 가 객체', { q: { $regex: '.*' } }],
     ['q 가 너무 김', { q: 'a'.repeat(201) }],
     ['before 가 숫자만', { before: '12345' }],
+    ['before 의 시각이 날짜 범위 밖', { before: `9999999999999999_${'a'.repeat(24)}` }],
+    ['q 에 NUL', { q: 'a\0b' }],
     ['before 의 id 가 짧음', { before: `${T0}_abc` }],
     ['before 가 객체', { before: { $gt: '' } }],
     ['before 가 배열', { before: [`${T0}_${'a'.repeat(24)}`] }],
@@ -179,6 +181,20 @@ describe('listHistory', () => {
     for (let i = 0; i < 6; i++) put({ kind: i % 2 ? 'generation' : 'conversation', mediaType: i % 2 ? 'image' : 'text', minutesAgo: i });
     await list();
     expect(mockHydrated.calls.map((c) => [c.kind, c.ids.length]).sort()).toEqual([['conversation', 3], ['generation', 3]]);
+  });
+
+  test('줄에서 검색용 글은 읽지 않는다 (응답에 쓰지 않는 큰 필드)', async () => {
+    put({ searchText: 'x'.repeat(100) });
+    const selected = [];
+    const realFind = HistoryEntry.find.getMockImplementation();
+    HistoryEntry.find.mockImplementationOnce((filter) => {
+      const q = realFind(filter);
+      const select = q.select;
+      q.select = (fields) => { selected.push(fields); return select(fields); };
+      return q;
+    });
+    await list();
+    expect(selected).toEqual(['kind refId mediaType occurredAt']);
   });
 
   test('아무것도 없으면 빈 목록', async () => {

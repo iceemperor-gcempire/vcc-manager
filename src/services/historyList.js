@@ -29,13 +29,17 @@ function parseListQuery(query = {}) {
   if (query.q !== undefined && query.q !== '') {
     if (typeof query.q !== 'string') throw new HistoryQueryError('q 는 문자열이어야 합니다.');
     const q = query.q.trim();
+    // NUL 은 Mongo 가 정규식으로 받지 않는다 — 조회까지 가서 500 이 되지 않게 여기서 거절한다
+    if (q.includes('\0')) throw new HistoryQueryError('q 에 쓸 수 없는 문자가 있습니다.');
     if (q.length > MAX_QUERY_CHARS) throw new HistoryQueryError(`q 는 ${MAX_QUERY_CHARS}자까지입니다.`);
     out.q = q || null;
   }
   if (query.before !== undefined && query.before !== '') {
     const m = typeof query.before === 'string' ? CURSOR.exec(query.before) : null;
-    if (!m) throw new HistoryQueryError('before 값이 올바르지 않습니다.');
-    out.before = { at: new Date(Number(m[1])), id: new mongoose.Types.ObjectId(m[2]) };
+    const at = m ? new Date(Number(m[1])) : null;
+    // 자릿수는 맞아도 날짜 범위를 넘는 값이 있다
+    if (!m || Number.isNaN(at.getTime())) throw new HistoryQueryError('before 값이 올바르지 않습니다.');
+    out.before = { at, id: new mongoose.Types.ObjectId(m[2]) };
   }
   if (query.limit !== undefined && query.limit !== '') {
     const limit = typeof query.limit === 'string' && /^\d{1,4}$/.test(query.limit) ? Number(query.limit) : NaN;
@@ -69,7 +73,9 @@ async function listHistory(userId, params) {
     // 같은 시각의 줄이 여럿이어도 겹치거나 빠지지 않게 시각 + id 로 넘긴다
     filter.$or = [{ occurredAt: { $lt: params.before.at } }, { occurredAt: params.before.at, _id: { $lt: params.before.id } }];
   }
-  const page = await HistoryEntry.find(filter).sort({ occurredAt: -1, _id: -1 }).limit(params.limit + 1).lean();
+  // 검색용 글은 응답에 쓰지 않는다 — 읽지 않는다 (줄마다 최대 2만 자다)
+  const page = await HistoryEntry.find(filter).select('kind refId mediaType occurredAt')
+    .sort({ occurredAt: -1, _id: -1 }).limit(params.limit + 1).lean();
   const hasMore = page.length > params.limit;
   const entries = hasMore ? page.slice(0, params.limit) : page;
 
@@ -97,7 +103,11 @@ async function listHistory(userId, params) {
   return { items, nextBefore: hasMore ? cursorOf(entries[entries.length - 1]) : null, hasMore };
 }
 
-/** 탭별 실제 건수 — { all, image, video, audio, text, pipeline } */
+/**
+ * 탭별 건수 — { all, image, video, audio, text, pipeline }.
+ * 히스토리 줄을 센다. 원본이 막 지워졌거나 아직 저장되지 않은 줄이 있으면 잠깐 목록보다 많을 수 있다
+ * (그런 줄은 맞추기가 정리한다).
+ */
 async function countHistory(userId, params) {
   const filter = baseFilter(userId, { q: params.q });
   filter.userId = new mongoose.Types.ObjectId(String(userId)); // aggregate 는 형 변환을 하지 않는다

@@ -213,7 +213,7 @@ VCC Manager 의 REST API 엔드포인트 목록. 모든 요청의 기본 URL 은
 
 - `kind` 는 `generation` · `conversation` · `chat` · `pipelineRun`. `item` 은 그 종류의 목록 API 가 주는 항목과 같은 모양이다 (`/jobs/my` 의 작업, `/conversations/my` 의 대화, `/dashboard/pipeline-runs` 의 실행). 상태는 `item` 에 있다
 - 한 쪽의 `items` 가 `limit` 보다 적을 수 있다. 더 있는지는 `hasMore` 로 본다
-- `GET /history/counts` → `{ "counts": { "all", "image", "video", "audio", "text", "pipeline" } }`
+- `GET /history/counts` → `{ "counts": { "all", "image", "video", "audio", "text", "pipeline" } }`. 히스토리 기록을 센 값이라, 막 지운 직후처럼 잠깐 목록보다 하나쯤 많을 수 있다
 - MCP 전용 키(`vccm_`)로는 쓸 수 없다 (허용 목록에 없음)
 
 ## 채팅 (Chat, #1267)
