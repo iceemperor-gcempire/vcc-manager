@@ -16,7 +16,8 @@ import EmptyState from '../components/common/EmptyState';
 import ChatBubble from '../components/common/chat/ChatBubble';
 import ChatSessionList from '../components/chat/ChatSessionList';
 import ChatToolSteps from '../components/chat/ChatToolSteps';
-import { sendKey, pickRequestId, mayHaveBeenSaved, sameTarget } from '../utils/requestId';
+import { sendKey, pickRequestId, mayHaveBeenSaved, sameTarget, newRequestId } from '../utils/requestId';
+import { MAX_LIVE_TURNS, liveFor, liveCount, canStartLive, addLive, patchLive, removeLive } from '../utils/liveTurns';
 import ChatComposer, { MAX_CHAT_ATTACHMENTS, addAttachments } from '../components/chat/ChatComposer';
 import ChatJobPanel from '../components/chat/ChatJobPanel';
 import config from '../config';
@@ -92,9 +93,11 @@ export default function Chat() {
     [draftKey],
   );
   const [boardChoice, setBoardChoice] = usePersistedState('vcc.chat.workboardId', '');
-  // 지금 이 화면이 스트림으로 받고 있는 턴.
-  // { sessionId (새 대화는 서버가 알려 줄 때까지 null), base·baseJobs (보낸 순간의 저장본), userRow, turn }
-  const [live, setLive] = useState(null);
+  // 이 화면이 스트림으로 받고 있는 턴들 — 전송마다 하나, 대화마다 따로 (#1342, utils/liveTurns).
+  // { [전송 키]: { sessionId (새 대화는 서버가 알려 줄 때까지 null), base·baseJobs (보낸 순간의 저장본), userRow, turn } }
+  const [lives, setLives] = useState({});
+  // 지금 보고 있는 대화가 받는 중인 턴. 다른 대화의 턴은 뒤에서 계속 받는다
+  const live = liveFor(lives, sessionId);
   const mounted = useRef(true);
   // 개발 모드(StrictMode)는 이펙트를 한 번 걷었다 다시 건다 — 다시 걸 때 true 로 돌려놓아야 한다
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
@@ -110,7 +113,7 @@ export default function Chat() {
   const boards = boardsQuery.data?.workboards || [];
   const sessions = sessionsQuery.data?.sessions || [];
 
-  const liveHere = !!live && live.sessionId === sessionId;
+  const liveHere = !!live;
   const sessionQuery = useQuery({
     queryKey: sessionKey(sessionId),
     queryFn: sessionFetch(sessionId),
@@ -182,7 +185,7 @@ export default function Chat() {
   }, [scrollMark, sessionId]);
 
   // 턴이 끝났다(성공이든 실패든) — 서버 저장본을 다시 읽고 나서 스트림 표시를 걷는다 (그 사이 깜빡임 없이)
-  const settle = useCallback(async (sid) => {
+  const settle = useCallback(async (sid, liveKey) => {
     try {
       if (sid) {
         // 턴이 끝나기 전에 떠난 조회가 남아 있으면 그 옛 결과를 받게 된다 — 끊고 새로 읽는다
@@ -193,13 +196,13 @@ export default function Chat() {
     queryClient.invalidateQueries({ queryKey: ['chatSessions'] });
     // 받는 동안 읽어 둔 작업 목록은 버린다 — 다음 턴이 저장본보다 옛 목록을 잠깐 보이지 않게
     if (sid) queryClient.removeQueries({ queryKey: sessionJobsKey(sid) });
-    if (mounted.current) setLive(null);
+    if (mounted.current) setLives((all) => removeLive(all, liveKey));
   }, [queryClient]);
 
   const retryRef = useRef(null); // { key, requestId } — 저장 여부를 모른 채 실패한 마지막 전송
   const handleSend = () => {
     const body = text.trim();
-    if (!body || live) return;
+    if (!body || !canStartLive(lives, sessionId)) return;
     if (!sessionId && !board) return;
     const sent = { text, attachments };
     const startedIn = sessionId;
@@ -212,15 +215,16 @@ export default function Chat() {
     let sid = sessionId;
     let settled = false;
     let opened = false; // 스트림이 열렸는가 — 열리기 전의 실패는 보낸 것이 저장되지 않은 것이다
-    const finish = () => { if (!settled) { settled = true; settle(sid); } };
+    const liveKey = newRequestId(); // 이 전송의 턴을 가리키는 화면 안의 키 — 정리할 때 자기 것만 걷는다
+    const finish = () => { if (!settled) { settled = true; settle(sid, liveKey); } };
 
-    setLive({
+    setLives((all) => addLive(all, liveKey, {
       sessionId,
       base: toChatRows(session?.messages),
       baseJobs: serverJobs || [],
       userRow: { kind: 'bubble', role: 'user', content: body, attachments },
       turn: emptyLiveTurn(),
-    });
+    }));
     setText('');
     setAttachments([]);
 
@@ -230,7 +234,7 @@ export default function Chat() {
           if (!mounted.current) return;
           if (event === 'session') {
             sid = data.sessionId;
-            setLive((l) => (l ? { ...l, sessionId: sid } : l));
+            setLives((all) => patchLive(all, liveKey, (l) => ({ ...l, sessionId: sid })));
             // 새 대화를 보낸 그 화면에 아직 있을 때만 옮긴다 — 그 사이 다른 대화를 열었으면 끌고 가지 않는다
             if (!startedIn && routeRef.current === null) navigate(`/chat/${sid}`, { replace: true });
             queryClient.invalidateQueries({ queryKey: ['chatSessions'] });
@@ -244,7 +248,7 @@ export default function Chat() {
             // 턴 안의 오류는 서버가 대화에 남긴다 — 다시 읽으면 대화 아래에 보인다
             finish();
           } else {
-            setLive((l) => (l ? { ...l, turn: applyChatEvent(l.turn, event, data) } : l));
+            setLives((all) => patchLive(all, liveKey, (l) => ({ ...l, turn: applyChatEvent(l.turn, event, data) })));
           }
         },
         // done 없이 끊긴 경우에도 저장본으로 돌아간다. 이벤트를 하나도 못 받고 닫혔으면 열지 못한 것과 같이 다룬다
@@ -264,7 +268,7 @@ export default function Chat() {
               return patchDraft(all, draftKey, { text: now.text || sent.text, attachments: addAttachments(sent.attachments, now.attachments) });
             });
             settled = true;
-            setLive(null);
+            setLives((all) => removeLive(all, liveKey));
             if (sid) queryClient.invalidateQueries({ queryKey: sessionKey(sid) });
             queryClient.invalidateQueries({ queryKey: ['chatSessions'] }); // 새 대화가 저장됐다면 목록에 보이게
           } else {
@@ -326,7 +330,9 @@ export default function Chat() {
   const loadFailed = !!sessionId && !liveHere && sessionQuery.isError && !notFound && !detail;
   const loadingSession = !!sessionId && !liveHere && sessionQuery.isLoading;
   const waiting = liveHere && !(lastRow?.kind === 'bubble' && lastRow.role === 'assistant');
-  const composerDisabled = !!live || busy || notFound || loadFailed || loadingSession || (!sessionId && !board);
+  // 다른 대화가 받는 중이어도 이 대화로는 보낼 수 있다. 화면 전체의 동시 스트림 수에만 상한이 있다
+  const liveFull = !liveHere && liveCount(lives) >= MAX_LIVE_TURNS;
+  const composerDisabled = liveHere || liveFull || busy || notFound || loadFailed || loadingSession || (!sessionId && !board);
   const title = session?.title || (sessionId ? '' : '새 대화');
 
   let center;
@@ -428,7 +434,7 @@ export default function Chat() {
             <TextField
               select size="small" label="대화 상대" value={board?._id || ''}
               onChange={(e) => setBoardChoice(e.target.value)}
-              disabled={!!live}
+              disabled={liveHere}
               sx={{ minWidth: 140, maxWidth: { xs: 170, sm: 260 } }}
             >
               {boards.map((b) => (
@@ -458,7 +464,7 @@ export default function Chat() {
           onAttachmentsChange={setAttachments}
           onSend={handleSend}
           disabled={composerDisabled}
-          placeholder={busy || live ? '응답을 받는 중입니다…' : (listInline ? '메시지를 입력하세요 (Enter 로 보내기, Shift+Enter 로 줄바꿈)' : '메시지를 입력하세요')}
+          placeholder={busy || liveHere ? '응답을 받는 중입니다…' : liveFull ? `다른 대화 ${MAX_LIVE_TURNS}개가 응답을 받는 중입니다 — 하나가 끝나면 보낼 수 있습니다` : (listInline ? '메시지를 입력하세요 (Enter 로 보내기, Shift+Enter 로 줄바꿈)' : '메시지를 입력하세요')}
           visionNote={partnerSeesImages === false ? '대화 상대는 이미지를 직접 보지 못합니다 — 붙인 이미지는 생성 작업의 입력으로 쓰입니다.' : ''}
         />
       </Box>
