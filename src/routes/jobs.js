@@ -575,7 +575,7 @@ router.post('/generate-prompt', requireAuth, async (req, res) => {
         worldviewContext: worldviewContext || undefined,
         messages: messages.map((m) => ({ ...m, createdAt: new Date() })),
         status: 'processing',
-      });
+      }, { workboardName: workboard.name, outputFormat: workboard.outputFormat });
     }
 
     // ── 여기서부터 SSE 스트리밍 (#490) ──

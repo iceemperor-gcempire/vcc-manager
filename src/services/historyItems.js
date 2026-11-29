@@ -70,4 +70,27 @@ function withSequenceRunListFields(query) {
     .lean();
 }
 
-module.exports = { withSequenceRunListFields, withJobListFields, withConversationListFields, toConversationItems, withRunListFields, toRunItem };
+/**
+ * 작업 절차 실행을 통합 목록 항목으로. **표시에 쓰는 것만 싣는다** — 단계의 결과 본문(생성한 글 · 늘려 쓴 프롬프트) ·
+ * 오류 · 단계별 작업 id 는 실행 상세에서 읽는다.
+ */
+function toSequenceRunItem(run) {
+  const steps = run.steps || [];
+  const total = steps.length;
+  const done = steps.filter((s) => s.status === 'completed' || s.status === 'skipped').length;
+  return {
+    _id: run._id,
+    sequenceName: run.sequenceName || '',
+    status: run.status,
+    progress: total > 0 ? Math.round((done / total) * 100) : 0,
+    stepTotal: total,
+    stepDone: done,
+    stepStatuses: steps.map((s) => s.status),
+    initialPrompt: run.initialPrompt || '',
+    targetProjectName: run.targetProjectId?.name || '',
+    startedAt: run.startedAt || run.createdAt,
+    createdAt: run.createdAt,
+  };
+}
+
+module.exports = { toSequenceRunItem, withSequenceRunListFields, withJobListFields, withConversationListFields, toConversationItems, withRunListFields, toRunItem };

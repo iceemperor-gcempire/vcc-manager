@@ -36,6 +36,22 @@ function entryFields(kind, doc, ctx) {
   };
 }
 
+/**
+ * 줄을 만드는 데 다른 컬렉션에서 읽을 것. 호출하는 쪽이 이미 다 넘겼으면 조회하지 않는다 (작업 등록을 늦추지 않는다).
+ * 조회가 실패해도 던지지 않는다 — 이름 없이 기본 줄을 쓰고, 빠진 글은 그 원본을 고칠 때나 규칙이 바뀔 때 채워진다
+ */
+async function lookUp(kind, doc, ctx) {
+  if (!kind.context) return {};
+  const given = ctx || {};
+  if ((kind.contextKeys || []).length && kind.contextKeys.every((key) => key in given)) return {};
+  try {
+    return (await kind.context([doc])).get(String(doc._id)) || {};
+  } catch (error) {
+    console.error(`⚠️ 히스토리 줄에 넣을 이름을 읽지 못했다 ${kind.kind}:${doc._id}: ${error.message}`);
+    return {};
+  }
+}
+
 /** 문서 하나의 줄을 쓴다 (이미 있으면 두지 않는다). 실패해도 던지지 않는다 */
 async function record(modelName, doc, ctx) {
   const kind = kindOfDoc(modelName, doc);
@@ -43,8 +59,7 @@ async function record(modelName, doc, ctx) {
   try {
     // 다른 컬렉션에서 읽는 것(작업판 이름 등)은 맞추기와 같은 함수로 읽는다 — 만들 때와 다시 만들 때 줄이 같게.
     // 호출하는 쪽이 준 값이 있으면 그것이 먼저다
-    const looked = kind.context ? (await kind.context([doc])).get(String(doc._id)) : undefined;
-    const { fields } = entryFields(kind, doc, { ...(looked || {}), ...(ctx || {}) });
+    const { fields } = entryFields(kind, doc, { ...(await lookUp(kind, doc, ctx)), ...(ctx || {}) });
     await HistoryEntry.updateOne({ kind: kind.kind, refId: doc._id }, { $setOnInsert: fields }, { upsert: true });
     return true;
   } catch (error) {
@@ -211,7 +226,7 @@ async function reconcileKind(kind, { now, full }) {
   let lastId = null;
   for (;;) {
     const page = await Model.find({ ...kind.filter, ...(lastId ? { _id: { $gt: lastId } } : {}) })
-      .select('_id userId').sort({ _id: 1 }).limit(BATCH).lean();
+      .select(kind.occurredAt ? '_id userId createdAt updatedAt' : '_id userId').sort({ _id: 1 }).limit(BATCH).lean();
     if (!page.length) break;
     lastId = page[page.length - 1]._id;
     counts.sources += page.length;
@@ -220,14 +235,23 @@ async function reconcileKind(kind, { now, full }) {
       // 복원 뒤: 같은 id 의 원본이 다른 주인 · 다른 내용으로 바뀌었을 수 있다 — 전부 원본대로 다시 쓴다
       await rewriteAll(kind, await Model.find({ ...kind.filter, _id: { $in: ids } }).select(kind.select).lean(), counts);
     } else {
-      const have = new Map((await HistoryEntry.find({ kind: kind.kind, refId: { $in: ids } }).select('refId userId v').lean())
-        // 옛 규칙으로 만든 줄은 주인이 없는 것처럼 표시해 아래에서 다시 쓰게 한다
-        .map((e) => [String(e.refId), e.v === ROW_VERSION ? String(e.userId) : null]));
+      const have = new Map((await HistoryEntry.find({ kind: kind.kind, refId: { $in: ids } }).select('refId userId v occurredAt').lean())
+        .map((e) => [String(e.refId), e]));
+      // 다시 쓸 줄: 주인이 원본과 다르다 · 옛 규칙으로 만들었다 · 자리(시각)가 원본과 다르다(자리를 따로 정하는 종류만 —
+      // 턴 도중 서버가 내려가 마지막 갱신을 못 쓴 채팅)
+      const stale = (doc) => {
+        const row = have.get(String(doc._id));
+        if (!row) return false;
+        if (String(row.userId) !== String(doc.userId) || row.v !== ROW_VERSION) return true;
+        if (!kind.occurredAt) return false;
+        const at = kind.occurredAt(doc);
+        return !!at && new Date(row.occurredAt).getTime() !== new Date(at).getTime();
+      };
       const missing = page.filter((d) => !have.has(String(d._id))).map((d) => d._id);
       if (missing.length) await insertMissing(kind, await Model.find({ ...kind.filter, _id: { $in: missing } }).select(kind.select).lean(), counts);
       // 줄의 주인이 원본과 다르거나 옛 규칙으로 만든 줄이면 원본대로 다시 쓴다 —
       // 복원이 맞추기 전에 끊겼을 때 남의 줄로 남지 않게, 규칙을 바꾼 뒤 옛 줄이 남지 않게
-      const misowned = page.filter((d) => have.has(String(d._id)) && have.get(String(d._id)) !== String(d.userId)).map((d) => d._id);
+      const misowned = page.filter(stale).map((d) => d._id);
       if (misowned.length) await rewriteAll(kind, await Model.find({ ...kind.filter, _id: { $in: misowned } }).select(kind.select).lean(), counts);
     }
     if (page.length < BATCH) break;

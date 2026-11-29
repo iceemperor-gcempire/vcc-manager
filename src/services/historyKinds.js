@@ -10,6 +10,7 @@
 //   matches    문서 하나가 이 종류인지 — filter 와 같은 뜻이어야 한다
 //   select     줄을 만드는 데 읽는 필드
 //   context    (문서들) → Map(id → 덧붙일 정보). 다른 컬렉션을 봐야 할 때만
+//   contextKeys context 가 채우는 값의 이름. 줄을 만드는 쪽이 이 값들을 이미 넘겼으면 다시 조회하지 않는다
 //   describe   (문서, 덧붙일 정보) → { mediaType, searchText, hidden, unclassified? }
 //   occurredAt (문서) → 목록에서의 자리(정렬 시각). 없으면 원본의 생성 시각
 //   listed     통합 목록(/history)에 내는가
@@ -87,6 +88,7 @@ const KINDS = Object.freeze([
     },
     // 종류는 작업판의 출력 종류다. 결과물로 판정하면 실패 · 취소된 영상 작업이 이미지로 보인다
     context: workboardContext,
+    contextKeys: ['workboardName', 'outputFormat'],
     describe: (doc, ctx = {}) => {
       let mediaType = GENERATION_OUTPUTS.includes(ctx.outputFormat) ? ctx.outputFormat : null;
       // 작업판이 지워진 옛 기록은 결과물로 본다
@@ -115,6 +117,7 @@ const KINDS = Object.freeze([
     listed: true,
     hydrate: hydrateConversations,
     context: workboardContext,
+    contextKeys: ['workboardName', 'outputFormat'],
     describe: (doc, ctx = {}) => ({
       mediaType: 'text',
       searchText: joinSearchText([ctx.workboardName, doc.model, firstUserText(doc.messages)]),
@@ -131,6 +134,7 @@ const KINDS = Object.freeze([
     listed: true,
     hydrate: hydrateConversations,
     context: workboardContext,
+    contextKeys: ['workboardName', 'outputFormat'],
     // 채팅은 마지막으로 쓴 시각이 자리다 — 오래 이어 온 대화가 아래에 묻히지 않게 (#1348 결정 4, 채팅 화면과 같다)
     occurredAt: (doc) => doc.updatedAt || doc.createdAt,
     describe: (doc, ctx = {}) => ({ mediaType: 'text', searchText: joinSearchText([ctx.workboardName, doc.model, doc.title]), hidden: false }),
@@ -154,6 +158,7 @@ const KINDS = Object.freeze([
       const byId = new Map(pipelines.map((p) => [String(p._id), p.name]));
       return new Map(docs.map((d) => [String(d._id), { pipelineName: byId.get(idOf(d.pipelineId)) }]));
     },
+    contextKeys: ['pipelineName'],
     describe: (doc, ctx = {}) => ({
       mediaType: 'pipeline',
       searchText: joinSearchText([ctx.pipelineName, doc.initialPrompt]),
@@ -169,9 +174,12 @@ const KINDS = Object.freeze([
     select: 'userId sequenceName initialPrompt createdAt',
     // 작업 히스토리는 모든 작업을 보는 곳이다 (#1348 결정 2)
     listed: true,
-    hydrate: (ids, userId) => {
-      const { withSequenceRunListFields } = require('./historyItems');
-      return withSequenceRunListFields(require('../models/SequenceRun').find({ _id: { $in: ids }, userId }));
+    hydrate: async (ids, userId) => {
+      const { toSequenceRunItem } = require('./historyItems');
+      const runs = await require('../models/SequenceRun').find({ _id: { $in: ids }, userId })
+        .select('sequenceName status steps.status initialPrompt targetProjectId startedAt createdAt')
+        .populate('targetProjectId', 'name').lean();
+      return runs.map(toSequenceRunItem);
     },
     describe: (doc) => ({
       mediaType: 'pipeline',

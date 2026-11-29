@@ -27,7 +27,7 @@ vi.mock('../services/api', () => {
           { kind: 'generation', mediaType: 'image', occurredAt: job.createdAt, item: job },
           { kind: 'conversation', mediaType: 'text', occurredAt: conv.createdAt, item: conv },
           { kind: 'generation', mediaType: 'video', occurredAt: '2026-08-30T08:00:00.000Z', item: { _id: 'job-2', status: 'failed', createdAt: '2026-08-30T08:00:00.000Z', workboardId: { _id: 'wb-3', name: '영상 판' }, inputData: { prompt: 'v', tags: [] }, resultImages: [], resultVideos: [], resultAudios: [] } },
-          { kind: 'sequenceRun', mediaType: 'pipeline', occurredAt: '2026-08-30T07:00:00.000Z', item: { _id: 'seq-1', status: 'completed', sequenceName: '표지 만들기', createdAt: '2026-08-30T07:00:00.000Z', initialPrompt: '봄', steps: [{ status: 'completed' }, { status: 'skipped' }] } },
+          { kind: 'sequenceRun', mediaType: 'pipeline', occurredAt: '2026-08-30T07:00:00.000Z', item: { _id: 'seq-1', status: 'completed', sequenceName: '표지 만들기', createdAt: '2026-08-30T07:00:00.000Z', initialPrompt: '봄', stepStatuses: ['completed', 'skipped'], stepTotal: 2, stepDone: 2, progress: 100, targetProjectName: '' } },
           { kind: 'somethingNew', mediaType: 'image', occurredAt: '2026-08-30T06:00:00.000Z', item: { _id: 'x-1', status: 'completed' } },
         ];
         const items = all.filter((e) => !params.type || e.mediaType === params.type);
@@ -73,6 +73,9 @@ describe('JobHistory 페이지 렌더 스모크 (#902)', () => {
     // 실패한 영상 작업도, 작업 절차 실행도 그려진다 (#1348 결정 2)
     expect(screen.getByText('영상 판')).toBeInTheDocument();
     expect(screen.getByText('표지 만들기')).toBeInTheDocument();
+    // 작업 절차 실행은 프로젝트가 없어도 상세로 갈 수 있다
+    const seqRow = screen.getByText('표지 만들기').closest('.MuiPaper-root');
+    expect(seqRow.textContent).toContain('상세');
   });
 
   test('통합 목록 (#1348): 탭을 바꾸면 서버에 그 종류를 묻는다', async () => {

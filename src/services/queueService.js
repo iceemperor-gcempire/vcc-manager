@@ -1439,7 +1439,7 @@ const addImageGenerationJob = async (userId, workboardId, inputData, marker = {}
       workflowData: workboard.workflowData,
       queueJobId: jobId.toString(),
       ...(marker.sequenceRunId ? { sequenceRunId: marker.sequenceRunId } : {})
-    }, { outputFormat: workboard.outputFormat });
+    }, { outputFormat: workboard.outputFormat, workboardName: workboard.name });
     
     try {
     await imageGenerationQueue.add('generateImage', {

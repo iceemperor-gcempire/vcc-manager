@@ -213,6 +213,7 @@ router.post('/messages', requireAuth, async (req, res) => {
     }
 
     let conversation = null;
+    let createdNow = false; // 이번 요청이 대화를 새로 만들었는가
     let resume = false; // 이미 올라간 메시지의 죽은 턴을 다시 돌린다 — 메시지를 또 붙이지 않는다
     if (sessionId !== undefined && sessionId !== null) {
       conversation = await loadMyChat(req, res, String(sessionId));
@@ -299,7 +300,8 @@ router.post('/messages', requireAuth, async (req, res) => {
           messages: [{ role: 'system', content: systemPrompt, createdAt: new Date() }, userMessage],
           status: 'processing',
           ...(requestId ? { chatRequestId: requestId } : {}),
-        });
+        }, { workboardName: workboard.name, outputFormat: workboard.outputFormat });
+        createdNow = true;
       } catch (e) {
         // 같은 요청이 동시에 와서 다른 쪽이 먼저 만들었다 (색인이 막는다) — 그 대화를 돌려준다
         if (!(requestId && e && e.code === 11000)) throw e;
@@ -309,8 +311,9 @@ router.post('/messages', requireAuth, async (req, res) => {
       }
     }
 
-    // 이어 가는 대화는 히스토리에서 맨 위로 올린다 — 자리는 마지막으로 쓴 시각이다 (#1348). 새 대화는 방금 만든 줄이 이미 그 시각이다
-    if (sessionId) await historyService.refresh('ConversationJob', conversation._id);
+    // 이어 가는 대화는 히스토리에서 맨 위로 올린다 — 자리는 마지막으로 쓴 시각이다 (#1348). 새 대화는 방금 만든 줄이 이미 그 시각이다.
+    // 죽은 턴을 넘겨받은 경우도 이어 가는 것이다 (sessionId 없이 같은 요청 id 로 다시 온 경우 포함)
+    if (!createdNow) await historyService.refresh('ConversationJob', conversation._id);
 
     // ── 여기서부터 SSE (routes/jobs.js generate-prompt 와 같은 방식, #490) ──
     res.writeHead(200, {

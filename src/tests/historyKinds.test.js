@@ -137,3 +137,29 @@ describe('목록에서의 자리 (#1348 결정 4)', () => {
     for (const name of ['generation', 'conversation', 'pipelineRun', 'sequenceRun']) expect(kind(name).occurredAt).toBeUndefined();
   });
 });
+
+describe('작업 절차 실행의 목록 항목', () => {
+  const { toSequenceRunItem } = require('../services/historyItems');
+
+  test('표시에 쓰는 것만 싣는다 — 단계의 결과 본문 · 오류 · 작업 id · 실행 입력은 싣지 않는다', () => {
+    const item = toSequenceRunItem({
+      _id: 'r1', sequenceName: '표지 절차', status: 'running', initialPrompt: '봄', createdAt: 'c', startedAt: 's',
+      runInputs: { secret: '입력' }, targetProjectId: { _id: 'p1', name: '프로젝트' },
+      steps: [
+        { status: 'completed', output: { type: 'text', value: '생성한 글 본문' }, conversationJobId: 'c1' },
+        { status: 'skipped' },
+        { status: 'failed', error: { message: '오류 본문' }, imageGenerationJobId: 'j1' },
+        { status: 'pending' },
+      ],
+    });
+    expect(item).toEqual({
+      _id: 'r1', sequenceName: '표지 절차', status: 'running', progress: 50, stepTotal: 4, stepDone: 2,
+      stepStatuses: ['completed', 'skipped', 'failed', 'pending'], initialPrompt: '봄', targetProjectName: '프로젝트', startedAt: 's', createdAt: 'c',
+    });
+    expect(JSON.stringify(item)).not.toMatch(/생성한 글 본문|오류 본문|입력|c1|j1/);
+  });
+
+  test('단계가 없거나 프로젝트가 없어도 깨지지 않는다', () => {
+    expect(toSequenceRunItem({ _id: 'r', status: 'pending', createdAt: 'c' })).toMatchObject({ progress: 0, stepTotal: 0, stepStatuses: [], targetProjectName: '', sequenceName: '', startedAt: 'c' });
+  });
+});

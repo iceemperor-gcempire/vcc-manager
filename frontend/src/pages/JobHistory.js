@@ -195,19 +195,17 @@ function runToItem(run) {
   };
 }
 
-/** 작업 절차 실행 — 파이프라인 실행과 같은 줄 모양으로 (#1348). 진행률은 끝난(완료 · 건너뜀) 단계의 비율 */
+/** 작업 절차 실행 — 파이프라인 실행과 같은 줄 모양으로 (#1348) */
 function sequenceRunToItem(run) {
-  const steps = run.steps || [];
-  const done = steps.filter((s) => s.status === 'completed' || s.status === 'skipped').length;
   return {
     id: run._id,
     kind: 'seqrun',
     type: 'pipeline',
     time: new Date(run.createdAt),
     title: run.sequenceName || '작업 절차',
-    projectName: run.targetProjectId?.name || '',
-    stepStatuses: steps.map((s) => s.status),
-    progress: steps.length ? Math.round((done / steps.length) * 100) : 0,
+    projectName: run.targetProjectName || '',
+    stepStatuses: run.stepStatuses || [],
+    progress: run.progress,
     input: run.initialPrompt,
     status: mapStatus(run.status),
     raw: run,
@@ -435,7 +433,7 @@ function HistoryRow({ item, onOpenMedia, onMenu, onMemo, onContinue, onCross, on
               ⏱ {formatDuration(item.elapsedMs)}
             </Typography>
           )}
-          {item.type === 'pipeline' && item.projectId && (
+          {item.type === 'pipeline' && (item.projectId || item.kind === 'seqrun') && (
             <Typography component="button" onClick={() => onPipelineDetail(item)}
               sx={{ fontSize: 12, color: 'primary.main', fontWeight: 500, border: 0, bgcolor: 'transparent', cursor: 'pointer', p: 0 }}>
               상세 →
@@ -577,7 +575,7 @@ function HistoryCard({ item, onOpenMedia, onMenu, onMemo, onContinue, onCross, o
               )}
             </>
           )}
-          {item.type === 'pipeline' && item.projectId && (
+          {item.type === 'pipeline' && (item.projectId || item.kind === 'seqrun') && (
             <Button variant="text" onClick={() => onPipelineDetail(item)}>상세 →</Button>
           )}
         </Box>
@@ -752,7 +750,7 @@ function JobHistory() {
   };
   // 채팅 대화의 상세도 채팅 화면이다 — 도구 호출·만든 작업을 거기서만 제대로 보여 준다
   // 파이프라인 실행은 그 프로젝트에서, 작업 절차 실행은 작업 절차 화면에서 본다
-  const openRunDetail = (it) => navigate(it.kind === 'seqrun' ? '/sequences' : `/projects/${it.projectId}`);
+  const openRunDetail = (it) => navigate(it.kind === 'seqrun' ? `/sequences?tab=runs&run=${it.id}` : `/projects/${it.projectId}`);
   const handleTextDetail = (item) => (item.isChat ? navigate(`/chat/${item.id}`) : setTextDetail(item));
 
   return (
