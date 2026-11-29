@@ -227,7 +227,7 @@ async function callTextWorkboard({ userId, run, textWorkboard, inputData, defini
     worldviewContext: worldviewContext || undefined,
     messages: messages.map((m) => ({ ...m, createdAt: new Date() })),
     status: 'processing',
-  });
+  }, { workboardName: workboard.name, outputFormat: workboard.outputFormat });
 
   const chatService = server.serverType === 'Gemini' ? geminiService : openAIChatService;
   let result, usage;

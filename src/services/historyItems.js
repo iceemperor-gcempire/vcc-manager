@@ -13,6 +13,7 @@ require('../models/GeneratedAudio');
 require('../models/Tag');
 require('../models/Pipeline');
 require('../models/Project');
+require('../models/SequenceRun');
 
 /** 생성 작업 목록 조회에 필드 선택 · 참조 붙이기를 건다 (워크플로 본문은 싣지 않는다) */
 function withJobListFields(query) {
@@ -60,4 +61,36 @@ function toRunItem(run) {
   };
 }
 
-module.exports = { withJobListFields, withConversationListFields, toConversationItems, withRunListFields, toRunItem };
+/** 작업 절차 실행 목록 조회에 필드 선택 · 참조 붙이기를 건다 (실행 입력은 싣지 않는다) */
+function withSequenceRunListFields(query) {
+  return query
+    .select('-runInputs')
+    .populate('steps.workboardId', 'name outputFormat')
+    .populate('targetProjectId', 'name')
+    .lean();
+}
+
+/**
+ * 작업 절차 실행을 통합 목록 항목으로. **표시에 쓰는 것만 싣는다** — 단계의 결과 본문(생성한 글 · 늘려 쓴 프롬프트) ·
+ * 오류 · 단계별 작업 id 는 실행 상세에서 읽는다.
+ */
+function toSequenceRunItem(run) {
+  const steps = run.steps || [];
+  const total = steps.length;
+  const done = steps.filter((s) => s.status === 'completed' || s.status === 'skipped').length;
+  return {
+    _id: run._id,
+    sequenceName: run.sequenceName || '',
+    status: run.status,
+    progress: total > 0 ? Math.round((done / total) * 100) : 0,
+    stepTotal: total,
+    stepDone: done,
+    stepStatuses: steps.map((s) => s.status),
+    initialPrompt: run.initialPrompt || '',
+    targetProjectName: run.targetProjectId?.name || '',
+    startedAt: run.startedAt || run.createdAt,
+    createdAt: run.createdAt,
+  };
+}
+
+module.exports = { toSequenceRunItem, withSequenceRunListFields, withJobListFields, withConversationListFields, toConversationItems, withRunListFields, toRunItem };

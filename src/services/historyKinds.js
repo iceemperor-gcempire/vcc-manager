@@ -10,7 +10,9 @@
 //   matches    문서 하나가 이 종류인지 — filter 와 같은 뜻이어야 한다
 //   select     줄을 만드는 데 읽는 필드
 //   context    (문서들) → Map(id → 덧붙일 정보). 다른 컬렉션을 봐야 할 때만
+//   contextKeys context 가 채우는 값의 이름. 줄을 만드는 쪽이 이 값들을 이미 넘겼으면 다시 조회하지 않는다
 //   describe   (문서, 덧붙일 정보) → { mediaType, searchText, hidden, unclassified? }
+//   occurredAt (문서) → 목록에서의 자리(정렬 시각). 없으면 원본의 생성 시각
 //   listed     통합 목록(/history)에 내는가
 //   hydrate    (원본 id 들, 주인) → 목록 항목들. 화면이 종류별 목록 API 에서 받던 것과 같은 모양이다.
 //              **주인 조건을 함께 건다** — 줄의 주인과 원본의 주인이 어긋나 있어도 남의 원본을 싣지 않는다
@@ -18,6 +20,12 @@
 // 프롬프트는 수천 자가 넘기도 한다 — 짧게 자르면 뒤쪽 글로는 찾지 못한다 (옛 작업 검색은 프롬프트 전체를 봤다).
 // 채팅 메시지 하나의 상한(2만 자)에 맞춘다
 const SEARCH_TEXT_MAX = 20000;
+
+// 줄을 만드는 규칙의 판. 검색용 글에 넣는 것 · 자리(시각)를 정하는 법을 바꾸면 올린다 —
+// 서버가 뜰 때의 맞추기가 옛 판의 줄을 원본에서 다시 쓴다.
+//   1: 프롬프트 · 메모 · 첫 질문 · 제목, 자리는 만든 시각
+//   2: 작업판 이름 · 모델 이름을 더함, 채팅의 자리는 마지막으로 쓴 시각 (#1374)
+const ROW_VERSION = 2;
 
 /** 검색용 글 — 빈 것을 빼고 줄바꿈으로 잇는다 */
 function joinSearchText(parts) {
@@ -31,6 +39,27 @@ function joinSearchText(parts) {
 const idOf = (v) => (v && v._id ? String(v._id) : v ? String(v) : '');
 const hasItems = (v) => Array.isArray(v) && v.length > 0;
 const GENERATION_OUTPUTS = ['image', 'video', 'audio'];
+
+/**
+ * 모델 이름 — 검색용. 생성 작업의 aiModel 은 문자열이거나 { key, value } 다 (직접 고른 모델은 value 에 파일 이름).
+ */
+function modelNameOf(aiModel) {
+  if (typeof aiModel === 'string') return aiModel;
+  if (!aiModel || typeof aiModel !== 'object') return '';
+  return [aiModel.key === 'UserSelected' ? '' : aiModel.key, aiModel.value].filter((v) => typeof v === 'string' && v).join(' ');
+}
+
+/** 문서들의 작업판 이름 · 출력 종류 — Map(문서 id → { workboardName, outputFormat }) */
+async function workboardContext(docs) {
+  const Workboard = require('../models/Workboard');
+  const ids = [...new Set(docs.map((d) => idOf(d.workboardId)).filter(Boolean))];
+  const boards = ids.length ? await Workboard.find({ _id: { $in: ids } }).select('name outputFormat').lean() : [];
+  const byId = new Map(boards.map((b) => [String(b._id), b]));
+  return new Map(docs.map((d) => {
+    const board = byId.get(idOf(d.workboardId));
+    return [String(d._id), { workboardName: board?.name, outputFormat: board?.outputFormat }];
+  }));
+}
 
 /** 대화의 첫 질문 */
 function firstUserText(messages) {
@@ -51,20 +80,15 @@ const KINDS = Object.freeze([
     load: () => require('../models/ImageGenerationJob'),
     filter: {},
     matches: () => true,
-    select: 'userId workboardId sequenceRunId inputData.prompt memo resultImages resultVideos resultAudios createdAt',
+    select: 'userId workboardId sequenceRunId inputData.prompt inputData.aiModel memo resultImages resultVideos resultAudios createdAt',
     listed: true,
     hydrate: (ids, userId) => {
       const { withJobListFields } = require('./historyItems');
       return withJobListFields(require('../models/ImageGenerationJob').find({ _id: { $in: ids }, userId }));
     },
     // 종류는 작업판의 출력 종류다. 결과물로 판정하면 실패 · 취소된 영상 작업이 이미지로 보인다
-    context: async (docs) => {
-      const Workboard = require('../models/Workboard');
-      const ids = [...new Set(docs.map((d) => idOf(d.workboardId)).filter(Boolean))];
-      const boards = ids.length ? await Workboard.find({ _id: { $in: ids } }).select('outputFormat').lean() : [];
-      const byId = new Map(boards.map((b) => [String(b._id), b.outputFormat]));
-      return new Map(docs.map((d) => [String(d._id), { outputFormat: byId.get(idOf(d.workboardId)) }]));
-    },
+    context: workboardContext,
+    contextKeys: ['workboardName', 'outputFormat'],
     describe: (doc, ctx = {}) => {
       let mediaType = GENERATION_OUTPUTS.includes(ctx.outputFormat) ? ctx.outputFormat : null;
       // 작업판이 지워진 옛 기록은 결과물로 본다
@@ -76,7 +100,8 @@ const KINDS = Object.freeze([
       return {
         mediaType: mediaType || 'image',
         unclassified: !mediaType,
-        searchText: joinSearchText([doc.inputData && doc.inputData.prompt, doc.memo]),
+        // 작업판 이름과 모델 이름을 먼저 — 프롬프트 · 메모보다 이것으로 찾는 일이 많다 (#1348 결정 7)
+        searchText: joinSearchText([ctx.workboardName, modelNameOf(doc.inputData && doc.inputData.aiModel), doc.inputData && doc.inputData.prompt, doc.memo]),
         hidden: !!doc.sequenceRunId,
       };
     },
@@ -88,12 +113,14 @@ const KINDS = Object.freeze([
     // 옛 문서에는 kind 가 없다 — 채팅이 아닌 것 전부
     filter: { kind: { $ne: 'chat' } },
     matches: (doc) => doc.kind !== 'chat',
-    select: 'userId kind sequenceRunId messages.role messages.content createdAt',
+    select: 'userId kind workboardId model sequenceRunId messages.role messages.content createdAt',
     listed: true,
     hydrate: hydrateConversations,
-    describe: (doc) => ({
+    context: workboardContext,
+    contextKeys: ['workboardName', 'outputFormat'],
+    describe: (doc, ctx = {}) => ({
       mediaType: 'text',
-      searchText: joinSearchText([firstUserText(doc.messages)]),
+      searchText: joinSearchText([ctx.workboardName, doc.model, firstUserText(doc.messages)]),
       hidden: !!doc.sequenceRunId,
     }),
   },
@@ -103,10 +130,14 @@ const KINDS = Object.freeze([
     load: () => require('../models/ConversationJob'),
     filter: { kind: 'chat' },
     matches: (doc) => doc.kind === 'chat',
-    select: 'userId kind title createdAt',
+    select: 'userId kind workboardId model title createdAt updatedAt',
     listed: true,
     hydrate: hydrateConversations,
-    describe: (doc) => ({ mediaType: 'text', searchText: joinSearchText([doc.title]), hidden: false }),
+    context: workboardContext,
+    contextKeys: ['workboardName', 'outputFormat'],
+    // 채팅은 마지막으로 쓴 시각이 자리다 — 오래 이어 온 대화가 아래에 묻히지 않게 (#1348 결정 4, 채팅 화면과 같다)
+    occurredAt: (doc) => doc.updatedAt || doc.createdAt,
+    describe: (doc, ctx = {}) => ({ mediaType: 'text', searchText: joinSearchText([ctx.workboardName, doc.model, doc.title]), hidden: false }),
   },
   {
     kind: 'pipelineRun',
@@ -127,6 +158,7 @@ const KINDS = Object.freeze([
       const byId = new Map(pipelines.map((p) => [String(p._id), p.name]));
       return new Map(docs.map((d) => [String(d._id), { pipelineName: byId.get(idOf(d.pipelineId)) }]));
     },
+    contextKeys: ['pipelineName'],
     describe: (doc, ctx = {}) => ({
       mediaType: 'pipeline',
       searchText: joinSearchText([ctx.pipelineName, doc.initialPrompt]),
@@ -140,8 +172,15 @@ const KINDS = Object.freeze([
     filter: {},
     matches: () => true,
     select: 'userId sequenceName initialPrompt createdAt',
-    // 지금의 히스토리 화면에는 작업 절차 실행이 없다 — 넣을지는 에픽(#1348)에서 정한다
-    listed: false,
+    // 작업 히스토리는 모든 작업을 보는 곳이다 (#1348 결정 2)
+    listed: true,
+    hydrate: async (ids, userId) => {
+      const { toSequenceRunItem } = require('./historyItems');
+      const runs = await require('../models/SequenceRun').find({ _id: { $in: ids }, userId })
+        .select('sequenceName status steps.status initialPrompt targetProjectId startedAt createdAt')
+        .populate('targetProjectId', 'name').lean();
+      return runs.map(toSequenceRunItem);
+    },
     describe: (doc) => ({
       mediaType: 'pipeline',
       searchText: joinSearchText([doc.sequenceName, doc.initialPrompt]),
@@ -165,4 +204,4 @@ function kindOfDoc(modelName, doc) {
   return kindsOfModel(modelName).find((k) => k.matches(doc)) || null;
 }
 
-module.exports = { KINDS, LISTED_KINDS, HISTORY_MODEL_NAMES, kindsOfModel, kindOfDoc, joinSearchText, SEARCH_TEXT_MAX };
+module.exports = { ROW_VERSION, modelNameOf, KINDS, LISTED_KINDS, HISTORY_MODEL_NAMES, kindsOfModel, kindOfDoc, joinSearchText, SEARCH_TEXT_MAX };
