@@ -11,7 +11,7 @@
 // 그래도 빠진 줄은 그 원본을 고칠 때(refresh)나 다음 맞추기가 채운다.
 
 const HistoryEntry = require('../models/HistoryEntry');
-const { KINDS, kindsOfModel, kindOfDoc } = require('./historyKinds');
+const { KINDS, ROW_VERSION, kindsOfModel, kindOfDoc } = require('./historyKinds');
 
 const BATCH = 500;
 // 맞추기가 "원본 없는 줄"로 보고 지우기까지 두는 여유. 줄을 먼저 쓰고 원본을 저장하는 사이의 줄을 지우지 않는다
@@ -27,9 +27,10 @@ function entryFields(kind, doc, ctx) {
       kind: kind.kind,
       refId: doc._id,
       mediaType: described.mediaType,
-      occurredAt: doc.createdAt || new Date(),
+      occurredAt: (kind.occurredAt ? kind.occurredAt(doc) : doc.createdAt) || new Date(),
       searchText: described.searchText || '',
       hidden: !!described.hidden,
+      v: ROW_VERSION,
     },
     unclassified: !!described.unclassified,
   };
@@ -40,7 +41,10 @@ async function record(modelName, doc, ctx) {
   const kind = kindOfDoc(modelName, doc);
   if (!kind) return false;
   try {
-    const { fields } = entryFields(kind, doc, ctx);
+    // 다른 컬렉션에서 읽는 것(작업판 이름 등)은 맞추기와 같은 함수로 읽는다 — 만들 때와 다시 만들 때 줄이 같게.
+    // 호출하는 쪽이 준 값이 있으면 그것이 먼저다
+    const looked = kind.context ? (await kind.context([doc])).get(String(doc._id)) : undefined;
+    const { fields } = entryFields(kind, doc, { ...(looked || {}), ...(ctx || {}) });
     await HistoryEntry.updateOne({ kind: kind.kind, refId: doc._id }, { $setOnInsert: fields }, { upsert: true });
     return true;
   } catch (error) {
@@ -216,10 +220,13 @@ async function reconcileKind(kind, { now, full }) {
       // 복원 뒤: 같은 id 의 원본이 다른 주인 · 다른 내용으로 바뀌었을 수 있다 — 전부 원본대로 다시 쓴다
       await rewriteAll(kind, await Model.find({ ...kind.filter, _id: { $in: ids } }).select(kind.select).lean(), counts);
     } else {
-      const have = new Map((await HistoryEntry.find({ kind: kind.kind, refId: { $in: ids } }).select('refId userId').lean()).map((e) => [String(e.refId), String(e.userId)]));
+      const have = new Map((await HistoryEntry.find({ kind: kind.kind, refId: { $in: ids } }).select('refId userId v').lean())
+        // 옛 규칙으로 만든 줄은 주인이 없는 것처럼 표시해 아래에서 다시 쓰게 한다
+        .map((e) => [String(e.refId), e.v === ROW_VERSION ? String(e.userId) : null]));
       const missing = page.filter((d) => !have.has(String(d._id))).map((d) => d._id);
       if (missing.length) await insertMissing(kind, await Model.find({ ...kind.filter, _id: { $in: missing } }).select(kind.select).lean(), counts);
-      // 줄의 주인이 원본과 다르면 고친다 — 복원이 맞추기 전에 끊겼을 때 남의 줄로 남지 않게
+      // 줄의 주인이 원본과 다르거나 옛 규칙으로 만든 줄이면 원본대로 다시 쓴다 —
+      // 복원이 맞추기 전에 끊겼을 때 남의 줄로 남지 않게, 규칙을 바꾼 뒤 옛 줄이 남지 않게
       const misowned = page.filter((d) => have.has(String(d._id)) && have.get(String(d._id)) !== String(d.userId)).map((d) => d._id);
       if (misowned.length) await rewriteAll(kind, await Model.find({ ...kind.filter, _id: { $in: misowned } }).select(kind.select).lean(), counts);
     }

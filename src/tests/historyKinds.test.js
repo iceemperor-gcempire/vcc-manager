@@ -1,5 +1,5 @@
 // 히스토리 종류 등록표 (#1348)
-const { KINDS, LISTED_KINDS, kindsOfModel, kindOfDoc, joinSearchText, SEARCH_TEXT_MAX } = require('../services/historyKinds');
+const { KINDS, LISTED_KINDS, modelNameOf, kindsOfModel, kindOfDoc, joinSearchText, SEARCH_TEXT_MAX } = require('../services/historyKinds');
 const { HISTORY_KINDS, HISTORY_MEDIA_TYPES } = require('../models/HistoryEntry');
 
 const kind = (name) => KINDS.find((k) => k.kind === name);
@@ -86,8 +86,8 @@ test('검색용 글은 문자열만 잇고 길이를 자른다 — 긴 프롬프
 });
 
 describe('통합 목록', () => {
-  test('목록에 내는 종류 — 작업 절차 실행은 아직 내지 않는다 (지금 화면과 같게, #1348 에서 정한다)', () => {
-    expect([...LISTED_KINDS].sort()).toEqual(['chat', 'conversation', 'generation', 'pipelineRun']);
+  test('목록에 내는 종류 — 작업 히스토리는 모든 작업을 보는 곳이다 (작업 절차 실행 포함, #1348 결정 2)', () => {
+    expect([...LISTED_KINDS].sort()).toEqual(['chat', 'conversation', 'generation', 'pipelineRun', 'sequenceRun']);
   });
 
   test('목록에 내는 종류는 원본을 붙이는 법이 있다', () => {
@@ -100,5 +100,40 @@ describe('통합 목록', () => {
       const finds = (body.match(/\.find\(\{[^)]*\)/g) || []).map((f) => f.replace(/\s+/g, ''));
       expect({ kind: k.kind, finds }).toEqual({ kind: k.kind, finds: ['.find({_id:{$in:ids},userId})'] });
     }
+  });
+});
+
+describe('검색용 글 — 작업판 이름과 모델 이름 (#1348 결정 7)', () => {
+  test('생성 작업: 작업판 이름 · 모델 · 프롬프트 · 메모 순', () => {
+    const made = kind('generation').describe(
+      { inputData: { prompt: '고양이', aiModel: { key: 'UserSelected', value: 'Z-Image\\z_image_turbo_bf16.safetensors' } }, memo: '메모' },
+      { outputFormat: 'image', workboardName: 'Text to Image - Z-Image' },
+    );
+    expect(made.searchText).toBe('Text to Image - Z-Image\nZ-Image\\z_image_turbo_bf16.safetensors\n고양이\n메모');
+  });
+
+  test('작업판이 지워졌거나 모델이 없으면 있는 것만 넣는다', () => {
+    expect(kind('generation').describe({ inputData: { prompt: 'p' } }, {}).searchText).toBe('p');
+  });
+
+  test('대화 · 채팅: 작업판 이름 · 모델 · 첫 질문(또는 제목)', () => {
+    expect(kind('conversation').describe({ model: 'gpt-x', messages: [{ role: 'user', content: '첫 질문' }] }, { workboardName: 'GPT Chat' }).searchText).toBe('GPT Chat\ngpt-x\n첫 질문');
+    expect(kind('chat').describe({ model: 'gpt-x', title: '여행' }, { workboardName: 'GPT Chat' }).searchText).toBe('GPT Chat\ngpt-x\n여행');
+  });
+
+  test('모델 이름은 문자열이든 { key, value } 든 읽는다', () => {
+    expect(modelNameOf('gpt-image-2')).toBe('gpt-image-2');
+    expect(modelNameOf({ key: 'UserSelected', value: 'a\\b.safetensors' })).toBe('a\\b.safetensors');
+    expect(modelNameOf({ key: 'preset-a', value: 'model-a.safetensors' })).toBe('preset-a model-a.safetensors');
+    for (const v of [undefined, null, 3, {}, { key: 1, value: {} }]) expect(modelNameOf(v)).toBe('');
+  });
+});
+
+describe('목록에서의 자리 (#1348 결정 4)', () => {
+  test('채팅만 마지막으로 쓴 시각이다 — 나머지는 만든 시각', () => {
+    const created = new Date('2026-01-01'); const updated = new Date('2026-06-01');
+    expect(kind('chat').occurredAt({ createdAt: created, updatedAt: updated })).toBe(updated);
+    expect(kind('chat').occurredAt({ createdAt: created })).toBe(created);
+    for (const name of ['generation', 'conversation', 'pipelineRun', 'sequenceRun']) expect(kind(name).occurredAt).toBeUndefined();
   });
 });

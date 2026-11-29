@@ -13,6 +13,7 @@ require('../models/GeneratedAudio');
 require('../models/Tag');
 require('../models/Pipeline');
 require('../models/Project');
+require('../models/SequenceRun');
 
 /** 생성 작업 목록 조회에 필드 선택 · 참조 붙이기를 건다 (워크플로 본문은 싣지 않는다) */
 function withJobListFields(query) {
@@ -60,4 +61,13 @@ function toRunItem(run) {
   };
 }
 
-module.exports = { withJobListFields, withConversationListFields, toConversationItems, withRunListFields, toRunItem };
+/** 작업 절차 실행 목록 조회에 필드 선택 · 참조 붙이기를 건다 (실행 입력은 싣지 않는다) */
+function withSequenceRunListFields(query) {
+  return query
+    .select('-runInputs')
+    .populate('steps.workboardId', 'name outputFormat')
+    .populate('targetProjectId', 'name')
+    .lean();
+}
+
+module.exports = { withSequenceRunListFields, withJobListFields, withConversationListFields, toConversationItems, withRunListFields, toRunItem };

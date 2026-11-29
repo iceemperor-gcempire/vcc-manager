@@ -515,6 +515,63 @@ describe('reconcile({ full }) — 복원 뒤: 원본대로 전부 다시 쓴다'
   });
 });
 
+describe('작업판 이름 · 채팅의 자리 (#1348 결정 4 · 7)', () => {
+  test('만들 때 작업판 이름을 읽어 검색용 글에 넣는다 — 맞추기가 만드는 줄과 같다', async () => {
+    const board = { _id: nextId(), name: '스케치 판', outputFormat: 'image' }; Workboard.docs.push(board);
+    const job = await historyService.create(ImageGenerationJob, { userId: ME, workboardId: board._id, inputData: { prompt: 'p', aiModel: 'model-a' } });
+    const made = JSON.stringify(rows()[0]);
+    expect(rows()[0]).toMatchObject({ searchText: '스케치 판\nmodel-a\np', mediaType: 'image' });
+    // 줄을 지우고 맞추기로 다시 만들어도 같은 글 · 같은 종류다
+    HistoryEntry.docs = [];
+    await historyService.reconcile({ now: NOW, log: jest.fn() });
+    expect(rows()[0]).toMatchObject({ searchText: JSON.parse(made).searchText, mediaType: 'image', refId: job._id });
+  });
+
+  test('호출하는 쪽이 준 값이 읽은 값보다 먼저다', async () => {
+    const board = { _id: nextId(), name: '판', outputFormat: 'image' }; Workboard.docs.push(board);
+    await historyService.create(ImageGenerationJob, { userId: ME, workboardId: board._id, inputData: {} }, { outputFormat: 'video' });
+    expect(rows()[0].mediaType).toBe('video');
+  });
+
+  test('채팅 줄의 자리는 마지막으로 쓴 시각이다 — 턴이 끝나 다시 읽으면 맨 위로 온다', async () => {
+    const chat = await historyService.create(ConversationJob, { userId: ME, kind: 'chat', title: 't', createdAt: OLD, updatedAt: OLD });
+    const other = await historyService.create(ConversationJob, { userId: ME, messages: [], createdAt: OLD });
+    expect(rows().map((r) => r.occurredAt)).toEqual([OLD, OLD]);
+    ConversationJob.docs.forEach((d) => { d.updatedAt = NOW; }); // 둘 다 방금 고쳐졌다
+    await historyService.refresh('ConversationJob', chat._id);
+    await historyService.refresh('ConversationJob', other._id);
+    expect(rows({ kind: 'chat' })[0].occurredAt).toBe(NOW);
+    // 채팅이 아닌 대화는 만든 시각 그대로다
+    expect(rows({ kind: 'conversation' })[0].occurredAt).toBe(OLD);
+  });
+});
+
+describe('줄을 만드는 규칙이 바뀌면 옛 줄을 다시 쓴다', () => {
+  test('옛 판의 줄은 평소 맞추기가 원본대로 다시 쓴다 — 지금 판의 줄은 그대로 둔다', async () => {
+    const board = { _id: nextId(), name: '판', outputFormat: 'image' }; Workboard.docs.push(board);
+    const stale = await historyService.create(ImageGenerationJob, { userId: ME, workboardId: board._id, inputData: { prompt: 'p' } });
+    const fresh = await historyService.create(ImageGenerationJob, { userId: ME, workboardId: board._id, inputData: { prompt: 'q' } });
+    // 옛 규칙으로 만든 줄: 판 번호가 낮고 글에 작업판 이름이 없다
+    Object.assign(HistoryEntry.docs[0], { v: 1, searchText: 'p' });
+    HistoryEntry.docs[1].searchText = '손대면 안 되는 글';
+
+    const [generation] = await historyService.reconcile({ now: NOW, log: jest.fn() });
+
+    expect(rows({ refId: stale._id })[0]).toMatchObject({ searchText: '판\np', v: 2 });
+    expect(rows({ refId: fresh._id })[0].searchText).toBe('손대면 안 되는 글');
+    expect(generation).toMatchObject({ rewritten: 1, inserted: 0, removed: 0 });
+  });
+
+  test('판 번호가 없는 줄(처음 만든 줄)도 다시 쓴다. 다시 돌리면 더 고치지 않는다', async () => {
+    const job = await historyService.create(ImageGenerationJob, { userId: ME, inputData: { prompt: 'p' } });
+    delete HistoryEntry.docs[0].v;
+    const first = await historyService.reconcile({ now: NOW, log: jest.fn() });
+    const second = await historyService.reconcile({ now: NOW, log: jest.fn() });
+    expect(rows({ refId: job._id })[0].v).toBe(2);
+    expect([first[0].rewritten, second[0].rewritten]).toEqual([1, 0]);
+  });
+});
+
 describe('idsOf — 지우기 전에 원본 id 를 읽어 둔다', () => {
   test('조건에 맞는 id 를 돌려준다', async () => {
     const a = await historyService.create(PipelineRun, { userId: ME, projectId: 'p1' });

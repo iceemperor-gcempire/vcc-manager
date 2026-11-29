@@ -27,7 +27,8 @@ vi.mock('../services/api', () => {
           { kind: 'generation', mediaType: 'image', occurredAt: job.createdAt, item: job },
           { kind: 'conversation', mediaType: 'text', occurredAt: conv.createdAt, item: conv },
           { kind: 'generation', mediaType: 'video', occurredAt: '2026-08-30T08:00:00.000Z', item: { _id: 'job-2', status: 'failed', createdAt: '2026-08-30T08:00:00.000Z', workboardId: { _id: 'wb-3', name: '영상 판' }, inputData: { prompt: 'v', tags: [] }, resultImages: [], resultVideos: [], resultAudios: [] } },
-          { kind: 'sequenceRun', mediaType: 'pipeline', occurredAt: '2026-08-30T07:00:00.000Z', item: { _id: 'seq-1', status: 'completed' } },
+          { kind: 'sequenceRun', mediaType: 'pipeline', occurredAt: '2026-08-30T07:00:00.000Z', item: { _id: 'seq-1', status: 'completed', sequenceName: '표지 만들기', createdAt: '2026-08-30T07:00:00.000Z', initialPrompt: '봄', steps: [{ status: 'completed' }, { status: 'skipped' }] } },
+          { kind: 'somethingNew', mediaType: 'image', occurredAt: '2026-08-30T06:00:00.000Z', item: { _id: 'x-1', status: 'completed' } },
         ];
         const items = all.filter((e) => !params.type || e.mediaType === params.type);
         return { data: { success: true, data: { items, hasMore: false, nextBefore: null } } };
@@ -69,8 +70,9 @@ describe('JobHistory 페이지 렌더 스모크 (#902)', () => {
     // 받아 온 것은 3건인데 탭에는 실제 건수가 보인다
     expect(await screen.findByText('41')).toBeInTheDocument();
     expect(screen.getByText('30')).toBeInTheDocument();
-    // 실패한 영상 작업도 그려지고, 화면이 모르는 종류(작업 절차 실행)는 조용히 빠진다
+    // 실패한 영상 작업도, 작업 절차 실행도 그려진다 (#1348 결정 2)
     expect(screen.getByText('영상 판')).toBeInTheDocument();
+    expect(screen.getByText('표지 만들기')).toBeInTheDocument();
   });
 
   test('통합 목록 (#1348): 탭을 바꾸면 서버에 그 종류를 묻는다', async () => {
@@ -101,11 +103,15 @@ describe('JobHistory 페이지 렌더 스모크 (#902)', () => {
     expect(row.textContent).toContain('영상');
     // 결과물이 없으므로 <video> 를 그리지 않는다 (이미지 주소를 영상에 넣지 않는다)
     expect(row.querySelector('video')).toBeNull();
-    // 목록에는 넷이 왔지만 화면이 아는 셋만 그린다
+    // 목록에는 다섯이 왔다 — 화면이 모르는 종류 하나는 그리지 않고, 실행(파이프라인 · 작업 절차)은 고를 수 없다
     expect(screen.queryAllByRole('checkbox', { hidden: true }).length).toBe(0);
     fireEvent.click(screen.getByRole('button', { name: '선택' }));
     // 줄마다 체크박스 하나 (맨 위의 '전체 선택'은 뺀다)
-    expect(screen.getAllByLabelText(/ 선택$/).filter((el) => el.getAttribute('aria-label') !== '전체 선택').length).toBe(3);
+    const boxes = screen.getAllByLabelText(/ 선택$/).filter((el) => el.getAttribute('aria-label') !== '전체 선택');
+    expect(boxes.map((el) => el.getAttribute('aria-label')).sort()).toEqual(['GPT 선택', 'Text to Image - Z-Image 선택', '영상 판 선택', '표지 만들기 선택'].sort());
+    // 실행은 여기서 지우는 경로가 아직 없어 고를 수 없다
+    expect(boxes.filter((el) => !el.disabled).length).toBe(3);
+    expect(screen.getByLabelText('표지 만들기 선택')).toBeDisabled();
   });
 
   test('통합 목록 (#1348): 탭을 바꿔 새 목록을 기다리는 동안에는 목록을 누를 수 없고, 고르기도 열리지 않는다', async () => {

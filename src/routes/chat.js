@@ -309,6 +309,9 @@ router.post('/messages', requireAuth, async (req, res) => {
       }
     }
 
+    // 이어 가는 대화는 히스토리에서 맨 위로 올린다 — 자리는 마지막으로 쓴 시각이다 (#1348). 새 대화는 방금 만든 줄이 이미 그 시각이다
+    if (sessionId) await historyService.refresh('ConversationJob', conversation._id);
+
     // ── 여기서부터 SSE (routes/jobs.js generate-prompt 와 같은 방식, #490) ──
     res.writeHead(200, {
       'Content-Type': 'text/event-stream; charset=utf-8',

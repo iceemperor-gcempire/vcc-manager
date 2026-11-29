@@ -24,6 +24,8 @@ const historyEntrySchema = new mongoose.Schema({
   searchText: { type: String, default: '' },
   // 다른 줄에 딸린 것이라 목록에 내지 않는다 (작업 절차 단계의 작업 · 대화)
   hidden: { type: Boolean, default: false },
+  // 이 줄을 만든 규칙의 판 (services/historyKinds 의 ROW_VERSION). 규칙이 바뀌면 맞추기가 옛 판의 줄을 다시 쓴다
+  v: { type: Number, default: 0 },
 }, { timestamps: true });
 
 historyEntrySchema.index({ kind: 1, refId: 1 }, { unique: true });

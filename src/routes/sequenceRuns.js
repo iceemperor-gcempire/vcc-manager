@@ -16,6 +16,7 @@ const { validateRunInputs, firstPromptOf, stepFields } = require('../utils/seque
 const { reverseUploadUrls } = require('../utils/signedUrl');
 
 const historyService = require('../services/historyService');
+const { withSequenceRunListFields } = require('../services/historyItems');
 const router = express.Router();
 
 // 작업 절차 실행 기록 (#952). mounted at /api/sequence-runs
@@ -36,14 +37,10 @@ router.get('/', requireAuth, async (req, res) => {
     if (isId(req.query.sequenceId)) filter.sequenceId = req.query.sequenceId;
     if (RUN_STATUSES.includes(req.query.status)) filter.status = req.query.status;
     const [runs, total] = await Promise.all([
-      SequenceRun.find(filter)
+      withSequenceRunListFields(SequenceRun.find(filter)
         .sort({ createdAt: -1 })
         .skip((page - 1) * limit)
-        .limit(limit)
-        .select('-runInputs')
-        .populate('steps.workboardId', 'name outputFormat')
-        .populate('targetProjectId', 'name')
-        .lean(),
+        .limit(limit)),
       SequenceRun.countDocuments(filter),
     ]);
     res.json({

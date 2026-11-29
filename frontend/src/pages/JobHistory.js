@@ -195,12 +195,34 @@ function runToItem(run) {
   };
 }
 
-/** 통합 목록의 항목을 화면 항목으로. 모르는 종류는 버린다 */
+/** 작업 절차 실행 — 파이프라인 실행과 같은 줄 모양으로 (#1348). 진행률은 끝난(완료 · 건너뜀) 단계의 비율 */
+function sequenceRunToItem(run) {
+  const steps = run.steps || [];
+  const done = steps.filter((s) => s.status === 'completed' || s.status === 'skipped').length;
+  return {
+    id: run._id,
+    kind: 'seqrun',
+    type: 'pipeline',
+    time: new Date(run.createdAt),
+    title: run.sequenceName || '작업 절차',
+    projectName: run.targetProjectId?.name || '',
+    stepStatuses: steps.map((s) => s.status),
+    progress: steps.length ? Math.round((done / steps.length) * 100) : 0,
+    input: run.initialPrompt,
+    status: mapStatus(run.status),
+    raw: run,
+  };
+}
+
+/** 통합 목록의 항목을 화면 항목으로. 모르는 종류는 버린다. 목록에서의 시각은 서버가 정한 자리(채팅은 마지막으로 쓴 시각)다 */
 function entryToItem(entry) {
-  if (entry.kind === 'generation') return jobToItem(entry.item, entry.mediaType);
-  if (entry.kind === 'conversation' || entry.kind === 'chat') return convToItem(entry.item);
-  if (entry.kind === 'pipelineRun') return runToItem(entry.item);
-  return null;
+  const item = entry.kind === 'generation' ? jobToItem(entry.item, entry.mediaType)
+    : (entry.kind === 'conversation' || entry.kind === 'chat') ? convToItem(entry.item)
+    : entry.kind === 'pipelineRun' ? runToItem(entry.item)
+    : entry.kind === 'sequenceRun' ? sequenceRunToItem(entry.item)
+    : null;
+  if (item && entry.occurredAt) item.time = new Date(entry.occurredAt);
+  return item;
 }
 
 // ---- 좌측 비주얼 --------------------------------------------------------
@@ -729,6 +751,8 @@ function JobHistory() {
     navigate(`/prompt-generate/${item.workboardId}?conversationId=${item.id}`);
   };
   // 채팅 대화의 상세도 채팅 화면이다 — 도구 호출·만든 작업을 거기서만 제대로 보여 준다
+  // 파이프라인 실행은 그 프로젝트에서, 작업 절차 실행은 작업 절차 화면에서 본다
+  const openRunDetail = (it) => navigate(it.kind === 'seqrun' ? '/sequences' : `/projects/${it.projectId}`);
   const handleTextDetail = (item) => (item.isChat ? navigate(`/chat/${item.id}`) : setTextDetail(item));
 
   return (
@@ -817,7 +841,7 @@ function JobHistory() {
               onTextContinue={handleTextContinue}
               onTextDetail={handleTextDetail}
               onTextDelete={handleTextDelete}
-              onPipelineDetail={(it) => navigate(`/projects/${it.projectId}`)}
+              onPipelineDetail={openRunDetail}
             />
           ))}
         </Box>
@@ -838,7 +862,7 @@ function JobHistory() {
               onTextContinue={handleTextContinue}
               onTextDetail={handleTextDetail}
               onTextDelete={handleTextDelete}
-              onPipelineDetail={(it) => navigate(`/projects/${it.projectId}`)}
+              onPipelineDetail={openRunDetail}
             />
           ))}
         </Stack>
