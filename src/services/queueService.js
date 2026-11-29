@@ -84,6 +84,15 @@ const initializeQueues = async () => {
       }
     });
 
+    // 앞선 프로세스가 하다 만 작업을 실패로 정리한다 (#1338).
+    // **워커를 붙이기 전에** 한다 — 붙인 뒤에 하면, 방금 정상으로 시작한 작업까지 "하다 만 것"으로 보고 실패시킨다.
+    // 정리가 실패해도 대기열은 뜬다
+    try {
+      await require('./jobReconcileService').failInterruptedOnStartup({ inspect: inspectQueueJob, discard: discardQueueJob });
+    } catch (reconcileError) {
+      console.error('시작 시 작업 정리 실패:', reconcileError.message);
+    }
+
     imageGenerationQueue.process('generateImage', 5, processImageGeneration);
 
     imageGenerationQueue.on('waiting', (jobId) => {
@@ -409,7 +418,7 @@ const abortActiveJob = (jobId) => {
 
 /**
  * 워커가 생성을 시작해도 되는지 작업 기록에서 승인받는다 (#1333).
- * @returns {Promise<{ ok: true, resumed?: boolean } | { ok: false, reason: string }>}
+ * @returns {Promise<{ ok: true } | { ok: false, reason: string }>}
  *   조회가 실패하면 던진다 (작업은 실패로 끝난다)
  */
 const claimStart = async (jobId) => {
@@ -417,8 +426,14 @@ const claimStart = async (jobId) => {
   if (started) return { ok: true };
   const current = await ImageGenerationJob.findById(jobId).select('status').lean();
   if (!current) return { ok: false, reason: '기록 없음(지워짐)' };
-  // 이미 processing — 백엔드가 재시작돼 대기열이 같은 작업을 다시 돌리는 경우다. 이어서 한다
-  if (current.status === 'processing') return { ok: true, resumed: true };
+  // 이미 processing — 하다 만 작업을 대기열이 다시 넘긴 것이다 (백엔드가 죽었거나 잠금이 풀렸다).
+  // 처음부터 다시 돌리면 같은 생성이 한 번 더 제출된다: ComfyUI 는 앞의 것도 끝까지 돌고 유료 API 는 두 번 과금된다.
+  // 그래서 다시 돌리지 않고 실패로 끝낸다 (#1338, 사용자 결정)
+  if (current.status === 'processing') {
+    const { markInterrupted, MESSAGES } = require('./jobReconcileService');
+    await markInterrupted(jobId, MESSAGES.redelivered);
+    return { ok: false, reason: '하다 만 작업 — 다시 돌리지 않고 실패로 끝낸다' };
+  }
   return { ok: false, reason: `지금 상태 ${current.status}` };
 };
 
@@ -431,6 +446,15 @@ const isJobCancelled = async (jobId) => {
 
 const processImageGeneration = async (job) => {
   const { jobId, workboardData, inputData } = job.data;
+
+  // 같은 작업을 이 프로세스가 지금 돌리고 있는데 대기열이 한 번 더 넘겼다 (잠금만 풀린 경우).
+  // 살아 있는 실행이 끝까지 하게 두고, 이 호출은 아무것도 건드리지 않고 끝낸다 — 작업을 실패로 바꾸지도,
+  // 살아 있는 실행의 중단 핸들을 덮어쓰지도 않는다 (#1338)
+  if (activeJobAborters.has(String(jobId))) {
+    console.warn(`⚠️ Job ${jobId} — 이미 이 프로세스가 실행 중인데 대기열이 다시 넘겼다. 이 호출은 건너뛴다`);
+    return { cancelled: true };
+  }
+
   const aborter = new AbortController();
   activeJobAborters.set(String(jobId), aborter);
 
@@ -1415,6 +1439,7 @@ const addImageGenerationJob = async (userId, workboardId, inputData, marker = {}
 
     await job.save();
     
+    try {
     await imageGenerationQueue.add('generateImage', {
       jobId: job._id.toString(),
       workboardData: {
@@ -1434,6 +1459,16 @@ const addImageGenerationJob = async (userId, workboardId, inputData, marker = {}
       priority: inputData.priority || 0,
       jobId: job.queueJobId
     });
+    } catch (enqueueError) {
+      // 작업 기록은 저장됐는데 대기열에 넣지 못했다. 그대로 두면 실행될 길 없는 "대기 중"으로 남는다 —
+      // 실패로 바꾸고 원래 오류를 그대로 올린다 (#1338)
+      try {
+        await require('./jobReconcileService').markInterrupted(job._id, '작업을 대기열에 넣지 못했습니다. 다시 시도해 주세요');
+      } catch (markError) {
+        console.error(`⚠️ 대기열 등록 실패 뒤 작업 ${job._id} 를 실패로 바꾸지 못했다: ${markError.message}`);
+      }
+      throw enqueueError;
+    }
     // 등록 뒤에 작업 문서를 다시 쓰지 않는다 — 워커가 벌써 가져가 processing 으로 바꿨을 수 있다 (#1328)
     await workboard.incrementUsage();
     
@@ -1517,6 +1552,38 @@ const cancelQueueJob = async (queueJobId, { expectedJobId } = {}) => {
   }
 };
 
+// 대기열 항목의 상태만 본다 — 빼지 않는다 (#1338).
+// 돌려주는 값: Bull 의 상태 | null(대기열에 없다 · 그 번호가 다른 작업의 것이다) | 'error'(확인하지 못했다)
+const inspectQueueJob = async (queueJobId, { expectedJobId } = {}) => {
+  if (!imageGenerationQueue) return 'error';
+  if (!queueJobId) return null;
+  try {
+    const queueJob = await imageGenerationQueue.getJob(queueJobId);
+    if (!queueJob) return null;
+    if (expectedJobId && String(queueJob.data?.jobId) !== String(expectedJobId)) return null;
+    return await queueJob.getState();
+  } catch (error) {
+    console.error(`Error inspecting queue job ${queueJobId}:`, error.message);
+    return 'error';
+  }
+};
+
+// 하다 만 작업의 대기열 항목을 치운다 — 다시 넘겨지지 않게 (#1338). 그 번호가 이 작업의 것일 때만.
+// 못 치워도 괜찮다: 워커가 작업 기록을 보고 시작하지 않는다.
+const discardQueueJob = async (queueJobId, { expectedJobId } = {}) => {
+  if (!imageGenerationQueue || !queueJobId) return false;
+  try {
+    const queueJob = await imageGenerationQueue.getJob(queueJobId);
+    if (!queueJob) return false;
+    if (expectedJobId && String(queueJob.data?.jobId) !== String(expectedJobId)) return false;
+    await queueJob.remove();
+    return true;
+  } catch (error) {
+    console.warn(`⚠️ Queue job ${queueJobId} 를 치우지 못했다: ${error.message}`);
+    return false;
+  }
+};
+
 // 종료 시 큐 정리 — active 잡 완료를 기다리지 않음 (잡이 매우 길 수 있어 빠른 종료 우선, #523)
 const closeQueues = async () => {
   if (!imageGenerationQueue) return;
@@ -1545,6 +1612,8 @@ module.exports = {
   addImageGenerationJob,
   getQueueStats,
   cancelQueueJob,
+  inspectQueueJob,
+  discardQueueJob,
   abortActiveJob,
   claimStart, // 테스트용 (#1333)
   processImageGeneration, // 테스트용 (#1333)

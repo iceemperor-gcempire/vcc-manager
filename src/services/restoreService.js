@@ -309,6 +309,7 @@ async function validateBackup(zipPath, userId) {
  * 복구 실행
  */
 async function executeRestore(jobId, zipPath, options = {}) {
+  const restoreStartedAt = new Date();   // 이 시각 뒤에 만들어진 작업은 복원이 건드리지 않는다 (#1338)
   const job = await RestoreJob.findById(jobId);
 
   if (!job) {
@@ -440,11 +441,23 @@ async function executeRestore(jobId, zipPath, options = {}) {
 
     // 복원 후 작업 큐 비우기 (#650) — 복원 중 전면 차단이라 in-flight 없음.
     // 옛 큐 작업/이력이 복원된 새 DB 와 안 맞으므로 정리. best-effort, 지연 require 로 순환 회피.
+    let imageQueueCleared = false;
     try {
-      await require('./queueService').clearImageGenerationQueue();
+      const cleared = await require('./queueService').clearImageGenerationQueue();
+      imageQueueCleared = !!cleared?.cleared;
       await require('./pipelineRunService').clearPipelineRunQueue();
     } catch (queueErr) {
       console.error('복원 후 큐 정리 실패:', queueErr.message);
+    }
+
+    // 복원된 작업 기록 가운데 "대기 중 · 처리 중"인 것은 실행될 길이 없다 — 실패로 정리한다 (#1338).
+    // **대기열을 실제로 비웠을 때만** 한다. 비우지 못했으면 대기열에 살아 있는 작업을 실패로 바꾸게 된다.
+    // 복원을 시작한 뒤에 만들어진 작업은 건드리지 않는다
+    try {
+      if (imageQueueCleared) await require('./jobReconcileService').failInterruptedAfterRestore({ before: restoreStartedAt });
+      else console.warn('복원 후 작업 정리 건너뜀: 이미지 대기열을 비우지 못했다 (다음 백엔드 시작 때 정리된다)');
+    } catch (reconcileErr) {
+      console.error('복원 후 작업 정리 실패:', reconcileErr.message);
     }
 
     await job.complete(statistics);
