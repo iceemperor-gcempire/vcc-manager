@@ -502,7 +502,7 @@ describe('취소 신호의 출처', () => {
     expect(src.match(/\{ signal \}/g)).toHaveLength(1);
   });
 
-  test('작업 중단(abortActiveJob)을 부르는 곳은 취소 라우트뿐이다 — 시간 초과 · 종료 경로에서 부르지 않는다', () => {
+  test('작업 중단(abortActiveJob)을 부르는 곳은 사용자가 멈추라고 한 두 곳뿐이다 — 시간 초과 · 종료 경로에서 부르지 않는다', () => {
     const walk = (dir) => fs.readdirSync(dir, { withFileTypes: true }).flatMap((d) => {
       const p = path.join(dir, d.name);
       if (d.isDirectory()) return d.name === 'tests' ? [] : walk(p);
@@ -511,11 +511,26 @@ describe('취소 신호의 출처', () => {
     const root = path.join(__dirname, '..');
     const callers = walk(root)
       .filter((f) => /abortActiveJob\(/.test(fs.readFileSync(f, 'utf8').replace(/const abortActiveJob = \(jobId\)/, '')))
-      .map((f) => path.relative(root, f));
-    expect(callers).toEqual(['routes/jobs.js']);
+      .map((f) => path.relative(root, f))
+      .sort();
+    // 취소 라우트, 그리고 삭제 쪽(대기 중인 작업을 지울 때 · 계정을 지울 때)이 작업을 취소로 바꾼 직후 (#1333, #1316)
+    expect(callers).toEqual(['routes/jobs.js', 'services/jobDeletionService.js']);
     const route = read('routes/jobs.js');
     expect(route.match(/abortActiveJob\(/g)).toHaveLength(1);
     expect(route.indexOf("router.post('/:id/cancel'")).toBeLessThan(route.indexOf('abortActiveJob(job._id)'));
+    // 삭제 쪽은 "대기 중 → 취소" 전이에 성공한 뒤에만 부른다
+    const deletion = read('services/jobDeletionService.js');
+    // 두 곳: 대기 중인 작업을 지우려고 잡은 직후, 계정 삭제 전에 그 사용자의 진행 중인 작업을 취소한 직후 (#1316)
+    expect(deletion.match(/abortActiveJob\(job\._id\)/g)).toHaveLength(2);
+    expect(deletion.indexOf("transitionStatus(job._id, 'cancelled', {}, { from: ['pending'] })")).toBeGreaterThan(-1);
+    const first = deletion.indexOf('abortActiveJob(job._id)');
+    expect(deletion.indexOf('if (claimed) {')).toBeLessThan(first);
+    expect(first).toBeLessThan(deletion.indexOf('const fresh ='));
+    // 두 번째도 "취소로 바꾸는 데 성공한 뒤"에만 부른다
+    const second = deletion.lastIndexOf('abortActiveJob(job._id)');
+    const guard = deletion.lastIndexOf('if (!cancelled) continue;');
+    expect(guard).toBeGreaterThan(first);
+    expect(guard).toBeLessThan(second);
   });
 
   test('전체 중단 함수(interruptExecution)와 /interrupt 요청은 어디서도 쓰지 않는다', () => {

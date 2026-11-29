@@ -27,6 +27,8 @@ jest.mock('../models/User', () => ({ findById: jest.fn(), updateOne: jest.fn(), 
 jest.mock('../models/Server', () => ({ findById: jest.fn(), findOne: jest.fn(), find: jest.fn() }));
 jest.mock('../models/Group', () => ({ findDefault: jest.fn().mockResolvedValue(null) }));
 jest.mock('../models/ImageGenerationJob', () => ({ countDocuments: jest.fn().mockResolvedValue(0) }));
+// 판을 지우기 전에 쓰는 곳을 찾는다 (#1316) — 여기서는 아무도 쓰지 않는 판이다
+jest.mock('../services/deletionGuards', () => ({ findWorkboardUsers: jest.fn().mockResolvedValue({ inUse: false, pipelines: { count: 0, names: [] }, sequences: { count: 0, names: [] } }), describeUsers: jest.fn(() => '') }));
 jest.mock('../models/ServerLoraCache', () => ({}));
 jest.mock('../services/loraMetadataService', () => ({}));
 jest.mock('../services/openAIChatService', () => ({}));
@@ -174,5 +176,70 @@ describe('작업판 즐겨찾기 (#1216)', () => {
     const res = await request(app).delete(`/api/workboards/${ID.a}`);
     expect(res.status).toBe(200);
     expect(User.updateMany).toHaveBeenCalledWith({ favoriteWorkboards: ID.a }, { $pull: { favoriteWorkboards: ID.a } });
+  });
+});
+
+describe('작업판 삭제 — 단계로 쓰이는 판은 지우지 않는다 (#1316)', () => {
+  const { findWorkboardUsers, describeUsers } = require('../services/deletionGuards');
+  const ImageGenerationJob = require('../models/ImageGenerationJob');
+  const free = { inUse: false, pipelines: { count: 0, names: [] }, sequences: { count: 0, names: [] } };
+  let app;
+  beforeAll(() => { app = createApp(); });
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockCurrentUser = { _id: 'admin-1', isAdmin: true };
+    Workboard.findById.mockResolvedValue(board(ID.a));
+    Workboard.findByIdAndDelete.mockResolvedValue({});
+    ImageGenerationJob.countDocuments.mockResolvedValue(0);
+    findWorkboardUsers.mockResolvedValue(free);
+    describeUsers.mockImplementation((label, { count }) => (count ? `${label} ${count}개` : ''));
+  });
+  const untouched = () => {
+    expect(Workboard.findByIdAndDelete).not.toHaveBeenCalled();
+    expect(User.updateMany).not.toHaveBeenCalled();
+  };
+
+  test.each([
+    ['파이프라인이', { pipelines: { count: 2, names: ['A', 'B'] }, sequences: { count: 0, names: [] } }, /파이프라인 2개/],
+    ['작업 절차가', { pipelines: { count: 0, names: [] }, sequences: { count: 1, names: ['S'] } }, /작업 절차 1개/],
+    ['둘 다', { pipelines: { count: 1, names: ['A'] }, sequences: { count: 3, names: ['S'] } }, /파이프라인 1개, 작업 절차 3개/],
+  ])('%s 쓰고 있으면 409 이고 판도 즐겨찾기도 그대로다', async (_n, users, pattern) => {
+    findWorkboardUsers.mockResolvedValue({ inUse: true, ...users });
+    const res = await request(app).delete(`/api/workboards/${ID.a}`);
+    expect(res.status).toBe(409);
+    expect(res.body.message).toMatch(pattern);
+    expect(res.body.message).toMatch(/비활성화/);
+    expect(res.body.inUse).toEqual(users);
+    untouched();
+  });
+
+  test('그 판의 id 로 쓰는 곳을 찾는다', async () => {
+    await request(app).delete(`/api/workboards/${ID.a}`);
+    expect(findWorkboardUsers).toHaveBeenCalledTimes(1);
+    expect(String(findWorkboardUsers.mock.calls[0][0])).toBe(ID.a);
+  });
+
+  test('아무도 안 쓰면 지운다', async () => {
+    expect((await request(app).delete(`/api/workboards/${ID.a}`)).status).toBe(200);
+    expect(Workboard.findByIdAndDelete).toHaveBeenCalledWith(ID.a);
+  });
+
+  test('쓰는 곳을 찾다가 실패하면 지우지 않는다', async () => {
+    findWorkboardUsers.mockRejectedValue(new Error('db down'));
+    expect((await request(app).delete(`/api/workboards/${ID.a}`)).status).toBe(500);
+    untouched();
+  });
+
+  test('진행 중인 작업이 있으면 쓰는 곳을 찾기 전에 거절한다 (기존 동작)', async () => {
+    ImageGenerationJob.countDocuments.mockResolvedValueOnce(1);
+    expect((await request(app).delete(`/api/workboards/${ID.a}`)).status).toBe(400);
+    expect(findWorkboardUsers).not.toHaveBeenCalled();
+    untouched();
+  });
+
+  test('없는 판은 404 이고 아무것도 찾지 않는다', async () => {
+    Workboard.findById.mockResolvedValue(null);
+    expect((await request(app).delete(`/api/workboards/${ID.a}`)).status).toBe(404);
+    expect(findWorkboardUsers).not.toHaveBeenCalled();
   });
 });
