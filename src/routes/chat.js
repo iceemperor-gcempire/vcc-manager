@@ -8,6 +8,7 @@ const UploadedImage = require('../models/UploadedImage');
 const GeneratedImage = require('../models/GeneratedImage');
 const { MAX_IMAGES } = require('../utils/visionImages');
 const { isChatConversation, idleTurnFilter } = require('../utils/conversationView');
+const { hideAddresses } = require('../utils/hideAddresses');
 const {
   runChatTurn, finishInterruptedTurn, buildSystemPrompt, defaultModelOf, titleFrom,
   isChatCapableWorkboard, isTurnInProgress,
@@ -390,7 +391,8 @@ router.post('/messages', requireAuth, async (req, res) => {
     console.error('Chat message error:', error);
     if (heartbeat) clearInterval(heartbeat);
     if (res.headersSent) {
-      try { res.write(`event: error\ndata: ${JSON.stringify({ message: error.message })}\n\n`); } catch (_) {}
+      // 스트림 안에서는 문구가 그대로 화면에 뜬다 — 서버 주소는 가린다 (원문은 위 로그에)
+      try { res.write(`event: error\ndata: ${JSON.stringify({ message: hideAddresses(error.message) })}\n\n`); } catch (_) {}
       return res.end();
     }
     res.status(500).json({ message: error.message });

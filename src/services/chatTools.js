@@ -10,6 +10,7 @@
 const mongoose = require('mongoose');
 const Workboard = require('../models/Workboard');
 const ImageGenerationJob = require('../models/ImageGenerationJob');
+const { hideAddresses } = require('../utils/hideAddresses');
 const User = require('../models/User');
 const ConversationJob = require('../models/ConversationJob');
 const { isBackupInProgress, isRestoreInProgress } = require('../middleware/backupLock');
@@ -306,7 +307,8 @@ function createChatTools({ user, conversation, onJob, deadlineAt = Infinity, log
         jobId: String(job._id),
         status: job.status,
         progress: job.progress || 0,
-        ...(job.error?.message ? { error: job.error.message } : {}),
+        // 작업 오류 문구에는 생성 서버 주소가 들어 있을 수 있다 — 대화에 저장되고 LLM 에게도 가므로 가린다 (#1342)
+        ...(job.error?.message ? { error: hideAddresses(job.error.message) } : {}),
         // 작업에는 지운 생성물의 id 도 남아 있다 — 지금 있는 것만 돌려준다 (#1331)
         resultImageIds: await existingIds(GeneratedImage, job.resultImages),
         resultVideoIds: await existingIds(GeneratedVideo, job.resultVideos),

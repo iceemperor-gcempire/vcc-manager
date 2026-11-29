@@ -166,6 +166,17 @@ describe('runChatTurn', () => {
     expect(logs.some((l) => /turn failed .*savedRounds=1 jobs=1/.test(l))).toBe(true);
   });
 
+  test('실패 문구의 서버 주소는 대화 · 화면에 싣지 않는다 — 원문은 로그에만 (#1342)', async () => {
+    scriptModel([new Error('request to http://llm.example.test:8000/v1/chat/completions failed, reason: connect ECONNREFUSED 192.0.2.10:8000')]);
+    const conv = conversationDoc();
+    const r = await turn(conv);
+    const shown = 'request to [주소 가림] failed, reason: connect ECONNREFUSED [주소 가림]';
+    expect(r.error).toBe(shown);
+    expect(conv.error).toEqual({ message: shown });
+    expect(events[events.length - 1]).toEqual(['error', { message: shown, jobIds: [] }]);
+    expect(logs.some((l) => l.includes('turn failed') && l.includes('192.0.2.10:8000'))).toBe(true);
+  });
+
   test('첫 호출부터 실패하면 사용자 메시지만 남는다', async () => {
     scriptModel([new Error('connect ECONNREFUSED')]);
     const conv = conversationDoc();

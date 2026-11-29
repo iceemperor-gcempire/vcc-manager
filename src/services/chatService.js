@@ -18,6 +18,7 @@ const { decryptSecret } = require('../utils/secretCrypto');
 const { computeOpenAITextCost } = require('../utils/pricing');
 const { getFieldByRole } = require('../utils/customFieldHelpers');
 const { FIELD_ROLES, WELL_KNOWN_FIELD_NAME_TO_ROLE } = require('../constants/fieldRoles');
+const { hideAddresses } = require('../utils/hideAddresses');
 
 /**
  * 채팅 상대가 될 수 있는 서버 종류. Gemini 는 응답 형식이 달라 보류.
@@ -155,12 +156,14 @@ async function runChatTurn({ user, conversation, workboard, emit = () => {}, log
   });
 
   let savedRounds = 0;
-  const fail = async (message) => {
+  const fail = async (rawMessage) => {
+    // 대화에 남기고 화면에 보내는 문구에서는 서버 주소를 가린다 (#1342). 원문은 아래 로그에만 남는다
+    const message = hideAddresses(rawMessage);
     conversation.status = 'failed';
     conversation.error = { message };
     conversation.completedAt = new Date();
     await conversation.save();
-    log(`[chat] turn failed conversation=${conversation._id} savedRounds=${savedRounds} jobs=${state.jobIds.length} error=${message}`);
+    log(`[chat] turn failed conversation=${conversation._id} savedRounds=${savedRounds} jobs=${state.jobIds.length} error=${rawMessage}`);
     emit('error', { message, jobIds: state.jobIds });
     return { ok: false, error: message, usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 }, jobIds: state.jobIds, rounds: savedRounds, limitReached: false };
   };
@@ -187,6 +190,11 @@ async function runChatTurn({ user, conversation, workboard, emit = () => {}, log
       handlers,
       maxRounds: CHAT_MAX_ROUNDS,
       maxResultChars: CHAT_MAX_RESULT_CHARS,
+      // 도구가 던진 오류(대기열 · 생성 서버 연결 실패 등)의 문구는 대화에 저장되고 LLM 에게도 간다 — 주소는 가린다
+      describeError: (e) => {
+        log(`[chat] tool handler error conversation=${conversation._id}: ${e?.message || e}`);
+        return hideAddresses(e?.message || e);
+      },
       log,
       callModel: (msgs, offered) => chatModelService(server).completeStream(
         server.serverUrl,

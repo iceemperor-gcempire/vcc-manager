@@ -244,6 +244,12 @@ describe('generate', () => {
 describe('get_job', () => {
   const lean = (doc) => ({ lean: async () => doc });
 
+  test('작업 오류 문구의 서버 주소는 가려서 돌려준다 (#1342)', async () => {
+    ImageGenerationJob.findById.mockReturnValue(lean({ _id: id('j'), userId: user._id, conversationId: conversation._id, status: 'failed', error: { message: 'connect ECONNREFUSED 192.0.2.20:8188' } }));
+    const r = await make().handlers.get_job({ jobId: id('j') });
+    expect(r.error).toBe('connect ECONNREFUSED [주소 가림]');
+  });
+
   // 있는 것만 돌려주는 가짜 조회 — 조건의 id 중 present 에 든 것만
   const having = (present) => (filter) => ({ select: () => ({ lean: async () => filter._id.$in.filter((x) => present.includes(x)).map((x) => ({ _id: x })) }) });
   beforeEach(() => {
