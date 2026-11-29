@@ -14,13 +14,28 @@ import { bulkDeleteInChunks, describeInterruptedDelete } from '../utils/bulkDele
 // 액션을 여기로 모아 한쪽에만 기능이 붙는 사고를 구조적으로 막는다.
 //
 // invalidateKeys: 액션 성공 후 무효화할 쿼리 키 배열 (화면마다 다름)
+// viewStamp: (선택) 삭제 확인을 연 때와 누른 때의 화면 조건을 견줄 값을 주는 함수
 
 const asKeyArray = (keys) =>
   (Array.isArray(keys) ? keys : [keys]).filter(Boolean).map((k) => (Array.isArray(k) ? k : [k]));
 
-export function useJobActions({ invalidateKeys }) {
+export function useJobActions({ invalidateKeys, viewStamp }) {
   const queryClient = useQueryClient();
   const confirm = useConfirm();
+
+  // 삭제 확인 — 확인창을 연 때와 누른 때의 화면이 같을 때만 지운다 (#1348).
+  // 확인창은 화면 바깥에 떠 있어서, 열어 둔 채 탭 · 검색어를 바꾸거나 다른 화면으로 가도 남는다.
+  // viewStamp: 지금 화면의 조건을 나타내는 값을 돌려주는 함수 (화면을 떠났으면 null). 없으면 견주지 않는다
+  const confirmInView = async (options) => {
+    const opened = viewStamp ? viewStamp() : undefined;
+    const ok = await confirm(options);
+    if (!ok) return false;
+    if (viewStamp && viewStamp() !== opened) {
+      toast.error('목록이 바뀌어 지우지 않았습니다. 다시 확인해 주세요.');
+      return false;
+    }
+    return true;
+  };
 
   const { data: profileData } = useQuery({ queryKey: ['userProfile'], queryFn: () => userAPI.getProfile() });
   const preferences = profileData?.data?.user?.preferences || {};
@@ -116,7 +131,7 @@ export function useJobActions({ invalidateKeys }) {
     const contentCount = (job.resultImages?.length || 0) + (job.resultVideos?.length || 0) + (job.resultAudios?.length || 0);
     const withContent = !!preferences.deleteContentWithHistory && contentCount > 0;
 
-    const ok = await confirm(
+    const ok = await confirmInView(
       withContent
         ? {
             title: '작업과 콘텐츠를 함께 삭제하시겠습니까?',
@@ -145,7 +160,7 @@ export function useJobActions({ invalidateKeys }) {
     onError: (error) => toast.error('삭제 실패: ' + (error.response?.data?.message || error.message)),
   });
   const removeConversation = async (conv) => {
-    const ok = await confirm({
+    const ok = await confirmInView({
       title: '이 대화를 삭제하시겠습니까?',
       description: '대화에서 저장한 텍스트는 보존됩니다.',
       confirmLabel: '삭제',
@@ -176,7 +191,7 @@ export function useJobActions({ invalidateKeys }) {
     if (list.length === 0 && convs.length === 0) return false;
     const contentCount = list.reduce((n, j) => n + (j.resultImages?.length || 0) + (j.resultVideos?.length || 0) + (j.resultAudios?.length || 0), 0);
     const withContent = !!preferences.deleteContentWithHistory && contentCount > 0;
-    const ok = await confirm(convs.length === 0
+    const ok = await confirmInView(convs.length === 0
       ? (withContent
         ? { title: `${list.length}개 작업과 콘텐츠를 함께 삭제하시겠습니까?`, description: `연관된 ${contentCount}개의 콘텐츠(이미지/동영상/오디오)도 같이 삭제됩니다.`, danger: true, confirmLabel: '모두 삭제' }
         : { title: `${list.length}개 작업 히스토리를 삭제하시겠습니까?`, description: '생성된 콘텐츠는 보존됩니다.', confirmLabel: '삭제' })

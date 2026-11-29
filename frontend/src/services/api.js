@@ -398,6 +398,12 @@ export const sequenceRunAPI = {
   delete: (runId) => api.delete(`/sequence-runs/${runId}`),
 };
 
+// 통합 작업 히스토리 (#1348) — 생성 작업 · 대화 · 채팅 · 파이프라인 실행을 한 목록으로
+export const historyAPI = {
+  list: (params) => api.get('/history', { params }),
+  counts: (params) => api.get('/history/counts', { params }),
+};
+
 // 대시보드 위젯 전용 집계 (#453)
 export const dashboardAPI = {
   getActivePipelineRuns: () => api.get('/dashboard/active-pipeline-runs'),

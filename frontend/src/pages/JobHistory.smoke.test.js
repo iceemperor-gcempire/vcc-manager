@@ -19,9 +19,21 @@ vi.mock('../services/api', () => {
   };
   const conv = { _id: 'conv-1', status: 'completed', createdAt: '2026-08-30T09:00:00.000Z', model: 'gpt', messages: [{ role: 'assistant', content: 'hi' }], workboardId: { _id: 'wb-2', name: 'GPT' } };
   return {
-    jobAPI: { getMy: vi.fn().mockResolvedValue({ data: { jobs: [job] } }), getById: vi.fn(), bulkDelete: vi.fn(), delete: vi.fn(), retry: vi.fn(), cancel: vi.fn(), updateMemo: vi.fn() },
-    conversationAPI: { getMy: vi.fn().mockResolvedValue({ data: { data: { conversations: [conv] } } }) },
-    dashboardAPI: { getAllPipelineRuns: vi.fn().mockResolvedValue({ data: { data: { runs: [] } } }) },
+    jobAPI: { getById: vi.fn(), bulkDelete: vi.fn(), delete: vi.fn(), retry: vi.fn(), cancel: vi.fn(), updateMemo: vi.fn() },
+    // 통합 목록 (#1348) — 서버가 한 목록으로 준다. 실패한 영상 작업은 결과물이 없어도 영상이다
+    historyAPI: {
+      list: vi.fn(async (params) => {
+        const all = [
+          { kind: 'generation', mediaType: 'image', occurredAt: job.createdAt, item: job },
+          { kind: 'conversation', mediaType: 'text', occurredAt: conv.createdAt, item: conv },
+          { kind: 'generation', mediaType: 'video', occurredAt: '2026-08-30T08:00:00.000Z', item: { _id: 'job-2', status: 'failed', createdAt: '2026-08-30T08:00:00.000Z', workboardId: { _id: 'wb-3', name: '영상 판' }, inputData: { prompt: 'v', tags: [] }, resultImages: [], resultVideos: [], resultAudios: [] } },
+          { kind: 'sequenceRun', mediaType: 'pipeline', occurredAt: '2026-08-30T07:00:00.000Z', item: { _id: 'seq-1', status: 'completed' } },
+        ];
+        const items = all.filter((e) => !params.type || e.mediaType === params.type);
+        return { data: { success: true, data: { items, hasMore: false, nextBefore: null } } };
+      }),
+      counts: vi.fn().mockResolvedValue({ data: { success: true, data: { counts: { all: 41, image: 30, video: 7, audio: 0, text: 4, pipeline: 0 } } } }),
+    },
     promptDataAPI: { create: vi.fn() },
     userAPI: { getProfile: vi.fn().mockResolvedValue({ data: { user: { preferences: {} } } }) },
     workboardAPI: { getById: vi.fn() },
@@ -47,12 +59,80 @@ function renderPage() {
 }
 
 describe('JobHistory 페이지 렌더 스모크 (#902)', () => {
+  test('통합 목록 (#1348): 한 번의 요청으로 받고, 탭의 수는 서버가 준 건수다', async () => {
+    const { historyAPI } = await import('../services/api');
+    historyAPI.list.mockClear();
+    renderPage();
+    await screen.findByText('Text to Image - Z-Image');
+    expect(historyAPI.list).toHaveBeenCalledTimes(1);
+    expect(historyAPI.list).toHaveBeenCalledWith({ limit: 20 });
+    // 받아 온 것은 3건인데 탭에는 실제 건수가 보인다
+    expect(await screen.findByText('41')).toBeInTheDocument();
+    expect(screen.getByText('30')).toBeInTheDocument();
+    // 실패한 영상 작업도 그려지고, 화면이 모르는 종류(작업 절차 실행)는 조용히 빠진다
+    expect(screen.getByText('영상 판')).toBeInTheDocument();
+  });
+
+  test('통합 목록 (#1348): 탭을 바꾸면 서버에 그 종류를 묻는다', async () => {
+    const { historyAPI } = await import('../services/api');
+    renderPage();
+    await screen.findByText('Text to Image - Z-Image');
+    historyAPI.list.mockClear();
+    fireEvent.click(screen.getByRole('tab', { name: /영상/ }));
+    await waitFor(() => expect(historyAPI.list).toHaveBeenCalledWith({ limit: 20, type: 'video' }));
+    await waitFor(() => expect(screen.queryByText('Text to Image - Z-Image')).not.toBeInTheDocument());
+    expect(screen.getByText('영상 판')).toBeInTheDocument();
+  });
+
   test('작업·대화가 그려지고, 메모·소요 시간이 보인다', async () => {
     renderPage();
     expect(await screen.findByText('Text to Image - Z-Image')).toBeInTheDocument();
     expect(screen.getByText('테스트 메모')).toBeInTheDocument();
     expect(screen.getByText(/22초/)).toBeInTheDocument();
     expect(screen.getByText('GPT')).toBeInTheDocument();
+  });
+
+  test('통합 목록 (#1348): 실패한 영상 작업은 결과물이 없어도 영상 줄이고, 화면이 모르는 종류는 그리지 않는다', async () => {
+    renderPage();
+    const failed = await screen.findByText('영상 판');
+    // 줄의 종류 표시는 서버가 준 종류다
+    const row = failed.closest('.MuiPaper-root');
+    expect(row).not.toBeNull();
+    expect(row.textContent).toContain('영상');
+    // 결과물이 없으므로 <video> 를 그리지 않는다 (이미지 주소를 영상에 넣지 않는다)
+    expect(row.querySelector('video')).toBeNull();
+    // 목록에는 넷이 왔지만 화면이 아는 셋만 그린다
+    expect(screen.queryAllByRole('checkbox', { hidden: true }).length).toBe(0);
+    fireEvent.click(screen.getByRole('button', { name: '선택' }));
+    // 줄마다 체크박스 하나 (맨 위의 '전체 선택'은 뺀다)
+    expect(screen.getAllByLabelText(/ 선택$/).filter((el) => el.getAttribute('aria-label') !== '전체 선택').length).toBe(3);
+  });
+
+  test('통합 목록 (#1348): 탭을 바꿔 새 목록을 기다리는 동안에는 목록을 누를 수 없고, 고르기도 열리지 않는다', async () => {
+    const { historyAPI } = await import('../services/api');
+    renderPage();
+    await screen.findByText('Text to Image - Z-Image');
+    // 영상 탭의 응답을 붙잡아 둔다
+    let release;
+    historyAPI.list.mockImplementationOnce(() => new Promise((resolve) => { release = () => resolve({ data: { success: true, data: { items: [], hasMore: false, nextBefore: null } } }); }));
+    fireEvent.click(screen.getByRole('tab', { name: /영상/ }));
+    // 앞의 목록이 아직 보이지만 막혀 있다
+    const stale = await screen.findByText('Text to Image - Z-Image');
+    const feed = stale.closest('[aria-busy]');
+    expect(feed.getAttribute('aria-busy')).toBe('true');
+    expect(feed.hasAttribute('inert')).toBe(true);
+    expect(screen.getByRole('button', { name: '선택' })).toBeDisabled();
+    release();
+    await waitFor(() => expect(screen.queryByText('Text to Image - Z-Image')).not.toBeInTheDocument());
+    await waitFor(() => expect(screen.getByRole('button', { name: '선택' })).not.toBeDisabled());
+  });
+
+  test('통합 목록 (#1348): 불러오지 못하면 "기록 없음"이 아니라 못 불러왔다고 알린다', async () => {
+    const { historyAPI } = await import('../services/api');
+    historyAPI.list.mockRejectedValueOnce(Object.assign(new Error('bad'), { response: { status: 400 } }));
+    renderPage();
+    expect(await screen.findByText(/불러오지 못했습니다/)).toBeInTheDocument();
+    expect(screen.queryByText('아직 작업 기록이 없습니다.')).not.toBeInTheDocument();
   });
 
   test('대화 행에 삭제 버튼이 있다 (#1188)', async () => {
