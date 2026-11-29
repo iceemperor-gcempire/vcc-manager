@@ -37,6 +37,7 @@ function mockStore() {
   const store = { docs: [] };
   store.findOne = jest.fn(async (filter) => store.docs.find((d) => mockMatches(d, filter)) || null);
   store.countDocuments = jest.fn(async (filter) => store.docs.filter((d) => mockMatches(d, filter)).length);
+  store.find = jest.fn((filter) => ({ distinct: async (field) => store.docs.filter((d) => mockMatches(d, filter)).map((d) => d[field]) }));
   store.deleteMany = jest.fn(async (filter) => {
     const before = store.docs.length;
     store.docs = store.docs.filter((d) => !mockMatches(d, filter));

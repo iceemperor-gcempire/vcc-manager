@@ -15,6 +15,7 @@ const { checkRunnable, describeBlockedSteps } = require('../utils/sequenceSteps'
 const { validateRunInputs, firstPromptOf, stepFields } = require('../utils/sequenceInputs');
 const { reverseUploadUrls } = require('../utils/signedUrl');
 
+const historyService = require('../services/historyService');
 const router = express.Router();
 
 // 작업 절차 실행 기록 (#952). mounted at /api/sequence-runs
@@ -158,7 +159,7 @@ router.post('/', requireAuth, async (req, res) => {
       }
     }
 
-    const run = await SequenceRun.create({
+    const run = await historyService.create(SequenceRun, {
       userId: req.user._id,
       sequenceId: sequence._id,
       sequenceName: sequence.name,
@@ -254,8 +255,12 @@ router.delete('/:runId', requireAuth, async (req, res) => {
     for (const job of imageJobs) {
       await deleteJobRecord(job, { deleteContent: false });
     }
+    // 지우려는 단계 대화의 id 를 먼저 읽어 둔다 — 지운 뒤에 그 줄을 거둔다 (#1348)
+    const conversationIds = await ConversationJob.find(marker).distinct('_id');
     const conversations = await ConversationJob.deleteMany(marker);
     await SequenceRun.deleteOne({ _id: run._id });
+    await historyService.forget('ConversationJob', conversationIds);
+    await historyService.forget('SequenceRun', [run._id]);
 
     res.json({
       success: true,

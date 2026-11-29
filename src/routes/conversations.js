@@ -5,6 +5,7 @@ const ImageGenerationJob = require('../models/ImageGenerationJob');
 const { excludeSequenceStepJobs } = require('../utils/historyFilters');
 const { toConversationListItem, isChatConversation, isTurnInProgress, idleTurnFilter } = require('../utils/conversationView');
 
+const historyService = require('../services/historyService');
 const router = express.Router();
 
 // 텍스트(LLM) 대화 히스토리 (#373).
@@ -128,6 +129,7 @@ router.delete('/:id', requireAuth, async (req, res) => {
     } else {
       await item.deleteOne();
     }
+    await historyService.forget('ConversationJob', [item._id]);
     res.json({ success: true });
   } catch (error) {
     console.error('Conversation delete error:', error);

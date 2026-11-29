@@ -41,6 +41,7 @@ const { findUnusableAttachments, describeUnusableAttachments } = require('../ser
 // 중복 정의돼 있어 한쪽만 고치면 파이프라인에서만 층이 빠지는 사고가 났다.
 const { composeSystemPrompt, joinDocs } = require('../utils/promptComposition');
 const { loadGuidesForWorkboard } = require('../services/promptGuideService');
+const historyService = require('../services/historyService');
 
 // 프로젝트의 세계관 UploadedText 들 로드 (#396 → #400 일반화).
 // 더 이상 flag (isWorldviewTag) 가 아닌 name 으로 세계관 태그를 조회 — 일반화된 태그 시스템.
@@ -337,6 +338,8 @@ router.patch('/:id/memo', requireAuth, async (req, res) => {
     }
 
     await ImageGenerationJob.updateOne({ _id: job._id }, { $set: { memo } });
+    // 메모는 히스토리 검색 대상이다 (#1348)
+    await historyService.refresh('ImageGenerationJob', job._id);
     res.json({ job: { _id: job._id, memo } });
   } catch (error) {
     res.status(500).json({ message: error.message });
@@ -564,7 +567,7 @@ router.post('/generate-prompt', requireAuth, async (req, res) => {
       // 프로젝트 태그 — 독자도 읽을 수 있는 프로젝트면 붙는다 (#923)
       const destTagId = resolveProjectTag({ viewer: req.user, project });
       const projectTagIds = destTagId ? [destTagId] : [];
-      conversation = await ConversationJob.create({
+      conversation = await historyService.create(ConversationJob, {
         userId: req.user._id,
         workboardId: workboard._id,
         projectId: projectId || undefined,

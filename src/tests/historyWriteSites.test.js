@@ -1,0 +1,123 @@
+// 히스토리에 나오는 네 모델을 만들고 지우는 곳을 고정한다 (#1348).
+//
+// 원본과 히스토리 줄은 한 번에 쓰이지 않는다. 그래서 원본을 만드는 곳은 historyService.create 로,
+// 지우는 곳은 지운 뒤 historyService.forget 으로 줄을 맞춘다. 새 생성 · 삭제 지점이 그 호출 없이 들어오면
+// 줄 없는 원본(목록에 안 보이는 작업)이나 원본 없는 줄이 쌓인다 — 여기서 걸린다.
+const fs = require('fs');
+const path = require('path');
+const { HISTORY_MODEL_NAMES } = require('../services/historyKinds');
+
+const SRC = path.join(__dirname, '..');
+const SKIP_DIRS = new Set(['tests', 'node_modules']);
+
+function sourceFiles(dir = SRC) {
+  return fs.readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) return SKIP_DIRS.has(entry.name) ? [] : sourceFiles(full);
+    return entry.name.endsWith('.js') ? [full] : [];
+  });
+}
+const rel = (file) => path.relative(SRC, file);
+const MODELS = HISTORY_MODEL_NAMES.join('|');
+const read = (file) => fs.readFileSync(file, 'utf8');
+
+/** 정규식에 걸린 줄들 — { file, line, text } */
+function hits(regex) {
+  return sourceFiles().flatMap((file) => read(file).split('\n')
+    .map((text, i) => ({ file: rel(file), line: i + 1, text: text.trim() }))
+    .filter(({ text }) => !text.startsWith('//') && !text.startsWith('*') && regex.test(text)));
+}
+
+describe('등록표', () => {
+  test('히스토리에 나오는 모델은 넷이다 — 늘리면 아래 생성 · 삭제 지점도 함께 본다', () => {
+    expect([...HISTORY_MODEL_NAMES].sort()).toEqual(['ConversationJob', 'ImageGenerationJob', 'PipelineRun', 'SequenceRun']);
+  });
+});
+
+describe('만드는 곳', () => {
+  test('네 모델을 직접 만드는 코드가 없다 (new · create · insertMany)', () => {
+    const direct = hits(new RegExp(`(new (${MODELS})\\()|(\\b(${MODELS})\\.(create|insertMany)\\()`));
+    expect(direct).toEqual([]);
+  });
+
+  test('historyService.create 로 만드는 곳은 여섯 곳이다', () => {
+    const created = hits(new RegExp(`historyService'?\\)?\\.create\\((${MODELS}),`)).map(({ file, text }) => `${file} ${text.match(new RegExp(`\\((${MODELS}),`))[1]}`);
+    expect(created.sort()).toEqual([
+      'routes/chat.js ConversationJob',
+      'routes/jobs.js ConversationJob',
+      'routes/pipelineRuns.js PipelineRun',
+      'routes/sequenceRuns.js SequenceRun',
+      'services/pipelineRunService.js ConversationJob',
+      'services/queueService.js ImageGenerationJob',
+    ]);
+  });
+});
+
+describe('지우는 곳', () => {
+  // 지운 뒤 줄을 맞추는 방식이 forget 이 아닌 곳. 사유를 적는다
+  const WITHOUT_FORGET = {
+    // 주인의 히스토리 줄을 통째로 지운다 (HistoryEntry 가 USER_CONTENT_MODELS 에 있다)
+    'services/userDeletionService.js': /HistoryEntry\.deleteMany\(\{ userId \}\)/,
+    // USER_CONTENT_MODELS 를 돌며 주인 없는 것을 지운다 — 히스토리 줄도 같은 목록에 있다
+    'services/integrityService.js': /USER_CONTENT_MODELS/,
+    // 컬렉션을 통째로 갈아 끼운 뒤 맞추기를 돌린다
+    'services/restoreService.js': /historyService'\)\.reconcile\(\)/,
+  };
+  const DELETE = new RegExp(`\\b(${MODELS})\\.(deleteOne|deleteMany|findByIdAndDelete|findOneAndDelete|findByIdAndRemove)\\(`);
+
+  test('네 모델을 지우는 파일은 줄도 맞춘다', () => {
+    const files = [...new Set(hits(DELETE).map((h) => h.file))].sort();
+    const direct = files.filter((f) => !WITHOUT_FORGET[f]);
+    expect(direct).toEqual([
+      'routes/chat.js',
+      'routes/conversations.js',
+      'routes/pipelineRuns.js',
+      'routes/projects.js',
+      'routes/sequenceRuns.js',
+      'services/jobDeletionService.js',
+    ]);
+    for (const file of direct) {
+      expect({ file, forgets: /historyService'?\)?\.forget\(/.test(read(path.join(SRC, file))) }).toEqual({ file, forgets: true });
+    }
+    for (const [file, how] of Object.entries(WITHOUT_FORGET)) {
+      expect({ file, handled: how.test(read(path.join(SRC, file))) }).toEqual({ file, handled: true });
+    }
+  });
+
+  test('지우는 호출마다 그 모델의 forget 이 같은 파일에 있다', () => {
+    const missing = hits(DELETE)
+      .filter((h) => !WITHOUT_FORGET[h.file])
+      .filter((h) => {
+        const model = h.text.match(DELETE)[1];
+        return !new RegExp(`\\.forget\\('${model}'`).test(read(path.join(SRC, h.file)));
+      });
+    expect(missing).toEqual([]);
+  });
+
+  test('문서를 읽어서 지우는 곳(doc.deleteOne())은 정해진 파일뿐이다', () => {
+    // 모델 이름 없이 지우는 호출은 위의 검사에 안 걸린다 — 파일 단위로 고정하고, 새로 생기면 무엇을 지우는지 본다
+    const byDoc = [...new Set(hits(/\b\w+\.(deleteOne|remove)\(\)/).map((h) => h.file))].sort();
+    expect(byDoc).toEqual([
+      'routes/conversations.js', // 대화 — 바로 뒤에 forget
+      'routes/texts.js', // 글 문서 (UploadedText · GeneratedText) — 히스토리에 나오지 않는다
+      'services/queueService.js', // 대기열 항목(Bull)의 remove — DB 문서가 아니다
+    ]);
+    expect(read(path.join(SRC, 'routes/conversations.js'))).toMatch(/await item\.deleteOne\(\);\s*\n\s*\}\s*\n\s*await historyService\.forget\('ConversationJob', \[item\._id\]\)/);
+  });
+});
+
+describe('검색용 글을 고치는 곳', () => {
+  test('메모 수정과 채팅 제목 변경은 줄의 글을 다시 읽는다', () => {
+    expect(read(path.join(SRC, 'routes/jobs.js'))).toMatch(/\$set: \{ memo \} \}\);\s*\n\s*\/\/[^\n]*\n\s*await historyService\.refresh\('ImageGenerationJob', job\._id\)/);
+    expect(read(path.join(SRC, 'routes/chat.js'))).toMatch(/\$set: \{ title \} \}[^\n]*\n\s*\/\/[^\n]*\n\s*await historyService\.refresh\('ConversationJob', conversation\._id\)/);
+  });
+});
+
+describe('맞추기가 도는 곳', () => {
+  test('서버가 뜰 때 대기열을 붙이기 전에 돈다', () => {
+    const server = read(path.join(SRC, 'server.js'));
+    const reconcileAt = server.indexOf("historyService').reconcile()");
+    expect(reconcileAt).toBeGreaterThan(-1);
+    expect(reconcileAt).toBeLessThan(server.indexOf('await initializeQueues()'));
+  });
+});

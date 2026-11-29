@@ -30,6 +30,7 @@ describe('#660 userDeletionService', () => {
       'GeneratedImage',
       'GeneratedText',
       'GeneratedVideo',
+      'HistoryEntry',
       'ImageGenerationJob',
       'PipelineRun',
       'SequenceRun',
@@ -80,7 +81,8 @@ describe('#660 userDeletionService', () => {
     // 계정은 콘텐츠 문서를 모두 지운 뒤에 지운다. 그 뒤의 'docs' 하나는 그 사이 들어온 작업을 훑는 것이다 (#1316)
     const userAt = order.indexOf('user');
     expect(order.slice(0, userAt).filter((x) => x === 'docs')).toHaveLength(svc.USER_CONTENT_MODELS.length);
-    expect(order.slice(userAt + 1)).toEqual(['docs']);
+    // 마지막 훑기는 작업 기록과 그 히스토리 줄 둘이다 (#1348)
+    expect(order.slice(userAt + 1)).toEqual(['docs', 'docs']);
 
     spies.forEach((s) => s.mockRestore());
     userSpy.mockRestore();
@@ -141,8 +143,10 @@ describe('계정 삭제 전에 진행 중인 작업을 멈춘다 (#1316)', () =>
     const ImageGenerationJob = require('../models/ImageGenerationJob');
     await svc.deleteUserAndContent('uid-1');
     const after = order.slice(order.indexOf('user') + 1);
-    expect(after).toEqual(['cancel', 'docs']);
+    expect(after).toEqual(['cancel', 'docs', 'docs']);
     expect(ImageGenerationJob.deleteMany).toHaveBeenLastCalledWith({ userId: 'uid-1' });
+    // 그 사이 들어온 작업의 히스토리 줄도 함께 지운다 (#1348)
+    expect(require('../models/HistoryEntry').deleteMany).toHaveBeenLastCalledWith({ userId: 'uid-1' });
     restore();
   });
 

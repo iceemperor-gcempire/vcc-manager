@@ -26,6 +26,7 @@ const UploadedText = require('../models/UploadedText');
 const PipelineRun = require('../models/PipelineRun');
 const SequenceRun = require('../models/SequenceRun');
 const ApiKey = require('../models/ApiKey');
+const HistoryEntry = require('../models/HistoryEntry');
 const { deleteMediaFilesFor } = require('./mediaFileCleanup');
 const { cancelActiveJobsOf } = require('./jobDeletionService');
 const Project = require('../models/Project');
@@ -44,6 +45,7 @@ const USER_CONTENT_MODELS = [
   UploadedText,
   PipelineRun,
   SequenceRun,
+  HistoryEntry,
   ApiKey,
 ];
 
@@ -78,6 +80,7 @@ async function deleteUserAndContent(userId) {
   try {
     const late = await cancelActiveJobsOf(userId);
     const swept = await ImageGenerationJob.deleteMany({ userId });
+    await HistoryEntry.deleteMany({ userId });
     if (late.found || swept.deletedCount) {
       console.log(`🧹 계정 삭제 중에 들어온 작업: 취소 ${late.cancelled} · 기록 삭제 ${swept.deletedCount || 0}`);
     }

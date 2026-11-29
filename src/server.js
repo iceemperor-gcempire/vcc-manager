@@ -278,6 +278,12 @@ const startServer = async () => {
     await backfillConversationTags();
     await alignTagColorsV2();
     await backfillVideoThumbnails(); // #672 기존 동영상 썸네일 백필 (best-effort)
+    // 히스토리를 원본에 맞춘다 (#1348) — 대기열을 붙이기 전에. 기존 기록의 이전도 이것이 한다. 실패해도 서버는 뜬다
+    try {
+      await require('./services/historyService').reconcile();
+    } catch (historyError) {
+      console.error('시작 시 히스토리 맞추기 실패:', historyError.message);
+    }
 
     // Initialize job queues after database connection
     console.log('Initializing job queues...');

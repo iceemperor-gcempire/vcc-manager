@@ -181,6 +181,8 @@ async function deleteFinishedJobRecords(jobIds, { userId } = {}) {
   if (!ids.length || !userId) return { deleted: 0, kept: 0 };
   const result = await ImageGenerationJob.deleteMany({ _id: { $in: ids }, userId, status: { $in: FINISHED_STATUSES } });
   const deleted = result?.deletedCount || 0;
+  // 지워진 작업의 히스토리 줄을 거둔다 — 남긴 작업(진행 중 · 남의 것)의 줄은 그대로다 (#1348)
+  if (deleted) await require('./historyService').forget('ImageGenerationJob', ids);
   // 지워지지 않은 것 가운데 이 사용자의 진행 중인 작업 = 남긴 작업 (이미 없던 기록 · 남의 작업은 세지 않는다)
   let kept = 0;
   if (deleted < ids.length) {
@@ -283,6 +285,7 @@ async function deleteJobRecord(job, { deleteContent = false } = {}) {
   }
 
   await ImageGenerationJob.findByIdAndDelete(job._id);
+  await require('./historyService').forget('ImageGenerationJob', [job._id]);
   return counts;
 }
 

@@ -460,6 +460,13 @@ async function executeRestore(jobId, zipPath, options = {}) {
       console.error('복원 후 작업 정리 실패:', reconcileErr.message);
     }
 
+    // 복원은 mongoose 를 거치지 않고 넣으므로 히스토리 줄이 따라오지 않는다 — 원본에 맞춘다 (#1348)
+    try {
+      if (!options.skipDatabase) await require('./historyService').reconcile();
+    } catch (historyErr) {
+      console.error('복원 후 히스토리 맞추기 실패:', historyErr.message);
+    }
+
     await job.complete(statistics);
 
     return job;

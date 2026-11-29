@@ -5,6 +5,7 @@ const Pipeline = require('../models/Pipeline');
 const PipelineRun = require('../models/PipelineRun');
 const Project = require('../models/Project');
 const { startPipelineRun, retryPipelineRun } = require('../services/pipelineRunService');
+const historyService = require('../services/historyService');
 
 const router = express.Router({ mergeParams: true });
 
@@ -100,7 +101,7 @@ router.post('/', requireAuth, async (req, res) => {
       }
     }
 
-    const run = await PipelineRun.create({
+    const run = await historyService.create(PipelineRun, {
       userId: req.user._id,
       projectId: project._id,
       targetProjectId: target ? target._id : undefined,
@@ -178,6 +179,7 @@ router.delete('/:runId', requireAuth, async (req, res) => {
     if (result.deletedCount === 0) {
       return res.status(404).json({ success: false, message: 'Run 을 찾을 수 없습니다' });
     }
+    await historyService.forget('PipelineRun', [req.params.runId]);
     res.json({ success: true });
   } catch (error) {
     console.error('Delete pipeline run error:', error);
