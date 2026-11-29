@@ -184,7 +184,13 @@ async function refresh(modelName, id) {
     const kind = kinds.find((k) => k.matches(doc));
     const ctx = kind.context ? (await kind.context([doc])).get(String(doc._id)) : undefined;
     const { fields } = entryFields(kind, doc, ctx);
-    await HistoryEntry.updateOne({ kind: kind.kind, refId: doc._id }, rewriteUpdate(fields), { upsert: true });
+    const result = await HistoryEntry.updateOne({ kind: kind.kind, refId: doc._id }, rewriteUpdate(fields), { upsert: true });
+    // 줄을 새로 만들었으면 원본이 아직 있는지 다시 본다 — 원본을 읽은 뒤 삭제가 원본과 줄을 지웠다면,
+    // 방금 만든 줄은 지운 것을 되살린 것이다 (#1388)
+    if (result?.upsertedCount && !(await Model.exists({ _id: doc._id }))) {
+      await HistoryEntry.deleteOne({ kind: kind.kind, refId: doc._id });
+      return false;
+    }
     return true;
   } catch (error) {
     console.error(`⚠️ 히스토리 줄 고치기 실패 ${modelName}:${id}: ${error.message}`);
@@ -248,7 +254,7 @@ async function rewriteAll(kind, docs, counts) {
   counts.rewritten += result?.modifiedCount || 0;
 }
 
-async function reconcileKind(kind, { now, full, since }) {
+async function reconcileKind(kind, { now, full, since, settledBefore }) {
   const Model = kind.load();
   const counts = { kind: kind.kind, sources: 0, inserted: 0, rewritten: 0, removed: 0, unclassified: 0, failed: 0 };
 
@@ -292,8 +298,10 @@ async function reconcileKind(kind, { now, full, since }) {
   if (since) return counts;
 
   // 2) 원본 없는 줄을 지운다. 방금 쓴 줄은 두고 본다 — 원본 저장을 기다리는 중일 수 있다.
-  //    복원 뒤에도 같다: 복원은 새 요청만 막고, 이미 들어와 도는 요청과 워커를 기다리지 않는다
-  const settled = new Date(now.getTime() - ORPHAN_GRACE_MS);
+  //    복원은 새 요청만 막고 이미 들어와 도는 요청과 워커를 기다리지 않으므로, 복원을 시작한 뒤에 쓴 줄도 두고 본다.
+  //    settledBefore(복원을 시작한 시각)보다 먼저 쓴 줄은 기다릴 원본이 없으므로 두고 보지 않는다 (#1388)
+  const graced = new Date(now.getTime() - ORPHAN_GRACE_MS);
+  const settled = settledBefore && settledBefore > graced ? settledBefore : graced;
   let lastRef = null;
   for (;;) {
     const page = await HistoryEntry.find({ kind: kind.kind, ...(lastRef ? { refId: { $gt: lastRef } } : {}) })
@@ -319,11 +327,13 @@ async function reconcileKind(kind, { now, full, since }) {
  * 한 종류가 실패해도 나머지는 계속한다. 0건이어도 건수를 남긴다.
  *
  * @param {object} [options]
+ * @param {Date} [options.settledBefore] 이 시각보다 먼저 쓴 원본 없는 줄은 유예 없이 지운다. **복원만 쓴다**
+ *   (복원을 시작한 시각) — 관리자의 수동 맞추기에 주면 만드는 중인 작업의 줄이 지워진다
  * @param {boolean} [options.full] 이미 있는 줄도 원본대로 다시 쓴다 (복원 뒤). 평소에는 빠진 줄을 채우고
  *   주인이 어긋난 줄만 고친다
  * @returns {Promise<Array<{kind, sources, inserted, rewritten, removed, unclassified, failed, error?}>>}
  */
-async function reconcile({ now = new Date(), log = console.log, full = false, since = null } = {}) {
+async function reconcile({ now = new Date(), log = console.log, full = false, since = null, settledBefore = null } = {}) {
   const results = [];
   // 유일 색인(kind + refId)이 선 뒤에 쓴다 — 없으면 동시에 돈 맞추기가 같은 줄을 둘 만든다
   try {
@@ -334,7 +344,7 @@ async function reconcile({ now = new Date(), log = console.log, full = false, si
   }
   for (const kind of KINDS) {
     try {
-      results.push(await reconcileKind(kind, { now, full, since }));
+      results.push(await reconcileKind(kind, { now, full, since, settledBefore }));
     } catch (error) {
       console.error(`⚠️ 히스토리 맞추기 실패 ${kind.kind}: ${error.message}`);
       results.push({ kind: kind.kind, sources: 0, inserted: 0, rewritten: 0, removed: 0, unclassified: 0, failed: 0, error: error.message });
@@ -377,11 +387,11 @@ let rebuilding = false;
  * 한 번에 하나만 돈다 — 도는 중에 또 부르면 409 로 던진다 (전체를 두 번 훑지 않는다).
  * @returns {Promise<{ results: Array, complete: boolean }>}
  */
-async function rebuild({ full = false, log = console.log, now } = {}) {
+async function rebuild({ full = false, log = console.log, now, settledBefore = null } = {}) {
   if (rebuilding) throw Object.assign(new Error('히스토리 맞추기가 이미 돌고 있습니다. 끝난 뒤 다시 시도하세요.'), { status: 409 });
   rebuilding = true;
   try {
-    const results = await reconcile({ full, log, ...(now ? { now } : {}) });
+    const results = await reconcile({ full, log, settledBefore, ...(now ? { now } : {}) });
     const complete = isComplete(results);
     if (complete) await markBuilt();
     else log('🧾 히스토리 맞추기가 다 끝나지 않았다 — 판을 적지 않는다 (다음 서버 시작 때 다시 맞춘다)');

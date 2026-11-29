@@ -271,6 +271,42 @@ describe('refresh — 검색용 글을 원본에서 다시 읽는다', () => {
   });
 });
 
+describe('refresh — 지운 것을 되살리지 않는다 (#1388)', () => {
+  test('원본을 읽은 뒤 삭제가 원본과 줄을 지웠으면, 고치기가 만든 줄은 남지 않는다', async () => {
+    const chat = await historyService.create(ConversationJob, { userId: ME, kind: 'chat', title: '지울 대화' });
+    const other = await historyService.create(ConversationJob, { userId: ME, kind: 'chat', title: '남을 대화' });
+    // 고치기가 줄을 쓰기 직전에 삭제가 끼어든다: 원본 → 줄 순서로 지운다
+    const write = HistoryEntry.updateOne.getMockImplementation();
+    HistoryEntry.updateOne.mockImplementationOnce(async (...args) => {
+      ConversationJob.docs = ConversationJob.docs.filter((d) => String(d._id) !== String(chat._id));
+      await historyService.forget('ConversationJob', [chat._id]);
+      return write(...args);
+    });
+
+    expect(await historyService.refresh('ConversationJob', chat._id)).toBe(false);
+
+    expect(rows().map((r) => String(r.refId))).toEqual([String(other._id)]);
+  });
+
+  test('줄이 빠져 있던 살아 있는 원본은 지금처럼 줄을 만든다', async () => {
+    const chat = await historyService.create(ConversationJob, { userId: ME, kind: 'chat', title: '대화' });
+    HistoryEntry.reset();
+    expect(await historyService.refresh('ConversationJob', chat._id)).toBe(true);
+    expect(rows().map((r) => String(r.refId))).toEqual([String(chat._id)]);
+  });
+
+  test('줄이 이미 있으면 원본을 다시 묻지 않고, 다른 줄을 지우지 않는다', async () => {
+    const chat = await historyService.create(ConversationJob, { userId: ME, kind: 'chat', title: '대화' });
+    await historyService.create(ConversationJob, { userId: OTHER, kind: 'chat', title: '남의 대화' });
+    ConversationJob.exists.mockClear();
+    const before = HistoryEntry.deleteOne.mock.calls.length;
+    expect(await historyService.refresh('ConversationJob', chat._id)).toBe(true);
+    expect(ConversationJob.exists).not.toHaveBeenCalled();
+    expect(HistoryEntry.deleteOne.mock.calls.length).toBe(before);
+    expect(rows()).toHaveLength(2);
+  });
+});
+
 describe('reconcile — 히스토리를 원본에 맞춘다', () => {
   const at = (M, fields) => { const d = { _id: nextId(), createdAt: OLD, ...fields }; M.docs.push(d); return d; };
   const run = () => historyService.reconcile({ now: NOW, log: jest.fn() });
@@ -713,6 +749,52 @@ describe('ensureBuilt — 서버가 뜰 때', () => {
     expect(out.complete).toBe(false);
     expect(out.results.find((r) => r.kind === 'generation')).toMatchObject({ inserted: 1, failed: 1 });
     expect(state().builtVersion || 0).toBe(0);
+  });
+});
+
+describe('복원 뒤 맞추기 — 복원 전에 쓴 원본 없는 줄은 바로 지운다 (#1388)', () => {
+  const START = new Date(NOW.getTime() - 2 * 60 * 1000); // 복원을 2분 전에 시작했다
+  const orphanAt = async (when) => {
+    HistoryEntry.now = () => when;
+    const id = nextId();
+    await historyService.record('ImageGenerationJob', { _id: id, userId: ME, createdAt: when, inputData: {} }, { outputFormat: 'image' });
+    return String(id);
+  };
+  const left = () => rows().map((r) => String(r.refId)).sort();
+
+  test('복원 시작 전에 쓴 줄은 10분이 안 됐어도 지운다. 시작 뒤에 쓴 줄은 두고 본다', async () => {
+    const before = await orphanAt(new Date(START.getTime() - 60 * 1000));
+    const during = await orphanAt(new Date(START.getTime() + 30 * 1000));
+    const alive = await historyService.create(ImageGenerationJob, { userId: ME, inputData: { prompt: 'p' } }, { outputFormat: 'image' });
+
+    const out = await historyService.rebuild({ full: true, log: jest.fn(), now: NOW, settledBefore: START });
+
+    expect(out.results.find((r) => r.kind === 'generation').removed).toBe(1);
+    expect(left()).toEqual([during, String(alive._id)].sort());
+    expect(left()).not.toContain(before);
+  });
+
+  test('관리자의 수동 맞추기(시각 없음)는 방금 쓴 줄을 지우지 않는다 — 만드는 중인 작업의 줄이다', async () => {
+    const fresh = await orphanAt(new Date(NOW.getTime() - 60 * 1000));
+    const out = await historyService.rebuild({ full: true, log: jest.fn(), now: NOW });
+    expect(out.results.every((r) => r.removed === 0)).toBe(true);
+    expect(left()).toEqual([fresh]);
+  });
+
+  test('복원 시작 시각이 10분보다 오래됐으면 유예 기준이 그대로다 — 더 넓게 지우지 않는다', async () => {
+    const fresh = await orphanAt(new Date(NOW.getTime() - 60 * 1000));
+    const old = await orphanAt(new Date(NOW.getTime() - 60 * 60 * 1000));
+    await historyService.rebuild({ full: true, log: jest.fn(), now: NOW, settledBefore: new Date(NOW.getTime() - 30 * 60 * 1000) });
+    expect(left()).toEqual([fresh]);
+    expect(left()).not.toContain(old);
+  });
+
+  test('원본이 있는 줄은 언제 썼든 남는다 — 남의 것도', async () => {
+    HistoryEntry.now = () => new Date(START.getTime() - 60 * 1000);
+    const mine = await historyService.create(ImageGenerationJob, { userId: ME, inputData: {} }, { outputFormat: 'image' });
+    const theirs = await historyService.create(ConversationJob, { userId: OTHER, kind: 'chat', title: 't' });
+    await historyService.rebuild({ full: true, log: jest.fn(), now: NOW, settledBefore: START });
+    expect(left()).toEqual([String(mine._id), String(theirs._id)].sort());
   });
 });
 

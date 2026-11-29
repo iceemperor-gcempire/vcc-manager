@@ -466,7 +466,8 @@ async function executeRestore(jobId, zipPath, options = {}) {
     // 복원은 mongoose 를 거치지 않고 넣으므로 히스토리 줄이 따라오지 않는다 — 원본대로 전부 다시 쓴다 (#1348).
     // 같은 id 의 원본이 다른 주인 · 다른 내용으로 바뀌었을 수 있어, 빠진 줄만 채우지 않는다
     try {
-      if (!options.skipDatabase) await require('./historyService').rebuild({ full: true });
+      // 복원을 시작하기 전에 쓴 줄은 기다릴 원본이 없다 — 원본이 없으면 유예 없이 지운다 (#1388)
+      if (!options.skipDatabase) await require('./historyService').rebuild({ full: true, settledBefore: restoreStartedAt });
     } catch (historyErr) {
       console.error('복원 후 히스토리 맞추기 실패:', historyErr.message);
     }
