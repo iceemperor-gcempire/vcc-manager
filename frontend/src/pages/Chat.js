@@ -17,7 +17,7 @@ import ChatBubble from '../components/common/chat/ChatBubble';
 import ChatSessionList from '../components/chat/ChatSessionList';
 import ChatToolSteps from '../components/chat/ChatToolSteps';
 import { sendKey, pickRequestId, mayHaveBeenSaved, sameTarget, newRequestId } from '../utils/requestId';
-import { MAX_LIVE_TURNS, liveFor, liveCount, canStartLive, addLive, patchLive, removeLive } from '../utils/liveTurns';
+import { MAX_LIVE_TURNS, liveFor, liveCount, canStartLive, addLive, patchLive, removeLive, markSent, sentRecently } from '../utils/liveTurns';
 import ChatComposer, { MAX_CHAT_ATTACHMENTS, addAttachments } from '../components/chat/ChatComposer';
 import ChatJobPanel from '../components/chat/ChatJobPanel';
 import { SESSION_PAGE_SIZE, mergeSessionPages, pushedOutSessions, nextSessionCursor } from '../utils/chatSessionPages';
@@ -115,7 +115,8 @@ export default function Chat() {
     queryFn: () => chatAPI.getSessions({ limit: SESSION_PAGE_SIZE }).then((r) => r.data.data),
     staleTime: 0,
     // '응답 중' 인 대화가 있으면 걷힐 때까지 다시 읽는다 — 그 대화를 열어 두지 않아도 (다른 탭 · 새 대화 화면)
-    refetchInterval: (query) => ((query.state.data?.sessions || []).some((x) => x.turnInProgress) ? config.monitoring.recentJobsInterval : false),
+    // 방금 보낸 전송이 있으면 한동안은 그런 대화가 없어도 읽는다 — 보낸 새 대화가 아직 저장되기 전일 수 있다 (#1342)
+    refetchInterval: (query) => ((query.state.data?.sessions || []).some((x) => x.turnInProgress) || sentRecently() ? config.monitoring.recentJobsInterval : false),
   });
   const boards = boardsQuery.data?.workboards || [];
   // 첫 쪽은 위 조회가 주기적으로 다시 읽고, 그보다 오래된 대화는 "더 보기"로 이어 읽어 따로 든다 (#1342)
@@ -252,6 +253,7 @@ export default function Chat() {
     let sid = sessionId;
     let settled = false;
     let opened = false; // 스트림이 열렸는가 — 열리기 전의 실패는 보낸 것이 저장되지 않은 것이다
+    markSent();
     const liveKey = newRequestId(); // 이 전송의 턴을 가리키는 화면 안의 키 — 정리할 때 자기 것만 걷는다
     const finish = () => { if (!settled) { settled = true; settle(sid, liveKey); } };
 

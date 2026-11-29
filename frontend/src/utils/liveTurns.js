@@ -38,3 +38,13 @@ export function removeLive(lives, key) {
   const { [key]: _gone, ...rest } = lives;
   return rest;
 }
+
+/**
+ * 방금 보낸 전송이 있는 동안은 대화 목록을 계속 다시 읽는다 — 이 시간만큼.
+ * 새 대화의 첫 응답을 기다리다 다른 화면에 다녀오면 스트림은 버려지고, 돌아왔을 때 그 대화가 아직 저장되기 전이면
+ * 목록에 '응답 중' 인 대화가 없어 다시 읽기가 멈춘다. 보낸 지 얼마 안 됐으면 한동안 더 읽어 그 대화가 나타나게 한다.
+ */
+export const SEND_WATCH_MS = 60 * 1000;
+let lastSendAt = 0; // 화면을 떠났다 돌아와도 남게 모듈에 둔다
+export const markSent = (now = Date.now()) => { lastSendAt = now; };
+export const sentRecently = (now = Date.now()) => lastSendAt > 0 && now - lastSendAt < SEND_WATCH_MS;

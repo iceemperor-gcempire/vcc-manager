@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { MAX_LIVE_TURNS, liveFor, liveCount, canStartLive, addLive, patchLive, removeLive } from './liveTurns';
+import { MAX_LIVE_TURNS, liveFor, liveCount, canStartLive, addLive, patchLive, removeLive, SEND_WATCH_MS, markSent, sentRecently } from './liveTurns';
 
 const entry = (sessionId) => ({ sessionId, base: [], baseJobs: [], userRow: { content: 'x' }, turn: { rows: [], jobs: [] } });
 
@@ -56,5 +56,15 @@ describe('받는 중인 턴 — 대화마다 따로 (#1342)', () => {
     expect(patchLive(lives, 'gone', (l) => ({ ...l, sessionId: 'X' }))).toBe(lives);
     expect(removeLive(lives, 'gone')).toBe(lives);
     expect(patchLive(lives, 'k2', (l) => l)).toBe(lives);
+  });
+});
+
+describe('방금 보낸 전송 — 대화 목록을 한동안 더 읽는다 (#1342)', () => {
+  it('보낸 적이 없으면 아니다. 보낸 뒤 정해진 시간 동안만 그렇다', () => {
+    expect(sentRecently(1_000_000)).toBe(false);
+    markSent(1_000_000);
+    expect(sentRecently(1_000_000)).toBe(true);
+    expect(sentRecently(1_000_000 + SEND_WATCH_MS - 1)).toBe(true);
+    expect(sentRecently(1_000_000 + SEND_WATCH_MS)).toBe(false);
   });
 });
