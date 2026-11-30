@@ -18,6 +18,7 @@ jest.mock('../models/ImageGenerationJob', () => ({ find: jest.fn(), updateMany: 
 jest.mock('../utils/visionImages', () => ({ MAX_IMAGES: 4 }));
 jest.mock('../models/UploadedImage', () => ({ find: jest.fn() }));
 jest.mock('../models/GeneratedImage', () => ({ find: jest.fn() }));
+jest.mock('../models/ServerModelCache', () => ({ findOne: jest.fn(async () => ({ models: [{ filename: 'board-model' }, { filename: 'other-model' }] })) }));
 jest.mock('../services/chatService', () => ({
   ...jest.requireActual('../services/chatService'),
   runChatTurn: jest.fn(),
@@ -39,7 +40,7 @@ const IMG = hex('i');
 
 const textBoard = (extra = {}) => ({
   _id: WB, name: '채팅 판', description: '', isActive: true, outputFormat: 'text', usageCount: 5, allowedGroupIds: [GROUP],
-  serverId: { name: 'Local', isActive: true, serverType: 'OpenAI Compatible', serverUrl: 'http://llm.invalid', configuration: {} },
+  serverId: { _id: hex('s'), name: 'Local', isActive: true, serverType: 'OpenAI Compatible', serverUrl: 'http://llm.invalid', configuration: {} },
   additionalInputFields: [{ name: 'base_model', type: 'baseModel', defaultValue: 'board-model' }, { name: 'input_images', type: 'image' }],
   ...extra,
 });
@@ -96,10 +97,21 @@ describe('GET /workboards', () => {
     expect(Workboard.find).toHaveBeenCalledWith({ allowedGroupIds: { $in: [GROUP] }, isActive: true, outputFormat: 'text' });
     expect(res.body.data.textWorkboards).toBe(5);
     expect(res.body.data.workboards).toEqual([
-      { _id: WB, name: '채팅 판', description: '', usageCount: 5, model: 'board-model', server: { name: 'Local', serverType: 'OpenAI Compatible' }, acceptsImages: true },
+      { _id: WB, name: '채팅 판', description: '', usageCount: 5, model: 'board-model', canChooseModel: true, server: { _id: hex('s'), name: 'Local', serverType: 'OpenAI Compatible' }, acceptsImages: true },
       // Gemini 서버의 판도 대화 상대가 된다 (#769)
-      { _id: hex('x'), name: 'Gemini 판', description: '', usageCount: 3, model: 'board-model', server: { name: 'G', serverType: 'Gemini' }, acceptsImages: true },
+      { _id: hex('x'), name: 'Gemini 판', description: '', usageCount: 3, model: 'board-model', canChooseModel: true, server: { name: 'G', serverType: 'Gemini' }, acceptsImages: true },
+      // 기본 모델이 없어도 모델을 고를 수 있는 판이면 나온다 — 새 대화에서 골라야 시작된다 (#1385)
+      { _id: hex('v'), name: '기본 모델 없음', description: '', usageCount: 5, model: '', canChooseModel: true, server: { _id: hex('s'), name: 'Local', serverType: 'OpenAI Compatible' }, acceptsImages: false },
     ]);
+  });
+
+  test('기본 모델도 없고 모델을 고르는 칸도 없는 판은 나오지 않는다. 고르는 칸이 서버 목록형이 아니면 canChooseModel 은 false', async () => {
+    Workboard.find.mockReturnValue(chain([
+      textBoard({ _id: hex('v'), name: '모델 칸 없음', additionalInputFields: [] }),
+      textBoard({ _id: hex('z'), name: '고정 선택지', additionalInputFields: [{ name: 'base_model', type: 'select', role: 'model', defaultValue: 'board-model' }] }),
+    ]));
+    const res = await request(app).get('/api/chat/workboards');
+    expect(res.body.data.workboards.map((w) => [w.name, w.canChooseModel])).toEqual([['고정 선택지', false]]);
   });
 
   test('없으면 빈 목록 (화면이 만들라고 안내한다)', async () => {
@@ -338,6 +350,50 @@ describe('idleTurnFilter 는 isTurnInProgress 의 정확한 부정이다 (#1288)
 
 describe('POST /messages', () => {
   const send = (body) => request(app).post('/api/chat/messages').send(body);
+
+  describe('새 대화의 모델 고르기 (#1385)', () => {
+    beforeEach(() => ConversationJob.create.mockImplementation(async (doc) => ({ _id: CONV, ...doc })));
+
+    test('그 판의 선택 목록에 있는 모델을 고르면 그 모델로 대화가 만들어진다', async () => {
+      const res = await send({ workboardId: WB, text: 'hi', model: 'other-model' });
+      expect(res.status).toBe(200);
+      expect(ConversationJob.create.mock.calls[0][0].model).toBe('other-model');
+    });
+
+    test.each([
+      ['목록에 없는 모델', 'no-such-model'],
+      ['배열', ['other-model']],
+      ['객체', { value: 'other-model' }],
+      ['숫자', 7],
+    ])('%s 은(는) 400 — 대화를 만들지 않고 턴도 돌지 않는다', async (_, model) => {
+      const res = await send({ workboardId: WB, text: 'hi', model });
+      expect(res.status).toBe(400);
+      expect(res.body.code).toBe('CHAT_MODEL_REJECTED'); // 화면이 기억해 둔 낡은 선택을 지우는 신호
+      expect(ConversationJob.create).not.toHaveBeenCalled();
+      expect(runChatTurn).not.toHaveBeenCalled();
+    });
+
+    test('기본 모델이 없는 판은 모델을 골라야 시작된다', async () => {
+      Workboard.findById.mockImplementation(() => boardChain(textBoard({ additionalInputFields: [{ name: 'base_model', type: 'baseModel' }] })));
+      const none = await send({ workboardId: WB, text: 'hi' });
+      expect(none.status).toBe(400);
+      expect(none.body.message).toContain('모델을 골라 주세요');
+      expect((await send({ workboardId: WB, text: 'hi', model: 'other-model' })).status).toBe(200);
+      expect(ConversationJob.create.mock.calls[0][0].model).toBe('other-model');
+    });
+
+    test('이어가는 대화에 model 을 보내도 대화의 모델은 바뀌지 않는다 — 검증도 하지 않는다', async () => {
+      const existing = chatDoc({ model: 'board-model' });
+      ConversationJob.findOne.mockImplementation(async () => existing);
+      ConversationJob.findOneAndUpdate.mockImplementation(async () => existing);
+      const res = await send({ sessionId: CONV, text: 'hi', model: 'no-such-model' });
+      expect(res.status).toBe(200);
+      expect(ConversationJob.create).not.toHaveBeenCalled();
+      const update = ConversationJob.findOneAndUpdate.mock.calls[0][1];
+      expect(JSON.stringify(update)).not.toContain('no-such-model');
+      expect(runChatTurn.mock.calls[0][0].conversation.model).toBe('board-model');
+    });
+  });
 
   test('새 대화 — 채팅 대화로 만들고 SSE 로 session → 턴 이벤트', async () => {
     ConversationJob.create.mockImplementation(async (doc) => ({ _id: CONV, ...doc }));

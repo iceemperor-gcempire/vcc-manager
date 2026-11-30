@@ -1,9 +1,9 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
-  Box, Typography, Alert, Button, CircularProgress, Drawer, IconButton, Badge, MenuItem, TextField, Tooltip,
+  Box, Typography, Alert, Button, Chip, CircularProgress, Drawer, IconButton, Badge, MenuItem, TextField, Tooltip,
   useMediaQuery, useTheme,
 } from '@mui/material';
-import { ForumOutlined, MenuOpen, ViewSidebarOutlined, SmartToyOutlined } from '@mui/icons-material';
+import { ForumOutlined, MenuOpen, ViewSidebarOutlined, SmartToyOutlined, TuneOutlined } from '@mui/icons-material';
 import { useNavigate, useParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import toast from 'react-hot-toast';
@@ -16,10 +16,12 @@ import EmptyState from '../components/common/EmptyState';
 import ChatBubble from '../components/common/chat/ChatBubble';
 import ChatSessionList from '../components/chat/ChatSessionList';
 import ChatToolSteps from '../components/chat/ChatToolSteps';
-import { sendKey, mayHaveBeenSaved, newRequestId, findRetry, pruneRetries } from '../utils/requestId';
+import { sendKey, mayHaveBeenSaved, newRequestId, findRetry, pruneRetries, sameModelChoice } from '../utils/requestId';
 import { MAX_LIVE_TURNS, liveFor, liveCount, canStartLive, addLive, patchLive, removeLive, markSent, sentRecently } from '../utils/liveTurns';
 import ChatComposer, { MAX_CHAT_ATTACHMENTS, addAttachments } from '../components/chat/ChatComposer';
 import ChatJobPanel from '../components/chat/ChatJobPanel';
+import MetadataPickerModal from '../components/common/MetadataPickerModal';
+import { chosenModelFor, effectiveModel, withModelChoice, modelLabel } from '../utils/chatModelChoice';
 import { SESSION_PAGE_SIZE, mergeSessionPages, pushedOutSessions, nextSessionCursor, appendSessions } from '../utils/chatSessionPages';
 import config from '../config';
 import {
@@ -103,6 +105,9 @@ export default function Chat() {
     [draftKey],
   );
   const [boardChoice, setBoardChoice] = usePersistedState('vcc.chat.workboardId', '');
+  // 새 대화가 쓸 모델 — 판마다 따로, 이 기기에만 기억한다 (#1385). 없으면 판의 기본 모델
+  const [modelChoices, setModelChoices] = usePersistedState('vcc.chat.modelByWorkboard', {});
+  const [modelPickerOpen, setModelPickerOpen] = useState(false);
   // 이 화면이 스트림으로 받고 있는 턴들 — 전송마다 하나, 대화마다 따로 (#1342, utils/liveTurns).
   // { [전송 키]: { sessionId (새 대화는 서버가 알려 줄 때까지 null), base·baseJobs (보낸 순간의 저장본), userRow, turn } }
   const [lives, setLives] = useState({});
@@ -207,7 +212,10 @@ export default function Chat() {
   const board = useMemo(() => boards.find((b) => b._id === boardChoice) || boards[0] || null, [boards, boardChoice]);
   const partner = session
     ? { name: session.workboardId?.name, model: session.model }
-    : (board ? { name: board.name, model: board.model } : null);
+    : (board ? { name: board.name, model: effectiveModel(modelChoices, board) } : null);
+  // 새 대화에서 고른 모델 ('' = 판의 기본 모델). 대화가 시작된 뒤에는 그 대화의 모델이 바뀌지 않는다
+  const chosenModel = chosenModelFor(modelChoices, board);
+  const newChatModel = effectiveModel(modelChoices, board);
   const partnerSeesImages = session
     ? boards.find((b) => b._id === session.workboardId?._id)?.acceptsImages
     : board?.acceptsImages;
@@ -267,13 +275,19 @@ export default function Chat() {
     const sent = { text, attachments };
     const startedIn = sessionId;
     // 저장됐는지 모른 채 실패한 전송을 그대로 다시 보내는 것이면 같은 요청 id 를 쓴다 — 서버가 한 번만 받는다 (#1297)
-    const payload = { ...(sessionId ? { sessionId } : { workboardId: board._id }), text: body, imageIds: attachments.map((a) => a.imageId) };
+    if (!sessionId && !newChatModel) { toast.error('모델을 골라 주세요 — 이 작업판에는 기본 모델이 정해져 있지 않습니다.'); return; }
+    const payload = { ...(sessionId ? { sessionId } : { workboardId: board._id, ...(chosenModel ? { model: chosenModel } : {}) }), text: body, imageIds: attachments.map((a) => a.imageId) };
     const key = sendKey(payload);
     const target = { sessionId, workboardId: board?._id };
-    const retry = findRetry(retryRef.current, { draftKey, newKey: NEW_DRAFT, key, target });
+    const found = findRetry(retryRef.current, { draftKey, newKey: NEW_DRAFT, key, target });
+    // 새 대화를 다른 모델로 다시 보낸 것은 새 요청이다 (#1385)
+    // 견주는 것은 실제로 쓰일 모델이다 — 고르지 않고 보낸 두 전송도 그사이 판의 기본 모델이 바뀌었으면 다른 요청이다
+    const retry = found && sameModelChoice(found.pending, { sessionId, model: newChatModel }) ? found : null;
     const requestId = retry ? retry.pending.requestId : newRequestId();
     // 다시 쓴 실패와, 이 대화에 남아 있던 실패(다른 글을 보내면 옛 것은 끝난 일이다)만 지운다. 다른 대화의 것은 둔다
     if (retry) delete retryRef.current[retry.from];
+    // 밀려나는 옛 실패 — 이 전송이 서버에서 거절되면(없던 일이 된다) 되돌려 놓는다
+    const displaced = retry ? null : retryRef.current[draftKey];
     delete retryRef.current[draftKey];
     let sid = sessionId;
     let settled = false;
@@ -326,9 +340,12 @@ export default function Chat() {
             // 스트림을 열지 못했다. 서버가 거절했으면(err.status: 검증 실패·이미 응답 중 등) 저장되지 않았다.
             // 연결 자체가 안 된 경우는 저장됐는지 알 수 없다 — 입력은 되돌리되, 대화를 다시 읽어 올라갔는지 보이게 한다
             toast.error(err.status ? (err.message || '메시지를 보내지 못했습니다.') : '서버에 연결하지 못했습니다. 대화에 이미 올라갔는지 확인한 뒤 다시 보내세요.');
+            // 기억해 둔 모델이 그 판에서 더는 고를 수 없는 것이면 기억을 지운다 — 안 지우면 보낼 때마다 거절된다 (#1385)
+            if (err.code === 'CHAT_MODEL_REJECTED' && payload.model) setModelChoices((all) => withModelChoice(all, { _id: payload.workboardId }, ''));
             // 서버가 거절한 것(4xx)은 저장되지 않았다. 그 밖에는 저장됐을 수 있다 — 같은 내용으로 다시 보내면 같은 요청으로 친다
             pruneRetries(retryRef.current);
-            if (mayHaveBeenSaved(err.status)) retryRef.current[draftKey] = { key, requestId, at: Date.now(), workboardId: startedIn ? null : target.workboardId };
+            if (mayHaveBeenSaved(err.status)) retryRef.current[draftKey] = { key, requestId, at: Date.now(), workboardId: startedIn ? null : target.workboardId, model: startedIn ? '' : (newChatModel || '') };
+            else if (displaced && !retryRef.current[draftKey]) { retryRef.current[draftKey] = displaced; pruneRetries(retryRef.current); }
             // 보낸 대화의 입력란으로 되돌린다 (이 setter 들은 보낸 대화에 묶여 있다 — 그사이 다른 대화를 열었어도 거기에 넣지 않는다).
             // 기다리는 동안 더 쓴 글 · 붙인 첨부는 버리지 않는다 (#1331)
             setDrafts((all) => {
@@ -434,7 +451,7 @@ export default function Chat() {
         title="대화 상대로 쓸 작업판이 없습니다"
         description={[
           hasText
-            ? '텍스트 작업판은 있지만 채팅에 쓸 수 있는 것이 없습니다. 채팅은 OpenAI · OpenAI Compatible · Gemini 서버의 텍스트 작업판 가운데 기본 모델이 정해진 판과 할 수 있습니다.'
+            ? '텍스트 작업판은 있지만 채팅에 쓸 수 있는 것이 없습니다. 채팅은 OpenAI · OpenAI Compatible · Gemini 서버의 텍스트 작업판 가운데 기본 모델이 정해졌거나 모델을 고를 수 있는 판과 할 수 있습니다.'
             : '채팅은 텍스트(LLM) 작업판과 합니다. OpenAI · OpenAI Compatible · Gemini 서버에 텍스트 작업판을 만들고 기본 모델을 정해 주세요.',
           isAdmin ? '' : '작업판은 관리자가 만듭니다 — 관리자에게 요청하세요.',
         ].filter(Boolean).join(' ')}
@@ -510,12 +527,27 @@ export default function Chat() {
               select size="small" label="대화 상대" value={board?._id || ''}
               onChange={(e) => setBoardChoice(e.target.value)}
               disabled={liveHere}
-              sx={{ minWidth: 140, maxWidth: { xs: 170, sm: 260 } }}
+              sx={{ minWidth: { xs: 72, sm: 140 }, maxWidth: { xs: 170, sm: 260 }, flexShrink: 1 }}
             >
               {boards.map((b) => (
                 <MenuItem key={b._id} value={b._id}>{b.name}</MenuItem>
               ))}
             </TextField>
+          )}
+          {!sessionId && board?.canChooseModel && (
+            <Tooltip title={newChatModel ? `모델: ${newChatModel}${chosenModel ? '' : ' (작업판 기본값)'} — 눌러서 바꾸기` : '이 작업판에는 기본 모델이 없습니다 — 모델을 골라 주세요'}>
+              <Chip
+                icon={<TuneOutlined />}
+                label={newChatModel ? modelLabel(newChatModel) : '모델 고르기'}
+                color={newChatModel ? 'default' : 'warning'}
+                variant="outlined"
+                onClick={() => setModelPickerOpen(true)}
+                onDelete={chosenModel && board.model ? () => setModelChoices((all) => withModelChoice(all, board, '')) : undefined}
+                disabled={liveHere}
+                aria-label="새 대화의 모델"
+                sx={{ maxWidth: { xs: 120, sm: 220 }, minWidth: 0, flexShrink: 1 }}
+              />
+            </Tooltip>
           )}
           {!panelInline && (
             <Tooltip title="작업 상황">
@@ -532,6 +564,23 @@ export default function Chat() {
           {center}
         </Box>
 
+        {!sessionId && board?.canChooseModel && (
+          <MetadataPickerModal
+            kind="model"
+            title="새 대화의 모델"
+            open={modelPickerOpen}
+            onClose={() => setModelPickerOpen(false)}
+            workboardId={board._id}
+            serverId={board.server?._id}
+            mode="select-single"
+            selectedItem={newChatModel}
+            onPrimary={(item) => {
+              if (!item?.filename) return;
+              setModelChoices((all) => withModelChoice(all, board, item.filename));
+              setModelPickerOpen(false);
+            }}
+          />
+        )}
         <ChatComposer
           text={text}
           onTextChange={setText}
