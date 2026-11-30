@@ -10,7 +10,7 @@ const { Readable } = require('stream');
 const axios = require('axios');
 const { completeStream, toGeminiContents, toGeminiTools, SKIP_SIGNATURE, LOCAL_CALL_ID_PREFIX } = require('../services/geminiService');
 
-const MODEL = 'gemini-3.1-flash-lite';
+const MODEL = 'gemini-4-hydrogen';
 const TOOLS = [{
   name: 'find_workboards',
   description: '작업판을 찾는다',
