@@ -16,7 +16,7 @@ const { escapeRegex } = require('../utils/escapeRegex');
 const Server = require('../models/Server');
 const { getFieldValueByRole } = require('../utils/customFieldHelpers');
 const { FIELD_ROLES } = require('../constants/fieldRoles');
-const { computeOpenAITextCost, computeGeminiTextCost } = require('../utils/pricing');
+const { textCostFor } = require('../utils/pricing');
 const Project = require('../models/Project');
 const Tag = require('../models/Tag');
 const UploadedText = require('../models/UploadedText');
@@ -656,9 +656,7 @@ router.post('/generate-prompt', requireAuth, async (req, res) => {
       completionTokens: (prevUsage.completionTokens || 0) + (turnUsage.completionTokens || 0),
       totalTokens: (prevUsage.totalTokens || 0) + (turnUsage.totalTokens || 0),
     };
-    const computeCost = server.serverType === 'Gemini'
-      ? computeGeminiTextCost
-      : computeOpenAITextCost;
+    const computeCost = textCostFor(server.serverType);
     const turnCost = computeCost(model, turnUsage);
     if (turnCost) {
       const prevAmount = conversation.costEstimate?.amount || 0;

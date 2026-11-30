@@ -171,7 +171,8 @@ const complete = async (serverUrl, apiKey, messages, options = {}) => {
 
   const usage = {
     promptTokens: response.data?.usageMetadata?.promptTokenCount || 0,
-    completionTokens: response.data?.usageMetadata?.candidatesTokenCount || 0,
+    // 생각 토큰은 출력으로 과금된다 — 출력에 더한다 (스트리밍 경로와 같다)
+    completionTokens: (response.data?.usageMetadata?.candidatesTokenCount || 0) + (response.data?.usageMetadata?.thoughtsTokenCount || 0),
     totalTokens: response.data?.usageMetadata?.totalTokenCount || 0,
   };
 
