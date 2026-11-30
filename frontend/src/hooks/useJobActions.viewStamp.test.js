@@ -39,10 +39,9 @@ describe('확인창을 연 때와 누른 때의 화면이 같을 때만 지운�
   test('화면이 그대로면 지운다 — 한 건 · 대화 · 여러 건', async () => {
     const actions = setup();
     await act(async () => { await actions.current.remove(job); });
-    await act(async () => { await actions.current.removeConversation(conv); });
     await act(async () => { await actions.current.removeMany(picked); });
     expect(jobAPI.delete).toHaveBeenCalledTimes(1);
-    expect(conversationAPI.delete).toHaveBeenCalledTimes(1);
+    expect(conversationAPI.delete).not.toHaveBeenCalled(); // 대화는 id 만 받는 API 로 지우지 않는다 (#1390)
     // 여러 건은 종류가 섞여도 통합 API 한 번이다 (#1378) — 종류와 id 만 보낸다
     expect(historyAPI.bulkDelete).toHaveBeenCalledTimes(1);
     expect(historyAPI.bulkDelete).toHaveBeenCalledWith([{ kind: 'generation', id: 'job-1' }, { kind: 'chat', id: 'conv-1' }, { kind: 'sequenceRun', id: 'run-1' }], false);
@@ -58,7 +57,6 @@ describe('확인창을 연 때와 누른 때의 화면이 같을 때만 지운�
     mockConfirm.mockImplementation(async () => { view = changed; return true; });
     // 매번 확인창을 열 때는 처음 화면이다
     await act(async () => { view = 'all|'; await actions.current.remove(job); });
-    await act(async () => { view = 'all|'; await actions.current.removeConversation(conv); });
     let done;
     await act(async () => { view = 'all|'; done = await actions.current.removeMany(picked); });
     expect(done).toBe(false);
@@ -82,6 +80,42 @@ describe('확인창을 연 때와 누른 때의 화면이 같을 때만 지운�
     const actions = setup(false);
     await act(async () => { await actions.current.remove(job); });
     expect(jobAPI.delete).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('한 건도 지워지지 않았을 때 (#1390)', () => {
+  test('건너뛴 사유를 오류로 알린다 — 성공이라고 알리지 않는다', async () => {
+    const actions = setup();
+    historyAPI.bulkDelete.mockResolvedValueOnce({ data: { success: true, data: { deleted: 0, skipped: 1, results: [{ kind: 'chat', id: 'conv-1', status: 'skipped', reason: '응답을 받는 중인 대화는 지울 수 없습니다.' }] } } });
+    let done;
+    await act(async () => { done = await actions.current.removeMany([{ kind: 'chat', id: 'conv-1', raw: conv }]); });
+    expect(done).toBe(false);
+    expect(toast.success).not.toHaveBeenCalled();
+    expect(toast.error).toHaveBeenCalledWith(expect.stringContaining('응답을 받는 중인 대화'));
+  });
+
+  test('하나라도 지워졌으면 지금처럼 건수와 건너뛴 사유를 함께 알린다', async () => {
+    const actions = setup();
+    historyAPI.bulkDelete.mockResolvedValueOnce({ data: { success: true, data: { deleted: 1, skipped: 1, results: [{ kind: 'chat', id: 'conv-1', status: 'skipped', reason: '사유' }] } } });
+    await act(async () => { await actions.current.removeMany(picked); });
+    expect(toast.success).toHaveBeenCalledTimes(1);
+    const message = toast.success.mock.calls[0][0];
+    expect(message).toContain('1개 삭제');
+    expect(message).toContain('1개 건너뜀');
+    expect(message).toContain('사유');
+    expect(toast.error).not.toHaveBeenCalled();
+  });
+
+  test('지운 뒤 히스토리 목록 · 건수는 한 번만 다시 읽게 한다', async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const spy = vi.spyOn(client, 'invalidateQueries');
+    const own = ({ children }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>;
+    const actions = renderHook(() => useJobActions({ invalidateKeys: ['history'], viewStamp: () => view }), { wrapper: own }).result;
+    await act(async () => { await actions.current.removeMany([{ kind: 'chat', id: 'conv-1', raw: conv }]); });
+    const keys = spy.mock.calls.map(([arg]) => JSON.stringify(arg.queryKey));
+    expect(keys.filter((k) => k === '["history"]')).toHaveLength(1);
+    // 대화 · 실행을 보여 주는 다른 화면도 다시 읽는다
+    for (const key of ['["conversations"]', '["pipelineRuns"]', '["sequenceRuns"]']) expect(keys).toContain(key);
   });
 });
 
@@ -121,7 +155,8 @@ describe('여러 건 삭제의 결과 (#1378)', () => {
     const { userAPI } = await import('../services/api');
     userAPI.getProfile.mockResolvedValue({ data: { user: { preferences: { deleteContentWithHistory: true } } } });
     const actions = setup();
-    await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+    // 설정(프로필)이 훅에 들어올 때까지 기다린다 — 한 박자만 기다리면 전체 실행에서 가끔 모자랐다
+    await act(async () => { for (let i = 0; i < 10; i += 1) await new Promise((r) => setTimeout(r, 0)); });
     const withImages = { kind: 'generation', id: 'job-2', raw: { resultImages: ['a', 'b'] } };
     await act(async () => { await actions.current.removeMany([withImages]); });
     expect(historyAPI.bulkDelete).toHaveBeenLastCalledWith([{ kind: 'generation', id: 'job-2' }], true);

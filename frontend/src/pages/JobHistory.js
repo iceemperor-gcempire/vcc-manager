@@ -731,7 +731,12 @@ function JobHistory() {
     const done = await jobActions.removeMany(picked.map((i) => ({ kind: i.historyKind, id: i.id, raw: i.raw })));
     if (done) exitSelectMode();
   };
-  const handleTextDelete = (item) => { if (!settling) jobActions.removeConversation(item.raw); };
+  // 대화 한 줄의 삭제도 종류를 함께 보낸다 (#1390) — 대화 삭제 API 는 id 만 받고 프롬프트 대화 · 채팅을 다 지울 수 있어,
+  // 확인창이 떠 있는 사이 같은 id 가 다른 종류로 바뀌면 확인한 것과 다른 것이 지워진다. 일괄 삭제는 서버가 종류를 견준다
+  const handleTextDelete = (item) => {
+    if (settling || historyQ.isError) return;
+    jobActions.removeMany([{ kind: item.historyKind, id: item.id, raw: item.raw }]);
+  };
   const selectableCount = selectableIds(visible).length;
   const handleMemoSave = async (memo) => { await jobActions.saveMemo(memoJob, memo); setMemoJob(null); };
   const handleRetry = (job) => { closeMenu(); jobActions.retry(job); };

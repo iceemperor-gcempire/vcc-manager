@@ -36,6 +36,7 @@ vi.mock('../services/api', () => {
       counts: vi.fn().mockResolvedValue({ data: { success: true, data: { counts: { all: 41, image: 30, video: 7, audio: 0, text: 4, pipeline: 0 } } } }),
       bulkDelete: vi.fn(async (items) => ({ data: { success: true, data: { deleted: items.length, skipped: 0, results: items.map((i) => ({ ...i, status: 'deleted' })) } } })),
     },
+    conversationAPI: { delete: vi.fn() },
     promptDataAPI: { create: vi.fn() },
     userAPI: { getProfile: vi.fn().mockResolvedValue({ data: { user: { preferences: {} } } }) },
     workboardAPI: { getById: vi.fn() },
@@ -168,6 +169,80 @@ describe('JobHistory 페이지 렌더 스모크 (#902)', () => {
     expect(screen.getByRole('button', { name: /선택 삭제 \(2\)/ })).toBeInTheDocument();
     fireEvent.keyDown(window, { key: 'Escape' });
     await waitFor(() => expect(screen.queryByLabelText('전체 선택')).not.toBeInTheDocument());
+  });
+
+  // 대화 한 줄의 삭제 (#1390) — 종류를 함께 보낸다. 대화 삭제 API(id 만 받는다)는 쓰지 않는다
+  describe('대화 줄 삭제 — 나가는 요청', () => {
+    const clickRowDelete = async (rowText = 'GPT') => {
+      renderPage();
+      await screen.findByText(rowText);
+      fireEvent.click(screen.getByRole('button', { name: '대화 삭제' }));
+      return screen.findByRole('dialog');
+    };
+    const button = (dialog, label) => [...dialog.querySelectorAll('button')].find((b) => label.test(b.textContent));
+
+    test('그 줄의 종류와 id 로 일괄 삭제 API 에 보낸다 — 대화 삭제 API 로는 보내지 않는다', async () => {
+      const { historyAPI, conversationAPI } = await import('../services/api');
+      historyAPI.bulkDelete.mockClear(); conversationAPI.delete.mockClear();
+      const dialog = await clickRowDelete();
+      expect(dialog.textContent).toMatch(/대화 1개/);
+      fireEvent.click(button(dialog, /삭제/));
+      await waitFor(() => expect(historyAPI.bulkDelete).toHaveBeenCalledTimes(1));
+      expect(historyAPI.bulkDelete).toHaveBeenCalledWith([{ kind: 'conversation', id: 'conv-1' }], false);
+      expect(conversationAPI.delete).not.toHaveBeenCalled();
+    });
+
+    test('채팅 줄이면 chat 으로 보낸다', async () => {
+      const { historyAPI } = await import('../services/api');
+      historyAPI.bulkDelete.mockClear();
+      historyAPI.list.mockResolvedValueOnce({ data: { success: true, data: { hasMore: false, nextBefore: null, items: [
+        { kind: 'chat', mediaType: 'text', occurredAt: '2026-08-30T09:00:00.000Z', item: { _id: 'chat-1', kind: 'chat', title: '내 채팅', status: 'completed', createdAt: '2026-08-30T09:00:00.000Z', model: 'gpt', messages: [{ role: 'assistant', content: 'hi' }], workboardId: { _id: 'wb-2', name: 'GPT' } } },
+      ] } } });
+      const dialog = await clickRowDelete('내 채팅');
+      fireEvent.click(button(dialog, /삭제/));
+      await waitFor(() => expect(historyAPI.bulkDelete).toHaveBeenCalledTimes(1));
+      expect(historyAPI.bulkDelete).toHaveBeenCalledWith([{ kind: 'chat', id: 'chat-1' }], false);
+    });
+
+    test('확인창을 취소하면 아무것도 보내지 않는다', async () => {
+      const { historyAPI, conversationAPI } = await import('../services/api');
+      historyAPI.bulkDelete.mockClear(); conversationAPI.delete.mockClear();
+      const dialog = await clickRowDelete();
+      fireEvent.click(button(dialog, /취소/));
+      await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+      expect(historyAPI.bulkDelete).not.toHaveBeenCalled();
+      expect(conversationAPI.delete).not.toHaveBeenCalled();
+    });
+
+    test('확인창이 떠 있는 사이 목록 불러오기가 실패하면 보내지 않는다', async () => {
+      const { historyAPI } = await import('../services/api');
+      historyAPI.bulkDelete.mockClear();
+      const dialog = await clickRowDelete();
+      historyAPI.list.mockRejectedValueOnce(Object.assign(new Error('down'), { response: { status: 500 } }));
+      await lastClient.refetchQueries({ queryKey: ['history', 'list'] });
+      await screen.findByText(/불러오지 못했습니다/);
+      fireEvent.click(button(dialog, /삭제/));
+      await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+      expect(historyAPI.bulkDelete).not.toHaveBeenCalled();
+      expect((await import('../services/api')).conversationAPI.delete).not.toHaveBeenCalled();
+    });
+
+    test('확인창이 떠 있는 사이 같은 id 가 채팅으로 바뀌어 다시 불러와져도, 확인한 종류(대화)로만 보낸다', async () => {
+      const { historyAPI, conversationAPI } = await import('../services/api');
+      historyAPI.bulkDelete.mockClear(); conversationAPI.delete.mockClear();
+      const dialog = await clickRowDelete();
+      // 성공한 재조회 — 같은 id 가 이제 채팅이다 (복원)
+      historyAPI.list.mockResolvedValueOnce({ data: { success: true, data: { hasMore: false, nextBefore: null, items: [
+        { kind: 'chat', mediaType: 'text', occurredAt: '2026-08-30T09:00:00.000Z', item: { _id: 'conv-1', kind: 'chat', title: '복원된 채팅', status: 'completed', createdAt: '2026-08-30T09:00:00.000Z', model: 'gpt', messages: [{ role: 'assistant', content: 'hi' }], workboardId: { _id: 'wb-2', name: 'GPT' } } },
+      ] } } });
+      await lastClient.refetchQueries({ queryKey: ['history', 'list'] });
+      await screen.findByText('복원된 채팅');
+      fireEvent.click(button(dialog, /삭제/));
+      await waitFor(() => expect(historyAPI.bulkDelete).toHaveBeenCalledTimes(1));
+      // 서버는 종류가 어긋난 요청을 지우지 않는다 (historyDeletion 테스트) — 화면은 확인한 것 그대로 보낸다
+      expect(historyAPI.bulkDelete).toHaveBeenCalledWith([{ kind: 'conversation', id: 'conv-1' }], false);
+      expect(conversationAPI.delete).not.toHaveBeenCalled();
+    });
   });
 
   // 화면을 눌러 실제로 나가는 삭제 요청을 본다 (#1388) — 고른 것의 종류와 id 만 나가야 한다

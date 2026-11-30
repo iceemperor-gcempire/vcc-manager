@@ -111,5 +111,5 @@ export function describeInterruptedDelete(error, reason) {
   if (skipped) parts.push(`${skipped}개는 건너뛰었습니다`);
   if (unknown) parts.push(`${unknown}개는 지워졌는지 확인하지 못했습니다`);
   if (remaining) parts.push(`${remaining}개는 보내지 않았습니다`);
-  return `선택 삭제가 중간에 멈췄습니다 — ${parts.join(', ')}${reason ? ` (${reason})` : ''}. 목록을 다시 읽었으니 확인해 주세요`;
+  return `삭제가 중간에 멈췄습니다 — ${parts.join(', ')}${reason ? ` (${reason})` : ''}. 목록을 다시 읽습니다 — 다시 뜬 목록에서 확인해 주세요`;
 }
