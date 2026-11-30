@@ -40,6 +40,8 @@ describe('computeGeminiTextCost', () => {
     const before = computeGeminiTextCost('gemini-4-carbon', usage(1_000_000, 1_000_000), new Date('2026-11-30T23:59:59Z'));
     const after = computeGeminiTextCost('gemini-4-carbon', usage(1_000_000, 1_000_000), new Date('2026-12-01T00:00:00Z'));
     expect([before.amount, after.amount]).toEqual([12, 24]);
+    // 어느 단가로 계산했는지가 기록에 남는다
+    expect([before.pricingVersion, after.pricingVersion]).toEqual([PRICING_VERSION, `${PRICING_VERSION}+2026-12-01`]);
   });
 });
 
@@ -73,6 +75,22 @@ describe('추정하지 않는 경우', () => {
 
   test('토큰이 숫자가 아니면 0 으로 친다', () => {
     expect(computeGeminiTextCost('gemini-4-hydrogen', { promptTokens: 'x', completionTokens: undefined }).amount).toBe(0);
+  });
+});
+
+describe('textCostFor', () => {
+  const { textCostFor } = require('../utils/pricing');
+  test('OpenAI · Gemini 서버는 각자의 표로 계산한다', () => {
+    expect(textCostFor('OpenAI')('gpt-6.2-sol', usage(100_000, 0)).amount).toBe(0.2);
+    expect(textCostFor('Gemini')('gemini-4-hydrogen', usage(100_000, 0)).amount).toBe(0.15);
+    // 남의 표의 모델은 모른다
+    expect(textCostFor('Gemini')('gpt-6.2-sol', usage(10, 10))).toBeNull();
+  });
+
+  test('OpenAI Compatible 서버는 추정하지 않는다 — 공식 모델과 같은 이름을 쓰는 로컬 · 중계 서버에 공식 단가를 붙이지 않는다', () => {
+    expect(textCostFor('OpenAI Compatible')('gpt-6.2-sol', usage(1000, 1000))).toBeNull();
+    expect(textCostFor('ComfyUI')('gpt-6.2-sol', usage(1000, 1000))).toBeNull();
+    expect(textCostFor(undefined)('gpt-6.2-sol', usage(1000, 1000))).toBeNull();
   });
 });
 

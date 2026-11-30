@@ -255,8 +255,11 @@ function ratesAt(rates, now = new Date()) {
  */
 function computeTextCost(table, model, usage, now = new Date()) {
   if (!usage || typeof usage !== 'object') return null;
-  const rates = Object.prototype.hasOwnProperty.call(table, model) ? ratesAt(table[model], now) : null;
+  const listed = Object.prototype.hasOwnProperty.call(table, model) ? table[model] : null;
+  const rates = ratesAt(listed, now);
   if (!rates) return null;
+  // 예고된 인상 뒤의 단가로 계산했으면 버전에 그 날짜를 붙인다 — 같은 표에서 나온 두 단가를 기록에서 가를 수 있게
+  const raised = !!listed.then && rates.input === listed.then.input && now.getTime() >= Date.parse(`${listed.then.from}T00:00:00Z`);
 
   const input = Number(usage.promptTokens) || 0;
   const output = Number(usage.completionTokens) || 0;
@@ -272,7 +275,7 @@ function computeTextCost(table, model, usage, now = new Date()) {
   return {
     amount,
     currency: 'USD',
-    pricingVersion: PRICING_VERSION,
+    pricingVersion: raised ? `${PRICING_VERSION}+${listed.then.from}` : PRICING_VERSION,
     breakdown: {
       input: +costInput.toFixed(6),
       output: +costOutput.toFixed(6),
@@ -280,6 +283,17 @@ function computeTextCost(table, model, usage, now = new Date()) {
     },
   };
 }
+
+/**
+ * 서버 종류에 맞는 텍스트 비용 함수 (#1395).
+ * OpenAI Compatible 서버는 추정하지 않는다 — 로컬 서버나 중계 서버가 공식 모델과 같은 이름(별칭)을 쓰는 일이 흔하고,
+ * 그 호출에 공식 단가를 붙이면 내지 않은 비용이 기록된다.
+ */
+const textCostFor = (serverType) => {
+  if (serverType === 'Gemini') return computeGeminiTextCost;
+  if (serverType === 'OpenAI') return computeOpenAITextCost;
+  return () => null;
+};
 
 /** OpenAI 텍스트(chat) 응답 usage → 비용 추정 (#377) */
 const computeOpenAITextCost = (model, usage, now) => computeTextCost(OPENAI_TEXT_PRICING, model, usage, now);
@@ -298,4 +312,5 @@ module.exports = {
   computeOpenAITextCost,
   computeGeminiTextCost,
   ratesAt,
+  textCostFor,
 };

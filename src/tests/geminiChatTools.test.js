@@ -402,3 +402,14 @@ describe('대화 기록에 서명이 남는다', () => {
     expect(second).toEqual({ id: 'call_2', name: 'get_job', arguments: '{}' });
   });
 });
+
+describe('complete — 단건 호출의 사용량 (#1395)', () => {
+  test('생각 토큰을 출력에 더한다 — 출력 단가로 과금된다 (스트리밍 경로와 같다)', async () => {
+    axios.post.mockResolvedValue({ data: {
+      candidates: [{ content: { parts: [{ text: '네' }] } }],
+      usageMetadata: { promptTokenCount: 5, candidatesTokenCount: 100, thoughtsTokenCount: 1000, totalTokenCount: 1105 },
+    } });
+    const r = await require('../services/geminiService').complete(null, 'k', [{ role: 'user', content: 'hi' }], { model: MODEL });
+    expect(r.usage).toEqual({ promptTokens: 5, completionTokens: 1100, totalTokens: 1105 });
+  });
+});

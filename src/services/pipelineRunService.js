@@ -15,7 +15,7 @@ const { getFieldValueByRole } = require('../utils/customFieldHelpers');
 const { userHasWorkboardAccess, userHasSequenceAccess } = require('../middleware/auth');
 const { decryptSecret } = require('../utils/secretCrypto');
 const { FIELD_ROLES } = require('../constants/fieldRoles');
-const { computeOpenAITextCost, computeGeminiTextCost } = require('../utils/pricing');
+const { textCostFor } = require('../utils/pricing');
 const {
   createProjectDocSource, createSequenceDocSource, resolveProjectTag,
 } = require('./containerDocAccess');
@@ -248,7 +248,7 @@ async function callTextWorkboard({ userId, run, textWorkboard, inputData, defini
 
   conversation.messages.push({ role: 'assistant', content: result, createdAt: new Date() });
   conversation.usage = usage;
-  const computeCost = server.serverType === 'Gemini' ? computeGeminiTextCost : computeOpenAITextCost;
+  const computeCost = textCostFor(server.serverType);
   const turnCost = computeCost(resolvedModel, usage);
   if (turnCost) conversation.costEstimate = turnCost;
   conversation.status = 'completed';

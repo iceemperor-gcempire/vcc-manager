@@ -16,7 +16,7 @@ const { runToolLoop } = require('./llmToolLoop');
 const { createChatTools } = require('./chatTools');
 const { loadVisionImages } = require('../utils/visionImages');
 const { decryptSecret } = require('../utils/secretCrypto');
-const { computeOpenAITextCost, computeGeminiTextCost } = require('../utils/pricing');
+const { textCostFor } = require('../utils/pricing');
 const { getFieldByRole } = require('../utils/customFieldHelpers');
 const { FIELD_ROLES, WELL_KNOWN_FIELD_NAME_TO_ROLE } = require('../constants/fieldRoles');
 const { hideAddresses } = require('../utils/hideAddresses');
@@ -28,9 +28,9 @@ const { hideAddresses } = require('../utils/hideAddresses');
  * - Gemini 는 generateContent (#769)
  */
 const CHAT_MODEL_SERVICES = Object.freeze({
-  'OpenAI': { service: openAIResponsesService, computeCost: computeOpenAITextCost },
-  'OpenAI Compatible': { service: openAIChatService, computeCost: computeOpenAITextCost },
-  'Gemini': { service: geminiService, computeCost: computeGeminiTextCost },
+  'OpenAI': { service: openAIResponsesService, computeCost: textCostFor('OpenAI') },
+  'OpenAI Compatible': { service: openAIChatService, computeCost: textCostFor('OpenAI Compatible') },
+  'Gemini': { service: geminiService, computeCost: textCostFor('Gemini') },
 });
 const CHAT_SERVER_TYPES = Object.freeze(Object.keys(CHAT_MODEL_SERVICES));
 const chatModelService = (server) => CHAT_MODEL_SERVICES[server.serverType].service;
