@@ -1,3 +1,4 @@
+const crypto = require('crypto');
 const express = require('express');
 const mongoose = require('mongoose');
 const { requireAuth, userHasWorkboardAccess, buildWorkboardAccessFilter } = require('../middleware/auth');
@@ -217,7 +218,8 @@ const openTurnStart = (conversation, requestId) => {
   const msgs = conversation.messages || [];
   let i = msgs.length - 1;
   while (i >= 0 && (msgs[i].role === 'tool' || (msgs[i].role === 'assistant' && (msgs[i].toolCalls || []).length > 0))) i -= 1;
-  return i >= 0 && msgs[i].role === 'user' && msgs[i].requestId === requestId ? i : -1;
+  // requestId 를 안 주면 어느 요청의 턴이든 본다 (새 요청이 죽은 턴 뒤에 붙는 경우)
+  return i >= 0 && msgs[i].role === 'user' && (requestId === undefined || msgs[i].requestId === requestId) ? i : -1;
 };
 // 메시지는 올라갔는데 턴이 죽었다 (저장 직후 · 도구 라운드 사이에 서버가 내려간 경우 등) — 그 요청의 턴이 답 없이 열린 채
 // 오래 processing 에 머문 대화. 같은 요청의 재시도가 여기에 "이미 받았다" 만 들으면 답을 받을 길이 없다
@@ -234,12 +236,28 @@ async function jobsOfInterruptedTurn(conversation, requestId) {
   const start = openTurnStart(conversation, requestId);
   const first = start >= 0 ? conversation.messages[start] : null;
   const since = first && first.createdAt ? new Date(first.createdAt) : null;
-  if (!since || Number.isNaN(since.getTime())) return [];
-  return ImageGenerationJob.find({ conversationId: conversation._id, userId: conversation.userId, createdAt: { $gte: since } })
+  // 대화에 적힌 생성 결과의 작업 id — 그 작업을 사용자가 그 뒤 지웠어도 그 턴은 생성을 한 것이다 (다시 돌리면 또 만든다)
+  const ids = new Set();
+  for (const m of start >= 0 ? conversation.messages.slice(start + 1) : []) {
+    if (m.role !== 'tool' || m.name !== 'generate') continue;
+    try {
+      const result = JSON.parse(m.content);
+      if (result && typeof result.jobId === 'string' && result.jobId) ids.add(result.jobId);
+    } catch (_) { /* 잘린 결과 등 — 아래의 작업 조회가 남은 근거다 */ }
+  }
+  const jobs = !since || Number.isNaN(since.getTime()) ? [] : await ImageGenerationJob.find({ conversationId: conversation._id, userId: conversation.userId, createdAt: { $gte: since } })
     .sort({ createdAt: 1 })
     .select('status workboardId createdAt')
     .populate('workboardId', 'name outputFormat');
+  for (const j of jobs) ids.add(String(j._id));
+  return { jobs, registered: ids.size };
 }
+
+/** 답 없이 죽은 앞 턴을 닫는 말 — 새 요청이 그 뒤에 붙을 때 대화에 남긴다. 모델도 이 말을 읽는다 */
+const abandonedTurnNote = ({ jobs, registered }) => (registered > 0
+  ? `앞선 요청은 서버가 중단되어 끝까지 처리하지 못했습니다. 그때 생성 작업 ${registered}건이 이미 등록됐습니다`
+    + `${jobs.length > 0 ? ` (작업 id: ${jobs.map((j) => String(j._id)).join(', ')})` : ''}. 진행과 결과는 작업 패널에서 볼 수 있습니다.`
+  : '앞선 요청은 서버가 중단되어 답하지 못했습니다.');
 
 // 이미 받은 전송 요청 (#1297) — 메시지를 다시 붙이지도, 턴을 다시 돌리지도 않는다. 화면이 평소처럼 읽도록 SSE 로
 // 어느 대화인지만 알려 주고 닫는다. 화면은 그 대화의 저장본(응답 중이면 turnInProgress)을 읽어 이어 본다
@@ -273,6 +291,8 @@ router.post('/messages', requireAuth, async (req, res) => {
     let conversation = null;
     let createdNow = false; // 이번 요청이 대화를 새로 만들었는가
     let resume = false; // 이미 올라간 메시지의 죽은 턴을 다시 돌린다 — 메시지를 또 붙이지 않는다
+    // 이 요청이 잡는 턴의 표 — 넘겨받기 당한 옛 실행이 대화에 쓰거나 작업을 등록하지 못하게 한다 (#1397)
+    const turnToken = crypto.randomUUID();
     if (sessionId !== undefined && sessionId !== null) {
       conversation = await loadMyChat(req, res, String(sessionId));
       if (!conversation) return;
@@ -304,6 +324,15 @@ router.post('/messages', requireAuth, async (req, res) => {
     if (!isChatCapableWorkboard(workboard)) {
       return res.status(400).json({ message: '이 작업판은 채팅 상대로 쓸 수 없습니다 (꺼져 있거나, 텍스트 작업판이 아니거나, 서버 종류가 지원되지 않습니다).' });
     }
+    // 대화를 시작한 뒤 판이 다른 서버로 옮겨졌으면, 이 대화의 모델을 새 서버에서 다시 확인한다 (#1397) — 새 대화와 같은 기준이다.
+    // 시작할 때의 서버를 적어 두지 않은 옛 대화는 따지지 않는다
+    if (conversation && conversation.chatServerId && String(conversation.chatServerId) !== String(workboard.serverId._id)) {
+      const still = await resolveChatModel(workboard, conversation.model, defaultModelOf(workboard));
+      console.log(`[chat] workboard moved to another server conversation=${conversation._id} modelOk=${!still.error}`);
+      if (still.error) {
+        return res.status(400).json({ message: '이 대화의 작업판이 다른 서버로 옮겨져, 이 대화의 모델을 그 서버에서 쓸 수 없습니다. 새 대화를 시작해 주세요.' });
+      }
+    }
 
     // 첨부 — 내 이미지(올린 것·만든 것)만. 하나라도 내 것이 아니면 조용히 빼지 않고 알린다.
     // 소유는 DB 로만 본다. 파일을 읽어 비전 입력으로 바꾸는 일은 턴 안에서 한다 (services/chatService)
@@ -323,7 +352,7 @@ router.post('/messages', requireAuth, async (req, res) => {
       const dead = conversation;
       conversation = await ConversationJob.findOneAndUpdate(
         { _id: dead._id, userId: req.user._id, status: 'processing', ...idleTurnFilter() },
-        { $set: { status: 'processing', updatedAt: new Date() }, $unset: { error: 1 } },
+        { $set: { status: 'processing', updatedAt: new Date(), turnToken }, $unset: { error: 1 } },
         { new: true },
       );
       if (!conversation) return answerDuplicate(res, dead, requestId);
@@ -331,10 +360,18 @@ router.post('/messages', requireAuth, async (req, res) => {
     } else if (conversation) {
       // 턴을 잡는 것과 메시지를 붙이는 것을 한 번의 갱신으로 한다 — 위의 isTurnInProgress 검사만으로는 동시에 온
       // 두 요청이 모두 통과한다 (실호출에서 확인). 조건에 맞는 요청 하나만 문서를 받는다.
+      // 앞의 턴이 답 없이 죽어 있으면 (새 요청 id 로 다시 보낸 경우 등) 그 턴을 닫는 말을 같은 갱신에서 먼저 붙인다 (#1397).
+      // 그 턴이 등록해 둔 작업을 대화에 적어, 모델이 같은 생성을 모르고 또 등록하지 않게 한다
+      let closing = null;
+      if (conversation.status === 'processing' && openTurnStart(conversation) >= 0) {
+        const left = await jobsOfInterruptedTurn(conversation);
+        console.log(`[chat] closing dead turn before new message conversation=${conversation._id} registered=${left.registered} found=${left.jobs.length}`);
+        closing = { role: 'assistant', content: abandonedTurnNote(left), createdAt: new Date() };
+      }
       conversation = await ConversationJob.findOneAndUpdate(
         // 같은 요청 id 의 메시지가 이미 있으면 붙이지 않는다 — 동시에 온 같은 요청 둘 중 하나만 통과한다 (#1297)
         { _id: conversation._id, ...idleTurnFilter(), ...(requestId ? { 'messages.requestId': { $ne: requestId } } : {}) },
-        { $push: { messages: userMessage }, $set: { status: 'processing' }, $unset: { error: 1 } },
+        { $push: { messages: closing ? { $each: [closing, userMessage] } : userMessage }, $set: { status: 'processing', turnToken }, $unset: { error: 1 } },
         { new: true },
       );
       if (!conversation) {
@@ -357,6 +394,8 @@ router.post('/messages', requireAuth, async (req, res) => {
           kind: 'chat',
           title: titleFrom(text),
           serverType: workboard.serverId.serverType,
+          chatServerId: workboard.serverId._id,
+          turnToken,
           model,
           workboardSystemPrompt: systemPrompt,
           messages: [{ role: 'system', content: systemPrompt, createdAt: new Date() }, userMessage],
@@ -402,10 +441,10 @@ router.post('/messages', requireAuth, async (req, res) => {
 
     emit('session', { sessionId: String(conversation._id), title: conversation.title || '' });
     // 넘겨받은 죽은 턴이 이미 작업을 등록해 뒀으면 다시 돌리지 않는다 — 같은 생성이 한 번 더 등록된다 (#1342)
-    const leftover = resume ? await jobsOfInterruptedTurn(conversation, requestId) : [];
-    if (resume) console.log(`[chat] dead turn leftover jobs conversation=${conversation._id} found=${leftover.length}`);
-    if (leftover.length > 0) await finishInterruptedTurn({ conversation, jobs: leftover, emit });
-    else await runChatTurn({ user: req.user, conversation, workboard, emit });
+    const leftover = resume ? await jobsOfInterruptedTurn(conversation, requestId) : { jobs: [], registered: 0 };
+    if (resume) console.log(`[chat] dead turn leftover jobs conversation=${conversation._id} registered=${leftover.registered} found=${leftover.jobs.length}`);
+    if (leftover.registered > 0) await finishInterruptedTurn({ conversation, jobs: leftover.jobs, registered: leftover.registered, emit });
+    else await runChatTurn({ user: req.user, conversation, workboard, turnToken, emit });
 
     clearInterval(heartbeat);
     finished = true;

@@ -1,7 +1,8 @@
 /**
  * 채팅 대화 한 턴 (#1284) — 가짜 LLM 으로 루프·저장 단위·실패 처리를 본다.
  */
-jest.mock('../models/ConversationJob', () => ({ updateOne: jest.fn(async () => ({})) }));
+jest.mock('../models/ConversationJob', () => ({ updateOne: jest.fn(async () => ({})), exists: jest.fn(async () => ({ _id: 'conv' })) }));
+jest.mock('../services/historyService', () => ({ refresh: jest.fn(async () => {}) }));
 jest.mock('../services/openAIChatService', () => ({ completeStream: jest.fn() }));
 jest.mock('../services/openAIResponsesService', () => ({ completeStream: jest.fn() }));
 jest.mock('../services/geminiService', () => ({ completeStream: jest.fn() }));
@@ -16,7 +17,7 @@ const { createChatTools } = require('../services/chatTools');
 const { loadVisionImages } = require('../utils/visionImages');
 const {
   runChatTurn, toModelMessages, buildSystemPrompt, defaultModelOf, titleFrom, isChatCapableWorkboard, isTurnInProgress,
-  CHAT_SYSTEM_PROMPT, CHAT_MAX_ROUNDS, STALE_TURN_MS, TURN_HEARTBEAT_MS, TURN_HEARTBEAT_MAX_MS,
+  CHAT_SYSTEM_PROMPT, CHAT_MAX_ROUNDS, STALE_TURN_MS, TURN_HEARTBEAT_MS, TURN_HEARTBEAT_MAX_MS, TURN_HEARTBEAT_GRACE_MS,
 } = require('../services/chatService');
 const ConversationJob = require('../models/ConversationJob');
 
@@ -410,14 +411,14 @@ describe('긴 응답 중 갱신 시각 찍기 (#1331)', () => {
     expect(ConversationJob.updateOne).toHaveBeenCalledTimes(2);
   });
 
-  test('끝나지 않는 응답은 상한까지만 살려 둔다 — 그 뒤에는 죽은 턴으로 보이게 둔다', async () => {
+  test('끝나지 않는 응답은 턴의 기한(+여유)까지만 살려 둔다 — 그 뒤에는 죽은 턴으로 보이게 둔다', async () => {
     jest.useFakeTimers();
     let release;
     openAIChatService.completeStream.mockImplementation(() => new Promise((resolve) => { release = () => resolve({ content: '끝', toolCalls: [], usage: usage(1) }); }));
     const running = turn(conversationDoc());
-    await jest.advanceTimersByTimeAsync(TURN_HEARTBEAT_MAX_MS + STALE_TURN_MS);
+    await jest.advanceTimersByTimeAsync(TURN_HEARTBEAT_MAX_MS + TURN_HEARTBEAT_GRACE_MS + STALE_TURN_MS);
     const beats = ConversationJob.updateOne.mock.calls.length;
-    expect(beats).toBe(Math.floor(TURN_HEARTBEAT_MAX_MS / TURN_HEARTBEAT_MS));
+    expect(beats).toBe(Math.floor((TURN_HEARTBEAT_MAX_MS + TURN_HEARTBEAT_GRACE_MS) / TURN_HEARTBEAT_MS));
     await jest.advanceTimersByTimeAsync(STALE_TURN_MS);
     expect(ConversationJob.updateOne).toHaveBeenCalledTimes(beats);
     release();
@@ -445,5 +446,114 @@ describe('tool_result 의 failed (#1340)', () => {
     expect(events.filter(([e]) => e === 'tool_result').map(([, d]) => [d.id, d.outcome, d.failed])).toEqual([
       ['a', 'ok', true], ['b', 'ok', false], ['c', 'unknown_tool', true],
     ]);
+  });
+});
+
+describe('턴의 기한 · 넘겨받기 · 중간 실패 (#1397)', () => {
+  const historyService = require('../services/historyService');
+  const owned = (conversation, token = 'tok-1') => runChatTurn({ user: { _id: 'user-1' }, conversation, workboard: workboard(), turnToken: token, emit, log: (l) => logs.push(l) });
+  beforeEach(() => ConversationJob.exists.mockResolvedValue({ _id: 'conv' }));
+  afterEach(() => jest.useRealTimers());
+
+  test('모델 호출의 기한은 턴의 남은 시간이다 — 호출마다 새로 30분을 주지 않는다', async () => {
+    jest.useFakeTimers();
+    const seen = [];
+    let n = 0;
+    openAIChatService.completeStream.mockImplementation(async (url, key, msgs, opts) => {
+      seen.push(opts.streamTotalTimeout);
+      n += 1;
+      if (n === 1) { await jest.advanceTimersByTimeAsync(20 * 60 * 1000); return { content: '', toolCalls: [call('c1', 'find_workboards')], usage: usage(1) }; }
+      return { content: '끝', toolCalls: [], usage: usage(1) };
+    });
+    expect((await turn(conversationDoc())).ok).toBe(true);
+    expect(seen[0]).toBe(TURN_HEARTBEAT_MAX_MS);
+    expect(seen[1]).toBeLessThanOrEqual(10 * 60 * 1000);
+  });
+
+  test('턴의 기한이 지난 뒤에는 모델을 더 부르지 않고 실패로 끝낸다', async () => {
+    jest.useFakeTimers();
+    openAIChatService.completeStream.mockImplementationOnce(async () => {
+      await jest.advanceTimersByTimeAsync(TURN_HEARTBEAT_MAX_MS + 1000);
+      return { content: '', toolCalls: [call('c1', 'find_workboards')], usage: usage(1) };
+    });
+    const conversation = conversationDoc();
+    const result = await turn(conversation);
+    expect(result.ok).toBe(false);
+    expect(openAIChatService.completeStream).toHaveBeenCalledTimes(1);
+    expect(conversation.error.message).toMatch(/30분 넘게/);
+  });
+
+  test('턴 표를 도구와 갱신 시각 찍기에 넘긴다', async () => {
+    jest.useFakeTimers();
+    let release;
+    openAIChatService.completeStream.mockImplementation(() => new Promise((resolve) => { release = () => resolve({ content: '끝', toolCalls: [], usage: usage(1) }); }));
+    const running = owned(conversationDoc());
+    await jest.advanceTimersByTimeAsync(TURN_HEARTBEAT_MS);
+    expect(createChatTools.mock.calls[0][0]).toMatchObject({ turnToken: 'tok-1' });
+    expect(ConversationJob.updateOne.mock.calls[0][0]).toEqual({ _id: 'conv', status: 'processing', turnToken: 'tok-1' });
+    release();
+    await running;
+  });
+
+  test('다른 요청이 넘겨받은 뒤의 옛 실행은 대화에 쓰지 않는다 — 라운드도, 최종 답도, 실패 기록도', async () => {
+    // 라운드를 저장하려는 순간 표가 바뀌어 있다
+    scriptModel([{ content: '', toolCalls: [call('c1', 'find_workboards')], usage: usage(1) }, { content: '끝', toolCalls: [], usage: usage(1) }]);
+    ConversationJob.exists.mockResolvedValue(null);
+    const conversation = conversationDoc();
+    const result = await owned(conversation);
+    expect(result).toMatchObject({ ok: false, error: 'turn lost' });
+    expect(conversation.save).not.toHaveBeenCalled();
+    expect(conversation.messages.map((m) => m.role)).toEqual(['system', 'user']);
+    expect(conversation.status).toBe('processing'); // 넘겨받은 쪽의 상태를 건드리지 않는다
+    expect(ConversationJob.exists).toHaveBeenCalledWith({ _id: 'conv', status: 'processing', turnToken: 'tok-1' });
+    expect(events.map((e) => e[0])).toEqual(['tool_call', 'tool_result', 'error']);
+    expect(openAIChatService.completeStream).toHaveBeenCalledTimes(1); // 더 부르지 않는다
+  });
+
+  test('최종 답을 저장하기 직전에 넘겨받기 당해도 쓰지 않는다', async () => {
+    scriptModel([{ content: '끝', toolCalls: [], usage: usage(1) }]);
+    ConversationJob.exists.mockResolvedValue(null);
+    const conversation = conversationDoc();
+    expect((await owned(conversation)).error).toBe('turn lost');
+    expect(conversation.save).not.toHaveBeenCalled();
+  });
+
+  test('LLM 호출이 실패했는데 넘겨받기 당한 뒤면 실패도 기록하지 않는다', async () => {
+    scriptModel([new Error('boom')]);
+    ConversationJob.exists.mockResolvedValue(null);
+    const conversation = conversationDoc();
+    expect((await owned(conversation)).error).toBe('turn lost');
+    expect(conversation.save).not.toHaveBeenCalled();
+    expect(conversation.status).toBe('processing');
+  });
+
+  test('표를 쥐고 있으면 예전처럼 저장한다', async () => {
+    scriptModel([{ content: '', toolCalls: [call('c1', 'find_workboards')], usage: usage(1) }, { content: '끝', toolCalls: [], usage: usage(1) }]);
+    const conversation = conversationDoc();
+    expect((await owned(conversation)).ok).toBe(true);
+    expect(conversation.saves.map((x) => x.status)).toEqual(['processing', 'completed']);
+  });
+
+  test('턴 중간의 호출이 실패해도 앞서 끝난 호출의 토큰과 비용은 기록한다', async () => {
+    const gemini = workboard({ serverId: { isActive: true, serverType: 'Gemini', serverUrl: 'https://gemini.invalid', configuration: { apiKey: 'enc' } } });
+    geminiService.completeStream
+      .mockImplementationOnce(async () => ({ content: '', toolCalls: [call('c1', 'find_workboards')], usage: { promptTokens: 1_000_000, completionTokens: 0, totalTokens: 1_000_000 } }))
+      .mockImplementationOnce(async () => { throw new Error('끊김'); });
+    const conversation = conversationDoc();
+    conversation.model = 'gemini-4-hydrogen';
+    const result = await turn(conversation, gemini);
+    expect(result.ok).toBe(false);
+    expect(conversation.status).toBe('failed');
+    expect(conversation.usage).toEqual({ promptTokens: 1_000_000, completionTokens: 0, totalTokens: 1_000_000 });
+    expect(conversation.costEstimate).toMatchObject({ amount: 1.5, currency: 'USD' });
+  });
+
+  test('라운드를 저장할 때마다 히스토리의 자리를 맞춘다 — 그 갱신이 실패해도 턴은 간다', async () => {
+    scriptModel([{ content: '', toolCalls: [call('c1', 'find_workboards')], usage: usage(1) }, { content: '끝', toolCalls: [], usage: usage(1) }]);
+    historyService.refresh.mockRejectedValueOnce(new Error('history down'));
+    const conversation = conversationDoc();
+    expect((await turn(conversation)).ok).toBe(true);
+    expect(historyService.refresh).toHaveBeenCalledTimes(2); // 라운드 한 번 + 턴 끝
+    expect(logs.some((l) => l.includes('history refresh 실패'))).toBe(true);
   });
 });

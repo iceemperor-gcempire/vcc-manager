@@ -133,8 +133,10 @@ async function toModelMessages(conversation, { vision }) {
 
 /** 턴이 도는 동안 대화의 갱신 시각을 찍는 간격 — STALE_TURN_MS 보다 훨씬 짧아야 한다 */
 const TURN_HEARTBEAT_MS = 60 * 1000;
-/** 갱신 시각을 찍어 주는 최대 시간 — 이보다 긴 턴은 죽은 턴과 구분하지 않는다 */
+/** 한 턴의 기한 — 이보다 길게 도는 턴은 모델 호출을 끊는다. 갱신 시각도 이때까지(여유 포함) 찍는다 */
 const TURN_HEARTBEAT_MAX_MS = 30 * 60 * 1000;
+/** 턴의 기한을 넘기고도 도는 실행에 갱신 시각을 더 찍어 주는 여유 */
+const TURN_HEARTBEAT_GRACE_MS = 5 * 60 * 1000;
 
 const stamp = (messages) => messages.map((m) => ({ ...m, createdAt: new Date() }));
 
@@ -149,21 +151,42 @@ const stamp = (messages) => messages.map((m) => ({ ...m, createdAt: new Date() }
  * @param {Function} [args.emit] (event, data) => void — 화면으로 보내는 진행 이벤트
  * @returns {Promise<{ ok: boolean, content?: string, error?: string, usage: Object, jobIds: string[], rounds: number, limitReached: boolean }>}
  */
-async function runChatTurn({ user, conversation, workboard, emit = () => {}, log = console.log }) {
+async function runChatTurn({ user, conversation, workboard, turnToken, emit = () => {}, log = console.log }) {
+  const turnStarted = Date.now();
+  // 턴 전체의 기한 — 모델 호출 하나하나가 아니라 턴에 건다. 호출마다 기한을 주면 턴은 그 몇 배를 돌 수 있다 (#1397)
+  const turnDeadline = turnStarted + TURN_HEARTBEAT_MAX_MS;
+  // 이 실행이 아직 이 대화의 턴을 쥐고 있는가 — 죽은 턴으로 보여 다른 요청이 넘겨받았으면 표가 바뀌어 있다.
+  // 넘겨받기 당한 실행은 대화에 아무것도 쓰지 않는다 (넘겨받은 쪽의 기록을 덮지 않게)
+  let lost = false;
+  const owns = async () => {
+    if (lost) return false;
+    if (!turnToken) return true; // 표 없이 부른 호출(테스트 · 옛 경로)은 따지지 않는다
+    if (!(await ConversationJob.exists({ _id: conversation._id, status: 'processing', turnToken }))) lost = true;
+    return !lost;
+  };
+  const lostResult = () => {
+    log(`[chat] turn lost — 다른 요청이 넘겨받았다 conversation=${conversation._id} jobs=${state.jobIds.length}`);
+    emit('error', { message: '이 요청은 너무 오래 걸려 다른 요청이 이어받았습니다. 대화를 다시 열어 확인하세요.', jobIds: state.jobIds });
+    return { ok: false, error: 'turn lost', usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 }, jobIds: state.jobIds, rounds: 0, limitReached: false };
+  };
   const server = workboard.serverId;
   const model = conversation.model || defaultModelOf(workboard);
   const { tools, handlers, state } = createChatTools({
     user,
     conversation,
-    deadlineAt: Date.now() + TURN_HEARTBEAT_MAX_MS, // 갱신 시각을 더는 안 찍는 때부터는 생성도 받지 않는다
+    deadlineAt: turnDeadline, // 턴의 기한이 지나면 생성도 받지 않는다
+    turnToken,
     onJob: (job, wb) => emit('job', { jobId: String(job._id), status: job.status, workboard: { id: String(wb._id), name: wb.name, output: wb.outputFormat } }),
     log,
   });
 
   let savedRounds = 0;
-  const fail = async (rawMessage) => {
+  const fail = async (rawMessage, spent = null) => {
     // 대화에 남기고 화면에 보내는 문구에서는 서버 주소를 가린다 (#1342). 원문은 아래 로그에만 남는다
     const message = hideAddresses(rawMessage);
+    if (!(await owns())) return lostResult();
+    // 실패하기 전에 끝난 모델 호출의 토큰 · 비용은 이미 쓴 것이다 — 기록한다 (#1397)
+    if (spent) addTurnUsage(conversation, server, model, spent.usage, spent.usages);
     conversation.status = 'failed';
     conversation.error = { message };
     conversation.completedAt = new Date();
@@ -176,12 +199,13 @@ async function runChatTurn({ user, conversation, workboard, emit = () => {}, log
 
   // 도구 없이 길게 이어지는 응답은 중간 저장이 없다. 도는 동안 갱신 시각을 찍어 죽은 턴으로 보이지 않게 한다 —
   // 안 찍으면 STALE_TURN_MS 뒤에 다른 탭의 삭제·재전송이 통과한다 (#1331). 문서 인스턴스는 건드리지 않는다
-  const turnStarted = Date.now();
   const heartbeat = setInterval(() => {
-    // 끝나지 않는 응답(서버가 연결만 붙들고 있는 경우)까지 살려 두지는 않는다 — 상한을 넘기면 찍지 않아,
-    // STALE_TURN_MS 뒤에는 예전처럼 삭제·재전송을 받는다
-    if (Date.now() - turnStarted > TURN_HEARTBEAT_MAX_MS) return;
-    ConversationJob.updateOne({ _id: conversation._id, status: 'processing' }, { $set: { updatedAt: new Date() } })
+    // 턴이 도는 동안은 계속 찍는다 — 턴 자체에 기한이 있어(아래 callModel) 끝나지 않는 응답을 영영 살려 두지 않는다.
+    // 기한을 한참 넘기고도 돌고 있으면(도구 처리가 멈춘 경우 등) 그만 찍는다 — STALE_TURN_MS 뒤에 삭제·재전송을 받는다
+    if (Date.now() > turnDeadline + TURN_HEARTBEAT_GRACE_MS) return;
+    ConversationJob.updateOne({ _id: conversation._id, status: 'processing', ...(turnToken ? { turnToken } : {}) }, { $set: { updatedAt: new Date() } })
+      // 맞는 문서가 없다 — 대화가 지워졌거나 다른 요청이 넘겨받았다
+      .then((r) => { if (turnToken && r && r.matchedCount === 0) lost = true; })
       .catch((e) => log(`[chat] heartbeat 실패 conversation=${conversation._id}: ${e.message}`));
   }, TURN_HEARTBEAT_MS);
   if (typeof heartbeat.unref === 'function') heartbeat.unref();
@@ -202,52 +226,47 @@ async function runChatTurn({ user, conversation, workboard, emit = () => {}, log
         return hideAddresses(e?.message || e);
       },
       log,
-      callModel: (msgs, offered) => chatModelService(server).completeStream(
-        server.serverUrl,
-        apiKey,
-        msgs,
-        { model, tools: offered, timeout: server.configuration?.timeout || 60000, extraParams: workboard.llmExtraParams },
-        (delta) => emit('token', { delta }),
-      ),
+      callModel: (msgs, offered) => {
+        const remaining = turnDeadline - Date.now();
+        if (remaining <= 0) throw new Error(`응답이 ${Math.round(TURN_HEARTBEAT_MAX_MS / 60000)}분 넘게 이어져 중단했습니다.`);
+        return chatModelService(server).completeStream(
+          server.serverUrl,
+          apiKey,
+          msgs,
+          { model, tools: offered, timeout: server.configuration?.timeout || 60000, extraParams: workboard.llmExtraParams, streamTotalTimeout: remaining },
+          (delta) => emit('token', { delta }),
+        );
+      },
       onToolCall: (call) => emit('tool_call', { id: call.id, name: call.name, arguments: call.arguments }),
       // outcome 'ok' 는 도구가 돌았다는 뜻일 뿐이다 — 도구가 오류를 돌려줬는지는 failed 로 알린다 (화면의 실시간 표시용)
       onToolResult: (call, r) => emit('tool_result', { id: call.id, name: call.name, outcome: r.outcome, failed: r.outcome !== 'ok' || /^\s*\{\s*"error"/.test(r.content || '') }),
       onRound: async (roundMessages) => {
+        if (!(await owns())) throw new TurnLostError();
         conversation.messages.push(...stamp(roundMessages));
         await conversation.save();
         savedRounds += 1;
+        // 라운드를 저장할 때마다 히스토리에서의 자리도 맞춘다 — 턴이 끝나기 전에 서버가 내려가도 어긋나지 않게 (#1397).
+        // 히스토리 때문에 턴이 실패하면 안 된다
+        await require('./historyService').refresh('ConversationJob', conversation._id)
+          .catch((e) => log(`[chat] history refresh 실패 conversation=${conversation._id}: ${e.message}`));
         // 화면은 여기서 흘러온 글(도구 호출 전의 말)을 한 덩어리로 닫는다
         emit('round', { round: savedRounds });
       },
     });
   } catch (e) {
-    return fail(e.message || 'LLM 호출에 실패했습니다.');
+    if (e instanceof TurnLostError) return lostResult();
+    return fail(e.message || 'LLM 호출에 실패했습니다.', { usage: e.usage, usages: e.usages });
   } finally {
     clearInterval(heartbeat);
   }
 
   if (!result.content || !String(result.content).trim()) {
-    return fail('LLM 서버에서 빈 응답을 반환했습니다.');
+    return fail('LLM 서버에서 빈 응답을 반환했습니다.', { usage: result.usage, usages: result.usages });
   }
+  if (!(await owns())) return lostResult();
 
   conversation.messages.push(...stamp([{ role: 'assistant', content: result.content }]));
-  const prev = conversation.usage || {};
-  conversation.usage = {
-    promptTokens: (prev.promptTokens || 0) + (result.usage.promptTokens || 0),
-    completionTokens: (prev.completionTokens || 0) + (result.usage.completionTokens || 0),
-    totalTokens: (prev.totalTokens || 0) + (result.usage.totalTokens || 0),
-  };
-  // 호출마다 계산해 더한다 — 입력이 길면 단가가 오르는 모델이 있어, 한 턴의 합계로 계산하면 단가 구간이 틀린다
-  const { computeCost } = CHAT_MODEL_SERVICES[server.serverType];
-  const costs = (result.usages || [result.usage]).map((u) => computeCost(model, u)).filter(Boolean);
-  const cost = costs.length > 0 ? { ...costs[0], amount: costs.reduce((sum, c) => sum + c.amount, 0) } : null;
-  if (cost) {
-    conversation.costEstimate = {
-      amount: +((conversation.costEstimate?.amount || 0) + cost.amount).toFixed(6),
-      currency: cost.currency,
-      pricingVersion: cost.pricingVersion,
-    };
-  }
+  addTurnUsage(conversation, server, model, result.usage, result.usages);
   conversation.status = 'completed';
   conversation.error = undefined;
   conversation.completedAt = new Date();
@@ -258,6 +277,33 @@ async function runChatTurn({ user, conversation, workboard, emit = () => {}, log
   log(`[chat] turn done conversation=${conversation._id} rounds=${result.rounds} toolCalls=${result.toolCalls} jobs=${state.jobIds.length} limitReached=${result.limitReached}`);
   emit('done', { conversationId: String(conversation._id), content: result.content, usage: result.usage, jobIds: state.jobIds, limitReached: result.limitReached });
   return { ok: true, content: result.content, usage: result.usage, jobIds: state.jobIds, rounds: result.rounds, limitReached: result.limitReached };
+}
+
+/** 넘겨받기 당한 실행이 저장을 그만두는 표시 */
+class TurnLostError extends Error {
+  constructor() { super('turn lost'); this.name = 'TurnLostError'; }
+}
+
+/**
+ * 한 턴이 쓴 토큰과 비용을 대화에 더한다. 비용은 호출마다 계산해 더한다 — 입력이 길면 단가가 오르는 모델이 있어,
+ * 한 턴의 합계로 계산하면 단가 구간이 틀린다
+ */
+function addTurnUsage(conversation, server, model, usage, usages) {
+  const u = usage || {};
+  const prev = conversation.usage || {};
+  conversation.usage = {
+    promptTokens: (prev.promptTokens || 0) + (u.promptTokens || 0),
+    completionTokens: (prev.completionTokens || 0) + (u.completionTokens || 0),
+    totalTokens: (prev.totalTokens || 0) + (u.totalTokens || 0),
+  };
+  const { computeCost } = CHAT_MODEL_SERVICES[server.serverType];
+  const costs = (Array.isArray(usages) && usages.length > 0 ? usages : [u]).map((one) => computeCost(model, one)).filter(Boolean);
+  if (costs.length === 0) return;
+  conversation.costEstimate = {
+    amount: +((conversation.costEstimate?.amount || 0) + costs.reduce((sum, c) => sum + c.amount, 0)).toFixed(6),
+    currency: costs[0].currency,
+    pricingVersion: costs[costs.length - 1].pricingVersion,
+  };
 }
 
 /** 끊긴 턴을 넘겨받았는데 그 턴이 이미 작업을 등록해 둔 경우의 답 */
@@ -274,9 +320,10 @@ const interruptedTurnReply = (count) => `앞선 요청을 처리하던 중 서�
  * @param {Object} args.conversation 넘겨받은 대화 (status: 'processing')
  * @param {Array} args.jobs 그 턴이 등록해 둔 작업 (workboardId populate)
  */
-async function finishInterruptedTurn({ conversation, jobs, emit = () => {}, log = console.log }) {
+async function finishInterruptedTurn({ conversation, jobs, registered, emit = () => {}, log = console.log }) {
   const jobIds = jobs.map((j) => String(j._id));
-  const content = interruptedTurnReply(jobs.length);
+  // registered — 그 턴이 등록한 작업 수. 그 뒤 사용자가 지운 작업은 jobs 에 없어도 센다
+  const content = interruptedTurnReply(Math.max(jobs.length, Number(registered) || 0));
   for (const job of jobs) {
     const wb = job.workboardId && job.workboardId._id ? job.workboardId : null;
     emit('job', { jobId: String(job._id), status: job.status, workboard: wb ? { id: String(wb._id), name: wb.name, output: wb.outputFormat } : null });
@@ -310,4 +357,5 @@ module.exports = {
   STALE_TURN_MS,
   TURN_HEARTBEAT_MS,
   TURN_HEARTBEAT_MAX_MS,
+  TURN_HEARTBEAT_GRACE_MS,
 };

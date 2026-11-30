@@ -179,7 +179,7 @@ async function existingIds(Model, ids) {
  * @param {Function} [ctx.log]
  * @returns {{ tools: Array, handlers: Object, state: { generations: number, jobIds: string[] } }}
  */
-function createChatTools({ user, conversation, onJob, deadlineAt = Infinity, log = console.log }) {
+function createChatTools({ user, conversation, onJob, deadlineAt = Infinity, turnToken, log = console.log }) {
   const state = { generations: 0, jobIds: [] };
 
   // 턴은 분 단위로 돈다. 그사이 그룹에서 빠지거나 계정이 꺼졌으면 반영한다 — 요청을 받을 때의 user 로 판정하지 않는다 (#1340)
@@ -248,7 +248,8 @@ function createChatTools({ user, conversation, onJob, deadlineAt = Infinity, log
       }
       // 이 턴이 아직 이 대화의 턴인가 — 너무 오래 돈 턴은 죽은 턴으로 보여 대화가 지워졌거나 다른 요청이 넘겨받았을 수 있다
       const turnGone = async () => {
-        if (Date.now() <= deadlineAt && (await ConversationJob.exists({ _id: conversation._id, status: 'processing' }))) return null;
+        // turnToken — 다른 요청이 이 턴을 넘겨받았으면 표가 바뀌어 있다. 상태만 보면 넘겨받은 쪽의 processing 에 속는다 (#1397)
+        if (Date.now() <= deadlineAt && (await ConversationJob.exists({ _id: conversation._id, status: 'processing', ...(turnToken ? { turnToken } : {}) }))) return null;
         log(`[chatTools] generate 거절 — 턴이 더는 유효하지 않다 conversation=${conversation._id}`);
         return { error: '이 대화의 요청이 더는 유효하지 않습니다 (너무 오래 걸렸거나 대화가 지워졌습니다). 만들지 않았습니다.' };
       };

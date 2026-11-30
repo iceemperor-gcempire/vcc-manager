@@ -120,6 +120,7 @@ async function runToolLoop({
   let limitReached = false;
   const outcomes = { ok: 0, unknown_tool: 0, bad_arguments: 0, handler_error: 0 };
 
+  try {
   for (;;) {
     // 상한에 닿으면 도구를 빼고 부른다 — 모델이 지금까지의 결과로 답을 마무리하게 한다.
     // 도구만 빼면 모델은 빠진 줄 모르고 도구 호출 문법을 글로 적어 낸다 (실호출에서 확인) — 알려 준다.
@@ -171,6 +172,11 @@ async function runToolLoop({
       limitReached = true;
       log(`[llmToolLoop] 라운드 상한 도달 maxRounds=${maxRounds} — 도구 없이 마무리 호출`);
     }
+  }
+  } catch (e) {
+    // 중간에 실패해도 그때까지 끝난 모델 호출의 사용량은 호출자가 기록할 수 있게 실어 보낸다 — 이미 쓴 토큰이다
+    if (e && typeof e === 'object') { e.usage = usage; e.usages = usages; }
+    throw e;
   }
 }
 
