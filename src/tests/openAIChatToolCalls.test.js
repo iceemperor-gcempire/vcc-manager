@@ -250,6 +250,25 @@ describe('completeStream — 스트림 방어 (#1340)', () => {
     expect((await run()).content).toBe('네');
   });
 
+  test('정책 차단 등 정상이 아닌 종료 사유로 끝난 응답의 도구 호출은 돌려주지 않는다 (#1394 리뷰)', async () => {
+    const calls = { tool_calls: [{ index: 0, id: 'a', function: { name: 'generate', arguments: '{}' } }] };
+    emitLater((st) => { st.emit('data', Buffer.from(raw({ choices: [{ delta: calls }] }) + raw({ choices: [{ delta: {}, finish_reason: 'content_filter' }] }))); st.emit('end'); });
+    await expect(run()).rejects.toThrow('정상으로 끝나지 않았습니다 (사유: content_filter)');
+    // 글이 함께 왔으면 글만 돌려준다
+    emitLater((st) => { st.emit('data', Buffer.from(raw({ choices: [{ delta: { content: '죄송하지만', ...calls } }] }) + raw({ choices: [{ delta: {}, finish_reason: 'content_filter' }] }) + 'data: [DONE]\n')); st.emit('end'); });
+    expect(await run()).toMatchObject({ content: '죄송하지만', toolCalls: [] });
+    // 옛 이름의 정상 종료(function_call)는 그대로 받는다
+    emitLater((st) => { st.emit('data', Buffer.from(raw({ choices: [{ delta: calls }] }) + raw({ choices: [{ delta: {}, finish_reason: 'function_call' }] }))); st.emit('end'); });
+    expect((await run()).toolCalls).toHaveLength(1);
+  });
+
+  test('스트림 안에서 온 오류는 실패다 — 앞서 받은 글을 답으로 돌려주지 않는다 (#1394 리뷰)', async () => {
+    emitLater((st) => { st.emit('data', Buffer.from(raw({ choices: [{ delta: { content: '절반만' } }] }) + raw({ error: { message: 'model crashed' } }))); st.emit('end'); });
+    await expect(run()).rejects.toThrow('응답 도중 오류를 보냈습니다: model crashed');
+    emitLater((st) => { st.emit('data', Buffer.from(raw({ error: 'overloaded' }))); st.emit('end'); });
+    await expect(run({ tools: undefined })).rejects.toThrow('overloaded');
+  });
+
   test('본문이 정상으로 끝났어도 끝 표시([DONE])도 종료 사유도 없으면 도구 호출을 돌려주지 않는다 — 글만 온 응답은 받는다 (#769)', async () => {
     const calls = { tool_calls: [{ index: 0, id: 'a', function: { name: 'generate', arguments: '{}' } }] };
     emitLater((st) => { st.emit('data', Buffer.from(raw({ choices: [{ delta: calls }] }))); st.emit('end'); });

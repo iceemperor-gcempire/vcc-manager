@@ -724,6 +724,48 @@ describe('POST /messages — 메시지만 올라가고 턴이 죽은 요청을 �
       expect(runChatTurn).toHaveBeenCalledTimes(1);
     });
 
+    // 도구 라운드를 몇 개 저장한 뒤 죽은 턴 — 마지막 메시지는 tool 이다. 이것도 넘겨받는다 (안 받으면 대화가 응답 중에 갇힌다)
+    const SAVED_JOB = hex('k');
+    const withSavedRound = (extra = {}) => dead({
+      messages: [
+        { role: 'system', content: 'sys' },
+        { role: 'user', content: '고양이', requestId: RID, createdAt: SENT_AT },
+        { role: 'assistant', content: '', toolCalls: [{ id: 't1', name: 'generate', arguments: '{}' }] },
+        { role: 'tool', toolCallId: 't1', name: 'generate', content: JSON.stringify({ jobId: SAVED_JOB, status: 'pending' }) },
+      ],
+      ...extra,
+    });
+
+    test('도구 라운드가 저장된 뒤 죽은 턴 — 적지 못한 작업이 있으면 그 턴의 사용자 메시지 시각부터 찾아 턴을 닫는다', async () => {
+      const claimed = withSavedRound({ updatedAt: new Date() });
+      ConversationJob.findById.mockResolvedValue(withSavedRound());
+      ConversationJob.findOneAndUpdate.mockResolvedValue(claimed);
+      ImageGenerationJob.find.mockReturnValue(chain([
+        { _id: SAVED_JOB, status: 'completed', workboardId: { _id: WB, name: '그림 판', outputFormat: 'image' } },
+        { _id: JOB, status: 'processing', workboardId: { _id: WB, name: '그림 판', outputFormat: 'image' } },
+      ]));
+      const res = await send({ sessionId: CONV, text: '고양이', requestId: RID });
+      const events = sseEvents(res.text);
+      expect(events.map((e) => e[0])).toEqual(['session', 'job', 'token', 'done']);
+      // 마지막 메시지(tool)가 아니라 그 턴의 사용자 메시지 시각이 기준이다
+      expect(ImageGenerationJob.find).toHaveBeenCalledWith({ conversationId: CONV, userId: ME, createdAt: { $gte: SENT_AT } });
+      // 대화에 이미 적힌 작업은 세지 않는다 — 적지 못한 것만 알린다
+      expect(events[3][1].jobIds).toEqual([JOB]);
+      expect(claimed.messages[claimed.messages.length - 1].content).toMatch(/이미 등록된 생성 작업 1건/);
+      expect(runChatTurn).not.toHaveBeenCalled();
+    });
+
+    test('도구 라운드가 저장된 뒤 죽은 턴 — 그 턴의 작업이 모두 대화에 적혀 있으면 턴을 이어 돌린다', async () => {
+      const claimed = withSavedRound({ updatedAt: new Date() });
+      ConversationJob.findById.mockResolvedValue(withSavedRound());
+      ConversationJob.findOneAndUpdate.mockResolvedValue(claimed);
+      ImageGenerationJob.find.mockReturnValue(chain([{ _id: SAVED_JOB, status: 'completed', workboardId: { _id: WB, name: '그림 판', outputFormat: 'image' } }]));
+      const res = await send({ sessionId: CONV, text: '고양이', requestId: RID });
+      expect(sseEvents(res.text).map((e) => e[0])).toEqual(['session', 'token', 'done']);
+      expect(ConversationJob.findOneAndUpdate.mock.calls[0][1]).not.toHaveProperty('$push'); // 메시지를 다시 붙이지 않는다
+      expect(runChatTurn.mock.calls[0][0].conversation).toBe(claimed);
+    });
+
     test('이어 돌리기가 아닌 보통 전송에서는 작업을 찾아보지 않는다', async () => {
       ConversationJob.findById.mockResolvedValue(chatDoc());
       ConversationJob.findOneAndUpdate.mockResolvedValue(chatDoc({ status: 'processing' }));
@@ -745,7 +787,7 @@ describe('POST /messages — 메시지만 올라가고 턴이 죽은 요청을 �
     ['턴이 아직 살아 있다', { updatedAt: new Date() }],
     ['턴이 끝났다', { status: 'completed' }],
     ['턴이 실패로 끝났다', { status: 'failed' }],
-    ['도구 한 차례가 이미 저장됐다 (생성 작업을 등록했을 수 있다)', { messages: [{ role: 'user', content: '고양이', requestId: RID }, { role: 'assistant', content: '', toolCalls: [{ id: 't', name: 'generate' }] }, { role: 'tool', content: '{}', toolCallId: 't' }] }],
+    ['그 요청의 답이 이미 저장됐다', { messages: [{ role: 'user', content: '고양이', requestId: RID }, { role: 'assistant', content: '', toolCalls: [{ id: 't', name: 'generate' }] }, { role: 'tool', content: '{}', toolCallId: 't' }, { role: 'assistant', content: '만들었어요' }] }],
     ['그 뒤에 다른 메시지가 올라갔다', { messages: [{ role: 'user', content: '고양이', requestId: RID }, { role: 'user', content: '다른 것', requestId: 'another-req-1' }] }],
   ])('이어 돌리지 않는 경우 — %s', async (_n, extra) => {
     ConversationJob.findById.mockResolvedValue(dead(extra));

@@ -23,6 +23,7 @@ import ChatJobPanel from '../components/chat/ChatJobPanel';
 import MetadataPickerModal from '../components/common/MetadataPickerModal';
 import { chosenModelFor, effectiveModel, withModelChoice, modelLabel } from '../utils/chatModelChoice';
 import { SESSION_PAGE_SIZE, mergeSessionPages, pushedOutSessions, nextSessionCursor, appendSessions } from '../utils/chatSessionPages';
+import { watchTurnEnd } from '../utils/watchTurnEnd';
 import config from '../config';
 import {
   toChatRows, applyChatEvent, emptyLiveTurn, mergeJobs, isJobActive, isSessionBusy,
@@ -267,7 +268,26 @@ export default function Chat() {
   // 이 화면이 연 스트림들 — 화면을 떠날 때 끊는다. 서버는 끊겨도 턴을 끝까지 돌려 저장한다.
   // 이미 열린(서버가 받은) 것만 끊는다 — 아직 보내는 중인 요청을 끊으면 그 전송이 조용히 사라진다
   const streams = useRef(new Set());
-  useEffect(() => () => { for (const s of streams.current) if (s.isOpen()) s.controller.abort(); streams.current.clear(); }, []);
+  useEffect(() => () => {
+    for (const s of streams.current) {
+      if (!s.isOpen()) continue;
+      s.controller.abort();
+      // 끊은 뒤에도 서버의 턴은 돈다 — 끝날 때까지 저장본으로 지켜보며, 그 턴이 등록한 작업이 열려 있는 목록(작업 히스토리 등)에 보이게 한다
+      const sid = s.sessionId();
+      if (!sid) continue;
+      watchTurnEnd({
+        fetchSession: sessionFetch(sid),
+        intervalMs: config.monitoring.recentJobsInterval,
+        onTick: () => queryClient.invalidateQueries({ queryKey: ['history'] }),
+        onEnd: () => {
+          queryClient.invalidateQueries({ queryKey: ['chatSessions'] });
+          queryClient.invalidateQueries({ queryKey: sessionKey(sid) });
+          queryClient.removeQueries({ queryKey: sessionJobsKey(sid) });
+        },
+      });
+    }
+    streams.current.clear();
+  }, [queryClient]);
   const handleSend = () => {
     const body = text.trim();
     if (!body || !canStartLive(lives, sessionId)) return;
@@ -294,7 +314,7 @@ export default function Chat() {
     let opened = false; // 스트림이 열렸는가 — 열리기 전의 실패는 보낸 것이 저장되지 않은 것이다
     markSent();
     const liveKey = newRequestId(); // 이 전송의 턴을 가리키는 화면 안의 키 — 정리할 때 자기 것만 걷는다
-    const stream = { controller: new AbortController(), isOpen: () => opened };
+    const stream = { controller: new AbortController(), isOpen: () => opened, sessionId: () => sid };
     streams.current.add(stream);
     const finish = () => { if (!settled) { settled = true; streams.current.delete(stream); settle(sid, liveKey); } };
 
