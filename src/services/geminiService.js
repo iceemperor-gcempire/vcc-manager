@@ -302,6 +302,9 @@ const describeFinish = (reason) => ({
   MISSING_THOUGHT_SIGNATURE: '도구 호출 기록의 서명이 빠져 모델이 이어 가지 못했습니다.',
 }[reason] || `응답이 비었습니다 (사유: ${reason}).`);
 
+/** generationConfig 에서 답의 꼴을 정하는 설정 — 도구를 주는 호출에서는 뺀다 */
+const STRUCTURED_OUTPUT_KEYS = ['responseMimeType', 'responseSchema', 'responseJsonSchema', 'response_mime_type', 'response_schema', 'response_json_schema'];
+
 /**
  * 스트리밍 + 도구 호출. 반환은 openAIChatService.completeStream 과 같다: { content, toolCalls, usage }.
  * toolCalls 의 항목에는 받은 서명(thoughtSignature)이 함께 있다 — 대화에 저장했다가 다음 호출에 돌려보낸다.
@@ -323,6 +326,8 @@ const completeStream = async (serverUrl, apiKey, messages, options = {}, onToken
     ...toGeminiTools(options.tools),
     generationConfig: { responseModalities: ['TEXT'], ...(options.extraParams || {}) },
   };
+  // 답의 꼴을 정하는 설정(JSON 출력 · 스키마)은 도구와 함께 보내지 않는다 — 함께 받지 않는 모델이 있고, 도구를 쓰는 대화의 답은 글이다
+  if (wantsTools) for (const key of STRUCTURED_OUTPUT_KEYS) delete requestBody.generationConfig[key];
 
   let response;
   try {
@@ -351,7 +356,7 @@ const completeStream = async (serverUrl, apiKey, messages, options = {}, onToken
   let blockReason = null;
   let failure = null;
   const toolCalls = [];
-  await readSSEData(response.data, {
+  const ended = await readSSEData(response.data, {
     idleMs: options.streamIdleTimeout || undefined,
     totalMs: options.streamTotalTimeout || undefined,
     idleError: (sec) => `Gemini: ${sec}초 동안 응답이 오지 않아 중단했습니다.`,
@@ -390,7 +395,9 @@ const completeStream = async (serverUrl, apiKey, messages, options = {}, onToken
   });
 
   if (failure) throw new Error(`Gemini: ${withoutKey(failure, apiKey)}`);
-  if (blockReason) throw new Error(`Gemini: 요청이 정책에 걸려 막혔습니다 (${blockReason}).`);
+  if (blockReason) throw new Error(`Gemini: 요청이 정책에 걸려 막혔습니다 (${withoutKey(String(blockReason), apiKey)}).`);
+  // 끝 이벤트 없이 연결만 닫혔다 — 마지막 줄까지 왔더라도 받다 만 응답으로 본다 (OpenAI 경로와 같다)
+  if (ended === 'close') throw new Error('Gemini: 응답이 중간에 끊겼습니다.');
 
   // 생각 토큰은 출력으로 과금된다 — 출력에 더한다. 도구 정의에 쓰인 입력은 입력에 더한다
   const normalizedUsage = {
@@ -405,7 +412,7 @@ const completeStream = async (serverUrl, apiKey, messages, options = {}, onToken
   // 정상 종료가 아닌 응답의 도구 호출은 실행하지 않는다 — 여러 호출 중 앞의 것만 온전히 왔을 수 있다 (OpenAI 경로와 같다)
   const stopped = finishReason === 'STOP';
   if (!stopped && (toolCalls.length > 0 || !content.trim())) {
-    if (!content.trim()) throw new Error(`Gemini: ${describeFinish(finishReason)}`);
+    if (!content.trim()) throw new Error(`Gemini: ${withoutKey(describeFinish(String(finishReason)), apiKey)}`);
     return { content, toolCalls: [], usage: normalizedUsage };
   }
 

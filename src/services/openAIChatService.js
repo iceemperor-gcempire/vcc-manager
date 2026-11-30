@@ -281,6 +281,9 @@ const completeStream = async (serverUrl, apiKey, messages, options = {}, onToken
 
   // 끝 표시도 정상 종료도 없이 연결만 닫혔다 — 받다 만 응답이다. 도구 호출을 실행하거나 잘린 글을 답으로 저장하지 않는다
   if (ended === 'close') throw new Error('LLM 서버와의 연결이 응답 도중 끊겼습니다.');
+  // 본문은 정상으로 끝났는데 끝 표시([DONE])도 종료 사유도 없다 — 중간의 프록시가 잘라 낸 응답도 이렇게 보인다.
+  // 글만 온 응답은 그대로 받는다 (끝 표시를 안 보내는 호환 서버가 있다). 도구 호출은 온전한지 알 수 없으니 실행하지 않는다
+  if (ended === 'end' && !finishReason && toolCallParts.size > 0) throw new Error('LLM 서버의 응답이 끝 표시 없이 끝났습니다. 도구 호출을 실행하지 않았습니다.');
 
   const normalizedUsage = usage
     ? {

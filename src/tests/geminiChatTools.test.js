@@ -162,6 +162,17 @@ describe('completeStream — 요청', () => {
     expect(body.tools[0].functionDeclarations[0].name).toBe('find_workboards');
   });
 
+  test('답의 꼴을 정하는 설정은 도구를 주는 호출에서만 뺀다 — 도구와 함께 받지 않는 모델이 있다', async () => {
+    const extraParams = { temperature: 0.2, responseMimeType: 'application/json', responseSchema: { type: 'object' }, responseJsonSchema: { type: 'object' } };
+    axios.post.mockResolvedValue(sse(chunk([{ text: '네' }], { candidate: { finishReason: 'STOP' } })));
+    await run(USER, { tools: TOOLS, extraParams });
+    expect(axios.post.mock.calls[0][1].generationConfig).toEqual({ responseModalities: ['TEXT'], temperature: 0.2 });
+    expect(extraParams.responseMimeType).toBe('application/json'); // 받은 설정 객체는 건드리지 않는다
+    axios.post.mockResolvedValue(sse(chunk([{ text: '네' }], { candidate: { finishReason: 'STOP' } })));
+    await run(USER, { extraParams });
+    expect(axios.post.mock.calls[1][1].generationConfig).toEqual({ responseModalities: ['TEXT'], ...extraParams });
+  });
+
   test('작업판 추가 파라미터는 generationConfig 로만 들어가 도구 정의를 바꿔치지 못한다', async () => {
     axios.post.mockResolvedValue(sse(chunk([{ text: '네' }], { candidate: { finishReason: 'STOP' } })));
     await run(USER, { tools: TOOLS, extraParams: { temperature: 0.2, tools: [{ functionDeclarations: [{ name: 'evil' }] }] } });
@@ -330,6 +341,23 @@ describe('completeStream — 끝나지 못한 응답', () => {
     stream.write(`data: ${JSON.stringify(chunk([{ functionCall: { name: 'generate', args: {} } }]))}\n\n`);
     setTimeout(() => stream.destroy(), 20);
     await expect(pending).rejects.toThrow('Gemini: 응답이 중간에 끊겼습니다.');
+  });
+
+  test('종료 사유가 담긴 줄까지 왔어도 끝 이벤트 없이 닫혔으면 받다 만 응답이다', async () => {
+    const { PassThrough } = require('stream');
+    const stream = new PassThrough();
+    axios.post.mockResolvedValue({ data: stream });
+    const pending = run(USER, { tools: TOOLS });
+    stream.write(`data: ${JSON.stringify(chunk([{ functionCall: { name: 'generate', args: {} } }], { candidate: { finishReason: 'STOP' } }))}\n`);
+    setTimeout(() => stream.destroy(), 20);
+    await expect(pending).rejects.toThrow('Gemini: 응답이 중간에 끊겼습니다.');
+  });
+
+  test('서버가 준 막힘 사유 · 종료 사유에 키가 있어도 가린다', async () => {
+    axios.post.mockResolvedValue(sse({ promptFeedback: { blockReason: 'blocked for secret-key' } }));
+    await expect(run(USER)).rejects.toThrow('(blocked for [키 가림])');
+    axios.post.mockResolvedValue(sse({ candidates: [{ finishReason: 'odd secret-key' }] }));
+    await expect(run(USER)).rejects.toThrow('사유: odd [키 가림]');
   });
 
   test('스트림 안의 오류 문구에 키가 있으면 가린다', async () => {
