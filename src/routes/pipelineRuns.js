@@ -5,6 +5,8 @@ const Pipeline = require('../models/Pipeline');
 const PipelineRun = require('../models/PipelineRun');
 const Project = require('../models/Project');
 const { startPipelineRun, retryPipelineRun } = require('../services/pipelineRunService');
+const historyService = require('../services/historyService');
+const { deletePipelineRunById } = require('../services/historyDeletion');
 
 const router = express.Router({ mergeParams: true });
 
@@ -100,7 +102,7 @@ router.post('/', requireAuth, async (req, res) => {
       }
     }
 
-    const run = await PipelineRun.create({
+    const run = await historyService.create(PipelineRun, {
       userId: req.user._id,
       projectId: project._id,
       targetProjectId: target ? target._id : undefined,
@@ -112,7 +114,7 @@ router.post('/', requireAuth, async (req, res) => {
         workboardId: s.workboardId,
         status: 'pending',
       })),
-    });
+    }, { pipelineName: pipeline.name }); // 히스토리 검색용 글에 이름을 넣는다 — 맞추기가 만드는 줄과 같게
 
     // Bull queue 에 추가 (백그라운드 처리)
     await startPipelineRun(run._id);
@@ -169,15 +171,13 @@ router.post('/:runId/retry', requireAuth, async (req, res) => {
   }
 });
 
-// DELETE /:runId
+// DELETE /:runId — 내 실행 기록만. 진행 중인 실행은 지우지 않는다. 규칙은 services/historyDeletion (히스토리 일괄 삭제와 같다)
 router.delete('/:runId', requireAuth, async (req, res) => {
   try {
     const project = await loadProject(req, res);
     if (!project) return;
-    const result = await PipelineRun.deleteOne({ _id: req.params.runId, projectId: project._id, userId: req.user._id });
-    if (result.deletedCount === 0) {
-      return res.status(404).json({ success: false, message: 'Run 을 찾을 수 없습니다' });
-    }
+    const out = await deletePipelineRunById(req.params.runId, req.user, { projectId: project._id });
+    if (!out.ok) return res.status(out.status).json({ success: false, message: out.status === 404 ? 'Run 을 찾을 수 없습니다' : out.reason });
     res.json({ success: true });
   } catch (error) {
     console.error('Delete pipeline run error:', error);

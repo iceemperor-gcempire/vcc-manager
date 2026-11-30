@@ -19,13 +19,14 @@ jest.mock('bull', () => jest.fn(() => mockQueue));
 jest.mock('redis', () => ({ createClient: () => ({ connect: async () => {}, on: () => {} }) }));
 jest.mock('../models/Workboard', () => ({ findById: jest.fn() }));
 jest.mock('../models/ImageGenerationJob', () => {
-  const ctor = jest.fn(function Job(fields) {
-    Object.assign(this, fields);
-    this._id = { toString: () => 'job-new' };
-    this.status = 'pending';
-    this.save = jest.fn(async () => { ctor.savedSnapshots.push({ ...this, save: undefined }); return this; });
-  });
+  const ctor = jest.fn();
   ctor.savedSnapshots = [];
+  // 작업은 히스토리 서비스를 거쳐 Model.create 로 만든다 (#1348). id 는 등록하는 쪽이 먼저 정해 넘긴다
+  ctor.create = jest.fn(async (fields) => {
+    const doc = { ...fields, status: 'pending', save: jest.fn() };
+    ctor.savedSnapshots.push({ ...fields });
+    return doc;
+  });
   ctor.transitionStatus = jest.fn();
   ctor.updateOne = jest.fn(async () => ({ modifiedCount: 1 }));
   ctor.findById = jest.fn();
@@ -56,6 +57,7 @@ beforeAll(async () => {
 beforeEach(() => {
   mockQueue.jobs.clear(); mockQueue.added.length = 0;
   ImageGenerationJob.savedSnapshots.length = 0;
+  ImageGenerationJob.create.mockClear();
   ImageGenerationJob.transitionStatus.mockReset().mockResolvedValue({ status: 'x' });
   ImageGenerationJob.updateOne.mockClear();
   ImageGenerationJob.findById.mockReset();
@@ -132,19 +134,29 @@ describe('작업 등록 — 대기열 번호를 먼저 적는다 (#1333)', () =>
   test('작업 기록을 저장할 때 이미 대기열 번호가 들어 있고, 그 번호로 대기열에 넣는다', async () => {
     const job = await queueService.addImageGenerationJob('user-1', 'wb-1', { prompt: 'p' });
     expect(ImageGenerationJob.savedSnapshots).toHaveLength(1);
-    expect(ImageGenerationJob.savedSnapshots[0].queueJobId).toBe('job-new');
+    const saved = ImageGenerationJob.savedSnapshots[0];
+    expect(saved.queueJobId).toMatch(/^[0-9a-f]{24}$/);
+    expect(saved.queueJobId).toBe(String(saved._id));
     expect(mockQueue.added).toHaveLength(1);
-    expect(mockQueue.added[0].opts.jobId).toBe('job-new');
-    expect(mockQueue.added[0].data.jobId).toBe('job-new');
-    expect(job.queueJobId).toBe('job-new');
+    expect(mockQueue.added[0].opts.jobId).toBe(saved.queueJobId);
+    expect(mockQueue.added[0].data.jobId).toBe(saved.queueJobId);
+    expect(job.queueJobId).toBe(saved.queueJobId);
+  });
+
+  test('작업은 히스토리 서비스로 만든다 — 줄의 종류는 작업판의 출력 종류 (#1348)', async () => {
+    const historyService = require('../services/historyService');
+    historyService.create.mockClear();
+    await queueService.addImageGenerationJob('user-1', 'wb-1', { prompt: 'p' });
+    expect(historyService.create).toHaveBeenCalledTimes(1);
+    const [Model, fields, ctx] = historyService.create.mock.calls[0];
+    expect(Model).toBe(ImageGenerationJob);
+    expect(fields).toMatchObject({ userId: 'user-1', workboardId: 'wb-1' });
+    expect(ctx).toEqual({ outputFormat: 'image' });
   });
 
   test('저장이 대기열 등록보다 먼저다', async () => {
     const order = [];
-    ImageGenerationJob.mockImplementationOnce(function Job(fields) {
-      Object.assign(this, fields); this._id = { toString: () => 'job-new' };
-      this.save = jest.fn(async () => { order.push('save'); return this; });
-    });
+    ImageGenerationJob.create.mockImplementationOnce(async (fields) => { order.push('save'); return { ...fields }; });
     mockQueue.add.mockImplementationOnce(async (n, d, opts) => { order.push('add'); return { id: opts.jobId }; });
     await queueService.addImageGenerationJob('user-1', 'wb-1', { prompt: 'p' });
     expect(order).toEqual(['save', 'add']);
@@ -152,7 +164,8 @@ describe('작업 등록 — 대기열 번호를 먼저 적는다 (#1333)', () =>
 
   test('등록 뒤에는 작업 기록을 다시 쓰지 않는다 — 워커가 바꾼 상태를 덮지 않는다', async () => {
     const job = await queueService.addImageGenerationJob('user-1', 'wb-1', { prompt: 'p' });
-    expect(job.save).toHaveBeenCalledTimes(1);
+    expect(job.save).not.toHaveBeenCalled();
+    expect(ImageGenerationJob.create).toHaveBeenCalledTimes(1);
     expect(ImageGenerationJob.updateOne).not.toHaveBeenCalled();
     expect(ImageGenerationJob.transitionStatus).not.toHaveBeenCalled();
   });
