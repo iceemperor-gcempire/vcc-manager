@@ -434,8 +434,8 @@ export default function Chat() {
         title="대화 상대로 쓸 작업판이 없습니다"
         description={[
           hasText
-            ? '텍스트 작업판은 있지만 채팅에 쓸 수 있는 것이 없습니다. 채팅은 OpenAI · OpenAI Compatible 서버의 텍스트 작업판 가운데 기본 모델이 정해진 판과 할 수 있습니다.'
-            : '채팅은 텍스트(LLM) 작업판과 합니다. OpenAI · OpenAI Compatible 서버에 텍스트 작업판을 만들고 기본 모델을 정해 주세요.',
+            ? '텍스트 작업판은 있지만 채팅에 쓸 수 있는 것이 없습니다. 채팅은 OpenAI · OpenAI Compatible · Gemini 서버의 텍스트 작업판 가운데 기본 모델이 정해진 판과 할 수 있습니다.'
+            : '채팅은 텍스트(LLM) 작업판과 합니다. OpenAI · OpenAI Compatible · Gemini 서버에 텍스트 작업판을 만들고 기본 모델을 정해 주세요.',
           isAdmin ? '' : '작업판은 관리자가 만듭니다 — 관리자에게 요청하세요.',
         ].filter(Boolean).join(' ')}
         action={isAdmin ? <Button variant="contained" onClick={() => navigate('/admin/workboards/new')}>작업판 만들기</Button> : null}

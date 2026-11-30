@@ -253,7 +253,7 @@ VCC Manager 의 REST API 엔드포인트 목록. 모든 요청의 기본 URL 은
 | `DELETE` | `/chat/sessions/:id` | 대화 삭제. 만든 작업은 남고 연결만 끊긴다. 응답 중이면 409 | Yes |
 | `POST` | `/chat/messages` | 메시지 보내기 — 응답은 SSE (아래) | Yes |
 
-대화 상대가 될 수 있는 판: 켜져 있는 텍스트 작업판 중 서버 종류가 `OpenAI`·`OpenAI Compatible` 이고 기본 모델이 정해진 것. `OpenAI` 서버는 `/v1/responses`, `OpenAI Compatible` 서버는 `/v1/chat/completions` 로 부른다 — 호환 서버는 Chat Completions 의 도구 호출(`tools`)을 지원해야 한다.
+대화 상대가 될 수 있는 판: 켜져 있는 텍스트 작업판 중 서버 종류가 `OpenAI`·`OpenAI Compatible`·`Gemini` 이고 기본 모델이 정해진 것. `OpenAI` 서버는 `/v1/responses`, `OpenAI Compatible` 서버는 `/v1/chat/completions`, `Gemini` 서버는 `streamGenerateContent` 로 부른다 — 호환 서버는 Chat Completions 의 도구 호출(`tools`)을 지원해야 한다. Gemini 대화의 assistant 메시지 `toolCalls` 항목에는 `thoughtSignature`(Gemini 가 준 서명, 뜻 없는 문자열)가 함께 올 수 있다.
 
 MCP 전용 키(`vccm_`)로는 쓸 수 없다 (허용 목록에 없음).
 

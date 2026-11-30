@@ -50,6 +50,8 @@ describe('runToolLoop', () => {
     ]);
     expect(r).toMatchObject({ content: '끝', rounds: 1, toolCalls: 1, limitReached: false });
     expect(r.usage).toEqual({ promptTokens: 30, completionTokens: 3, totalTokens: 33 });
+    // 호출마다의 사용량도 따로 준다 — 요청 크기에 따라 단가가 달라지는 요금표용 (#769)
+    expect(r.usages).toEqual([{ promptTokens: 10, completionTokens: 1, totalTokens: 11 }, { promptTokens: 20, completionTokens: 2, totalTokens: 22 }]);
     expect(r.newMessages.map((m) => m.role)).toEqual(['assistant', 'tool', 'assistant']);
     expect(onToolCall).toHaveBeenCalledTimes(1);
     expect(onToolResult).toHaveBeenCalledWith(expect.objectContaining({ id: 'c1' }), { outcome: 'ok', content: '{"said":"a"}' });

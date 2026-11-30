@@ -155,6 +155,7 @@ describe('completeStream — 툴 콜 조각 누적', () => {
     streamWith((s) => {
       s.emit('data', Buffer.from(line({ content: '찾아볼게요' })));
       s.emit('data', Buffer.from(line({ tool_calls: [{ index: 0, function: { name: 'find_workboards' } }] })));
+      s.emit('data', Buffer.from('data: [DONE]\n'));
       s.emit('end');
     });
     const r = await openAIChatService.completeStream('http://llm', 'k', [{ role: 'user', content: 'hi' }], { model: 'm', tools: TOOLS });
@@ -167,6 +168,7 @@ describe('completeStream — 툴 콜 조각 누적', () => {
       s.emit('data', Buffer.from(line({ tool_calls: [{ id: 'c1', function: { name: 'a', arguments: '{"x":' } }] })));
       s.emit('data', Buffer.from(line({ tool_calls: [{ function: { arguments: '1}' } }] })));
       s.emit('data', Buffer.from(line({ tool_calls: [{ index: 0, id: 'c2', function: { name: 'b', arguments: '{}' } }] })));
+      s.emit('data', Buffer.from('data: [DONE]\n'));
       s.emit('end');
     });
     const r = await openAIChatService.completeStream('http://llm', 'k', [{ role: 'user', content: 'hi' }], { model: 'm', tools: TOOLS });
@@ -207,7 +209,7 @@ describe('completeStream — 스트림 방어 (#1340)', () => {
     ['id · name 이 숫자', { tool_calls: [{ index: 0, id: 5, function: { name: 9, arguments: {} } }] }],
     ['content 가 객체', { content: { a: 1 } }],
   ])('틀린 꼴의 조각(%s)에 던지지 않는다 — 스트림 콜백의 예외는 서버를 내린다', async (_n, delta) => {
-    emitLater((s) => { s.emit('data', Buffer.from(raw({ choices: [{ delta }] }) + raw({ choices: [{ delta: { content: '끝' } }] }))); s.emit('end'); });
+    emitLater((s) => { s.emit('data', Buffer.from(raw({ choices: [{ delta }] }) + raw({ choices: [{ delta: { content: '끝' } }] }) + 'data: [DONE]\n')); s.emit('end'); });
     const r = await run();
     expect(r.content).toBe('끝');
     expect(r.toolCalls).toEqual([]);
@@ -237,6 +239,27 @@ describe('completeStream — 스트림 방어 (#1340)', () => {
     // 정상 종료(tool_calls)면 그대로 받는다
     emitLater((st) => { st.emit('data', Buffer.from(raw({ choices: [{ delta: calls }] }) + raw({ choices: [{ delta: {}, finish_reason: 'tool_calls' }] }))); st.emit('end'); });
     expect((await run()).toolCalls).toHaveLength(1);
+  });
+
+  test('끝 표시도 정상 종료도 없이 연결만 닫히면 받다 만 응답이다 — 도구 호출을 돌려주지 않고 실패한다 (#769)', async () => {
+    const calls = { tool_calls: [{ index: 0, id: 'a', function: { name: 'generate', arguments: '{}' } }] };
+    emitLater((st) => { st.emit('data', Buffer.from(raw({ choices: [{ delta: calls }] }))); st.emit('close'); });
+    await expect(run()).rejects.toThrow('연결이 응답 도중 끊겼습니다');
+    // 정상으로 끝난 뒤의 close 는 그대로 성공이다
+    emitLater((st) => { st.emit('data', Buffer.from(raw({ choices: [{ delta: { content: '네' } }] }))); st.emit('end'); st.emit('close'); });
+    expect((await run()).content).toBe('네');
+  });
+
+  test('본문이 정상으로 끝났어도 끝 표시([DONE])도 종료 사유도 없으면 도구 호출을 돌려주지 않는다 — 글만 온 응답은 받는다 (#769)', async () => {
+    const calls = { tool_calls: [{ index: 0, id: 'a', function: { name: 'generate', arguments: '{}' } }] };
+    emitLater((st) => { st.emit('data', Buffer.from(raw({ choices: [{ delta: calls }] }))); st.emit('end'); });
+    await expect(run()).rejects.toThrow('끝 표시 없이 끝났습니다');
+    // 종료 사유가 왔으면 [DONE] 이 없어도 온전한 응답이다
+    emitLater((st) => { st.emit('data', Buffer.from(raw({ choices: [{ delta: calls }] }) + raw({ choices: [{ delta: {}, finish_reason: 'tool_calls' }] }))); st.emit('end'); });
+    expect((await run()).toolCalls).toHaveLength(1);
+    // 끝 표시를 안 보내는 서버의 글만 있는 응답
+    emitLater((st) => { st.emit('data', Buffer.from(raw({ choices: [{ delta: { content: '네' } }] }))); st.emit('end'); });
+    expect((await run()).content).toBe('네');
   });
 
   test('조각이 오다 멈추면 침묵 기한에, 끊이지 않고 오면 전체 기한에 중단한다', async () => {
