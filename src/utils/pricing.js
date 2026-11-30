@@ -3,8 +3,8 @@
 // 단가는 \$/1M tokens 단위. 갱신 시 PRICING_VERSION 도 함께 올려야 과거 저장된
 // 추정치가 \"어느 시점의 단가로 계산됐는지\" 추적 가능.
 
-// 가격표는 2026-11 기준 (GPT-Image-2.6 추가 — 단가는 2.5 와 같다). 출처: https://developers.openai.com/api/docs/pricing
-const PRICING_VERSION = '2026-11';
+// 가격표는 2026-11-30 기준 (텍스트 모델 단가를 현행 모델로 갱신, #1395). 출처: https://developers.openai.com/api/docs/pricing
+const PRICING_VERSION = '2026-11-30';
 
 // 단위: USD per 1,000,000 tokens
 const OPENAI_IMAGE_PRICING = {
@@ -162,104 +162,106 @@ function computeGeminiImageCost(model, usage) {
   };
 }
 
-// 텍스트(chat) 모델 단가 (2026-05).
-// OpenAI: https://developers.openai.com/api/docs/pricing
+// 텍스트(chat) 모델 단가 — 2026-11-30 에 공식 요금 페이지에서 확인 (#1395). 표준(Standard) 등급만 싣는다.
 // 단위: USD per 1M tokens.
+//
+// - input_long · output_long · long_threshold: 입력이 threshold 를 넘는 호출에 쓰는 단가 (긴 입력 구간)
+// - then: { from: 'YYYY-MM-DD', … } — 그날(UTC)부터 바뀌는 단가. 요금 페이지가 인상 날짜를 미리 알린 모델에만 있다
+// - 캐시된 입력 · Batch/Flex/Fast 등급 · 오디오 입력 단가는 계산에 쓰지 않는다 (usage 에 그 구분이 없다) — 추정치다
+//
+// OpenAI: https://developers.openai.com/api/docs/pricing
+const OPENAI_LONG = 272_000;
+const openaiLong = (input, output) => ({ input_long: input, output_long: output, long_threshold: OPENAI_LONG });
 const OPENAI_TEXT_PRICING = {
+  // gpt-6 family
+  'gpt-6.2-astra': { input: 8.00, input_cached: 0.40, output: 40.00, ...openaiLong(16.00, 60.00) },
+  'gpt-6.2-sol': { input: 2.00, input_cached: 0.10, output: 10.00, ...openaiLong(4.00, 15.00) },
+  'gpt-6.1-sol': { input: 2.00, input_cached: 0.10, output: 10.00, ...openaiLong(4.00, 15.00) },
+  'gpt-6.1-terra': { input: 1.00, input_cached: 0.05, output: 5.00, ...openaiLong(2.00, 7.50) },
+  'gpt-6-astra': { input: 10.00, input_cached: 1.00, output: 50.00, ...openaiLong(20.00, 75.00) },
+  'gpt-6-sol': { input: 2.00, input_cached: 0.20, output: 10.00, ...openaiLong(4.00, 15.00) },
+  'gpt-6-luna': { input: 0.10, input_cached: 0.01, output: 0.50, ...openaiLong(0.20, 0.75) },
+  // gpt-5.6 family
+  'gpt-5.6-sol': { input: 4.00, input_cached: 0.40, output: 20.00, ...openaiLong(8.00, 30.00) },
+  'gpt-5.6-terra': { input: 2.00, input_cached: 0.20, output: 12.00, ...openaiLong(4.00, 18.00) },
+  'gpt-5.6-luna': { input: 0.20, input_cached: 0.02, output: 1.20, ...openaiLong(0.40, 1.80) },
   // gpt-5.5 family
-  'gpt-5.5': {
-    input: 5.00,
-    input_cached: 0.50,
-    output: 30.00,
-  },
-  'gpt-5.5-pro': {
-    input: 30.00,
-    output: 180.00,
-  },
+  'gpt-5.5': { input: 5.00, input_cached: 0.50, output: 30.00, ...openaiLong(10.00, 45.00) },
+  'gpt-5.5-pro': { input: 30.00, output: 180.00, ...openaiLong(60.00, 270.00) },
   // gpt-5.4 family
-  'gpt-5.4': {
-    input: 2.50,
-    input_cached: 0.25,
-    output: 15.00,
-  },
-  'gpt-5.4-mini': {
-    input: 0.75,
-    input_cached: 0.075,
-    output: 4.50,
-  },
-  'gpt-5.4-nano': {
-    input: 0.20,
-    input_cached: 0.02,
-    output: 1.25,
-  },
-  'gpt-5.4-pro': {
-    input: 30.00,
-    output: 180.00,
-  },
+  'gpt-5.4': { input: 2.50, input_cached: 0.25, output: 15.00, ...openaiLong(5.00, 22.50) },
+  'gpt-5.4-pro': { input: 30.00, output: 180.00, ...openaiLong(60.00, 270.00) },
+  'gpt-5.4-mini': { input: 0.75, input_cached: 0.075, output: 4.50 },
+  'gpt-5.4-nano': { input: 0.20, input_cached: 0.02, output: 1.25 },
+  // 그 앞 세대 — 요금 페이지에 아직 있는 것
+  'gpt-5.2': { input: 1.75, input_cached: 0.175, output: 14.00 },
+  'gpt-5.2-pro': { input: 21.00, output: 168.00 },
+  'gpt-5.1': { input: 1.25, input_cached: 0.125, output: 10.00 },
+  'gpt-5': { input: 1.25, input_cached: 0.125, output: 10.00 },
+  'gpt-5-mini': { input: 0.25, input_cached: 0.025, output: 2.00 },
+  'gpt-5-nano': { input: 0.05, input_cached: 0.005, output: 0.40 },
+  'gpt-5-pro': { input: 15.00, output: 120.00 },
+  'gpt-4.1': { input: 2.00, input_cached: 0.50, output: 8.00 },
+  'gpt-4.1-mini': { input: 0.40, input_cached: 0.10, output: 1.60 },
+  'gpt-4o': { input: 2.50, input_cached: 1.25, output: 10.00 },
+  'gpt-4o-mini': { input: 0.15, input_cached: 0.075, output: 0.60 },
+  'o3': { input: 2.00, input_cached: 0.50, output: 8.00 },
+  'o3-pro': { input: 20.00, output: 80.00 },
 };
 
-// Gemini: https://ai.google.dev/gemini-api/docs/pricing
-// gemini-3.1-pro-preview 는 context length tier 가 200k 기준으로 단가가 다름.
+// Gemini: https://ai.google.dev/gemini-api/docs/pricing (유료 등급). 출력 단가는 생각 토큰을 포함한다.
+const GEMINI_LONG = 200_000;
 const GEMINI_TEXT_PRICING = {
-  'gemini-3.1-flash-lite': {
-    input: 0.25,
-    output: 1.50,
-  },
-  'gemini-3.1-flash-lite-preview': {
-    input: 0.25,
-    output: 1.50,
-  },
-  'gemini-3.1-pro-preview': {
-    input: 2.00,
-    output: 12.00,
-    input_long: 4.00,
-    output_long: 18.00,
-    long_threshold: 200_000,
-  },
+  // gemini-4 family
+  'gemini-4-carbon': { input: 2.00, output: 10.00, then: { from: '2026-12-01', input: 4.00, output: 20.00 } },
+  'gemini-4-argon': { input: 2.00, output: 10.00, then: { from: '2026-12-01', input: 4.00, output: 20.00 } },
+  'gemini-4-neon': { input: 3.00, output: 15.00 },
+  'gemini-4-hydrogen': { input: 1.50, output: 7.50 },
+  // gemini-3 family
+  'gemini-3.8-flash': { input: 0.75, output: 3.75, then: { from: '2027-01-01', input: 1.50, output: 7.50 } },
+  'gemini-3.6-flash': { input: 0.75, output: 3.75, then: { from: '2027-01-01', input: 1.50, output: 7.50 } },
+  'gemini-3.5-flash-lite': { input: 0.30, output: 2.50 },
+  'gemini-3.1-pro-preview': { input: 2.00, output: 12.00, input_long: 4.00, output_long: 18.00, long_threshold: GEMINI_LONG },
+  'gemini-3.1-pro-preview-customtools': { input: 2.00, output: 12.00, input_long: 4.00, output_long: 18.00, long_threshold: GEMINI_LONG },
+  'gemini-3.1-flash-lite': { input: 0.25, output: 1.50 },
+  'gemini-3-flash-preview': { input: 0.50, output: 3.00 },
+  // 요금 페이지에서 빠졌다 — 이 이름으로 등록해 둔 판의 계산을 위해 남긴다
+  'gemini-3.1-flash-lite-preview': { input: 0.25, output: 1.50 },
+  // gemini-2.5 family
+  'gemini-2.5-pro': { input: 1.25, output: 10.00, input_long: 2.50, output_long: 15.00, long_threshold: GEMINI_LONG },
+  'gemini-2.5-flash': { input: 0.30, output: 2.50 },
+  'gemini-2.5-flash-lite': { input: 0.10, output: 0.40 },
 };
 
-/**
- * OpenAI 텍스트(chat) 응답 usage → 비용 추정 (#377).
- * 현재 normalized usage shape 은 cached 구분이 없어 input 전체를 표준 input 단가로 계산.
- * @param {string} model
- * @param {{ promptTokens?: number, completionTokens?: number }} usage
- */
-function computeOpenAITextCost(model, usage) {
-  if (!usage || typeof usage !== 'object') return null;
-  const rates = OPENAI_TEXT_PRICING[model];
+/** 그 시각에 적용되는 단가 — 인상 날짜(then.from, UTC)가 지났으면 바뀐 단가 */
+function ratesAt(rates, now = new Date()) {
   if (!rates) return null;
-
-  const input = Number(usage.promptTokens) || 0;
-  const output = Number(usage.completionTokens) || 0;
-
-  const costInput = input * rates.input * PER_TOKEN;
-  const costOutput = output * rates.output * PER_TOKEN;
-  const amount = +(costInput + costOutput).toFixed(6);
-
-  return {
-    amount,
-    currency: 'USD',
-    pricingVersion: PRICING_VERSION,
-    breakdown: {
-      input: +costInput.toFixed(6),
-      output: +costOutput.toFixed(6),
-    },
-  };
+  const { then, ...base } = rates;
+  if (then && now.getTime() >= Date.parse(`${then.from}T00:00:00Z`)) {
+    const { from, ...changed } = then;
+    return { ...base, ...changed };
+  }
+  return base;
 }
 
 /**
- * Gemini 텍스트 응답 usage → 비용 추정 (#377).
- * gemini-3.1-pro-preview 는 promptTokens > 200k 면 long_* 단가 적용.
+ * 텍스트 응답 usage → 비용 추정 (#377). 표에 없는 모델은 null — 추정하지 않는다.
+ * normalized usage 에는 캐시된 입력의 구분이 없어 입력 전체를 표준 입력 단가로 계산한다.
+ * 입력이 긴 입력 구간(long_threshold)을 넘으면 입력 · 출력 모두 long_* 단가.
+ * @param {Object} table 단가표
+ * @param {string} model
+ * @param {{ promptTokens?: number, completionTokens?: number }} usage
+ * @param {Date} [now] 단가를 고를 시각 (인상 날짜가 예고된 모델)
  */
-function computeGeminiTextCost(model, usage) {
+function computeTextCost(table, model, usage, now = new Date()) {
   if (!usage || typeof usage !== 'object') return null;
-  const rates = GEMINI_TEXT_PRICING[model];
+  const rates = Object.prototype.hasOwnProperty.call(table, model) ? ratesAt(table[model], now) : null;
   if (!rates) return null;
 
   const input = Number(usage.promptTokens) || 0;
   const output = Number(usage.completionTokens) || 0;
 
-  const longTier = rates.long_threshold && input > rates.long_threshold;
+  const longTier = !!rates.long_threshold && input > rates.long_threshold;
   const inputRate = longTier ? rates.input_long : rates.input;
   const outputRate = longTier ? rates.output_long : rates.output;
 
@@ -279,6 +281,12 @@ function computeGeminiTextCost(model, usage) {
   };
 }
 
+/** OpenAI 텍스트(chat) 응답 usage → 비용 추정 (#377) */
+const computeOpenAITextCost = (model, usage, now) => computeTextCost(OPENAI_TEXT_PRICING, model, usage, now);
+
+/** Gemini 텍스트 응답 usage → 비용 추정 (#377) */
+const computeGeminiTextCost = (model, usage, now) => computeTextCost(GEMINI_TEXT_PRICING, model, usage, now);
+
 module.exports = {
   PRICING_VERSION,
   OPENAI_IMAGE_PRICING,
@@ -289,4 +297,5 @@ module.exports = {
   computeGeminiImageCost,
   computeOpenAITextCost,
   computeGeminiTextCost,
+  ratesAt,
 };
