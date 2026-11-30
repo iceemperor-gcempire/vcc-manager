@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import toast from 'react-hot-toast';
-import { conversationAPI, historyAPI, jobAPI, userAPI } from '../services/api';
+import { historyAPI, jobAPI, userAPI } from '../services/api';
 import { useConfirm } from '../components/common/ConfirmDialog';
 import { bulkDeleteHistoryInChunks, describeInterruptedDelete } from '../utils/bulkDeleteChunks';
 
@@ -83,17 +83,18 @@ export function useJobActions({ invalidateKeys, viewStamp }) {
       const content = deletedImagesCount + deletedVideosCount + deletedAudiosCount;
       // 건너뛴 사유는 서버가 준 것을 보인다 (진행 중 · 이미 없음 등)
       const why = (totals?.results || []).find((r) => r.status === 'skipped' && r.reason)?.reason;
-      toast.success(`${deleted}개 삭제${content ? ` (콘텐츠 ${content}개 포함)` : ''}${skipped ? ` · ${skipped}개 건너뜀${why ? ` (${why})` : ''}` : ''}`);
+      // 하나도 지워지지 않았으면 성공이라고 알리지 않는다 (#1390 — 한 건 삭제도 이 경로로 온다)
+      if (deleted === 0) toast.error(`지우지 못했습니다${skipped > 1 ? ` (${skipped}개)` : ''}${why ? ` — ${why}` : ''}`);
+      else toast.success(`${deleted}개 삭제${content ? ` (콘텐츠 ${content}개 포함)` : ''}${skipped ? ` · ${skipped}개 건너뜀${why ? ` (${why})` : ''}` : ''}`);
       if (content) {
         queryClient.invalidateQueries({ queryKey: ['generatedImages'] });
         queryClient.invalidateQueries({ queryKey: ['generatedVideos'] });
         queryClient.invalidateQueries({ queryKey: ['generatedAudios'] });
       }
       // 종류가 섞여 지워진다 — 대화 · 실행을 보여 주는 다른 화면도 다시 읽게 한다
-      invalidateConversations();
+      invalidateConversations(); // 히스토리 목록 · 건수도 여기서 한 번 다시 읽는다
       queryClient.invalidateQueries({ queryKey: ['pipelineRuns'] });
       queryClient.invalidateQueries({ queryKey: ['sequenceRuns'] });
-      invalidate();
     },
     onError: (error) => {
       const reason = error.response?.data?.message || error.message;
@@ -156,24 +157,11 @@ export function useJobActions({ invalidateKeys, viewStamp }) {
     if (ok) deleteMutation.mutate({ id: job._id, deleteContent: withContent });
   };
 
-  // 대화(텍스트 생성) 삭제 (#1188) — 작업이 아니라 conversations API 로 지운다.
-  // 대화에서 저장한 텍스트(내 텍스트)는 남는다. AI 프롬프트 생성 화면의 대화 기록 패널과 같은 동작이다.
+  // 대화를 보여 주는 다른 화면(AI 프롬프트 생성의 대화 기록 등)도 다시 읽게 한다.
+  // 대화 한 건의 삭제도 removeMany 로 간다 (#1390) — 대화 삭제 API 는 id 만 받아 종류를 견주지 못한다
   const invalidateConversations = () => {
     invalidate();
     queryClient.invalidateQueries({ queryKey: ['conversations'] });
-  };
-  const convDeleteMutation = useMutation({
-    mutationFn: (id) => conversationAPI.delete(id),
-    onSuccess: () => { toast.success('대화를 삭제했습니다'); invalidateConversations(); },
-    onError: (error) => toast.error('삭제 실패: ' + (error.response?.data?.message || error.message)),
-  });
-  const removeConversation = async (conv) => {
-    const ok = await confirmInView({
-      title: '이 대화를 삭제하시겠습니까?',
-      description: '대화에서 저장한 텍스트는 보존됩니다.',
-      confirmLabel: '삭제',
-    });
-    if (ok) convDeleteMutation.mutate(conv._id);
   };
   /**
    * 히스토리에서 고른 것을 지운다 — 확인 후 실행. 종류(작업 · 대화 · 실행)가 섞여도 한 번에 보낸다 (#1378).
@@ -237,11 +225,10 @@ export function useJobActions({ invalidateKeys, viewStamp }) {
     cancel,
     remove,
     removeMany,
-    removeConversation,
     saveMemo,
     isSavingMemo: memoMutation.isPending,
     preferences,
-    isPending: retryMutation.isPending || cancelMutation.isPending || deleteMutation.isPending || bulkDeleteMutation.isPending || convDeleteMutation.isPending,
+    isPending: retryMutation.isPending || cancelMutation.isPending || deleteMutation.isPending || bulkDeleteMutation.isPending,
   };
 }
 

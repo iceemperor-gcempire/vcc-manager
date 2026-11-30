@@ -145,8 +145,10 @@ describe('describeInterruptedDelete — 무엇이 지워졌고 무엇을 모르�
   });
 
   it('값이 비어 있어도 던지지 않는다', () => {
-    expect(describeInterruptedDelete(undefined)).toContain('선택 삭제가 중간에 멈췄습니다');
-    expect(describeInterruptedDelete({})).toContain('목록을 다시 읽었으니');
+    // 한 건 삭제도 이 문구를 쓴다 (#1390) — '선택 삭제'라고 하지 않고, 목록을 이미 읽었다고도 하지 않는다
+    expect(describeInterruptedDelete(undefined).startsWith('삭제가 중간에 멈췄습니다')).toBe(true);
+    expect(describeInterruptedDelete({})).toContain('목록을 다시 읽습니다');
+    expect(describeInterruptedDelete({})).not.toContain('읽었으니');
   });
 });
 
