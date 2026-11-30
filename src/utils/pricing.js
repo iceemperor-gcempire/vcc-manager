@@ -166,7 +166,8 @@ function computeGeminiImageCost(model, usage) {
 // 단위: USD per 1M tokens.
 //
 // - input_long · output_long · long_threshold: 입력이 threshold 를 넘는 호출에 쓰는 단가 (긴 입력 구간)
-// - then: { from: 'YYYY-MM-DD', … } — 그날(UTC)부터 바뀌는 단가. 요금 페이지가 인상 날짜를 미리 알린 모델에만 있다
+// - then: [{ from: 'YYYY-MM-DD', … }] (하나면 객체로도) — 그날(UTC)부터 바뀌는 단가. 요금 페이지가 날짜를 미리 알린 모델에만 있다.
+//   바뀐 단가는 그 단계에 적힌 것이 전부다 — 긴 입력 구간이 없는 단계로 바뀌면 긴 입력 구간도 없어진다
 // - 캐시된 입력 · Batch/Flex/Fast 등급 · 오디오 입력 단가는 계산에 쓰지 않는다 (usage 에 그 구분이 없다) — 추정치다
 //
 // OpenAI: https://developers.openai.com/api/docs/pricing
@@ -182,6 +183,7 @@ const OPENAI_TEXT_PRICING = {
   'gpt-6-sol': { input: 2.00, input_cached: 0.20, output: 10.00, ...openaiLong(4.00, 15.00) },
   'gpt-6-luna': { input: 0.10, input_cached: 0.01, output: 0.50, ...openaiLong(0.20, 0.75) },
   // gpt-5.6 family
+  // gpt-5.6-sol: 요금 페이지가 2026-11-30 까지의 프로모션가라고 알리지만 그 뒤의 단가는 적혀 있지 않다 — 12월에 다시 확인한다 (#1397)
   'gpt-5.6-sol': { input: 4.00, input_cached: 0.40, output: 20.00, ...openaiLong(8.00, 30.00) },
   'gpt-5.6-terra': { input: 2.00, input_cached: 0.20, output: 12.00, ...openaiLong(4.00, 18.00) },
   'gpt-5.6-luna': { input: 0.20, input_cached: 0.02, output: 1.20, ...openaiLong(0.40, 1.80) },
@@ -228,20 +230,30 @@ const GEMINI_TEXT_PRICING = {
   // 요금 페이지에서 빠졌다 — 이 이름으로 등록해 둔 판의 계산을 위해 남긴다
   'gemini-3.1-flash-lite-preview': { input: 0.25, output: 1.50 },
   // gemini-2.5 family
-  'gemini-2.5-pro': { input: 1.25, output: 10.00, input_long: 2.50, output_long: 15.00, long_threshold: GEMINI_LONG },
-  'gemini-2.5-flash': { input: 0.30, output: 2.50 },
+  // 2026-12-01 부터 2.5 pro 는 gemini-3.8-flash 로, 2.5 flash 는 gemini-3.5-flash-lite 로 넘겨지고 넘겨받은 모델의 요율로 청구된다
+  // (요금 · 지원 종료 페이지). 3.8 flash 는 2027-01-01 에 한 번 더 바뀐다
+  'gemini-2.5-pro': {
+    input: 1.25, output: 10.00, input_long: 2.50, output_long: 15.00, long_threshold: GEMINI_LONG,
+    then: [{ from: '2026-12-01', input: 0.75, output: 3.75 }, { from: '2027-01-01', input: 1.50, output: 7.50 }],
+  },
+  'gemini-2.5-flash': { input: 0.30, output: 2.50, then: { from: '2026-12-01', input: 0.30, output: 2.50 } },
   'gemini-2.5-flash-lite': { input: 0.10, output: 0.40 },
 };
 
-/** 그 시각에 적용되는 단가 — 인상 날짜(then.from, UTC)가 지났으면 바뀐 단가 */
+/**
+ * 그 시각에 적용되는 단가 — 날짜(then.from, UTC)가 지난 단계 가운데 가장 늦은 것. 없으면 지금 단가.
+ * 바뀐 단가는 그 단계에 적힌 것이 전부다 (앞 단계의 긴 입력 구간을 물려받지 않는다).
+ * 돌려주는 객체의 since 는 적용된 단계의 날짜다 (지금 단가면 없다)
+ */
 function ratesAt(rates, now = new Date()) {
   if (!rates) return null;
   const { then, ...base } = rates;
-  if (then && now.getTime() >= Date.parse(`${then.from}T00:00:00Z`)) {
-    const { from, ...changed } = then;
-    return { ...base, ...changed };
-  }
-  return base;
+  const steps = (Array.isArray(then) ? then : then ? [then] : [])
+    .filter((step) => now.getTime() >= Date.parse(`${step.from}T00:00:00Z`))
+    .sort((a, b) => Date.parse(a.from) - Date.parse(b.from));
+  if (steps.length === 0) return base;
+  const { from, ...changed } = steps[steps.length - 1];
+  return { ...changed, since: from };
 }
 
 /**
@@ -258,8 +270,8 @@ function computeTextCost(table, model, usage, now = new Date()) {
   const listed = Object.prototype.hasOwnProperty.call(table, model) ? table[model] : null;
   const rates = ratesAt(listed, now);
   if (!rates) return null;
-  // 예고된 인상 뒤의 단가로 계산했으면 버전에 그 날짜를 붙인다 — 같은 표에서 나온 두 단가를 기록에서 가를 수 있게
-  const raised = !!listed.then && rates.input === listed.then.input && now.getTime() >= Date.parse(`${listed.then.from}T00:00:00Z`);
+  // 예고된 날짜 뒤의 단가로 계산했으면 버전에 그 날짜를 붙인다 — 같은 표에서 나온 두 단가를 기록에서 가를 수 있게
+  const raised = !!rates.since;
 
   const input = Number(usage.promptTokens) || 0;
   const output = Number(usage.completionTokens) || 0;
@@ -275,7 +287,7 @@ function computeTextCost(table, model, usage, now = new Date()) {
   return {
     amount,
     currency: 'USD',
-    pricingVersion: raised ? `${PRICING_VERSION}+${listed.then.from}` : PRICING_VERSION,
+    pricingVersion: raised ? `${PRICING_VERSION}+${rates.since}` : PRICING_VERSION,
     breakdown: {
       input: +costInput.toFixed(6),
       output: +costOutput.toFixed(6),
