@@ -1,7 +1,10 @@
 import { describe, it, expect, vi } from 'vitest';
 import fs from 'fs';
 import path from 'path';
-import { chunkIds, bulkDeleteInChunks, describeInterruptedDelete, JOB_BULK_DELETE_MAX } from './bulkDeleteChunks';
+import {
+  chunkIds, bulkDeleteInChunks, describeInterruptedDelete, JOB_BULK_DELETE_MAX,
+  chunkHistoryItems, bulkDeleteHistoryInChunks, HISTORY_BULK_DELETE_MAX,
+} from './bulkDeleteChunks';
 
 const ids = (n, prefix = 'j') => Array.from({ length: n }, (_, i) => `${prefix}${i}`);
 const ok = (chunk) => ({ data: { deleted: chunk.length, skipped: 0, deletedImagesCount: chunk.length, deletedVideosCount: 0, deletedAudiosCount: 0, results: chunk.map((id) => ({ id, status: 'deleted' })) } });
@@ -142,7 +145,57 @@ describe('describeInterruptedDelete — 무엇이 지워졌고 무엇을 모르�
   });
 
   it('값이 비어 있어도 던지지 않는다', () => {
-    expect(describeInterruptedDelete(undefined)).toContain('선택 삭제가 중간에 멈췄습니다');
-    expect(describeInterruptedDelete({})).toContain('목록을 다시 읽었으니');
+    // 한 건 삭제도 이 문구를 쓴다 (#1390) — '선택 삭제'라고 하지 않고, 목록을 이미 읽었다고도 하지 않는다
+    expect(describeInterruptedDelete(undefined).startsWith('삭제가 중간에 멈췄습니다')).toBe(true);
+    expect(describeInterruptedDelete({})).toContain('목록을 다시 읽습니다');
+    expect(describeInterruptedDelete({})).not.toContain('읽었으니');
+  });
+});
+
+describe('히스토리 일괄 삭제 — 종류가 섞인 항목 (#1378)', () => {
+  const items = (n, kind = 'generation') => Array.from({ length: n }, (_, i) => ({ kind, id: `${kind}-${i}` }));
+  const okItems = (chunk) => ({ data: { deleted: chunk.length, skipped: 0, results: chunk.map((it) => ({ ...it, status: 'deleted' })) } });
+
+  it('HISTORY_BULK_DELETE_MAX 는 서버의 상한과 같다', () => {
+    const server = fs.readFileSync(path.resolve(__dirname, '../../../src/services/historyDeletion.js'), 'utf8');
+    const m = server.match(/const BULK_DELETE_MAX = (\d+);/);
+    expect(m).not.toBeNull();
+    expect(HISTORY_BULK_DELETE_MAX).toBe(Number(m[1]));
+  });
+
+  it('상한씩 나누고, 같은 항목은 한 번만 — 종류가 다르면 id 가 같아도 다른 항목이다', () => {
+    const list = [...items(250), { kind: 'generation', id: 'generation-0' }, { kind: 'chat', id: 'generation-0' }];
+    const chunks = chunkHistoryItems(list);
+    expect(chunks.map((c) => c.length)).toEqual([200, 51]);
+    expect(chunks[1].at(-1)).toEqual({ kind: 'chat', id: 'generation-0' });
+  });
+
+  it('종류와 id 만 보낸다 — 원본 문서 같은 덤은 떼고, 모양이 틀린 것은 버린다', () => {
+    expect(chunkHistoryItems([{ kind: 'chat', id: 7, raw: { big: true } }, null, {}, { kind: 'chat' }, { id: 'x' }, 'nope'])).toEqual([[{ kind: 'chat', id: '7' }]]);
+    expect(chunkHistoryItems(undefined)).toEqual([]);
+    expect(() => chunkHistoryItems(items(3), 0)).toThrow();
+  });
+
+  it('차례로 보내고 결과를 합친다', async () => {
+    const send = vi.fn(async (chunk) => okItems(chunk));
+    const totals = await bulkDeleteHistoryInChunks(items(450), send);
+    expect(send.mock.calls.map(([c]) => c.length)).toEqual([200, 200, 50]);
+    expect(totals.deleted).toBe(450);
+    expect(totals.results).toHaveLength(450);
+  });
+
+  it('중간에 실패하면 멈추고, 지워진 수 · 모르는 수 · 보내지 않은 수를 오류에 싣는다', async () => {
+    const send = vi.fn().mockImplementationOnce(async (chunk) => okItems(chunk)).mockRejectedValueOnce(new Error('boom'));
+    const error = await bulkDeleteHistoryInChunks(items(450), send).catch((e) => e);
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(error.partial.deleted).toBe(200);
+    expect(error.unknown).toBe(200);
+    expect(error.remaining).toBe(50);
+  });
+
+  it('고른 것이 없으면 아무것도 보내지 않는다', async () => {
+    const send = vi.fn();
+    expect((await bulkDeleteHistoryInChunks([], send)).deleted).toBe(0);
+    expect(send).not.toHaveBeenCalled();
   });
 });

@@ -898,7 +898,7 @@ function ImageGeneration() {
       onSuccess: (data) => {
         // 출력 형식에 맞춘 문구 (#805) — 오디오 작업판에서도 "이미지" 라고 뜨던 것
         toast.success(`${OUTPUT_NOUN[workboardData?.outputFormat] || '이미지'} 생성 작업이 시작되었습니다`);
-        queryClient.invalidateQueries({ queryKey: ['historyJobs'] });
+        queryClient.invalidateQueries({ queryKey: ['history'] });
         navigate('/jobs');
       },
       onError: (error) => {

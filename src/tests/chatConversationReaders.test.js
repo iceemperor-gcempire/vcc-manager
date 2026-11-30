@@ -175,7 +175,8 @@ describe('작업 히스토리에서 대화 삭제 (#1284)', () => {
     expect(res.status).toBe(200);
     expect(deleteOne).not.toHaveBeenCalled(); // 채팅 대화는 조건을 건 삭제 한 번으로 지운다
     expect(ConversationJob.deleteOne).toHaveBeenCalledWith(expect.objectContaining({ _id: 'c1', $or: expect.any(Array) }));
-    expect(ImageGenerationJob.updateMany).toHaveBeenCalledWith({ conversationId: 'c1' }, { $unset: { conversationId: 1 } });
+    // 그 대화 주인의 작업만 연결을 끊는다 (#1378)
+    expect(ImageGenerationJob.updateMany).toHaveBeenCalledWith({ conversationId: 'c1', userId: 'user-1' }, { $unset: { conversationId: 1 } });
   });
 
   test('응답을 받는 중인 채팅 대화는 409 — 지우지 않는다. 오래 멈춘 것은 지운다 (#1288)', async () => {
@@ -214,7 +215,16 @@ describe('작업 히스토리에서 대화 삭제 (#1284)', () => {
   test('보통 대화는 작업을 건드리지 않는다', async () => {
     const { res, deleteOne } = await remove(undefined);
     expect(res.status).toBe(200);
-    expect(deleteOne).toHaveBeenCalled();
+    // 보통 대화도 조건을 건 삭제 한 번으로 지운다 — 응답을 받는 중이면 지우지 않는다 (#1378)
+    expect(deleteOne).not.toHaveBeenCalled();
+    expect(ConversationJob.deleteOne).toHaveBeenCalledWith(expect.objectContaining({ _id: 'c1', $or: expect.any(Array) }));
     expect(ImageGenerationJob.updateMany).not.toHaveBeenCalled();
+  });
+
+  test('응답을 받는 중인 보통 대화도 409 — 지우지 않는다 (#1378)', async () => {
+    ConversationJob.findById.mockResolvedValue({ _id: 'c1', userId: 'user-1', status: 'processing', updatedAt: new Date() });
+    ConversationJob.deleteOne.mockClear();
+    expect((await request(app).delete('/api/conversations/c1')).status).toBe(409);
+    expect(ConversationJob.deleteOne).not.toHaveBeenCalled();
   });
 });

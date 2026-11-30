@@ -29,6 +29,7 @@ const { findLoraFolderViolation, findLoraFieldViolation } = require('../services
 const { findFieldValueViolation } = require('../services/fieldValueGuard');
 const { normalizeJobMemo } = require('../constants/jobMemo');
 const { deleteJobRecord, checkDeletable, claimPendingForDeletion } = require('../services/jobDeletionService');
+const { deleteJobById } = require('../services/historyDeletion');
 const { readBodyFlag, readQueryFlag, misplacedFlag } = require('../utils/booleanFlag');
 const { excludeSequenceStepJobs } = require('../utils/historyFilters');
 const { submitGenerationRequest, GenerationRequestError } = require('../services/generationRequest');
@@ -41,6 +42,8 @@ const { findUnusableAttachments, describeUnusableAttachments } = require('../ser
 // 중복 정의돼 있어 한쪽만 고치면 파이프라인에서만 층이 빠지는 사고가 났다.
 const { composeSystemPrompt, joinDocs } = require('../utils/promptComposition');
 const { loadGuidesForWorkboard } = require('../services/promptGuideService');
+const historyService = require('../services/historyService');
+const { withJobListFields } = require('../services/historyItems');
 
 // 프로젝트의 세계관 UploadedText 들 로드 (#396 → #400 일반화).
 // 더 이상 flag (isWorldviewTag) 가 아닌 name 으로 세계관 태그를 조회 — 일반화된 태그 시스템.
@@ -98,13 +101,7 @@ router.get('/my', requireAuth, async (req, res) => {
       filter.$or = [{ 'inputData.prompt': re }, { memo: re }];
     }
     
-    const jobs = await ImageGenerationJob.find(filter)
-      .select('-resolvedWorkflowData -workflowData')
-      .populate('workboardId', 'name')
-      .populate('resultImages')
-      .populate('resultVideos')
-      .populate('resultAudios')
-      .populate('inputData.tags', 'name color isProjectTag')
+    const jobs = await withJobListFields(ImageGenerationJob.find(filter))
       .sort({ createdAt: -1 })
       .skip(skip)
       .limit(parseInt(limit));
@@ -206,27 +203,12 @@ router.post('/bulk-delete', requireAuth, async (req, res) => {
     const results = [];
     const totals = { deleted: 0, skipped: 0, deletedImagesCount: 0, deletedVideosCount: 0, deletedAudiosCount: 0 };
     for (const id of [...new Set(ids)]) {
-      let job = null;
-      try {
-        job = await ImageGenerationJob.findById(id).populate('resultImages').populate('resultVideos').populate('resultAudios');
-      } catch (e) {
-        results.push({ id, status: 'skipped', reason: 'invalid id' });
+      const { status, reason, ...counts } = await deleteJobById(id, req.user, { deleteContent });
+      if (status !== 'deleted') {
+        results.push({ id, status: 'skipped', reason });
         totals.skipped++;
         continue;
       }
-      const check = checkDeletable(job, req.user);
-      if (!check.ok) {
-        results.push({ id, status: 'skipped', reason: check.reason });
-        totals.skipped++;
-        continue;
-      }
-      const claim = await claimPendingForDeletion(job);
-      if (!claim.ok) {
-        results.push({ id, status: 'skipped', reason: claim.reason });
-        totals.skipped++;
-        continue;
-      }
-      const counts = await deleteJobRecord(claim.job, { deleteContent });
       results.push({ id, status: 'deleted', ...counts });
       totals.deleted++;
       totals.deletedImagesCount += counts.deletedImagesCount;
@@ -337,6 +319,8 @@ router.patch('/:id/memo', requireAuth, async (req, res) => {
     }
 
     await ImageGenerationJob.updateOne({ _id: job._id }, { $set: { memo } });
+    // 메모는 히스토리 검색 대상이다 (#1348)
+    await historyService.refresh('ImageGenerationJob', job._id);
     res.json({ job: { _id: job._id, memo } });
   } catch (error) {
     res.status(500).json({ message: error.message });
@@ -564,7 +548,7 @@ router.post('/generate-prompt', requireAuth, async (req, res) => {
       // 프로젝트 태그 — 독자도 읽을 수 있는 프로젝트면 붙는다 (#923)
       const destTagId = resolveProjectTag({ viewer: req.user, project });
       const projectTagIds = destTagId ? [destTagId] : [];
-      conversation = await ConversationJob.create({
+      conversation = await historyService.create(ConversationJob, {
         userId: req.user._id,
         workboardId: workboard._id,
         projectId: projectId || undefined,
@@ -577,7 +561,7 @@ router.post('/generate-prompt', requireAuth, async (req, res) => {
         worldviewContext: worldviewContext || undefined,
         messages: messages.map((m) => ({ ...m, createdAt: new Date() })),
         status: 'processing',
-      });
+      }, { workboardName: workboard.name, outputFormat: workboard.outputFormat });
     }
 
     // ── 여기서부터 SSE 스트리밍 (#490) ──

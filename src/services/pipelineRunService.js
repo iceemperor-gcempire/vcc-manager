@@ -212,7 +212,7 @@ async function callTextWorkboard({ userId, run, textWorkboard, inputData, defini
   const destTagId = resolveProjectTag({ viewer, project: destProject });
   const projectTagIds = destTagId ? [destTagId] : [];
 
-  const conversation = await ConversationJob.create({
+  const conversation = await require('./historyService').create(ConversationJob, {
     userId,
     workboardId: workboard._id,
     projectId: destProject?._id || run.projectId,
@@ -227,7 +227,7 @@ async function callTextWorkboard({ userId, run, textWorkboard, inputData, defini
     worldviewContext: worldviewContext || undefined,
     messages: messages.map((m) => ({ ...m, createdAt: new Date() })),
     status: 'processing',
-  });
+  }, { workboardName: workboard.name, outputFormat: workboard.outputFormat });
 
   const chatService = server.serverType === 'Gemini' ? geminiService : openAIChatService;
   let result, usage;

@@ -163,6 +163,7 @@ async function runChatTurn({ user, conversation, workboard, emit = () => {}, log
     conversation.error = { message };
     conversation.completedAt = new Date();
     await conversation.save();
+    await require('./historyService').refresh('ConversationJob', conversation._id); // 히스토리에서의 자리 = 마지막으로 쓴 시각 (#1348)
     log(`[chat] turn failed conversation=${conversation._id} savedRounds=${savedRounds} jobs=${state.jobIds.length} error=${rawMessage}`);
     emit('error', { message, jobIds: state.jobIds });
     return { ok: false, error: message, usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 }, jobIds: state.jobIds, rounds: savedRounds, limitReached: false };
@@ -243,6 +244,7 @@ async function runChatTurn({ user, conversation, workboard, emit = () => {}, log
   conversation.error = undefined;
   conversation.completedAt = new Date();
   await conversation.save();
+  await require('./historyService').refresh('ConversationJob', conversation._id); // 히스토리에서의 자리 = 마지막으로 쓴 시각 (#1348)
   if (typeof workboard.incrementUsage === 'function') await workboard.incrementUsage();
 
   log(`[chat] turn done conversation=${conversation._id} rounds=${result.rounds} toolCalls=${result.toolCalls} jobs=${state.jobIds.length} limitReached=${result.limitReached}`);
@@ -276,6 +278,7 @@ async function finishInterruptedTurn({ conversation, jobs, emit = () => {}, log 
   conversation.error = undefined;
   conversation.completedAt = new Date();
   await conversation.save();
+  await require('./historyService').refresh('ConversationJob', conversation._id); // 히스토리에서의 자리 = 마지막으로 쓴 시각 (#1348)
   log(`[chat] interrupted turn closed without rerun conversation=${conversation._id} jobs=${jobIds.length}`);
   const usage = { promptTokens: 0, completionTokens: 0, totalTokens: 0 };
   emit('token', { delta: content });

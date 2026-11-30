@@ -1,8 +1,8 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import toast from 'react-hot-toast';
-import { conversationAPI, jobAPI, userAPI } from '../services/api';
+import { historyAPI, jobAPI, userAPI } from '../services/api';
 import { useConfirm } from '../components/common/ConfirmDialog';
-import { bulkDeleteInChunks, describeInterruptedDelete } from '../utils/bulkDeleteChunks';
+import { bulkDeleteHistoryInChunks, describeInterruptedDelete } from '../utils/bulkDeleteChunks';
 
 // 작업(job) 공통 액션 — 재시도 / 취소 / 삭제 (#728).
 //
@@ -14,13 +14,28 @@ import { bulkDeleteInChunks, describeInterruptedDelete } from '../utils/bulkDele
 // 액션을 여기로 모아 한쪽에만 기능이 붙는 사고를 구조적으로 막는다.
 //
 // invalidateKeys: 액션 성공 후 무효화할 쿼리 키 배열 (화면마다 다름)
+// viewStamp: (선택) 삭제 확인을 연 때와 누른 때의 화면 조건을 견줄 값을 주는 함수
 
 const asKeyArray = (keys) =>
   (Array.isArray(keys) ? keys : [keys]).filter(Boolean).map((k) => (Array.isArray(k) ? k : [k]));
 
-export function useJobActions({ invalidateKeys }) {
+export function useJobActions({ invalidateKeys, viewStamp }) {
   const queryClient = useQueryClient();
   const confirm = useConfirm();
+
+  // 삭제 확인 — 확인창을 연 때와 누른 때의 화면이 같을 때만 지운다 (#1348).
+  // 확인창은 화면 바깥에 떠 있어서, 열어 둔 채 탭 · 검색어를 바꾸거나 다른 화면으로 가도 남는다.
+  // viewStamp: 지금 화면의 조건을 나타내는 값을 돌려주는 함수 (화면을 떠났으면 null). 없으면 견주지 않는다
+  const confirmInView = async (options) => {
+    const opened = viewStamp ? viewStamp() : undefined;
+    const ok = await confirm(options);
+    if (!ok) return false;
+    if (viewStamp && viewStamp() !== opened) {
+      toast.error('목록이 바뀌어 지우지 않았습니다. 다시 확인해 주세요.');
+      return false;
+    }
+    return true;
+  };
 
   const { data: profileData } = useQuery({ queryKey: ['userProfile'], queryFn: () => userAPI.getProfile() });
   const preferences = profileData?.data?.user?.preferences || {};
@@ -61,16 +76,25 @@ export function useJobActions({ invalidateKeys }) {
   // 선택 삭제 (#902) — 단건 remove 와 같은 설정(deleteContentWithHistory)·같은 확인 문구 체계
   const bulkDeleteMutation = useMutation({
     // 서버는 한 번에 200건까지만 받는다 — 나눠서 차례로 보내고 결과를 합친다 (#1345)
-    mutationFn: ({ ids, deleteContent }) => bulkDeleteInChunks(ids, (chunk) => jobAPI.bulkDelete(chunk, deleteContent)),
+    // 종류가 섞여도 한 API 로 보낸다 (#1378). 응답은 { success, data } 라 data 를 꺼내 준다
+    mutationFn: ({ items, deleteContent }) => bulkDeleteHistoryInChunks(items, async (chunk) => ({ data: (await historyAPI.bulkDelete(chunk, deleteContent)).data?.data })),
     onSuccess: (totals) => {
       const { deleted = 0, skipped = 0, deletedImagesCount = 0, deletedVideosCount = 0, deletedAudiosCount = 0 } = totals || {};
       const content = deletedImagesCount + deletedVideosCount + deletedAudiosCount;
-      toast.success(`${deleted}개 작업 삭제${content ? ` (콘텐츠 ${content}개 포함)` : ''}${skipped ? ` · ${skipped}개 건너뜀` : ''}`);
+      // 건너뛴 사유는 서버가 준 것을 보인다 (진행 중 · 이미 없음 등)
+      const why = (totals?.results || []).find((r) => r.status === 'skipped' && r.reason)?.reason;
+      // 하나도 지워지지 않았으면 성공이라고 알리지 않는다 (#1390 — 한 건 삭제도 이 경로로 온다)
+      if (deleted === 0) toast.error(`지우지 못했습니다${skipped > 1 ? ` (${skipped}개)` : ''}${why ? ` — ${why}` : ''}`);
+      else toast.success(`${deleted}개 삭제${content ? ` (콘텐츠 ${content}개 포함)` : ''}${skipped ? ` · ${skipped}개 건너뜀${why ? ` (${why})` : ''}` : ''}`);
       if (content) {
         queryClient.invalidateQueries({ queryKey: ['generatedImages'] });
         queryClient.invalidateQueries({ queryKey: ['generatedVideos'] });
+        queryClient.invalidateQueries({ queryKey: ['generatedAudios'] });
       }
-      invalidate();
+      // 종류가 섞여 지워진다 — 대화 · 실행을 보여 주는 다른 화면도 다시 읽게 한다
+      invalidateConversations(); // 히스토리 목록 · 건수도 여기서 한 번 다시 읽는다
+      queryClient.invalidateQueries({ queryKey: ['pipelineRuns'] });
+      queryClient.invalidateQueries({ queryKey: ['sequenceRuns'] });
     },
     onError: (error) => {
       const reason = error.response?.data?.message || error.message;
@@ -116,7 +140,7 @@ export function useJobActions({ invalidateKeys }) {
     const contentCount = (job.resultImages?.length || 0) + (job.resultVideos?.length || 0) + (job.resultAudios?.length || 0);
     const withContent = !!preferences.deleteContentWithHistory && contentCount > 0;
 
-    const ok = await confirm(
+    const ok = await confirmInView(
       withContent
         ? {
             title: '작업과 콘텐츠를 함께 삭제하시겠습니까?',
@@ -133,79 +157,67 @@ export function useJobActions({ invalidateKeys }) {
     if (ok) deleteMutation.mutate({ id: job._id, deleteContent: withContent });
   };
 
-  // 대화(텍스트 생성) 삭제 (#1188) — 작업이 아니라 conversations API 로 지운다.
-  // 대화에서 저장한 텍스트(내 텍스트)는 남는다. AI 프롬프트 생성 화면의 대화 기록 패널과 같은 동작이다.
+  // 대화를 보여 주는 다른 화면(AI 프롬프트 생성의 대화 기록 등)도 다시 읽게 한다.
+  // 대화 한 건의 삭제도 removeMany 로 간다 (#1390) — 대화 삭제 API 는 id 만 받아 종류를 견주지 못한다
   const invalidateConversations = () => {
     invalidate();
     queryClient.invalidateQueries({ queryKey: ['conversations'] });
   };
-  const convDeleteMutation = useMutation({
-    mutationFn: (id) => conversationAPI.delete(id),
-    onSuccess: () => { toast.success('대화를 삭제했습니다'); invalidateConversations(); },
-    onError: (error) => toast.error('삭제 실패: ' + (error.response?.data?.message || error.message)),
-  });
-  const removeConversation = async (conv) => {
-    const ok = await confirm({
-      title: '이 대화를 삭제하시겠습니까?',
-      description: '대화에서 저장한 텍스트는 보존됩니다.',
-      confirmLabel: '삭제',
-    });
-    if (ok) convDeleteMutation.mutate(conv._id);
-  };
-  // 대화는 일괄 API 가 없어 한 건씩 보낸다. 선택한 것만큼이라 수가 적다.
-  const deleteConversations = async (convs) => {
-    const results = await Promise.allSettled(convs.map((c) => conversationAPI.delete(c._id)));
-    const failed = results.filter((r) => r.status === 'rejected').length;
-    const deleted = results.length - failed;
-    if (deleted > 0) toast.success(`${deleted}개 대화 삭제${failed ? ` · ${failed}개 실패` : ''}`);
-    else toast.error(`대화 ${failed}개를 삭제하지 못했습니다`);
-    invalidateConversations();
-    return { deleted, failed };
-  };
-
   /**
-   * 여러 항목 삭제 — 확인 후 실행.
+   * 히스토리에서 고른 것을 지운다 — 확인 후 실행. 종류(작업 · 대화 · 실행)가 섞여도 한 번에 보낸다 (#1378).
    * **고른 것이 전부 지워졌을 때만 true** 를 돌려준다 (화면이 선택 모드를 끝내도록).
    * 취소했거나, 일부가 건너뛰어졌거나, 중간에 실패했으면 false — 화면은 선택 모드를 유지하고,
    * 지워진 행은 목록을 다시 읽으며 선택에서 빠진다. 남은 것은 체크된 채로 보인다 (#1345).
-   * conversations: 함께 지울 대화 (#1188). 작업과 한 번에 확인받는다.
+   *
+   * @param {Array<{ kind: string, id: string, raw?: object }>} picked kind 는 서버의 종류
+   *   (generation · conversation · chat · pipelineRun · sequenceRun), raw 는 원본(콘텐츠 건수를 세는 데 쓴다)
    */
-  const removeMany = async (jobs, conversations = []) => {
-    const list = (jobs || []).filter(Boolean);
-    const convs = (conversations || []).filter(Boolean);
-    if (list.length === 0 && convs.length === 0) return false;
-    const contentCount = list.reduce((n, j) => n + (j.resultImages?.length || 0) + (j.resultVideos?.length || 0) + (j.resultAudios?.length || 0), 0);
+  const removeMany = async (picked) => {
+    const list = (picked || []).filter((p) => p && p.kind && p.id);
+    if (list.length === 0) return false;
+    const of = (...kinds) => list.filter((p) => kinds.includes(p.kind));
+    const jobs = of('generation');
+    const convs = of('conversation', 'chat');
+    const runs = of('pipelineRun', 'sequenceRun');
+    const contentCount = jobs.reduce((n, p) => n + (p.raw?.resultImages?.length || 0) + (p.raw?.resultVideos?.length || 0) + (p.raw?.resultAudios?.length || 0), 0);
     const withContent = !!preferences.deleteContentWithHistory && contentCount > 0;
-    const ok = await confirm(convs.length === 0
+    const parts = [jobs.length && `작업 ${jobs.length}개`, convs.length && `대화 ${convs.length}개`, runs.length && `실행 기록 ${runs.length}개`].filter(Boolean);
+    const onlyJobs = convs.length === 0 && runs.length === 0;
+    const ok = await confirmInView(onlyJobs
       ? (withContent
-        ? { title: `${list.length}개 작업과 콘텐츠를 함께 삭제하시겠습니까?`, description: `연관된 ${contentCount}개의 콘텐츠(이미지/동영상/오디오)도 같이 삭제됩니다.`, danger: true, confirmLabel: '모두 삭제' }
-        : { title: `${list.length}개 작업 히스토리를 삭제하시겠습니까?`, description: '생성된 콘텐츠는 보존됩니다.', confirmLabel: '삭제' })
+        ? { title: `${jobs.length}개 작업과 콘텐츠를 함께 삭제하시겠습니까?`, description: `연관된 ${contentCount}개의 콘텐츠(이미지/동영상/오디오)도 같이 삭제됩니다.`, danger: true, confirmLabel: '모두 삭제' }
+        : { title: `${jobs.length}개 작업 히스토리를 삭제하시겠습니까?`, description: '생성된 콘텐츠는 보존됩니다.', confirmLabel: '삭제' })
       : {
-          title: `${[list.length && `작업 ${list.length}개`, `대화 ${convs.length}개`].filter(Boolean).join('와 ')}를 삭제하시겠습니까?`,
+          title: `${parts.join(' · ')}를 삭제하시겠습니까?`,
           description: [
-            withContent ? `작업에 연관된 ${contentCount}개의 콘텐츠(이미지/동영상/오디오)도 같이 삭제됩니다.` : (list.length ? '생성된 콘텐츠는 보존됩니다.' : ''),
-            '대화에서 저장한 텍스트는 보존됩니다.',
+            withContent ? `작업에 연관된 ${contentCount}개의 콘텐츠(이미지/동영상/오디오)도 같이 삭제됩니다.` : (jobs.length ? '생성된 콘텐츠는 보존됩니다.' : ''),
+            convs.length ? '대화에서 저장한 텍스트는 보존됩니다.' : '',
+            of('sequenceRun').length ? '작업 절차 실행은 그 단계의 작업 기록도 함께 지워집니다 (만든 콘텐츠는 남습니다).' : '',
+            withContent ? '' : '되돌릴 수 없습니다.', // 콘텐츠까지 지울 때는 확인창이 같은 경고를 붙인다
           ].filter(Boolean).join(' '),
           danger: withContent,
           confirmLabel: withContent ? '모두 삭제' : '삭제',
         }
     );
     if (!ok) return false;
-    let allDeleted = true;
-    if (list.length) {
-      try {
-        const totals = await bulkDeleteMutation.mutateAsync({ ids: list.map((j) => j._id), deleteContent: withContent });
-        if ((totals?.skipped || 0) > 0 || (totals?.deleted || 0) < list.length) allDeleted = false;
-      } catch (error) {
-        // 알림은 onError 가 띄웠다. 작업 삭제가 멈췄으면 대화도 지우지 않는다 — 무엇이 남았는지 사람이 먼저 본다
-        return false;
+    // 콘텐츠까지 지우는 것은 **확인창에서 센 작업에만** 건다. 고를 때 결과가 없던 작업(대기 중 등)은 콘텐츠를 남기고
+    // 지운다 — 확인창이 떠 있는 사이 결과가 생겨도, 세지 않은 콘텐츠를 지우지 않는다
+    const hasContent = (p) => p.kind === 'generation' && ((p.raw?.resultImages?.length || 0) + (p.raw?.resultVideos?.length || 0) + (p.raw?.resultAudios?.length || 0)) > 0;
+    const asItems = (group) => group.map((p) => ({ kind: p.kind, id: p.id }));
+    const groups = withContent
+      ? [{ items: asItems(list.filter(hasContent)), deleteContent: true }, { items: asItems(list.filter((p) => !hasContent(p))), deleteContent: false }]
+      : [{ items: asItems(list), deleteContent: false }];
+    try {
+      let deleted = 0; let skipped = 0;
+      for (const group of groups.filter((g) => g.items.length)) {
+        const totals = await bulkDeleteMutation.mutateAsync(group);
+        deleted += totals?.deleted || 0; skipped += totals?.skipped || 0;
       }
+      return skipped === 0 && deleted >= list.length;
+    } catch (error) {
+      // 알림은 onError 가 띄웠다 — 무엇이 남았는지 사람이 먼저 본다
+      return false;
     }
-    if (convs.length) {
-      const result = await deleteConversations(convs);
-      if (result.failed > 0) allDeleted = false;
-    }
-    return allDeleted;
   };
 
   return {
@@ -213,11 +225,10 @@ export function useJobActions({ invalidateKeys }) {
     cancel,
     remove,
     removeMany,
-    removeConversation,
     saveMemo,
     isSavingMemo: memoMutation.isPending,
     preferences,
-    isPending: retryMutation.isPending || cancelMutation.isPending || deleteMutation.isPending || bulkDeleteMutation.isPending || convDeleteMutation.isPending,
+    isPending: retryMutation.isPending || cancelMutation.isPending || deleteMutation.isPending || bulkDeleteMutation.isPending,
   };
 }
 
