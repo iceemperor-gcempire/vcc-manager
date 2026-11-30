@@ -21,6 +21,7 @@ const { WORKBOARD_EXPORT_VERSION, APP_VERSION, buildWorkboardExportEntry } = req
 const { normalizePromptEnhance } = require('../utils/promptEnhance');
 const { removeTagFromAllItems } = require('../services/tagCleanup');
 const { isBuiltinTagName } = require('../services/deletionGuards');
+const historyService = require('../services/historyService');
 const router = express.Router();
 
 // 아직 끝나지 않은 파이프라인 실행의 상태
@@ -365,7 +366,11 @@ router.delete('/:id', requireAuth, async (req, res) => {
     // 위의 확인과 여기 사이에 시작된 실행이 있어도 도는 기록은 지우지 않는다 (워커가 "파이프라인이 삭제됨"으로 끝낸다).
     // 어느 단계에서 실패해도 프로젝트는 남고, 다시 지우면 이어서 끝난다.
     const pipelines = await Pipeline.deleteMany({ projectId: project._id });
+    // 이 프로젝트의 실행 id 를 먼저 읽어 둔다 — 지운 뒤에 **원본이 사라진 것의** 줄만 거둔다 (#1348).
+    // 읽는 것과 지우는 것 사이에 끝난 실행이 있어도 빠지지 않게 전부 읽는다. 도는 실행은 남고 줄도 남는다
+    const runIds = await historyService.idsOf(PipelineRun, { projectId: project._id });
     const runs = await PipelineRun.deleteMany({ projectId: project._id, status: { $nin: ACTIVE_RUN_STATUSES } });
+    await historyService.forget('PipelineRun', runIds);
     console.log(`🗑️  프로젝트 삭제 ${project._id}: 파이프라인 ${pipelines.deletedCount ?? 0}개 · 실행 기록 ${runs.deletedCount ?? 0}건`);
 
     // 전용 태그 삭제

@@ -183,6 +183,62 @@ VCC Manager 의 REST API 엔드포인트 목록. 모든 요청의 기본 URL 은
 }
 ```
 
+## 작업 히스토리 (History, #1348)
+
+생성 작업 · 대화 · 채팅 · 파이프라인 실행 · 작업 절차 실행을 한 목록으로 준다. 본인 것만 본다. 종류별 목록(`/jobs/my`, `/conversations/my`, `/dashboard/pipeline-runs`, `/sequence-runs`)은 그대로 있다.
+
+작업 절차의 단계가 만든 작업 · 대화는 목록에 따로 나오지 않고 그 실행 한 줄로 나온다. 파이프라인의 단계가 만든 작업은 실행과 별개로 각각 나온다.
+
+| Method | Endpoint | 설명 | 인증 |
+|---|---|---|---|
+| `GET` | `/history` | 한 쪽 — 최근 것부터 | Yes |
+| `GET` | `/history/counts` | 종류별 건수 — `q` 를 주면 그 검색 결과 안에서 센다 | Yes |
+| `POST` | `/history/bulk-delete` | 고른 것을 한 번에 지운다 (종류가 섞여도 된다) | Yes |
+
+`GET /history` 의 쿼리:
+
+| 값 | 뜻 |
+|---|---|
+| `type` | `image` · `video` · `audio` · `text` · `pipeline`. 없거나 `all` 이면 전부. 생성 작업의 종류는 결과물이 아니라 작업판의 출력 종류다 (실패한 영상 작업도 `video`). 대화 · 채팅은 `text`, 파이프라인 실행 · 작업 절차 실행은 `pipeline` |
+| `q` | 검색어 (200자까지, 글자 그대로 · 대소문자 무시). 찾는 곳: 작업판 이름 · 모델 이름 · 프롬프트 · 메모(생성 작업), 작업판 이름 · 모델 이름 · 첫 질문(대화), 작업판 이름 · 모델 이름 · 제목(채팅), 파이프라인 · 작업 절차 이름과 첫 입력(실행). 작업판 이름은 기록을 쓸 때의 이름이다 — 판 이름을 바꿔도 옛 작업은 메모를 고치거나 관리자가 다시 맞추기 전까지 옛 이름으로 찾힌다 |
+| `before` | 앞 응답의 `nextBefore`. 쪽 번호가 아니라 마지막 항목의 위치로 이어 받는다 — 받는 사이 새 작업이 생겨도 겹치거나 빠지지 않는다 |
+| `limit` | 1~100, 기본 20 |
+
+형식이 틀린 값은 400 이다.
+
+```json
+{ "success": true, "data": {
+  "items": [ { "kind": "generation", "mediaType": "image", "occurredAt": "…", "item": { } } ],
+  "nextBefore": "1795916002119_6b0b80e279b5d9245c718e14",
+  "hasMore": true
+} }
+```
+
+- `kind` 는 `generation` · `conversation` · `chat` · `pipelineRun` · `sequenceRun`. `item` 은 그 종류의 목록 API 가 주는 항목과 같은 모양이다 (`/jobs/my` 의 작업, `/conversations/my` 의 대화, `/dashboard/pipeline-runs` 의 실행). 작업 절차 실행은 목록에 보일 것만 준다 (이름 · 상태 · 단계 진행 · 첫 입력 · 담는 프로젝트 이름) — 단계 결과는 `/sequence-runs/:runId` 로 읽는다. 상태는 `item` 에 있다
+- 순서는 `occurredAt` 최근 순이다. 만든 시각이고, 채팅만 마지막으로 쓴 시각이다
+- 한 쪽의 `items` 가 `limit` 보다 적을 수 있다. 더 있는지는 `hasMore` 로 본다
+- `GET /history/counts` → `{ "counts": { "all", "image", "video", "audio", "text", "pipeline" } }`. 히스토리 기록을 센 값이라, 막 지운 직후처럼 잠깐 목록보다 하나쯤 많을 수 있다
+- MCP 전용 키(`vccm_`)로는 쓸 수 없다 (허용 목록에 없음)
+
+관리자는 `POST /admin/integrity/rebuild-history` 로 히스토리 기록을 원본에 맞춰 전부 다시 쓸 수 있다 (화면의 "작업 히스토리 다시 맞추기"). 원본(작업 · 대화 · 실행)은 건드리지 않고 기록만 고친다. 이미 도는 중이면 409. 관리자 계정의 범용 키로도 되고 MCP 전용 키로는 안 된다.
+
+### `POST /history/bulk-delete`
+
+```json
+{ "items": [ { "kind": "generation", "id": "<id>" }, { "kind": "chat", "id": "<id>" } ], "deleteContent": false }
+```
+
+- `items` 는 1~200개. `kind` 는 `generation` · `conversation` · `chat` · `pipelineRun` · `sequenceRun`, `id` 는 그 원본의 id 다. `kind` 와 `id` 가 어긋나면 그 항목은 지우지 않는다
+- **본인 것만 지운다** — 관리자 계정이어도 남의 것은 없는 것으로 본다
+- `deleteContent` (참 · 거짓, 기본 거짓): 생성 작업의 결과물(이미지 · 영상 · 오디오)도 함께 지울지. 다른 종류에는 영향이 없다
+- 형식이 틀린 요청(목록이 아님 · 비어 있음 · 200개 초과 · 모르는 종류 · id 형식 · `deleteContent` 가 참 · 거짓이 아님)은 **아무것도 지우지 않고** 400 이다
+- 건별로 종류의 삭제 규칙을 따른다. 못 지운 항목은 건너뛰고 사유를 돌려준다:
+  - 생성 작업: 처리 중이면 건너뛴다. 대기 중이면 먼저 취소한 뒤 지운다
+  - 대화 · 채팅: 응답을 받는 중이면 건너뛴다 (프롬프트 대화도 같다). 채팅에서 만든 작업은 남고 연결만 끊긴다
+  - 작업 절차 실행: 진행 중이거나 아직 도는 단계 작업이 있으면 건너뛴다. 단계의 작업 기록 · 대화를 함께 지우고 **만든 콘텐츠는 남긴다**
+  - 파이프라인 실행: 진행 중이면 건너뛴다. 실행 기록만 지운다 (단계가 만든 작업은 히스토리에 따로 남는다)
+- 응답: `{ "success": true, "data": { "deleted", "skipped", "deletedImagesCount", "deletedVideosCount", "deletedAudiosCount", "results": [ { "kind", "id", "status": "deleted" | "skipped", "reason"? } ] } }`
+
 ## 채팅 (Chat, #1267)
 
 채팅 화면의 대화. 대화는 `ConversationJob`(`kind: 'chat'`)이고, 대화에서 만든 생성 작업은 보통 작업(`/jobs`)이다. 대화와 생성 작업은 본인 것만 다루고, 작업판은 계정의 접근 권한으로 거른다.
@@ -190,8 +246,9 @@ VCC Manager 의 REST API 엔드포인트 목록. 모든 요청의 기본 URL 은
 | Method | Endpoint | Description | Auth |
 |:---:|---|---|:---:|
 | `GET` | `/chat/workboards` | 대화 상대로 쓸 수 있는 텍스트 작업판 (사용량 순). `textWorkboards` 는 접근 가능한 켜진 텍스트 판 전체 수 | Yes |
-| `GET` | `/chat/sessions` | 내 채팅 대화 목록 (최근에 쓴 순, 메시지 제외) — `page`, `limit`(기본 30, 최대 100). 항목마다 `turnInProgress` | Yes |
+| `GET` | `/chat/sessions` | 내 채팅 대화 목록 (최근에 쓴 순, 메시지 제외) — `limit`(기본 30, 최대 100). 이어 읽기는 `before`(앞서 받은 마지막 항목의 `updatedAt`) + `beforeId`(그 항목의 id) — `page` 도 받지만 읽는 사이 순서가 밀리면 항목이 빠질 수 있다. 응답의 `pagination.total` 은 전체 대화 수. 항목마다 `turnInProgress` | Yes |
 | `GET` | `/chat/sessions/:id` | 대화 전체 + 이 대화에서 만든 작업(결과 미디어 포함) + `turnInProgress` | Yes |
+| `GET` | `/chat/sessions/:id/jobs` | 이 대화에서 만든 작업만 (결과 미디어 포함) — 응답을 스트림으로 받는 동안 작업 진행을 볼 때 | Yes |
 | `PATCH` | `/chat/sessions/:id` | 제목 변경 — `{ title }` 1~200자 | Yes |
 | `DELETE` | `/chat/sessions/:id` | 대화 삭제. 만든 작업은 남고 연결만 끊긴다. 응답 중이면 409 | Yes |
 | `POST` | `/chat/messages` | 메시지 보내기 — 응답은 SSE (아래) | Yes |
@@ -210,7 +267,7 @@ MCP 전용 키(`vccm_`)로는 쓸 수 없다 (허용 목록에 없음).
 
 - 새 대화는 `workboardId`, 이어가기는 `sessionId` 를 준다 (`sessionId` 가 있으면 판은 대화에 저장된 것을 쓴다)
 - `text` 는 필수, 20000자까지. `imageIds` 는 내가 올리거나 만든 이미지의 id, 4개까지
-- `requestId` 는 선택이다 (영문·숫자·`-`·`_` 8~64자, 보통 UUID). 응답을 받기 전에 연결이 끊겨 저장됐는지 모를 때 **같은 `requestId` 로 다시 보내면** 한 번만 받는다 — 이미 받은 요청이면 메시지를 다시 붙이지도 턴을 다시 돌리지도 않고 `session` → `duplicate` 이벤트만 보내고 닫는다. 메시지만 저장되고 턴이 죽은 요청(저장 직후 서버가 내려간 경우)이면 메시지를 다시 붙이지 않고 그 턴을 돌린다. 새 전송마다 새 값을 쓴다
+- `requestId` 는 선택이다 (영문·숫자·`-`·`_` 8~64자, 보통 UUID). 응답을 받기 전에 연결이 끊겨 저장됐는지 모를 때 **같은 `requestId` 로 다시 보내면** 한 번만 받는다 — 이미 받은 요청이면 메시지를 다시 붙이지도 턴을 다시 돌리지도 않고 `session` → `duplicate` 이벤트만 보내고 닫는다. 메시지만 저장되고 턴이 죽은 요청(저장 직후 서버가 내려간 경우)이면 메시지를 다시 붙이지 않고 그 턴을 돌린다. 다만 그 턴이 이미 생성 작업을 등록해 뒀으면 다시 돌리지 않고, 등록된 작업을 알리는 답(`job` → `token` → `done`)으로 턴을 닫는다. 새 전송마다 새 값을 쓴다
 - 스트림이 열리기 전의 거절은 보통 JSON 오류다: 400(입력·첨부, 채팅 상대로 못 쓰는 판, 이어가는 대화의 판이 없어졌거나 권한이 빠짐), 404(내 대화가 아님·없음, 새 대화의 판이 없거나 접근 불가), 409(그 대화가 아직 응답 중)
 - 스트림이 열린 뒤에는 클라이언트가 연결을 끊어도 서버는 턴을 끝까지 돌리고 저장한다. 다시 붙을 때는 `GET /chat/sessions/:id` 의 `turnInProgress` 가 false 가 될 때까지 읽는다. 응답 중인 채로 10분 넘게 갱신이 없는 대화도 false 가 되므로(서버 재시작 등으로 멈춘 턴), 답이 왔는지는 `session.status` 와 메시지로 본다
 
@@ -223,7 +280,7 @@ SSE 이벤트 (`event:` + JSON `data:`):
 | `tool_call` | `{ id, name, arguments }` | LLM 이 도구를 부름 (`find_workboards`, `get_workboard`, `generate` 등) |
 | `tool_result` | `{ id, name, outcome, failed }` | 도구 실행 끝 — `outcome` 은 `ok` / `unknown_tool` / `bad_arguments` / `handler_error`. `ok` 는 도구가 돌았다는 뜻이고, 도구가 오류를 돌려줬으면(없는 판, 값 거절 등) `failed` 가 true 다 |
 | `round` | `{ round }` | 도구 한 차례(호출과 결과)가 저장됨 |
-| `job` | `{ jobId, status, workboard: { id, name, output } }` | 생성 작업이 등록됨. 진행은 `/chat/sessions/:id` 또는 `/jobs/:id` 로 본다 |
+| `job` | `{ jobId, status, workboard: { id, name, output } }` | 생성 작업이 등록됨. 진행은 `/chat/sessions/:id/jobs` 또는 `/jobs/:id` 로 본다 |
 | `duplicate` | `{ sessionId }` | 이미 받은 `requestId` — 턴을 돌리지 않았다. `GET /chat/sessions/:id` 로 저장본을 읽는다 (앞선 턴이 아직 돌고 있으면 `turnInProgress`) |
 | `done` | `{ conversationId, content, usage, jobIds, limitReached }` | 턴 끝 |
 | `error` | `{ message, jobIds? }` | 턴 실패 — 대화에 `status: 'failed'` 와 사유가 남는다. 이미 등록된 작업은 그대로 돈다. 턴 밖에서 난 오류는 `message` 만 온다 |
@@ -284,6 +341,7 @@ SSE 이벤트 (`event:` + JSON `data:`):
 | Method | Path | 설명 |
 |---|---|---|
 | POST | `/api/projects/:projectId/pipeline-runs` | 실행 시작. body: `pipelineId`, `initialPrompt`, `targetProjectId?` |
+| DELETE | `/api/projects/:projectId/pipeline-runs/:runId` | 내 실행 기록 삭제. 실행 기록만 지운다 (단계가 만든 작업 · 결과물은 남는다). **진행 중이면 400** — 끝나거나 취소된 뒤에 지운다 |
 
 - `targetProjectId` (선택): 결과물(생성 이미지·대화 기록)에 붙을 프로젝트. 생략하면 파이프라인의 프로젝트. 실행자가 읽을 수 있는 프로젝트여야 하며 아니면 400 (존재 여부는 노출하지 않음).
 - 공유 프로젝트(#802)의 파이프라인을 독자가 실행하면 단계의 시스템 프롬프트·컨텍스트 문서·사전 첨부 이미지는 **프로젝트 소유자 기준**으로 주입된다 (#923). 문서 자체의 열람 권한은 열리지 않는다 — 실행 시 주입 전용.

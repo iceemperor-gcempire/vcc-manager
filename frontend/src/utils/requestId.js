@@ -32,3 +32,24 @@ export const mayHaveBeenSaved = (status) => !status || status >= 500 || status =
  * (새 대화 → 저장된 그 대화로 옮겨 다시 보내는 경우는 같은 전송일 수 있어 가르지 않는다)
  */
 export const sameTarget = (pending, { sessionId, workboardId }) => !(pending && pending.workboardId && !sessionId && workboardId && pending.workboardId !== workboardId);
+
+/**
+ * 저장 여부를 모른 채 실패한 전송들 가운데, 지금 보내는 것과 "같은 전송" 인 것을 고른다 (#1342).
+ * 실패는 보낸 곳(대화 id, 새 대화는 newKey)마다 하나씩 든다 — 한 벌만 두면 다른 대화로 보내는 순간 지워져,
+ * 되돌아와 다시 보낼 때 새 요청으로 올라간다 (같은 메시지 · 같은 생성이 한 번 더).
+ * 저장된 대화에서 보낼 때는 새 대화에서 실패한 것도 본다: 그 첫 전송이 저장돼 지금 이 대화가 됐을 수 있다.
+ * @returns {{ from: string, pending: object } | null}
+ */
+export function findRetry(retries, { draftKey, newKey, key, target, now = Date.now() }) {
+  for (const from of draftKey === newKey ? [newKey] : [draftKey, newKey]) {
+    const pending = (retries || {})[from];
+    if (pending && pending.key === key && now - pending.at < RETRY_WINDOW_MS && sameTarget(pending, target)) return { from, pending };
+  }
+  return null;
+}
+
+/** 기한이 지난 실패를 지운다 (제자리에서) — 다시 보내지 않은 대화의 글 · 첨부 id 가 화면을 떠날 때까지 남지 않게 */
+export function pruneRetries(retries, now = Date.now()) {
+  for (const k of Object.keys(retries)) if (now - retries[k].at >= RETRY_WINDOW_MS) delete retries[k];
+  return retries;
+}

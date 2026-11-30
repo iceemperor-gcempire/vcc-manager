@@ -10,6 +10,7 @@
 const mongoose = require('mongoose');
 const Workboard = require('../models/Workboard');
 const ImageGenerationJob = require('../models/ImageGenerationJob');
+const { hideAddresses } = require('../utils/hideAddresses');
 const User = require('../models/User');
 const ConversationJob = require('../models/ConversationJob');
 const { isBackupInProgress, isRestoreInProgress } = require('../middleware/backupLock');
@@ -246,10 +247,13 @@ function createChatTools({ user, conversation, onJob, deadlineAt = Infinity, log
         return { error: '서버가 백업 또는 복원 중이라 지금은 만들 수 없습니다. 사용자에게 잠시 뒤 다시 요청해 달라고 알리세요.' };
       }
       // 이 턴이 아직 이 대화의 턴인가 — 너무 오래 돈 턴은 죽은 턴으로 보여 대화가 지워졌거나 다른 요청이 넘겨받았을 수 있다
-      if (Date.now() > deadlineAt || !(await ConversationJob.exists({ _id: conversation._id, status: 'processing' }))) {
+      const turnGone = async () => {
+        if (Date.now() <= deadlineAt && (await ConversationJob.exists({ _id: conversation._id, status: 'processing' }))) return null;
         log(`[chatTools] generate 거절 — 턴이 더는 유효하지 않다 conversation=${conversation._id}`);
         return { error: '이 대화의 요청이 더는 유효하지 않습니다 (너무 오래 걸렸거나 대화가 지워졌습니다). 만들지 않았습니다.' };
-      }
+      };
+      const goneEarly = await turnGone();
+      if (goneEarly) return goneEarly;
       const { wb, error } = await loadWorkboard(workboardId);
       if (error) return { error };
 
@@ -258,6 +262,10 @@ function createChatTools({ user, conversation, onJob, deadlineAt = Infinity, log
         log(`[chatTools] generate 입력 오류 workboard=${wb._id} errors=${normalized.errors.length}`);
         return { error: '입력 값이 작업판과 맞지 않습니다.', details: normalized.errors };
       }
+
+      // 등록 직전에 한 번 더 본다 (#1342) — 위 검사 뒤 판 조회 · 입력 검사에 걸린 시간만큼 틈이 있다
+      const goneLate = await turnGone();
+      if (goneLate) return goneLate;
 
       let job;
       try {
@@ -270,6 +278,8 @@ function createChatTools({ user, conversation, onJob, deadlineAt = Infinity, log
             additionalParams: normalized.additionalParams,
             randomSeed: true,
           },
+          // 대화와의 연결을 등록과 함께 적는다 (#1342) — 따로 적으면 그 사이 서버가 내려갔을 때 대화가 이 작업을 모른다
+          marker: { conversationId: conversation._id },
         });
       } catch (e) {
         // 검증 실패는 모델이 고쳐 다시 부를 수 있게 문구 그대로. 그 밖의 오류는 루프(runToolCall)가 handler_error 로 돌려준다
@@ -284,12 +294,6 @@ function createChatTools({ user, conversation, onJob, deadlineAt = Infinity, log
 
       state.generations += 1;
       state.jobIds.push(String(job._id));
-      // 대화와 잇는다. 등록은 이미 끝났으므로 연결 실패가 작업을 무르지 않는다 — 로그만 남긴다
-      try {
-        await ImageGenerationJob.updateOne({ _id: job._id }, { $set: { conversationId: conversation._id } });
-      } catch (e) {
-        log(`[chatTools] 작업 ${job._id} 를 대화 ${conversation._id} 에 잇지 못함: ${e.message}`);
-      }
       log(`[chatTools] generate 등록 job=${job._id} workboard=${wb._id} filledDefaults=${normalized.filled.length} turnGenerations=${state.generations}`);
       if (typeof onJob === 'function') onJob(job, wb);
       return {
@@ -310,7 +314,8 @@ function createChatTools({ user, conversation, onJob, deadlineAt = Infinity, log
         jobId: String(job._id),
         status: job.status,
         progress: job.progress || 0,
-        ...(job.error?.message ? { error: job.error.message } : {}),
+        // 작업 오류 문구에는 생성 서버 주소가 들어 있을 수 있다 — 대화에 저장되고 LLM 에게도 가므로 가린다 (#1342)
+        ...(job.error?.message ? { error: hideAddresses(job.error.message) } : {}),
         // 작업에는 지운 생성물의 id 도 남아 있다 — 지금 있는 것만 돌려준다 (#1331)
         resultImageIds: await existingIds(GeneratedImage, job.resultImages),
         resultVideoIds: await existingIds(GeneratedVideo, job.resultVideos),

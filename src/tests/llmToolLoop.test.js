@@ -100,6 +100,21 @@ describe('runToolLoop', () => {
     expect(r.content).toBe('끝');
   });
 
+  test('핸들러 오류 문구는 describeError 가 정한다 — 모델에게 가는 결과에 그 문구가 실린다', async () => {
+    const { callModel } = scripted([
+      { content: '', toolCalls: [call('c1', 'boom', {})] },
+      { content: '끝', toolCalls: [] },
+    ]);
+    const seen = [];
+    const r = await runToolLoop({
+      messages: [], tools: TOOLS, callModel, log: quiet,
+      handlers: { boom: async () => { throw new Error('connect ECONNREFUSED 192.0.2.10:6379'); } },
+      describeError: (e) => { seen.push(e.message); return '연결 실패'; },
+    });
+    expect(seen).toEqual(['connect ECONNREFUSED 192.0.2.10:6379']);
+    expect(JSON.parse(r.newMessages.find((m) => m.role === 'tool').content)).toEqual({ error: '연결 실패' });
+  });
+
   test('빈 인자 문자열은 빈 객체로 본다', async () => {
     const { callModel } = scripted([{ content: '', toolCalls: [call('c1', 'echo', '')] }, { content: '끝', toolCalls: [] }]);
     const echo = jest.fn(async () => 'ok');

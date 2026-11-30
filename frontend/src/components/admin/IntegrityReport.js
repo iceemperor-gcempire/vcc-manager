@@ -23,6 +23,7 @@ import {
 import {
   Refresh as RefreshIcon,
   CleaningServices as CleanupIcon,
+  History as HistoryIcon,
 } from '@mui/icons-material';
 import { useQuery, useMutation } from '@tanstack/react-query';
 import toast from 'react-hot-toast';
@@ -74,6 +75,19 @@ function IntegrityReport() {
       refetch();
     },
     onError: (err) => toast.error(err.response?.data?.message || 'orphan 정제 실패'),
+  });
+
+  // 작업 히스토리 다시 맞추기 (#1348) — 원본은 건드리지 않는다. 드물게 히스토리에서 빠진 작업이 있을 때 쓴다
+  const rebuildHistoryMutation = useMutation({
+    mutationFn: () => adminAPI.rebuildHistory(),
+    onSuccess: (res) => {
+      const { results = [], complete } = res.data.data || {};
+      const sum = (key) => results.reduce((n, r) => n + (r[key] || 0), 0);
+      const summary = `빠진 기록 ${sum('inserted')}건을 만들고, 원본 없는 기록 ${sum('removed')}건을 지우고, ${sum('rewritten')}건을 다시 썼습니다.`;
+      if (complete) toast.success(`작업 히스토리를 맞췄습니다. ${summary}`);
+      else toast.error(`일부 종류를 맞추지 못했습니다. ${summary} 잠시 뒤 다시 실행해 주세요.`);
+    },
+    onError: (err) => toast.error(err.response?.data?.message || '히스토리를 다시 맞추지 못했습니다.'),
   });
 
   const userContentTotal = report
@@ -145,6 +159,27 @@ function IntegrityReport() {
           orphan 정제
         </Button>
       </Stack>
+
+      {/* 작업 히스토리 다시 맞추기 (#1348) */}
+      <Paper variant="outlined" sx={{ p: 4, mb: 4 }}>
+        <Stack direction="row" spacing={3} alignItems="center" sx={{ flexWrap: 'wrap', rowGap: 2 }}>
+          <Box sx={{ flex: 1, minWidth: 240 }}>
+            <Typography variant="subtitle2">작업 히스토리 다시 맞추기</Typography>
+            <Typography variant="body2" color="text.secondary">
+              작업 히스토리 목록을 실제 작업 · 대화 · 실행 기록에 다시 맞춥니다. 히스토리에 안 보이는 작업이 있을 때 실행하세요.
+              작업과 콘텐츠는 건드리지 않습니다. 기록이 많으면 수십 초 걸립니다.
+            </Typography>
+          </Box>
+          <Button
+            variant="outlined"
+            startIcon={rebuildHistoryMutation.isPending ? <CircularProgress size={16} /> : <HistoryIcon />}
+            onClick={() => rebuildHistoryMutation.mutate()}
+            disabled={rebuildHistoryMutation.isPending}
+          >
+            {rebuildHistoryMutation.isPending ? '맞추는 중…' : '다시 맞추기'}
+          </Button>
+        </Stack>
+      </Paper>
 
       <Alert severity="info" sx={{ mb: 2 }}>
         진단은 읽기전용입니다. 정제는 <strong>개인 콘텐츠의 소유자 orphan 만</strong> 대상이며,

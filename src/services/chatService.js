@@ -19,6 +19,7 @@ const { decryptSecret } = require('../utils/secretCrypto');
 const { computeOpenAITextCost, computeGeminiTextCost } = require('../utils/pricing');
 const { getFieldByRole } = require('../utils/customFieldHelpers');
 const { FIELD_ROLES, WELL_KNOWN_FIELD_NAME_TO_ROLE } = require('../constants/fieldRoles');
+const { hideAddresses } = require('../utils/hideAddresses');
 
 /**
  * 서버 종류별 호출 경로 (#1293). 모두 같은 내부 형식을 주고받는다 — 여기 있는 종류가 곧 채팅 상대가 될 수 있는 서버 종류다.
@@ -160,12 +161,15 @@ async function runChatTurn({ user, conversation, workboard, emit = () => {}, log
   });
 
   let savedRounds = 0;
-  const fail = async (message) => {
+  const fail = async (rawMessage) => {
+    // 대화에 남기고 화면에 보내는 문구에서는 서버 주소를 가린다 (#1342). 원문은 아래 로그에만 남는다
+    const message = hideAddresses(rawMessage);
     conversation.status = 'failed';
     conversation.error = { message };
     conversation.completedAt = new Date();
     await conversation.save();
-    log(`[chat] turn failed conversation=${conversation._id} savedRounds=${savedRounds} jobs=${state.jobIds.length} error=${message}`);
+    await require('./historyService').refresh('ConversationJob', conversation._id); // 히스토리에서의 자리 = 마지막으로 쓴 시각 (#1348)
+    log(`[chat] turn failed conversation=${conversation._id} savedRounds=${savedRounds} jobs=${state.jobIds.length} error=${rawMessage}`);
     emit('error', { message, jobIds: state.jobIds });
     return { ok: false, error: message, usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 }, jobIds: state.jobIds, rounds: savedRounds, limitReached: false };
   };
@@ -192,6 +196,11 @@ async function runChatTurn({ user, conversation, workboard, emit = () => {}, log
       handlers,
       maxRounds: CHAT_MAX_ROUNDS,
       maxResultChars: CHAT_MAX_RESULT_CHARS,
+      // 도구가 던진 오류(대기열 · 생성 서버 연결 실패 등)의 문구는 대화에 저장되고 LLM 에게도 간다 — 주소는 가린다
+      describeError: (e) => {
+        log(`[chat] tool handler error conversation=${conversation._id}: ${e?.message || e}`);
+        return hideAddresses(e?.message || e);
+      },
       log,
       callModel: (msgs, offered) => chatModelService(server).completeStream(
         server.serverUrl,
@@ -243,6 +252,7 @@ async function runChatTurn({ user, conversation, workboard, emit = () => {}, log
   conversation.error = undefined;
   conversation.completedAt = new Date();
   await conversation.save();
+  await require('./historyService').refresh('ConversationJob', conversation._id); // 히스토리에서의 자리 = 마지막으로 쓴 시각 (#1348)
   if (typeof workboard.incrementUsage === 'function') await workboard.incrementUsage();
 
   log(`[chat] turn done conversation=${conversation._id} rounds=${result.rounds} toolCalls=${result.toolCalls} jobs=${state.jobIds.length} limitReached=${result.limitReached}`);
@@ -250,8 +260,43 @@ async function runChatTurn({ user, conversation, workboard, emit = () => {}, log
   return { ok: true, content: result.content, usage: result.usage, jobIds: state.jobIds, rounds: result.rounds, limitReached: result.limitReached };
 }
 
+/** 끊긴 턴을 넘겨받았는데 그 턴이 이미 작업을 등록해 둔 경우의 답 */
+const interruptedTurnReply = (count) => `앞선 요청을 처리하던 중 서버가 중단됐습니다. 그때 이미 등록된 생성 작업 ${count}건이 있어 다시 만들지 않았습니다. `
+  + '진행과 결과는 작업 패널에서 확인하세요. 더 필요한 것이 있으면 다시 요청해 주세요.';
+
+/**
+ * 끊긴 턴을 LLM 을 다시 부르지 않고 끝낸다 (#1342).
+ *
+ * 작업을 등록한 직후, 그 라운드를 대화에 저장하기 전에 서버가 내려간 턴이다. 대화 기록에는 등록한 흔적이 없어서
+ * 턴을 처음부터 다시 돌리면 모델이 같은 생성을 한 번 더 등록한다 — ComfyUI 는 두 번 돌고 유료 API 는 두 번 과금된다.
+ * 하다 만 것은 다시 돌리지 않는다 (작업 쪽 #1338 과 같은 결정). 이미 등록된 작업을 알리고 턴을 닫는다.
+ *
+ * @param {Object} args.conversation 넘겨받은 대화 (status: 'processing')
+ * @param {Array} args.jobs 그 턴이 등록해 둔 작업 (workboardId populate)
+ */
+async function finishInterruptedTurn({ conversation, jobs, emit = () => {}, log = console.log }) {
+  const jobIds = jobs.map((j) => String(j._id));
+  const content = interruptedTurnReply(jobs.length);
+  for (const job of jobs) {
+    const wb = job.workboardId && job.workboardId._id ? job.workboardId : null;
+    emit('job', { jobId: String(job._id), status: job.status, workboard: wb ? { id: String(wb._id), name: wb.name, output: wb.outputFormat } : null });
+  }
+  conversation.messages.push(...stamp([{ role: 'assistant', content }]));
+  conversation.status = 'completed';
+  conversation.error = undefined;
+  conversation.completedAt = new Date();
+  await conversation.save();
+  await require('./historyService').refresh('ConversationJob', conversation._id); // 히스토리에서의 자리 = 마지막으로 쓴 시각 (#1348)
+  log(`[chat] interrupted turn closed without rerun conversation=${conversation._id} jobs=${jobIds.length}`);
+  const usage = { promptTokens: 0, completionTokens: 0, totalTokens: 0 };
+  emit('token', { delta: content });
+  emit('done', { conversationId: String(conversation._id), content, usage, jobIds, limitReached: false });
+  return { ok: true, content, usage, jobIds, rounds: 0, limitReached: false };
+}
+
 module.exports = {
   runChatTurn,
+  finishInterruptedTurn,
   toModelMessages,
   buildSystemPrompt,
   defaultModelOf,

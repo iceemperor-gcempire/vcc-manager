@@ -131,6 +131,8 @@ conversationJobSchema.index(
   { userId: 1, chatRequestId: 1 },
   { unique: true, partialFilterExpression: { chatRequestId: { $type: 'string' } } },
 );
+// 채팅 대화 목록 — 최근에 쓴 순으로 읽고, 마지막 항목의 (갱신 시각, id)부터 이어 읽는다 (#1342)
+conversationJobSchema.index({ userId: 1, kind: 1, updatedAt: -1, _id: -1 });
 conversationJobSchema.index({ workboardId: 1, createdAt: -1 });
 conversationJobSchema.index({ projectId: 1, createdAt: -1 });
 

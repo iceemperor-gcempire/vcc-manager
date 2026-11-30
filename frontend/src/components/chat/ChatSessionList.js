@@ -7,7 +7,7 @@ import { Add, MoreHoriz } from '@mui/icons-material';
 import { relativeTime } from '../../utils/relativeTime';
 
 // 채팅 화면 왼쪽 — 대화 목록 (#1288). 새 대화, 지난 대화 열기, 제목 바꾸기, 삭제.
-export default function ChatSessionList({ sessions, activeId, loading, onSelect, onNew, onRename, onDelete }) {
+export default function ChatSessionList({ sessions, activeId, loading, onSelect, onNew, onRename, onDelete, hasMore = false, loadingMore = false, onLoadMore }) {
   const [menu, setMenu] = useState(null);       // { anchor, session }
   const [renaming, setRenaming] = useState(null); // { session, title }
 
@@ -61,6 +61,11 @@ export default function ChatSessionList({ sessions, activeId, loading, onSelect,
             );
           })}
         </List>
+        {hasMore && !loading && (
+          <Button fullWidth size="small" onClick={onLoadMore} disabled={loadingMore} sx={{ mt: 1 }}>
+            {loadingMore ? '불러오는 중…' : '더 보기'}
+          </Button>
+        )}
       </Box>
 
       <Menu anchorEl={menu?.anchor} open={!!menu} onClose={() => setMenu(null)}>

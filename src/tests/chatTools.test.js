@@ -190,11 +190,23 @@ describe('generate', () => {
         workboardId: id('a'), prompt: 'a cat', negativePrompt: undefined, randomSeed: true,
         additionalParams: { base_model: 'm.safetensors', size: { key: 'B', value: 'b' } },
       },
+      // 대화 연결은 등록과 함께 적는다 (#1342) — 등록 뒤에 따로 쓰지 않는다
+      marker: { conversationId: conversation._id },
     });
-    expect(ImageGenerationJob.updateOne).toHaveBeenCalledWith({ _id: id('j') }, { $set: { conversationId: conversation._id } });
+    expect(ImageGenerationJob.updateOne).not.toHaveBeenCalled();
     expect(r).toMatchObject({ jobId: id('j'), status: 'pending', workboard: { id: id('a'), name: '판 a', output: 'image' } });
     expect(tools.state).toEqual({ generations: 1, jobIds: [id('j')] });
     expect(onJob).toHaveBeenCalledTimes(1);
+  });
+
+  test('판을 읽는 사이 턴이 넘어갔으면 등록하지 않는다 — 등록 직전에 한 번 더 본다 (#1342)', async () => {
+    ConversationJob.exists.mockResolvedValueOnce(true).mockResolvedValueOnce(null);
+    const tools = make();
+    const r = await tools.handlers.generate({ workboardId: id('a'), prompt: 'p' });
+    expect(r.error).toMatch(/더는 유효하지 않습니다/);
+    expect(ConversationJob.exists).toHaveBeenCalledTimes(2);
+    expect(submitGenerationRequest).not.toHaveBeenCalled();
+    expect(tools.state.generations).toBe(0);
   });
 
   test('없는 칸·선택지 밖 값은 등록하지 않고 무엇이 틀렸는지 돌려준다', async () => {
@@ -237,16 +249,16 @@ describe('generate', () => {
     expect(submitGenerationRequest).toHaveBeenCalledTimes(MAX_GENERATIONS_PER_TURN);
   });
 
-  test('대화 연결이 실패해도 등록된 작업은 돌려준다', async () => {
-    ImageGenerationJob.updateOne.mockRejectedValueOnce(new Error('write failed'));
-    const r = await make().handlers.generate({ workboardId: id('a'), prompt: 'p' });
-    expect(r.jobId).toBe(id('j'));
-    expect(logs.some((l) => l.includes('잇지 못함'))).toBe(true);
-  });
 });
 
 describe('get_job', () => {
   const lean = (doc) => ({ lean: async () => doc });
+
+  test('작업 오류 문구의 서버 주소는 가려서 돌려준다 (#1342)', async () => {
+    ImageGenerationJob.findById.mockReturnValue(lean({ _id: id('j'), userId: user._id, conversationId: conversation._id, status: 'failed', error: { message: 'connect ECONNREFUSED 192.0.2.20:8188' } }));
+    const r = await make().handlers.get_job({ jobId: id('j') });
+    expect(r.error).toBe('connect ECONNREFUSED [주소 가림]');
+  });
 
   // 있는 것만 돌려주는 가짜 조회 — 조건의 id 중 present 에 든 것만
   const having = (present) => (filter) => ({ select: () => ({ lean: async () => filter._id.$in.filter((x) => present.includes(x)).map((x) => ({ _id: x })) }) });
