@@ -23,6 +23,7 @@ import ChatJobPanel from '../components/chat/ChatJobPanel';
 import MetadataPickerModal from '../components/common/MetadataPickerModal';
 import { chosenModelFor, effectiveModel, withModelChoice, modelLabel } from '../utils/chatModelChoice';
 import { SESSION_PAGE_SIZE, mergeSessionPages, pushedOutSessions, nextSessionCursor, appendSessions } from '../utils/chatSessionPages';
+import { createTurnWatchers } from '../utils/watchTurnEnd';
 import config from '../config';
 import {
   toChatRows, applyChatEvent, emptyLiveTurn, mergeJobs, isJobActive, isSessionBusy,
@@ -63,6 +64,8 @@ function useFillHeight(bottomGap) {
 const sessionKey = (id) => ['chatSession', id];
 const sessionFetch = (id) => () => chatAPI.getSession(id).then((r) => r.data.data);
 const sessionJobsKey = (id) => ['chatSessionJobs', id];
+// 화면을 떠나며 끊은 턴의 감시 — 화면이 다시 열려도 이어지도록 화면 밖에 둔다
+const leftTurnWatchers = createTurnWatchers();
 
 /**
  * 열어 둔 대화를 다시 읽는 간격. 서버가 주는 미디어 주소는 서명돼 있고 기본 1시간 뒤 만료된다 (SIGNED_URL_EXPIRY) —
@@ -267,7 +270,31 @@ export default function Chat() {
   // 이 화면이 연 스트림들 — 화면을 떠날 때 끊는다. 서버는 끊겨도 턴을 끝까지 돌려 저장한다.
   // 이미 열린(서버가 받은) 것만 끊는다 — 아직 보내는 중인 요청을 끊으면 그 전송이 조용히 사라진다
   const streams = useRef(new Set());
-  useEffect(() => () => { for (const s of streams.current) if (s.isOpen()) s.controller.abort(); streams.current.clear(); }, []);
+  useEffect(() => {
+    // 채팅 화면에 있는 동안은 화면이 스스로 읽는다 — 떠나 있던 동안의 감시는 멈춘다
+    leftTurnWatchers.stopAll();
+    return () => {
+      for (const s of streams.current) {
+        if (!s.isOpen()) continue;
+        s.controller.abort();
+        // 끊은 뒤에도 서버의 턴은 돈다 — 끝날 때까지 저장본으로 지켜보며, 그 턴이 등록한 작업이 열려 있는 목록(작업 히스토리 등)에 보이게 한다
+        const sid = s.sessionId();
+        if (!sid) continue;
+        leftTurnWatchers.watch(sid, {
+          fetchSession: sessionFetch(sid),
+          intervalMs: config.monitoring.recentJobsInterval,
+          // 돌고 있는 재조회는 끊지 않는다 — 끊고 다시 시작하면 여러 쪽을 읽는 목록은 주기 안에 끝나지 못한다
+          onTick: () => queryClient.invalidateQueries({ queryKey: ['history'] }, { cancelRefetch: false }),
+          onEnd: () => {
+            queryClient.invalidateQueries({ queryKey: ['chatSessions'] });
+            queryClient.invalidateQueries({ queryKey: sessionKey(sid) });
+            queryClient.invalidateQueries({ queryKey: sessionJobsKey(sid) });
+          },
+        });
+      }
+      streams.current.clear();
+    };
+  }, [queryClient]);
   const handleSend = () => {
     const body = text.trim();
     if (!body || !canStartLive(lives, sessionId)) return;
@@ -294,7 +321,7 @@ export default function Chat() {
     let opened = false; // 스트림이 열렸는가 — 열리기 전의 실패는 보낸 것이 저장되지 않은 것이다
     markSent();
     const liveKey = newRequestId(); // 이 전송의 턴을 가리키는 화면 안의 키 — 정리할 때 자기 것만 걷는다
-    const stream = { controller: new AbortController(), isOpen: () => opened };
+    const stream = { controller: new AbortController(), isOpen: () => opened, sessionId: () => sid };
     streams.current.add(stream);
     const finish = () => { if (!settled) { settled = true; streams.current.delete(stream); settle(sid, liveKey); } };
 

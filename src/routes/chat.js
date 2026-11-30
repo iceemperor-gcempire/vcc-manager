@@ -208,21 +208,32 @@ router.delete('/sessions/:id', requireAuth, async (req, res) => {
 /** 전송 요청 id — 화면은 UUID 를 보낸다. 길이와 글자만 본다 */
 const REQUEST_ID = /^[A-Za-z0-9_-]{8,64}$/;
 const hasRequest = (conversation, requestId) => (conversation.messages || []).some((m) => m.requestId === requestId);
-// 메시지는 올라갔는데 턴이 죽었다 (저장 직후 서버가 내려간 경우 등) — 마지막 메시지가 그 요청의 사용자 메시지인 채로
-// 오래 processing 에 머문 대화. 같은 요청의 재시도가 여기에 "이미 받았다" 만 들으면 답을 받을 길이 없다
-const isUnansweredDeadTurn = (conversation, requestId) => {
-  const last = (conversation.messages || [])[(conversation.messages || []).length - 1];
-  return conversation.status === 'processing' && !isTurnInProgress(conversation)
-    && !!last && last.role === 'user' && last.requestId === requestId;
+/**
+ * 그 요청의 턴이 답 없이 열려 있으면 그 사용자 메시지의 자리, 아니면 -1.
+ * 사용자 메시지 뒤에 저장된 도구 라운드(도구를 부른 assistant · tool)는 건너뛴다 — 라운드를 몇 개 저장한 뒤 죽은 턴도 열린 턴이다.
+ * 최종 답(도구 호출 없는 assistant)이나 다른 사용자 메시지가 뒤에 있으면 그 요청의 턴은 끝난 것이다
+ */
+const openTurnStart = (conversation, requestId) => {
+  const msgs = conversation.messages || [];
+  let i = msgs.length - 1;
+  while (i >= 0 && (msgs[i].role === 'tool' || (msgs[i].role === 'assistant' && (msgs[i].toolCalls || []).length > 0))) i -= 1;
+  return i >= 0 && msgs[i].role === 'user' && msgs[i].requestId === requestId ? i : -1;
 };
+// 메시지는 올라갔는데 턴이 죽었다 (저장 직후 · 도구 라운드 사이에 서버가 내려간 경우 등) — 그 요청의 턴이 답 없이 열린 채
+// 오래 processing 에 머문 대화. 같은 요청의 재시도가 여기에 "이미 받았다" 만 들으면 답을 받을 길이 없다
+const isUnansweredDeadTurn = (conversation, requestId) => conversation.status === 'processing' && !isTurnInProgress(conversation)
+  && openTurnStart(conversation, requestId) >= 0;
 
 /**
- * 죽은 턴이 등록해 둔 작업 — 그 턴의 사용자 메시지(대화의 마지막 메시지)보다 나중에 이 대화에서 만들어진 작업.
+ * 죽은 턴이 등록해 둔 작업 — 그 턴의 사용자 메시지보다 나중에 이 대화에서 만들어진 작업.
+ * 대화에 이미 적힌 것(저장된 도구 라운드의 작업)도 센다: 하나라도 있으면 그 턴은 다시 돌리지 않는다 — 기록을 본 모델이
+ * 같은 생성을 다시 부를 수 있고, 이어 돌리는 턴은 생성 횟수 상한을 처음부터 다시 센다.
  * 작업의 대화 연결은 등록과 함께 적히므로 (services/chatTools), 등록 직후 서버가 내려갔어도 여기서 찾는다
  */
-async function jobsOfInterruptedTurn(conversation) {
-  const last = conversation.messages[conversation.messages.length - 1];
-  const since = last && last.createdAt ? new Date(last.createdAt) : null;
+async function jobsOfInterruptedTurn(conversation, requestId) {
+  const start = openTurnStart(conversation, requestId);
+  const first = start >= 0 ? conversation.messages[start] : null;
+  const since = first && first.createdAt ? new Date(first.createdAt) : null;
   if (!since || Number.isNaN(since.getTime())) return [];
   return ImageGenerationJob.find({ conversationId: conversation._id, userId: conversation.userId, createdAt: { $gte: since } })
     .sort({ createdAt: 1 })
@@ -391,7 +402,7 @@ router.post('/messages', requireAuth, async (req, res) => {
 
     emit('session', { sessionId: String(conversation._id), title: conversation.title || '' });
     // 넘겨받은 죽은 턴이 이미 작업을 등록해 뒀으면 다시 돌리지 않는다 — 같은 생성이 한 번 더 등록된다 (#1342)
-    const leftover = resume ? await jobsOfInterruptedTurn(conversation) : [];
+    const leftover = resume ? await jobsOfInterruptedTurn(conversation, requestId) : [];
     if (resume) console.log(`[chat] dead turn leftover jobs conversation=${conversation._id} found=${leftover.length}`);
     if (leftover.length > 0) await finishInterruptedTurn({ conversation, jobs: leftover, emit });
     else await runChatTurn({ user: req.user, conversation, workboard, emit });
