@@ -67,6 +67,23 @@ test.describe('Authenticated user', () => {
     await expect(page).toHaveURL(/tab=runs/);
   });
 
+  test('작업 히스토리 — 한 목록과 건수를 받아 탭 · 검색이 뜬다 (#1348)', async ({ page }) => {
+    const list = page.waitForResponse((r) => /\/api\/history\?/.test(r.url()) || r.url().endsWith('/api/history'));
+    const counts = page.waitForResponse((r) => r.url().includes('/api/history/counts'));
+    await page.goto('/jobs');
+    expect((await list).status()).toBe(200);
+    expect((await counts).status()).toBe(200);
+    for (const label of ['전체', '파이프라인', '이미지', '영상', '오디오', '텍스트']) {
+      await expect(page.getByRole('tab', { name: new RegExp(`^${label}\\s*0$`) })).toBeVisible(); // 방금 가입한 계정 — 건수 0
+    }
+    // 방금 가입한 계정이라 기록이 없다 — 남의 기록이 섞여 나오면 여기서 드러난다
+    await expect(page.getByText('아직 작업 기록이 없습니다.')).toBeVisible();
+    const searched = page.waitForResponse((r) => r.url().includes('/api/history') && r.url().includes('q=') && !r.url().includes('/counts'));
+    await page.getByPlaceholder('히스토리 검색…').fill('e2e-no-such-word');
+    expect((await searched).status()).toBe(200);
+    await expect(page.getByText('검색 결과가 없습니다.')).toBeVisible();
+  });
+
   test('채팅 페이지 접근 — 쓸 수 있는 입력란 또는 작업판 안내 (#1267)', async ({ page }) => {
     await page.goto('/chat');
     await page.waitForLoadState('networkidle');

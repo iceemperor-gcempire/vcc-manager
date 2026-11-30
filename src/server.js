@@ -31,6 +31,7 @@ const groupRoutes = require('./routes/groups');
 const promptGuideRoutes = require('./routes/promptGuides');
 const modelLicenseRoutes = require('./routes/modelLicenses');
 const dashboardRoutes = require('./routes/dashboard');
+const historyRoutes = require('./routes/history');
 const sequenceRoutes = require('./routes/sequences');
 const sequenceDocRoutes = require('./routes/sequenceDocs');
 const sequenceRunRoutes = require('./routes/sequenceRuns');
@@ -173,6 +174,7 @@ app.use('/api/groups', groupRoutes);
 app.use('/api/prompt-guides', promptGuideRoutes);
 app.use('/api/model-licenses', modelLicenseRoutes);
 app.use('/api/dashboard', dashboardRoutes);
+app.use('/api/history', historyRoutes);
 app.use('/api/sequences', sequenceRoutes);
 app.use('/api/sequence-docs', sequenceDocRoutes);
 app.use('/api/sequence-runs', sequenceRunRoutes);
@@ -278,6 +280,13 @@ const startServer = async () => {
     await backfillConversationTags();
     await alignTagColorsV2();
     await backfillVideoThumbnails(); // #672 기존 동영상 썸네일 백필 (best-effort)
+    // 히스토리가 지금 판까지 만들어져 있는지 본다 (#1348) — 대기열을 붙이기 전에. 처음이거나 규칙이 바뀌었을 때만
+    // 원본에서 맞춘다 (기존 기록의 이전). 평소에는 건너뛴다. 실패해도 서버는 뜬다
+    try {
+      await require('./services/historyService').ensureBuilt();
+    } catch (historyError) {
+      console.error('시작 시 히스토리 맞추기 실패:', historyError.message);
+    }
 
     // Initialize job queues after database connection
     console.log('Initializing job queues...');

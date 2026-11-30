@@ -30,6 +30,7 @@ describe('#660 userDeletionService', () => {
       'GeneratedImage',
       'GeneratedText',
       'GeneratedVideo',
+      'HistoryEntry',
       'ImageGenerationJob',
       'PipelineRun',
       'SequenceRun',
@@ -138,12 +139,43 @@ describe('계정 삭제 전에 진행 중인 작업을 멈춘다 (#1316)', () =>
 
   test('계정이 사라진 뒤 그 사이 들어온 작업을 한 번 더 취소하고 기록을 지운다', async () => {
     const { order, restore } = stub();
+    require('../services/historyService').idsOf.mockResolvedValueOnce(['late-1']);
     const ImageGenerationJob = require('../models/ImageGenerationJob');
     await svc.deleteUserAndContent('uid-1');
     const after = order.slice(order.indexOf('user') + 1);
     expect(after).toEqual(['cancel', 'docs']);
     expect(ImageGenerationJob.deleteMany).toHaveBeenLastCalledWith({ userId: 'uid-1' });
+    // 방금 지운 작업의 히스토리 줄만 거둔다 (#1348) — 주인의 줄을 통째로 다시 지우지 않는다
+    expect(require('../services/historyService').forget).toHaveBeenLastCalledWith('ImageGenerationJob', ['late-1']);
+    expect(require('../models/HistoryEntry').deleteMany).toHaveBeenCalledTimes(1);
     restore();
+  });
+
+  test('히스토리 줄은 원본을 다 지운 뒤, 계정을 지우기 전에 지운다 (#1348)', async () => {
+    const HistoryEntry = require('../models/HistoryEntry');
+    const order = [];
+    const spies = svc.USER_CONTENT_MODELS.map((M) => jest.spyOn(M, 'deleteMany').mockImplementation(async () => { order.push(M === HistoryEntry ? 'history' : 'docs'); return { deletedCount: 0 }; }));
+    const userSpy = jest.spyOn(User, 'findByIdAndDelete').mockImplementation(async () => { order.push('user'); return {}; });
+    await svc.deleteUserAndContent('uid-1');
+    const historyAt = order.indexOf('history');
+    expect(order.slice(0, historyAt).filter((x) => x === 'docs')).toHaveLength(svc.USER_CONTENT_MODELS.length - 1);
+    expect(order[historyAt + 1]).toBe('user');
+    expect(HistoryEntry.deleteMany).toHaveBeenCalledWith({ userId: 'uid-1' });
+    spies.forEach((x) => x.mockRestore()); userSpy.mockRestore();
+  });
+
+  test('원본 삭제가 하나라도 실패하면 히스토리 줄과 계정을 지우지 않는다 — 살아 있는 원본의 줄만 사라지지 않는다 (#1348)', async () => {
+    const HistoryEntry = require('../models/HistoryEntry');
+    const ConversationJob = require('../models/ConversationJob');
+    const spies = svc.USER_CONTENT_MODELS.map((M) => jest.spyOn(M, 'deleteMany').mockImplementation(async () => {
+      if (M === ConversationJob) throw new Error('db down');
+      return { deletedCount: 0 };
+    }));
+    const userSpy = jest.spyOn(User, 'findByIdAndDelete').mockResolvedValue({});
+    await expect(svc.deleteUserAndContent('uid-1')).rejects.toThrow('db down');
+    expect(HistoryEntry.deleteMany).not.toHaveBeenCalled();
+    expect(userSpy).not.toHaveBeenCalled();
+    spies.forEach((x) => x.mockRestore()); userSpy.mockRestore();
   });
 
   test('마지막 훑기가 실패해도 계정 삭제는 성공으로 끝난다', async () => {

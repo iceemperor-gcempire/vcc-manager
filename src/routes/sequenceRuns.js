@@ -6,15 +6,15 @@ const Sequence = require('../models/Sequence');
 const SequenceRun = require('../models/SequenceRun');
 const Workboard = require('../models/Workboard');
 const Project = require('../models/Project');
-const ImageGenerationJob = require('../models/ImageGenerationJob');
-const ConversationJob = require('../models/ConversationJob');
 const { startSequenceRun, retrySequenceRun } = require('../services/pipelineRunService');
-const { deleteJobRecord } = require('../services/jobDeletionService');
 const { findUnusableAttachments, describeUnusableAttachments } = require('../services/attachmentOwnership');
 const { checkRunnable, describeBlockedSteps } = require('../utils/sequenceSteps');
 const { validateRunInputs, firstPromptOf, stepFields } = require('../utils/sequenceInputs');
 const { reverseUploadUrls } = require('../utils/signedUrl');
 
+const historyService = require('../services/historyService');
+const { deleteSequenceRunById } = require('../services/historyDeletion');
+const { withSequenceRunListFields } = require('../services/historyItems');
 const router = express.Router();
 
 // 작업 절차 실행 기록 (#952). mounted at /api/sequence-runs
@@ -35,14 +35,10 @@ router.get('/', requireAuth, async (req, res) => {
     if (isId(req.query.sequenceId)) filter.sequenceId = req.query.sequenceId;
     if (RUN_STATUSES.includes(req.query.status)) filter.status = req.query.status;
     const [runs, total] = await Promise.all([
-      SequenceRun.find(filter)
+      withSequenceRunListFields(SequenceRun.find(filter)
         .sort({ createdAt: -1 })
         .skip((page - 1) * limit)
-        .limit(limit)
-        .select('-runInputs')
-        .populate('steps.workboardId', 'name outputFormat')
-        .populate('targetProjectId', 'name')
-        .lean(),
+        .limit(limit)),
       SequenceRun.countDocuments(filter),
     ]);
     res.json({
@@ -158,7 +154,7 @@ router.post('/', requireAuth, async (req, res) => {
       }
     }
 
-    const run = await SequenceRun.create({
+    const run = await historyService.create(SequenceRun, {
       userId: req.user._id,
       sequenceId: sequence._id,
       sequenceName: sequence.name,
@@ -237,30 +233,10 @@ router.post('/:runId/retry', requireAuth, async (req, res) => {
 // 생성된 콘텐츠는 보존한다 — 작업과의 연결(jobId)만 끊는다 (jobDeletionService, #902 규칙).
 router.delete('/:runId', requireAuth, async (req, res) => {
   try {
-    if (!isId(req.params.runId)) return res.status(404).json({ success: false, message: NOT_FOUND });
-    const run = await SequenceRun.findOne({ _id: req.params.runId, userId: req.user._id });
-    if (!run) return res.status(404).json({ success: false, message: NOT_FOUND });
-    if (isInProgress(run)) {
-      return res.status(400).json({ success: false, message: '진행 중인 실행은 삭제할 수 없습니다' });
-    }
-
-    const marker = { sequenceRunId: run._id, userId: req.user._id };
-    const imageJobs = await ImageGenerationJob.find(marker)
-      .select('status inputData resultImages resultVideos resultAudios');
-    // 실행은 끝났어도(예: 10분 대기 초과) 생성 큐에서 아직 도는 작업이 있을 수 있다
-    if (imageJobs.some((j) => j.status === 'pending' || j.status === 'processing')) {
-      return res.status(400).json({ success: false, message: '아직 처리 중인 단계 작업이 있습니다 — 끝난 뒤 삭제하세요' });
-    }
-    for (const job of imageJobs) {
-      await deleteJobRecord(job, { deleteContent: false });
-    }
-    const conversations = await ConversationJob.deleteMany(marker);
-    await SequenceRun.deleteOne({ _id: run._id });
-
-    res.json({
-      success: true,
-      data: { deletedImageJobs: imageJobs.length, deletedConversations: conversations.deletedCount || 0 },
-    });
+    // 규칙은 services/historyDeletion 에 있다 — 히스토리 일괄 삭제와 같다
+    const out = await deleteSequenceRunById(req.params.runId, req.user);
+    if (!out.ok) return res.status(out.status).json({ success: false, message: out.status === 404 ? NOT_FOUND : out.reason });
+    res.json({ success: true, data: { deletedImageJobs: out.deletedImageJobs, deletedConversations: out.deletedConversations } });
   } catch (error) {
     console.error('작업 절차 실행 삭제 오류:', error);
     res.status(500).json({ success: false, message: '실행 기록을 삭제하지 못했습니다' });

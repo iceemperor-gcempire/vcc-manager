@@ -182,7 +182,15 @@ describe('대화 목록·상세·제목·삭제', () => {
     const res = await request(app).delete(`/api/chat/sessions/${CONV}`);
     expect(res.status).toBe(200);
     expect(ConversationJob.deleteOne).toHaveBeenCalledWith(expect.objectContaining({ _id: doc._id, $or: expect.any(Array) }));
-    expect(ImageGenerationJob.updateMany).toHaveBeenCalledWith({ conversationId: CONV }, { $unset: { conversationId: 1 } });
+    // 그 대화 주인의 작업만 연결을 끊는다 (#1378)
+    expect(ImageGenerationJob.updateMany).toHaveBeenCalledWith({ conversationId: doc._id, userId: doc.userId }, { $unset: { conversationId: 1 } });
+  });
+
+  test('DELETE — 형식이 틀린 id 는 404 (조회가 던져 500 이 되지 않는다)', async () => {
+    ConversationJob.findById.mockClear();
+    const res = await request(app).delete('/api/chat/sessions/abc');
+    expect(res.status).toBe(404);
+    expect(ConversationJob.findById).not.toHaveBeenCalled();
   });
 
   test('DELETE — 응답을 받는 중이면 409', async () => {
