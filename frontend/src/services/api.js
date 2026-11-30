@@ -230,6 +230,8 @@ export const adminAPI = {
   // 데이터 정합성 (#662 P2)
   getIntegrity: (params) => api.get('/admin/integrity', { params }),
   cleanupOwnerOrphans: (apply) => api.post('/admin/integrity/cleanup-owner-orphans', { apply }),
+  // 작업 히스토리를 원본(작업 · 대화 · 실행)에 다시 맞춘다 (#1348)
+  rebuildHistory: () => api.post('/admin/integrity/rebuild-history'),
   // LoRA 설정 API
   getLoraSettings: () => api.get('/admin/settings/lora'),
   updateLoraSettings: (data) => api.put('/admin/settings/lora', data),
@@ -397,6 +399,14 @@ export const sequenceRunAPI = {
   start: (data) => api.post('/sequence-runs', data),
   retry: (runId, data) => api.post(`/sequence-runs/${runId}/retry`, data),
   delete: (runId) => api.delete(`/sequence-runs/${runId}`),
+};
+
+// 통합 작업 히스토리 (#1348) — 생성 작업 · 대화 · 채팅 · 파이프라인 실행을 한 목록으로
+export const historyAPI = {
+  list: (params) => api.get('/history', { params }),
+  counts: (params) => api.get('/history/counts', { params }),
+  // 고른 것을 한 번에 지운다 — items: [{ kind, id }] (200개까지), deleteContent: 생성 작업의 결과물도 지울지
+  bulkDelete: (items, deleteContent = false) => api.post('/history/bulk-delete', { items, deleteContent }),
 };
 
 // 대시보드 위젯 전용 집계 (#453)

@@ -87,16 +87,19 @@ describe('GET /workboards', () => {
   test('접근 가능한 텍스트 판 중 대화 상대로 쓸 수 있는 것만 — 전체 텍스트 판 수도 함께', async () => {
     Workboard.find.mockReturnValue(chain([
       textBoard(),
-      textBoard({ _id: hex('x'), name: 'Gemini 판', serverId: { name: 'G', isActive: true, serverType: 'Gemini' } }),
+      textBoard({ _id: hex('x'), name: 'Gemini 판', usageCount: 3, serverId: { name: 'G', isActive: true, serverType: 'Gemini' } }),
+      textBoard({ _id: hex('z'), name: '도구 호출 경로가 없는 서버', serverId: { name: 'D', isActive: true, serverType: 'd-ice-all' } }),
       textBoard({ _id: hex('y'), name: '꺼진 서버', serverId: { name: 'S', isActive: false, serverType: 'OpenAI' } }),
       textBoard({ _id: hex('v'), name: '기본 모델 없음', additionalInputFields: [{ name: 'base_model', type: 'baseModel' }] }),
     ]));
     const res = await request(app).get('/api/chat/workboards');
     expect(res.status).toBe(200);
     expect(Workboard.find).toHaveBeenCalledWith({ allowedGroupIds: { $in: [GROUP] }, isActive: true, outputFormat: 'text' });
-    expect(res.body.data.textWorkboards).toBe(4);
+    expect(res.body.data.textWorkboards).toBe(5);
     expect(res.body.data.workboards).toEqual([
       { _id: WB, name: '채팅 판', description: '', usageCount: 5, model: 'board-model', canChooseModel: true, server: { _id: hex('s'), name: 'Local', serverType: 'OpenAI Compatible' }, acceptsImages: true },
+      // Gemini 서버의 판도 대화 상대가 된다 (#769)
+      { _id: hex('x'), name: 'Gemini 판', description: '', usageCount: 3, model: 'board-model', canChooseModel: true, server: { name: 'G', serverType: 'Gemini' }, acceptsImages: true },
       // 기본 모델이 없어도 모델을 고를 수 있는 판이면 나온다 — 새 대화에서 골라야 시작된다 (#1385)
       { _id: hex('v'), name: '기본 모델 없음', description: '', usageCount: 5, model: '', canChooseModel: true, server: { _id: hex('s'), name: 'Local', serverType: 'OpenAI Compatible' }, acceptsImages: false },
     ]);
@@ -275,7 +278,15 @@ describe('대화 목록·상세·제목·삭제', () => {
     const res = await request(app).delete(`/api/chat/sessions/${CONV}`);
     expect(res.status).toBe(200);
     expect(ConversationJob.deleteOne).toHaveBeenCalledWith(expect.objectContaining({ _id: doc._id, $or: expect.any(Array) }));
-    expect(ImageGenerationJob.updateMany).toHaveBeenCalledWith({ conversationId: CONV }, { $unset: { conversationId: 1 } });
+    // 그 대화 주인의 작업만 연결을 끊는다 (#1378)
+    expect(ImageGenerationJob.updateMany).toHaveBeenCalledWith({ conversationId: doc._id, userId: doc.userId }, { $unset: { conversationId: 1 } });
+  });
+
+  test('DELETE — 형식이 틀린 id 는 404 (조회가 던져 500 이 되지 않는다)', async () => {
+    ConversationJob.findById.mockClear();
+    const res = await request(app).delete('/api/chat/sessions/abc');
+    expect(res.status).toBe(404);
+    expect(ConversationJob.findById).not.toHaveBeenCalled();
   });
 
   test('DELETE — 응답을 받는 중이면 409', async () => {
@@ -492,7 +503,7 @@ describe('POST /messages', () => {
     ['권한 없는 판', () => textBoard({ allowedGroupIds: [hex('n')] }), 404],
     ['없는 판', () => null, 404],
     ['이미지 판', () => textBoard({ outputFormat: 'image' }), 400],
-    ['Gemini 서버의 판', () => textBoard({ serverId: { isActive: true, serverType: 'Gemini' } }), 400],
+    ['도구 호출 경로가 없는 서버의 판', () => textBoard({ serverId: { isActive: true, serverType: 'd-ice-all' } }), 400],
     ['꺼진 판', () => textBoard({ isActive: false }), 400],
   ])('대화 상대로 못 쓰는 판: %s', async (_, make, status) => {
     Workboard.findById.mockImplementation(() => boardChain(make()));

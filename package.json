@@ -65,6 +65,9 @@
     ],
     "setupFiles": [
       "<rootDir>/jest.setup.js"
+    ],
+    "setupFilesAfterEnv": [
+      "<rootDir>/src/tests/setup/historyServiceMock.js"
     ]
   }
 }

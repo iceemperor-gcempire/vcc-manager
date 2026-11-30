@@ -88,7 +88,8 @@ async function runToolCall(call, handlers, maxResultChars, describeError = defau
  * @param {Function} [opts.onToolResult] (call, { outcome, content }) => void — 실행 직후
  * @param {Function} [opts.onRound] async (messagesOfRound) => void — 라운드의 assistant + tool 메시지가 다 모인 뒤. 저장용
  * @param {Function} [opts.log] 한 줄 로그 (기본 console.log)
- * @returns {Promise<{ content, newMessages, usage, rounds, toolCalls, limitReached }>}
+ * @returns {Promise<{ content, newMessages, usage, usages, rounds, toolCalls, limitReached }>}
+ *   usages — 모델 호출마다의 사용량 (usage 는 그 합)
  *   newMessages — 이번 루프에서 생긴 assistant·tool 메시지 (저장용, 순서대로)
  */
 async function runToolLoop({
@@ -112,6 +113,8 @@ async function runToolLoop({
   const working = [...(messages || [])];
   const newMessages = [];
   let usage = { promptTokens: 0, completionTokens: 0, totalTokens: 0 };
+  // 모델 호출마다의 사용량 — 요청 크기에 따라 단가가 달라지는 요금표는 합계가 아니라 호출별로 계산해야 한다
+  const usages = [];
   let rounds = 0;
   let toolCallCount = 0;
   let limitReached = false;
@@ -125,6 +128,7 @@ async function runToolLoop({
     const offered = limitReached ? [] : tools;
     const reply = await callModel(limitReached ? [...working, LIMIT_NOTICE] : working, offered);
     usage = addUsage(usage, reply?.usage);
+    usages.push(addUsage({}, reply?.usage));
     const asked = limitReached ? [] : (Array.isArray(reply?.toolCalls) ? reply.toolCalls : []);
     // 넘치는 호출은 받지 않은 것으로 친다 (저장도 하지 않으므로 호출·결과 짝은 맞는다). 지나치게 긴 인자는 비워 두고
     // 인자 오류로 답한다 — 인자는 대화에 그대로 저장되기 때문이다
@@ -141,7 +145,7 @@ async function runToolLoop({
     if (calls.length === 0) {
       // 0건이어도 남긴다 — "도구를 안 불렀다"와 "루프가 안 돌았다"가 로그에서 갈려야 한다
       log(`[llmToolLoop] done rounds=${rounds} toolCalls=${toolCallCount} ok=${outcomes.ok} unknownTool=${outcomes.unknown_tool} badArguments=${outcomes.bad_arguments} handlerError=${outcomes.handler_error} limitReached=${limitReached}`);
-      return { content: assistant.content, newMessages, usage, rounds, toolCalls: toolCallCount, limitReached };
+      return { content: assistant.content, newMessages, usage, usages, rounds, toolCalls: toolCallCount, limitReached };
     }
 
     rounds += 1;

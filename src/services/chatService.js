@@ -11,25 +11,29 @@ const { isTurnInProgress, STALE_TURN_MS } = require('../utils/conversationView')
 const ConversationJob = require('../models/ConversationJob');
 const openAIChatService = require('./openAIChatService');
 const openAIResponsesService = require('./openAIResponsesService');
+const geminiService = require('./geminiService');
 const { runToolLoop } = require('./llmToolLoop');
 const { createChatTools } = require('./chatTools');
 const { loadVisionImages } = require('../utils/visionImages');
 const { decryptSecret } = require('../utils/secretCrypto');
-const { computeOpenAITextCost } = require('../utils/pricing');
+const { computeOpenAITextCost, computeGeminiTextCost } = require('../utils/pricing');
 const { getFieldByRole } = require('../utils/customFieldHelpers');
 const { FIELD_ROLES, WELL_KNOWN_FIELD_NAME_TO_ROLE } = require('../constants/fieldRoles');
 const { hideAddresses } = require('../utils/hideAddresses');
 
 /**
- * 채팅 상대가 될 수 있는 서버 종류. Gemini 는 응답 형식이 달라 보류.
- */
-const CHAT_SERVER_TYPES = Object.freeze(['OpenAI', 'OpenAI Compatible']);
-/**
- * 서버 종류별 호출 경로 (#1293). 둘 다 같은 내부 형식을 주고받는다.
+ * 서버 종류별 호출 경로 (#1293). 모두 같은 내부 형식을 주고받는다 — 여기 있는 종류가 곧 채팅 상대가 될 수 있는 서버 종류다.
  * - OpenAI 공식 서버는 Responses API — 일부 모델(gpt-6.2-sol 등)이 Chat Completions 에서 function tools 를 거부한다
  * - 호환 서버는 Chat Completions — 가장 널리 지원되는 방식이다 (#769)
+ * - Gemini 는 generateContent (#769)
  */
-const chatModelService = (server) => (server.serverType === 'OpenAI' ? openAIResponsesService : openAIChatService);
+const CHAT_MODEL_SERVICES = Object.freeze({
+  'OpenAI': { service: openAIResponsesService, computeCost: computeOpenAITextCost },
+  'OpenAI Compatible': { service: openAIChatService, computeCost: computeOpenAITextCost },
+  'Gemini': { service: geminiService, computeCost: computeGeminiTextCost },
+});
+const CHAT_SERVER_TYPES = Object.freeze(Object.keys(CHAT_MODEL_SERVICES));
+const chatModelService = (server) => CHAT_MODEL_SERVICES[server.serverType].service;
 /** 한 턴의 도구 라운드 상한 — 찾기·보기·생성·마무리에 넉넉한 수 */
 const CHAT_MAX_ROUNDS = 6;
 /**
@@ -106,7 +110,8 @@ async function toModelMessages(conversation, { vision }) {
   return Promise.all(conversation.messages.map(async (m, i) => {
     const out = { role: m.role, content: m.content || '' };
     if (m.role === 'assistant' && Array.isArray(m.toolCalls) && m.toolCalls.length > 0) {
-      out.toolCalls = m.toolCalls.map((c) => ({ id: c.id, name: c.name, arguments: c.arguments }));
+      // thoughtSignature 는 Gemini 가 준 서명 — 받은 그대로 돌려보내야 한다 (#769)
+      out.toolCalls = m.toolCalls.map((c) => ({ id: c.id, name: c.name, arguments: c.arguments, ...(c.thoughtSignature ? { thoughtSignature: c.thoughtSignature } : {}) }));
     }
     if (m.role === 'tool') {
       out.toolCallId = m.toolCallId;
@@ -163,6 +168,7 @@ async function runChatTurn({ user, conversation, workboard, emit = () => {}, log
     conversation.error = { message };
     conversation.completedAt = new Date();
     await conversation.save();
+    await require('./historyService').refresh('ConversationJob', conversation._id); // 히스토리에서의 자리 = 마지막으로 쓴 시각 (#1348)
     log(`[chat] turn failed conversation=${conversation._id} savedRounds=${savedRounds} jobs=${state.jobIds.length} error=${rawMessage}`);
     emit('error', { message, jobIds: state.jobIds });
     return { ok: false, error: message, usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 }, jobIds: state.jobIds, rounds: savedRounds, limitReached: false };
@@ -231,7 +237,10 @@ async function runChatTurn({ user, conversation, workboard, emit = () => {}, log
     completionTokens: (prev.completionTokens || 0) + (result.usage.completionTokens || 0),
     totalTokens: (prev.totalTokens || 0) + (result.usage.totalTokens || 0),
   };
-  const cost = computeOpenAITextCost(model, result.usage);
+  // 호출마다 계산해 더한다 — 입력이 길면 단가가 오르는 모델이 있어, 한 턴의 합계로 계산하면 단가 구간이 틀린다
+  const { computeCost } = CHAT_MODEL_SERVICES[server.serverType];
+  const costs = (result.usages || [result.usage]).map((u) => computeCost(model, u)).filter(Boolean);
+  const cost = costs.length > 0 ? { ...costs[0], amount: costs.reduce((sum, c) => sum + c.amount, 0) } : null;
   if (cost) {
     conversation.costEstimate = {
       amount: +((conversation.costEstimate?.amount || 0) + cost.amount).toFixed(6),
@@ -243,6 +252,7 @@ async function runChatTurn({ user, conversation, workboard, emit = () => {}, log
   conversation.error = undefined;
   conversation.completedAt = new Date();
   await conversation.save();
+  await require('./historyService').refresh('ConversationJob', conversation._id); // 히스토리에서의 자리 = 마지막으로 쓴 시각 (#1348)
   if (typeof workboard.incrementUsage === 'function') await workboard.incrementUsage();
 
   log(`[chat] turn done conversation=${conversation._id} rounds=${result.rounds} toolCalls=${result.toolCalls} jobs=${state.jobIds.length} limitReached=${result.limitReached}`);
@@ -276,6 +286,7 @@ async function finishInterruptedTurn({ conversation, jobs, emit = () => {}, log 
   conversation.error = undefined;
   conversation.completedAt = new Date();
   await conversation.save();
+  await require('./historyService').refresh('ConversationJob', conversation._id); // 히스토리에서의 자리 = 마지막으로 쓴 시각 (#1348)
   log(`[chat] interrupted turn closed without rerun conversation=${conversation._id} jobs=${jobIds.length}`);
   const usage = { promptTokens: 0, completionTokens: 0, totalTokens: 0 };
   emit('token', { delta: content });

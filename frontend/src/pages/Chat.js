@@ -205,7 +205,7 @@ export default function Chat() {
   const busy = isSessionBusy(detail) && !liveHere;
   const wasBusy = useRef(false);
   useEffect(() => {
-    if (wasBusy.current && !busy) queryClient.invalidateQueries({ queryKey: ['chatSessions'] });
+    if (wasBusy.current && !busy) queryClient.invalidateQueries({ queryKey: ['chatSessions'] }); queryClient.invalidateQueries({ queryKey: ['history'] });
     wasBusy.current = busy;
   }, [busy, queryClient]);
 
@@ -255,7 +255,7 @@ export default function Chat() {
         if (timedOut) await queryClient.cancelQueries({ queryKey: sessionKey(sid) });
       }
     } catch (_) { /* 다시 읽기 실패 — 아래에서 스트림 표시를 걷으면 쿼리가 스스로 다시 읽는다 */ }
-    queryClient.invalidateQueries({ queryKey: ['chatSessions'] });
+    queryClient.invalidateQueries({ queryKey: ['chatSessions'] }); queryClient.invalidateQueries({ queryKey: ['history'] });
     // 받는 동안 읽어 둔 작업 목록은 버린다 — 다음 턴이 저장본보다 옛 목록을 잠깐 보이지 않게
     if (sid) queryClient.removeQueries({ queryKey: sessionJobsKey(sid) });
     if (mounted.current) setLives((all) => removeLive(all, liveKey));
@@ -318,7 +318,7 @@ export default function Chat() {
             setLives((all) => patchLive(all, liveKey, (l) => ({ ...l, sessionId: sid })));
             // 새 대화를 보낸 그 화면에 아직 있을 때만 옮긴다 — 그 사이 다른 대화를 열었으면 끌고 가지 않는다
             if (!startedIn && routeRef.current === null) navigate(`/chat/${sid}`, { replace: true });
-            queryClient.invalidateQueries({ queryKey: ['chatSessions'] });
+            queryClient.invalidateQueries({ queryKey: ['chatSessions'] }); queryClient.invalidateQueries({ queryKey: ['history'] });
           } else if (event === 'duplicate') {
             // 앞선 전송이 이미 올라가 있었다 — 다시 올리지 않고 저장본을 읽는다 (응답 중이면 이어서 기다린다)
             toast('이미 보낸 메시지입니다. 저장된 대화를 불러옵니다.');
@@ -356,7 +356,7 @@ export default function Chat() {
             streams.current.delete(stream);
             setLives((all) => removeLive(all, liveKey));
             if (sid) queryClient.invalidateQueries({ queryKey: sessionKey(sid) });
-            queryClient.invalidateQueries({ queryKey: ['chatSessions'] }); // 새 대화가 저장됐다면 목록에 보이게
+            queryClient.invalidateQueries({ queryKey: ['chatSessions'] }); queryClient.invalidateQueries({ queryKey: ['history'] }); // 새 대화가 저장됐다면 목록에 보이게
           } else {
             // 받는 도중 연결이 끊겼다 — 서버는 턴을 계속 돌린다. 저장본을 읽어 '응답 중'으로 이어 본다
             toast.error('연결이 끊겼습니다. 응답은 서버에서 계속 만들어집니다.');
@@ -373,7 +373,7 @@ export default function Chat() {
     try {
       await chatAPI.renameSession(s._id, title);
       setOlderSessions((cur) => cur.map((x) => (x._id === s._id ? { ...x, title } : x)));
-      queryClient.invalidateQueries({ queryKey: ['chatSessions'] });
+      queryClient.invalidateQueries({ queryKey: ['chatSessions'] }); queryClient.invalidateQueries({ queryKey: ['history'] });
       queryClient.invalidateQueries({ queryKey: sessionKey(s._id) }); // 열어 둔 대화의 제목도
     } catch (err) {
       toast.error(err.response?.data?.message || '제목을 바꾸지 못했습니다.');
@@ -387,7 +387,7 @@ export default function Chat() {
       setOlderSessions((cur) => cur.filter((x) => x._id !== s._id));
       queryClient.removeQueries({ queryKey: sessionKey(s._id) });
       queryClient.invalidateQueries({ queryKey: ['chatSessions'] });
-      queryClient.invalidateQueries({ queryKey: ['historyConvs'] });
+      queryClient.invalidateQueries({ queryKey: ['history'] });
       if (s._id === sessionId) navigate('/chat', { replace: true });
     } catch (err) {
       toast.error(err.response?.data?.message || '대화를 지우지 못했습니다.');
@@ -451,8 +451,8 @@ export default function Chat() {
         title="대화 상대로 쓸 작업판이 없습니다"
         description={[
           hasText
-            ? '텍스트 작업판은 있지만 채팅에 쓸 수 있는 것이 없습니다. 채팅은 OpenAI · OpenAI Compatible 서버의 텍스트 작업판 가운데 기본 모델이 정해진 판과 할 수 있습니다.'
-            : '채팅은 텍스트(LLM) 작업판과 합니다. OpenAI · OpenAI Compatible 서버에 텍스트 작업판을 만들고 기본 모델을 정해 주세요.',
+            ? '텍스트 작업판은 있지만 채팅에 쓸 수 있는 것이 없습니다. 채팅은 OpenAI · OpenAI Compatible · Gemini 서버의 텍스트 작업판 가운데 기본 모델이 정해졌거나 모델을 고를 수 있는 판과 할 수 있습니다.'
+            : '채팅은 텍스트(LLM) 작업판과 합니다. OpenAI · OpenAI Compatible · Gemini 서버에 텍스트 작업판을 만들고 기본 모델을 정해 주세요.',
           isAdmin ? '' : '작업판은 관리자가 만듭니다 — 관리자에게 요청하세요.',
         ].filter(Boolean).join(' ')}
         action={isAdmin ? <Button variant="contained" onClick={() => navigate('/admin/workboards/new')}>작업판 만들기</Button> : null}

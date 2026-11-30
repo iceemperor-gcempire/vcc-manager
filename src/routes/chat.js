@@ -14,6 +14,8 @@ const {
   runChatTurn, finishInterruptedTurn, buildSystemPrompt, defaultModelOf, titleFrom,
   isChatCapableWorkboard, isTurnInProgress,
 } = require('../services/chatService');
+const historyService = require('../services/historyService');
+const { deleteConversationById } = require('../services/historyDeletion');
 
 const router = express.Router();
 
@@ -177,6 +179,8 @@ router.patch('/sessions/:id', requireAuth, async (req, res) => {
     if (!conversation) return;
     // updateOne 으로 제목만 — 도는 턴이 있으면 문서 전체 저장이 그 턴의 메시지를 덮을 수 있다
     await ConversationJob.updateOne({ _id: conversation._id }, { $set: { title } }, { timestamps: false });
+    // 제목은 히스토리 검색 대상이다 (#1348)
+    await historyService.refresh('ConversationJob', conversation._id);
     res.json({ success: true, data: { _id: conversation._id, title } });
   } catch (error) {
     console.error('Chat session rename error:', error);
@@ -187,24 +191,10 @@ router.patch('/sessions/:id', requireAuth, async (req, res) => {
 // DELETE /sessions/:id — 대화 삭제. 만든 작업과 생성물은 남긴다 (사용자 것) — 연결만 끊는다
 router.delete('/sessions/:id', requireAuth, async (req, res) => {
   try {
-    const conversation = await loadMyChat(req, res);
-    if (!conversation) return;
-    if (isTurnInProgress(conversation)) return res.status(409).json({ message: '응답을 받는 중인 대화는 지울 수 없습니다. 잠시 뒤 다시 시도하세요.' });
-    // 판정과 삭제를 한 번에 — 위 검사 뒤에 다른 탭이 턴을 잡았으면 지우지 않는다
-    const removed = await ConversationJob.deleteOne({ _id: conversation._id, ...idleTurnFilter() });
-    if (!removed.deletedCount) {
-      // 0건 — 다른 요청이 그 사이 지웠으면 없는 대화, 아직 있으면 턴을 잡힌 것이다
-      const still = await ConversationJob.countDocuments({ _id: conversation._id });
-      if (!still) return res.status(404).json({ message: '대화를 찾을 수 없습니다.' });
-      return res.status(409).json({ message: '응답을 받는 중인 대화는 지울 수 없습니다. 잠시 뒤 다시 시도하세요.' });
-    }
-    // 대화는 이미 지워졌다 — 연결 끊기가 실패해도 삭제는 성공이다. 남은 연결은 없는 대화를 가리킬 뿐 작업에는 해가 없다
-    try {
-      const unlinked = await ImageGenerationJob.updateMany({ conversationId: conversation._id }, { $unset: { conversationId: 1 } });
-      console.log(`[chat] session deleted conversation=${conversation._id} unlinkedJobs=${unlinked.modifiedCount || 0}`);
-    } catch (e) {
-      console.error(`[chat] session deleted conversation=${conversation._id} — 작업 연결 끊기 실패: ${e.message}`);
-    }
+    // 내 채팅 대화만 — 규칙은 services/historyDeletion 에 있다 (대화 삭제 · 히스토리 일괄 삭제와 같다)
+    const out = await deleteConversationById(req.params.id, req.user, { ownerOnly: true, chatOnly: true });
+    if (!out.ok) return res.status(out.status).json({ message: out.reason });
+    console.log(`[chat] session deleted conversation=${req.params.id} unlinkedJobs=${out.unlinkedJobs || 0}`);
     res.json({ success: true });
   } catch (error) {
     console.error('Chat session delete error:', error);
@@ -270,6 +260,7 @@ router.post('/messages', requireAuth, async (req, res) => {
     }
 
     let conversation = null;
+    let createdNow = false; // 이번 요청이 대화를 새로 만들었는가
     let resume = false; // 이미 올라간 메시지의 죽은 턴을 다시 돌린다 — 메시지를 또 붙이지 않는다
     if (sessionId !== undefined && sessionId !== null) {
       conversation = await loadMyChat(req, res, String(sessionId));
@@ -349,7 +340,7 @@ router.post('/messages', requireAuth, async (req, res) => {
       const { model } = chosen;
       const systemPrompt = buildSystemPrompt(workboard);
       try {
-        conversation = await ConversationJob.create({
+        conversation = await historyService.create(ConversationJob, {
           userId: req.user._id,
           workboardId: workboard._id,
           kind: 'chat',
@@ -360,7 +351,8 @@ router.post('/messages', requireAuth, async (req, res) => {
           messages: [{ role: 'system', content: systemPrompt, createdAt: new Date() }, userMessage],
           status: 'processing',
           ...(requestId ? { chatRequestId: requestId } : {}),
-        });
+        }, { workboardName: workboard.name, outputFormat: workboard.outputFormat });
+        createdNow = true;
       } catch (e) {
         // 같은 요청이 동시에 와서 다른 쪽이 먼저 만들었다 (색인이 막는다) — 그 대화를 돌려준다
         if (!(requestId && e && e.code === 11000)) throw e;
@@ -369,6 +361,10 @@ router.post('/messages', requireAuth, async (req, res) => {
         return answerDuplicate(res, made, requestId);
       }
     }
+
+    // 이어 가는 대화는 히스토리에서 맨 위로 올린다 — 자리는 마지막으로 쓴 시각이다 (#1348). 새 대화는 방금 만든 줄이 이미 그 시각이다.
+    // 죽은 턴을 넘겨받은 경우도 이어 가는 것이다 (sessionId 없이 같은 요청 id 로 다시 온 경우 포함)
+    if (!createdNow) await historyService.refresh('ConversationJob', conversation._id);
 
     // ── 여기서부터 SSE (routes/jobs.js generate-prompt 와 같은 방식, #490) ──
     res.writeHead(200, {

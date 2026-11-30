@@ -1,3 +1,4 @@
+const mongoose = require('mongoose');
 const Queue = require('bull');
 const Redis = require('redis');
 const path = require('path');
@@ -1427,19 +1428,20 @@ const addImageGenerationJob = async (userId, workboardId, inputData, marker = {}
       throw new Error('Workboard not found or inactive');
     }
     
-    const job = new ImageGenerationJob({
+    // 대기열 항목의 id 를 작업 id 로 정해 **등록 전에** 적어 둔다 (#1333).
+    // 등록한 뒤에 받아 적으면, 그 사이 워커가 가져간 작업을 "대기열 번호 없는 대기 작업"으로 보고 지울 수 있다
+    const jobId = new mongoose.Types.ObjectId();
+    // 히스토리 줄을 먼저 쓰고 작업을 저장한다 (#1348). 종류는 작업판의 출력 종류다
+    const job = await require('./historyService').create(ImageGenerationJob, {
+      _id: jobId,
       userId,
       workboardId,
       inputData,
       workflowData: workboard.workflowData,
+      queueJobId: jobId.toString(),
       ...(marker.sequenceRunId ? { sequenceRunId: marker.sequenceRunId } : {}),
       ...(marker.conversationId ? { conversationId: marker.conversationId } : {})
-    });
-    // 대기열 항목의 id 를 작업 id 로 정해 **등록 전에** 적어 둔다 (#1333).
-    // 등록한 뒤에 받아 적으면, 그 사이 워커가 가져간 작업을 "대기열 번호 없는 대기 작업"으로 보고 지울 수 있다
-    job.queueJobId = job._id.toString();
-
-    await job.save();
+    }, { outputFormat: workboard.outputFormat, workboardName: workboard.name });
     
     try {
     await imageGenerationQueue.add('generateImage', {
