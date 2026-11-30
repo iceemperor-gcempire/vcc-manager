@@ -225,8 +225,9 @@ const isUnansweredDeadTurn = (conversation, requestId) => conversation.status ==
   && openTurnStart(conversation, requestId) >= 0;
 
 /**
- * 죽은 턴이 등록해 두고 대화에 적지 못한 작업 — 그 턴의 사용자 메시지보다 나중에 이 대화에서 만들어졌는데,
- * 저장된 도구 결과 어디에도 id 가 없는 작업. 저장된 라운드의 작업은 모델이 대화 기록에서 이미 본다 — 턴을 이어 가도 다시 등록하지 않는다.
+ * 죽은 턴이 등록해 둔 작업 — 그 턴의 사용자 메시지보다 나중에 이 대화에서 만들어진 작업.
+ * 대화에 이미 적힌 것(저장된 도구 라운드의 작업)도 센다: 하나라도 있으면 그 턴은 다시 돌리지 않는다 — 기록을 본 모델이
+ * 같은 생성을 다시 부를 수 있고, 이어 돌리는 턴은 생성 횟수 상한을 처음부터 다시 센다.
  * 작업의 대화 연결은 등록과 함께 적히므로 (services/chatTools), 등록 직후 서버가 내려갔어도 여기서 찾는다
  */
 async function jobsOfInterruptedTurn(conversation, requestId) {
@@ -234,12 +235,10 @@ async function jobsOfInterruptedTurn(conversation, requestId) {
   const first = start >= 0 ? conversation.messages[start] : null;
   const since = first && first.createdAt ? new Date(first.createdAt) : null;
   if (!since || Number.isNaN(since.getTime())) return [];
-  const jobs = await ImageGenerationJob.find({ conversationId: conversation._id, userId: conversation.userId, createdAt: { $gte: since } })
+  return ImageGenerationJob.find({ conversationId: conversation._id, userId: conversation.userId, createdAt: { $gte: since } })
     .sort({ createdAt: 1 })
     .select('status workboardId createdAt')
     .populate('workboardId', 'name outputFormat');
-  const saved = conversation.messages.slice(start + 1).filter((m) => m.role === 'tool').map((m) => String(m.content || '')).join('\n');
-  return jobs.filter((j) => !saved.includes(String(j._id)));
 }
 
 // 이미 받은 전송 요청 (#1297) — 메시지를 다시 붙이지도, 턴을 다시 돌리지도 않는다. 화면이 평소처럼 읽도록 SSE 로
