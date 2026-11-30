@@ -58,3 +58,20 @@ export function appendSessions(current, incoming, removedIds = new Set()) {
   }
   return [...byId.values()];
 }
+
+/**
+ * 첫 쪽을 다시 읽은 뒤에도, 들고 있던 목록이 새 첫 쪽에 빈 데 없이 이어지는가 (#1397).
+ *
+ * 이어진다고 볼 수 있는 경우는 둘이다: 새 첫 쪽이 덜 찼다(그 뒤에 아무것도 없다), 또는 새 첫 쪽의 마지막 항목이
+ * 들고 있던 것 그대로다(갱신 시각이 같다 — 자리를 옮기지 않았으니 그 뒤는 전에 읽은 그대로다).
+ * 그 밖에는 — 그사이 새 대화가 한 쪽 넘게 생긴 경우 등 — 새 첫 쪽과 들고 있던 목록 사이에 읽지 않은 대화가 있을 수 있다.
+ * 그때는 이어 읽어 둔 쪽을 버리고 첫 쪽 뒤부터 다시 읽게 한다. 건너뛰고 붙이면 그 대화는 영영 안 보인다.
+ */
+export function continuesFrom(held, nextFirst, pageSize = SESSION_PAGE_SIZE) {
+  const next = nextFirst || [];
+  if (next.length < pageSize) return true;
+  const last = next[next.length - 1];
+  const had = (held || []).find((x) => String(x._id) === String(last._id));
+  return !!had && time(had) === time(last);
+}
+
