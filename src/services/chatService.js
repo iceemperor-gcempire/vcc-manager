@@ -164,6 +164,8 @@ async function runChatTurn({ user, conversation, workboard, turnToken, emit = ()
     if (!(await ConversationJob.exists({ _id: conversation._id, status: 'processing', turnToken }))) lost = true;
     return !lost;
   };
+  // 저장도 표가 맞을 때만 한다 — 위 확인과 저장 사이에 넘겨받기가 끼어들어도 옛 실행의 저장이 새 턴을 덮지 않는다
+  const save = () => saveOwned(conversation, turnToken);
   const lostResult = () => {
     log(`[chat] turn lost — 다른 요청이 넘겨받았다 conversation=${conversation._id} jobs=${state.jobIds.length}`);
     emit('error', { message: '이 요청은 너무 오래 걸려 다른 요청이 이어받았습니다. 대화를 다시 열어 확인하세요.', jobIds: state.jobIds });
@@ -190,7 +192,7 @@ async function runChatTurn({ user, conversation, workboard, turnToken, emit = ()
     conversation.status = 'failed';
     conversation.error = { message };
     conversation.completedAt = new Date();
-    await conversation.save();
+    try { await save(); } catch (e) { if (e instanceof TurnLostError) return lostResult(); throw e; }
     await require('./historyService').refresh('ConversationJob', conversation._id); // 히스토리에서의 자리 = 마지막으로 쓴 시각 (#1348)
     log(`[chat] turn failed conversation=${conversation._id} savedRounds=${savedRounds} jobs=${state.jobIds.length} error=${rawMessage}`);
     emit('error', { message, jobIds: state.jobIds });
@@ -233,7 +235,8 @@ async function runChatTurn({ user, conversation, workboard, turnToken, emit = ()
           server.serverUrl,
           apiKey,
           msgs,
-          { model, tools: offered, timeout: server.configuration?.timeout || 60000, extraParams: workboard.llmExtraParams, streamTotalTimeout: remaining },
+          // 응답 머리를 기다리는 시간도 턴의 남은 시간을 넘지 않는다
+          { model, tools: offered, timeout: Math.min(server.configuration?.timeout || 60000, remaining), extraParams: workboard.llmExtraParams, streamTotalTimeout: remaining },
           (delta) => emit('token', { delta }),
         );
       },
@@ -243,7 +246,7 @@ async function runChatTurn({ user, conversation, workboard, turnToken, emit = ()
       onRound: async (roundMessages) => {
         if (!(await owns())) throw new TurnLostError();
         conversation.messages.push(...stamp(roundMessages));
-        await conversation.save();
+        await save();
         savedRounds += 1;
         // 라운드를 저장할 때마다 히스토리에서의 자리도 맞춘다 — 턴이 끝나기 전에 서버가 내려가도 어긋나지 않게 (#1397).
         // 히스토리 때문에 턴이 실패하면 안 된다
@@ -270,7 +273,7 @@ async function runChatTurn({ user, conversation, workboard, turnToken, emit = ()
   conversation.status = 'completed';
   conversation.error = undefined;
   conversation.completedAt = new Date();
-  await conversation.save();
+  try { await save(); } catch (e) { if (e instanceof TurnLostError) return lostResult(); throw e; }
   await require('./historyService').refresh('ConversationJob', conversation._id); // 히스토리에서의 자리 = 마지막으로 쓴 시각 (#1348)
   if (typeof workboard.incrementUsage === 'function') await workboard.incrementUsage();
 
@@ -282,6 +285,21 @@ async function runChatTurn({ user, conversation, workboard, turnToken, emit = ()
 /** 넘겨받기 당한 실행이 저장을 그만두는 표시 */
 class TurnLostError extends Error {
   constructor() { super('turn lost'); this.name = 'TurnLostError'; }
+}
+
+/**
+ * 턴 표가 아직 맞을 때만 저장한다 (mongoose 의 $where — 저장 조건에 덧붙는다). 표가 바뀌었으면(다른 요청이 넘겨받았다)
+ * 맞는 문서가 없어 저장되지 않는다 → TurnLostError. 표 없이 부른 호출은 그냥 저장한다
+ */
+async function saveOwned(conversation, turnToken) {
+  if (!turnToken) return conversation.save();
+  conversation.$where = { ...(conversation.$where || {}), status: 'processing', turnToken };
+  try {
+    return await conversation.save();
+  } catch (e) {
+    if (e && e.name === 'DocumentNotFoundError') throw new TurnLostError();
+    throw e;
+  }
 }
 
 /**
@@ -320,7 +338,7 @@ const interruptedTurnReply = (count) => `앞선 요청을 처리하던 중 서�
  * @param {Object} args.conversation 넘겨받은 대화 (status: 'processing')
  * @param {Array} args.jobs 그 턴이 등록해 둔 작업 (workboardId populate)
  */
-async function finishInterruptedTurn({ conversation, jobs, registered, emit = () => {}, log = console.log }) {
+async function finishInterruptedTurn({ conversation, jobs, registered, turnToken, emit = () => {}, log = console.log }) {
   const jobIds = jobs.map((j) => String(j._id));
   // registered — 그 턴이 등록한 작업 수. 그 뒤 사용자가 지운 작업은 jobs 에 없어도 센다
   const content = interruptedTurnReply(Math.max(jobs.length, Number(registered) || 0));
@@ -332,7 +350,15 @@ async function finishInterruptedTurn({ conversation, jobs, registered, emit = ()
   conversation.status = 'completed';
   conversation.error = undefined;
   conversation.completedAt = new Date();
-  await conversation.save();
+  try {
+    await saveOwned(conversation, turnToken);
+  } catch (e) {
+    if (!(e instanceof TurnLostError)) throw e;
+    // 그사이 다른 요청이 이 턴을 넘겨받았다 — 쓰지 않는다
+    log(`[chat] interrupted turn close skipped — 다른 요청이 넘겨받았다 conversation=${conversation._id}`);
+    emit('error', { message: '이 요청은 다른 요청이 이어받았습니다. 대화를 다시 열어 확인하세요.', jobIds });
+    return { ok: false, error: 'turn lost', usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 }, jobIds, rounds: 0, limitReached: false };
+  }
   await require('./historyService').refresh('ConversationJob', conversation._id); // 히스토리에서의 자리 = 마지막으로 쓴 시각 (#1348)
   log(`[chat] interrupted turn closed without rerun conversation=${conversation._id} jobs=${jobIds.length}`);
   const usage = { promptTokens: 0, completionTokens: 0, totalTokens: 0 };
@@ -341,9 +367,28 @@ async function finishInterruptedTurn({ conversation, jobs, registered, emit = ()
   return { ok: true, content, usage, jobIds, rounds: 0, limitReached: false };
 }
 
+/** 넘겨받은 턴을 LLM 을 부르지 않고 실패로 닫는다 — 이어 돌릴 수 없게 된 턴 (판이 옮겨져 모델을 못 쓰는 경우 등) */
+async function failTakenOverTurn({ conversation, message, turnToken, emit = () => {}, log = console.log }) {
+  conversation.status = 'failed';
+  conversation.error = { message };
+  conversation.completedAt = new Date();
+  try {
+    await saveOwned(conversation, turnToken);
+  } catch (e) {
+    if (!(e instanceof TurnLostError)) throw e;
+    log(`[chat] taken-over turn fail skipped — 다른 요청이 넘겨받았다 conversation=${conversation._id}`);
+    return { ok: false, error: 'turn lost' };
+  }
+  await require('./historyService').refresh('ConversationJob', conversation._id);
+  log(`[chat] taken-over turn closed as failed conversation=${conversation._id}`);
+  emit('error', { message, jobIds: [] });
+  return { ok: false, error: message };
+}
+
 module.exports = {
   runChatTurn,
   finishInterruptedTurn,
+  failTakenOverTurn,
   toModelMessages,
   buildSystemPrompt,
   defaultModelOf,

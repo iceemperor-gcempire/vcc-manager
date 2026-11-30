@@ -135,6 +135,7 @@ export default function Chat() {
   // 이 화면에 남아 있으면 건수가 차 보여 "더 보기"가 일찍 사라진다 (#1397)
   const [olderDone, setOlderDone] = useState(false);
   const olderRef = useRef([]);
+  const olderEpoch = useRef(0);
   olderRef.current = olderSessions;
   const prevFirst = useRef(null);
   // 이 화면에서 지운 대화 — 첫 쪽에서 밀려난 것으로 보여도, 늦게 도착한 "더 보기" 응답에 들어 있어도 되살리지 않는다
@@ -146,6 +147,7 @@ export default function Chat() {
     // 그사이 새 대화가 한 쪽 넘게 생겼으면 새 첫 쪽과 들고 있던 목록 사이가 비었을 수 있다 — 이어 읽어 둔 쪽을 버리고
     // 첫 쪽 뒤부터 다시 읽게 한다. 그대로 붙이면 사이의 대화는 영영 안 보인다 (#1397)
     if (before && !continuesFrom([...before, ...olderRef.current], firstSessions)) {
+      olderEpoch.current += 1; // 이미 떠난 "더 보기" 응답은 버린다 — 옛 자리에서 읽은 것이다
       setOlderSessions([]);
       setOlderDone(false);
       return;
@@ -163,9 +165,10 @@ export default function Chat() {
     const cursor = nextSessionCursor(sessions);
     if (!cursor || loadingMore) return;
     setLoadingMore(true);
+    const epoch = olderEpoch.current;
     try {
       const more = await chatAPI.getSessions({ limit: SESSION_PAGE_SIZE, ...cursor }).then((r) => r.data.data.sessions || []);
-      if (mounted.current) {
+      if (mounted.current && epoch === olderEpoch.current) {
         setOlderSessions((cur) => appendSessions(cur, more, removedSessions.current));
         if (more.length < SESSION_PAGE_SIZE) setOlderDone(true);
       }
@@ -258,6 +261,13 @@ export default function Chat() {
 
   // 턴이 끝났다(성공이든 실패든) — 서버 저장본을 다시 읽고 나서 스트림 표시를 걷는다 (그 사이 깜빡임 없이)
   const settle = useCallback(async (sid, liveKey) => {
+    // 화면을 떠난 뒤에 끝난 턴 — 직접 읽지 않는다 (그사이 로그아웃했거나 계정을 바꿨을 수 있다). 열려 있는 조회만 다시 읽게 한다
+    if (!mounted.current) {
+      queryClient.invalidateQueries({ queryKey: ['chatSessions'] });
+      queryClient.invalidateQueries({ queryKey: ['history'] });
+      if (sid) { queryClient.invalidateQueries({ queryKey: sessionKey(sid) }); queryClient.invalidateQueries({ queryKey: sessionJobsKey(sid) }); }
+      return;
+    }
     try {
       if (sid) {
         // 턴이 끝나기 전에 떠난 조회가 남아 있으면 그 옛 결과를 받게 된다 — 끊고 새로 읽는다

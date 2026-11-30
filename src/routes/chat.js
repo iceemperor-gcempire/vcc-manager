@@ -12,7 +12,7 @@ const { isChatConversation, idleTurnFilter } = require('../utils/conversationVie
 const { hideAddresses } = require('../utils/hideAddresses');
 const { resolveChatModel, hasModelPicker } = require('../services/chatModelChoice');
 const {
-  runChatTurn, finishInterruptedTurn, buildSystemPrompt, defaultModelOf, titleFrom,
+  runChatTurn, finishInterruptedTurn, failTakenOverTurn, buildSystemPrompt, defaultModelOf, titleFrom,
   isChatCapableWorkboard, isTurnInProgress,
 } = require('../services/chatService');
 const historyService = require('../services/historyService');
@@ -326,13 +326,14 @@ router.post('/messages', requireAuth, async (req, res) => {
     }
     // 대화를 시작한 뒤 판이 다른 서버로 옮겨졌으면, 이 대화의 모델을 새 서버에서 다시 확인한다 (#1397) — 새 대화와 같은 기준이다.
     // 시작할 때의 서버를 적어 두지 않은 옛 대화는 따지지 않는다
+    let movedMessage = null;
     if (conversation && conversation.chatServerId && String(conversation.chatServerId) !== String(workboard.serverId._id)) {
       const still = await resolveChatModel(workboard, conversation.model, defaultModelOf(workboard));
       console.log(`[chat] workboard moved to another server conversation=${conversation._id} modelOk=${!still.error}`);
-      if (still.error) {
-        return res.status(400).json({ message: '이 대화의 작업판이 다른 서버로 옮겨져, 이 대화의 모델을 그 서버에서 쓸 수 없습니다. 새 대화를 시작해 주세요.' });
-      }
+      if (still.error) movedMessage = '이 대화의 작업판이 다른 서버로 옮겨져, 이 대화의 모델을 그 서버에서 쓸 수 없습니다. 새 대화를 시작해 주세요.';
     }
+    // 죽은 턴을 넘겨받는 요청은 여기서 돌려보내지 않는다 — 돌려보내면 그 대화가 응답 중에 갇힌다. 넘겨받은 뒤에 닫는다 (아래)
+    if (movedMessage && !resume) return res.status(400).json({ message: movedMessage });
 
     // 첨부 — 내 이미지(올린 것·만든 것)만. 하나라도 내 것이 아니면 조용히 빼지 않고 알린다.
     // 소유는 DB 로만 본다. 파일을 읽어 비전 입력으로 바꾸는 일은 턴 안에서 한다 (services/chatService)
@@ -368,12 +369,17 @@ router.post('/messages', requireAuth, async (req, res) => {
         console.log(`[chat] closing dead turn before new message conversation=${conversation._id} registered=${left.registered} found=${left.jobs.length}`);
         closing = { role: 'assistant', content: abandonedTurnNote(left), createdAt: new Date() };
       }
-      conversation = await ConversationJob.findOneAndUpdate(
+      const base = conversation;
+      const push = (extra, messages) => ConversationJob.findOneAndUpdate(
         // 같은 요청 id 의 메시지가 이미 있으면 붙이지 않는다 — 동시에 온 같은 요청 둘 중 하나만 통과한다 (#1297)
-        { _id: conversation._id, ...idleTurnFilter(), ...(requestId ? { 'messages.requestId': { $ne: requestId } } : {}) },
-        { $push: { messages: closing ? { $each: [closing, userMessage] } : userMessage }, $set: { status: 'processing', turnToken }, $unset: { error: 1 } },
+        { _id: base._id, ...idleTurnFilter(), ...(requestId ? { 'messages.requestId': { $ne: requestId } } : {}), ...extra },
+        { $push: { messages }, $set: { status: 'processing', turnToken }, $unset: { error: 1 } },
         { new: true },
       );
+      // 닫는 말은 그 턴이 지금도 답 없이 죽어 있을 때만 붙인다 (읽은 뒤로 메시지가 늘지 않았고 여전히 processing).
+      // 그사이 그 턴이 끝났으면 닫는 말 없이 메시지만 붙인다 — 정상 답 뒤에 "중단됐다"가 붙지 않게
+      conversation = closing ? await push({ status: 'processing', messages: { $size: base.messages.length } }, { $each: [closing, userMessage] }) : null;
+      if (!conversation) conversation = await push({}, userMessage);
       if (!conversation) {
         const existing = requestId ? await ConversationJob.findOne({ _id: sessionId, userId: req.user._id, 'messages.requestId': requestId }) : null;
         if (existing) return answerDuplicate(res, existing, requestId);
@@ -443,7 +449,9 @@ router.post('/messages', requireAuth, async (req, res) => {
     // 넘겨받은 죽은 턴이 이미 작업을 등록해 뒀으면 다시 돌리지 않는다 — 같은 생성이 한 번 더 등록된다 (#1342)
     const leftover = resume ? await jobsOfInterruptedTurn(conversation, requestId) : { jobs: [], registered: 0 };
     if (resume) console.log(`[chat] dead turn leftover jobs conversation=${conversation._id} registered=${leftover.registered} found=${leftover.jobs.length}`);
-    if (leftover.registered > 0) await finishInterruptedTurn({ conversation, jobs: leftover.jobs, registered: leftover.registered, emit });
+    if (leftover.registered > 0) await finishInterruptedTurn({ conversation, jobs: leftover.jobs, registered: leftover.registered, turnToken, emit });
+    // 넘겨받은 턴인데 판이 옮겨져 이 대화의 모델을 못 쓴다 — 모델을 부르지 않고 실패로 닫는다 (응답 중에 갇히지 않게)
+    else if (movedMessage) await failTakenOverTurn({ conversation, message: movedMessage, turnToken, emit });
     else await runChatTurn({ user: req.user, conversation, workboard, turnToken, emit });
 
     clearInterval(heartbeat);
