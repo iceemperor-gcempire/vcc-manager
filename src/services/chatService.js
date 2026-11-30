@@ -297,7 +297,8 @@ async function saveOwned(conversation, turnToken) {
   try {
     return await conversation.save();
   } catch (e) {
-    if (e && e.name === 'DocumentNotFoundError') throw new TurnLostError();
+    // 맞는 문서가 없다 — 표가 바뀌었다. 배열을 바꾼 저장은 같은 일을 버전 오류로 알린다 (조건에 버전이 함께 실린다)
+    if (e && (e.name === 'DocumentNotFoundError' || e.name === 'VersionError')) throw new TurnLostError();
     throw e;
   }
 }

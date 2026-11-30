@@ -527,10 +527,10 @@ describe('턴의 기한 · 넘겨받기 · 중간 실패 (#1397)', () => {
     expect(conversation.status).toBe('processing');
   });
 
-  test('저장 자체도 표가 맞을 때만 된다 — 확인과 저장 사이에 넘겨받기가 끼어들면 저장되지 않는다', async () => {
+  test.each(['DocumentNotFoundError', 'VersionError'])('저장 자체도 표가 맞을 때만 된다 — 확인과 저장 사이에 넘겨받기가 끼어들면 저장되지 않는다 (%s)', async (name) => {
     scriptModel([{ content: '끝', toolCalls: [], usage: usage(1) }]);
     const conversation = conversationDoc();
-    conversation.save = jest.fn(async () => { throw Object.assign(new Error('No document found'), { name: 'DocumentNotFoundError' }); });
+    conversation.save = jest.fn(async () => { throw Object.assign(new Error('No matching document'), { name }); });
     const result = await owned(conversation);
     expect(result.error).toBe('turn lost');
     expect(conversation.$where).toEqual({ status: 'processing', turnToken: 'tok-1' });
