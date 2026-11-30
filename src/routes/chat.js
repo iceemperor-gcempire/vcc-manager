@@ -8,8 +8,9 @@ const UploadedImage = require('../models/UploadedImage');
 const GeneratedImage = require('../models/GeneratedImage');
 const { MAX_IMAGES } = require('../utils/visionImages');
 const { isChatConversation, idleTurnFilter } = require('../utils/conversationView');
+const { hideAddresses } = require('../utils/hideAddresses');
 const {
-  runChatTurn, buildSystemPrompt, defaultModelOf, titleFrom,
+  runChatTurn, finishInterruptedTurn, buildSystemPrompt, defaultModelOf, titleFrom,
   isChatCapableWorkboard, isTurnInProgress,
 } = require('../services/chatService');
 const historyService = require('../services/historyService');
@@ -78,30 +79,65 @@ router.get('/workboards', requireAuth, async (req, res) => {
   }
 });
 
-// GET /sessions — 내 채팅 대화 목록 (최근에 쓴 순). 메시지는 싣지 않는다
+// GET /sessions — 내 채팅 대화 목록 (최근에 쓴 순). 메시지는 싣지 않는다.
+//   이어 읽기는 before(앞서 받은 마지막 항목의 updatedAt) + beforeId(그 항목의 id)로 한다 (#1342) —
+//   page 로 건너뛰면 읽는 사이 대화가 갱신돼 순서가 밀릴 때 항목이 빠지거나 두 번 나온다
 router.get('/sessions', requireAuth, async (req, res) => {
   try {
     const page = Math.max(parseInt(req.query.page, 10) || 1, 1);
     const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 30, 1), 100);
-    const filter = { userId: req.user._id, kind: 'chat' };
+    const mine = { userId: req.user._id, kind: 'chat' };
+    let filter = mine;
+    let cursor = false;
+    if (req.query.before !== undefined) {
+      const before = new Date(String(req.query.before));
+      if (Number.isNaN(before.getTime())) return res.status(400).json({ message: 'before 는 시각(ISO 8601)이어야 합니다.' });
+      const { beforeId } = req.query;
+      if (beforeId !== undefined && !isId(beforeId)) return res.status(400).json({ message: 'beforeId 가 올바르지 않습니다.' });
+      cursor = true;
+      // 같은 시각의 항목은 id 로 가른다 — beforeId 가 없으면 그 시각의 항목은 모두 이미 받은 것으로 친다
+      filter = {
+        ...mine,
+        $or: [{ updatedAt: { $lt: before } }, ...(beforeId ? [{ updatedAt: before, _id: { $lt: new mongoose.Types.ObjectId(beforeId) } }] : [])],
+      };
+    }
     const [items, total] = await Promise.all([
       ConversationJob.find(filter)
         .select('title status model workboardId createdAt updatedAt')
-        .sort({ updatedAt: -1 })
-        .skip((page - 1) * limit)
+        .sort({ updatedAt: -1, _id: -1 })
+        .skip(cursor ? 0 : (page - 1) * limit)
         .limit(limit)
         .populate('workboardId', 'name')
         .lean(),
-      ConversationJob.countDocuments(filter),
+      ConversationJob.countDocuments(mine),
     ]);
     // turnInProgress — 응답을 받는 중인지는 서버가 판정해 준다 (죽은 턴 기준이 여기 한 곳에만 있게)
     const sessions = items.map((s) => ({ ...s, turnInProgress: isTurnInProgress(s) }));
-    res.json({ success: true, data: { sessions, pagination: { current: page, pages: Math.ceil(total / limit), total } } });
+    console.log(`[chat] sessions ${cursor ? 'cursor' : `page=${page}`} limit=${limit} returned=${sessions.length} total=${total}`);
+    res.json({ success: true, data: { sessions, pagination: { current: cursor ? null : page, pages: Math.ceil(total / limit), total } } });
   } catch (error) {
     console.error('Chat sessions error:', error);
     res.status(500).json({ message: error.message });
   }
 });
+
+/**
+ * 이 대화에서 만든 내 작업 (만든 순, 결과 미디어 포함) — 대화 상세와 작업만 읽는 조회가 같은 꼴을 쓴다.
+ * 작업 오류 문구의 서버 주소는 가려서 보낸다 (#1342) — 채팅 화면이 그 문구를 그대로 보인다. 작업 기록은 고치지 않는다
+ */
+async function findChatJobs(conversationId, userId) {
+  const jobs = await ImageGenerationJob.find({ conversationId, userId })
+    .sort({ createdAt: 1 })
+    .select('-workflowData -resolvedWorkflowData')
+    .populate('workboardId', 'name outputFormat')
+    .populate('resultImages')
+    .populate('resultVideos')
+    .populate('resultAudios');
+  for (const job of jobs) {
+    if (job.error && job.error.message) job.error.message = hideAddresses(job.error.message);
+  }
+  return jobs;
+}
 
 // GET /sessions/:id — 대화 전체 + 이 대화에서 만든 작업 (작업 패널용, 결과 미디어 포함)
 router.get('/sessions/:id', requireAuth, async (req, res) => {
@@ -109,16 +145,24 @@ router.get('/sessions/:id', requireAuth, async (req, res) => {
     const conversation = await loadMyChat(req, res);
     if (!conversation) return;
     await conversation.populate('workboardId', 'name isActive');
-    const jobs = await ImageGenerationJob.find({ conversationId: conversation._id, userId: req.user._id })
-      .sort({ createdAt: 1 })
-      .select('-workflowData -resolvedWorkflowData')
-      .populate('workboardId', 'name outputFormat')
-      .populate('resultImages')
-      .populate('resultVideos')
-      .populate('resultAudios');
+    const jobs = await findChatJobs(conversation._id, req.user._id);
     res.json({ success: true, data: { session: conversation, jobs, turnInProgress: isTurnInProgress(conversation) } });
   } catch (error) {
     console.error('Chat session get error:', error);
+    res.status(500).json({ message: error.message });
+  }
+});
+
+// GET /sessions/:id/jobs — 이 대화에서 만든 작업만 (#1342). 화면이 응답을 스트림으로 받는 동안에는 대화 전체를
+// 다시 읽지 않는다 (저장본과 스트림이 같은 메시지를 두 번 그린다) — 그동안 작업 패널은 이 조회로 갱신한다
+router.get('/sessions/:id/jobs', requireAuth, async (req, res) => {
+  try {
+    const conversation = await loadMyChat(req, res);
+    if (!conversation) return;
+    const jobs = await findChatJobs(conversation._id, req.user._id);
+    res.json({ success: true, data: { jobs } });
+  } catch (error) {
+    console.error('Chat session jobs error:', error);
     res.status(500).json({ message: error.message });
   }
 });
@@ -168,6 +212,20 @@ const isUnansweredDeadTurn = (conversation, requestId) => {
   return conversation.status === 'processing' && !isTurnInProgress(conversation)
     && !!last && last.role === 'user' && last.requestId === requestId;
 };
+
+/**
+ * 죽은 턴이 등록해 둔 작업 — 그 턴의 사용자 메시지(대화의 마지막 메시지)보다 나중에 이 대화에서 만들어진 작업.
+ * 작업의 대화 연결은 등록과 함께 적히므로 (services/chatTools), 등록 직후 서버가 내려갔어도 여기서 찾는다
+ */
+async function jobsOfInterruptedTurn(conversation) {
+  const last = conversation.messages[conversation.messages.length - 1];
+  const since = last && last.createdAt ? new Date(last.createdAt) : null;
+  if (!since || Number.isNaN(since.getTime())) return [];
+  return ImageGenerationJob.find({ conversationId: conversation._id, userId: conversation.userId, createdAt: { $gte: since } })
+    .sort({ createdAt: 1 })
+    .select('status workboardId createdAt')
+    .populate('workboardId', 'name outputFormat');
+}
 
 // 이미 받은 전송 요청 (#1297) — 메시지를 다시 붙이지도, 턴을 다시 돌리지도 않는다. 화면이 평소처럼 읽도록 SSE 로
 // 어느 대화인지만 알려 주고 닫는다. 화면은 그 대화의 저장본(응답 중이면 turnInProgress)을 읽어 이어 본다
@@ -325,7 +383,11 @@ router.post('/messages', requireAuth, async (req, res) => {
     }, 15000);
 
     emit('session', { sessionId: String(conversation._id), title: conversation.title || '' });
-    await runChatTurn({ user: req.user, conversation, workboard, emit });
+    // 넘겨받은 죽은 턴이 이미 작업을 등록해 뒀으면 다시 돌리지 않는다 — 같은 생성이 한 번 더 등록된다 (#1342)
+    const leftover = resume ? await jobsOfInterruptedTurn(conversation) : [];
+    if (resume) console.log(`[chat] dead turn leftover jobs conversation=${conversation._id} found=${leftover.length}`);
+    if (leftover.length > 0) await finishInterruptedTurn({ conversation, jobs: leftover, emit });
+    else await runChatTurn({ user: req.user, conversation, workboard, emit });
 
     clearInterval(heartbeat);
     finished = true;
@@ -334,10 +396,11 @@ router.post('/messages', requireAuth, async (req, res) => {
     console.error('Chat message error:', error);
     if (heartbeat) clearInterval(heartbeat);
     if (res.headersSent) {
-      try { res.write(`event: error\ndata: ${JSON.stringify({ message: error.message })}\n\n`); } catch (_) {}
+      // 스트림 안에서는 문구가 그대로 화면에 뜬다 — 서버 주소는 가린다 (원문은 위 로그에)
+      try { res.write(`event: error\ndata: ${JSON.stringify({ message: hideAddresses(error.message) })}\n\n`); } catch (_) {}
       return res.end();
     }
-    res.status(500).json({ message: error.message });
+    res.status(500).json({ message: hideAddresses(error.message) });
   }
 });
 

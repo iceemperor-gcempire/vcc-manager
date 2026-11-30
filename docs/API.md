@@ -246,8 +246,9 @@ VCC Manager 의 REST API 엔드포인트 목록. 모든 요청의 기본 URL 은
 | Method | Endpoint | Description | Auth |
 |:---:|---|---|:---:|
 | `GET` | `/chat/workboards` | 대화 상대로 쓸 수 있는 텍스트 작업판 (사용량 순). `textWorkboards` 는 접근 가능한 켜진 텍스트 판 전체 수 | Yes |
-| `GET` | `/chat/sessions` | 내 채팅 대화 목록 (최근에 쓴 순, 메시지 제외) — `page`, `limit`(기본 30, 최대 100). 항목마다 `turnInProgress` | Yes |
+| `GET` | `/chat/sessions` | 내 채팅 대화 목록 (최근에 쓴 순, 메시지 제외) — `limit`(기본 30, 최대 100). 이어 읽기는 `before`(앞서 받은 마지막 항목의 `updatedAt`) + `beforeId`(그 항목의 id) — `page` 도 받지만 읽는 사이 순서가 밀리면 항목이 빠질 수 있다. 응답의 `pagination.total` 은 전체 대화 수. 항목마다 `turnInProgress` | Yes |
 | `GET` | `/chat/sessions/:id` | 대화 전체 + 이 대화에서 만든 작업(결과 미디어 포함) + `turnInProgress` | Yes |
+| `GET` | `/chat/sessions/:id/jobs` | 이 대화에서 만든 작업만 (결과 미디어 포함) — 응답을 스트림으로 받는 동안 작업 진행을 볼 때 | Yes |
 | `PATCH` | `/chat/sessions/:id` | 제목 변경 — `{ title }` 1~200자 | Yes |
 | `DELETE` | `/chat/sessions/:id` | 대화 삭제. 만든 작업은 남고 연결만 끊긴다. 응답 중이면 409 | Yes |
 | `POST` | `/chat/messages` | 메시지 보내기 — 응답은 SSE (아래) | Yes |
@@ -266,7 +267,7 @@ MCP 전용 키(`vccm_`)로는 쓸 수 없다 (허용 목록에 없음).
 
 - 새 대화는 `workboardId`, 이어가기는 `sessionId` 를 준다 (`sessionId` 가 있으면 판은 대화에 저장된 것을 쓴다)
 - `text` 는 필수, 20000자까지. `imageIds` 는 내가 올리거나 만든 이미지의 id, 4개까지
-- `requestId` 는 선택이다 (영문·숫자·`-`·`_` 8~64자, 보통 UUID). 응답을 받기 전에 연결이 끊겨 저장됐는지 모를 때 **같은 `requestId` 로 다시 보내면** 한 번만 받는다 — 이미 받은 요청이면 메시지를 다시 붙이지도 턴을 다시 돌리지도 않고 `session` → `duplicate` 이벤트만 보내고 닫는다. 메시지만 저장되고 턴이 죽은 요청(저장 직후 서버가 내려간 경우)이면 메시지를 다시 붙이지 않고 그 턴을 돌린다. 새 전송마다 새 값을 쓴다
+- `requestId` 는 선택이다 (영문·숫자·`-`·`_` 8~64자, 보통 UUID). 응답을 받기 전에 연결이 끊겨 저장됐는지 모를 때 **같은 `requestId` 로 다시 보내면** 한 번만 받는다 — 이미 받은 요청이면 메시지를 다시 붙이지도 턴을 다시 돌리지도 않고 `session` → `duplicate` 이벤트만 보내고 닫는다. 메시지만 저장되고 턴이 죽은 요청(저장 직후 서버가 내려간 경우)이면 메시지를 다시 붙이지 않고 그 턴을 돌린다. 다만 그 턴이 이미 생성 작업을 등록해 뒀으면 다시 돌리지 않고, 등록된 작업을 알리는 답(`job` → `token` → `done`)으로 턴을 닫는다. 새 전송마다 새 값을 쓴다
 - 스트림이 열리기 전의 거절은 보통 JSON 오류다: 400(입력·첨부, 채팅 상대로 못 쓰는 판, 이어가는 대화의 판이 없어졌거나 권한이 빠짐), 404(내 대화가 아님·없음, 새 대화의 판이 없거나 접근 불가), 409(그 대화가 아직 응답 중)
 - 스트림이 열린 뒤에는 클라이언트가 연결을 끊어도 서버는 턴을 끝까지 돌리고 저장한다. 다시 붙을 때는 `GET /chat/sessions/:id` 의 `turnInProgress` 가 false 가 될 때까지 읽는다. 응답 중인 채로 10분 넘게 갱신이 없는 대화도 false 가 되므로(서버 재시작 등으로 멈춘 턴), 답이 왔는지는 `session.status` 와 메시지로 본다
 
@@ -279,7 +280,7 @@ SSE 이벤트 (`event:` + JSON `data:`):
 | `tool_call` | `{ id, name, arguments }` | LLM 이 도구를 부름 (`find_workboards`, `get_workboard`, `generate` 등) |
 | `tool_result` | `{ id, name, outcome, failed }` | 도구 실행 끝 — `outcome` 은 `ok` / `unknown_tool` / `bad_arguments` / `handler_error`. `ok` 는 도구가 돌았다는 뜻이고, 도구가 오류를 돌려줬으면(없는 판, 값 거절 등) `failed` 가 true 다 |
 | `round` | `{ round }` | 도구 한 차례(호출과 결과)가 저장됨 |
-| `job` | `{ jobId, status, workboard: { id, name, output } }` | 생성 작업이 등록됨. 진행은 `/chat/sessions/:id` 또는 `/jobs/:id` 로 본다 |
+| `job` | `{ jobId, status, workboard: { id, name, output } }` | 생성 작업이 등록됨. 진행은 `/chat/sessions/:id/jobs` 또는 `/jobs/:id` 로 본다 |
 | `duplicate` | `{ sessionId }` | 이미 받은 `requestId` — 턴을 돌리지 않았다. `GET /chat/sessions/:id` 로 저장본을 읽는다 (앞선 턴이 아직 돌고 있으면 `turnInProgress`) |
 | `done` | `{ conversationId, content, usage, jobIds, limitReached }` | 턴 끝 |
 | `error` | `{ message, jobIds? }` | 턴 실패 — 대화에 `status: 'failed'` 와 사유가 남는다. 이미 등록된 작업은 그대로 돈다. 턴 밖에서 난 오류는 `message` 만 온다 |

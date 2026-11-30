@@ -93,6 +93,14 @@ describe('submitGenerationRequest — 통과', () => {
     expect(inputData).toMatchObject({ prompt: '고양이', negativePrompt: 'blurry', referenceImages: [], additionalParams: {}, tags: [] });
   });
 
+  test('marker 는 작업 등록에 그대로 넘긴다 — 요청 본문의 같은 이름은 표시가 되지 않는다 (#1342)', async () => {
+    await submitGenerationRequest({ user, body: { workboardId: 'wb-1', prompt: 'p', conversationId: 'from-body' }, marker: { conversationId: 'conv-1' } });
+    expect(addImageGenerationJob.mock.calls[0][3]).toEqual({ conversationId: 'conv-1' });
+    await submitGenerationRequest({ user, body: { workboardId: 'wb-1', prompt: 'p', conversationId: 'from-body', marker: { conversationId: 'x' } } });
+    expect(addImageGenerationJob.mock.calls[1][3]).toEqual({});
+    expect(addImageGenerationJob.mock.calls[1][2].conversationId).toBeUndefined();
+  });
+
   test('참조 이미지에는 이 작업이 참조했다고 표시한다', async () => {
     await submitGenerationRequest({
       user, body: { workboardId: 'wb-1', prompt: 'p', referenceImages: [{ imageId: 'img-1' }, { imageId: 'img-2' }] },

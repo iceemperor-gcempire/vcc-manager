@@ -1418,6 +1418,7 @@ const updateJobProgress = async (jobId, progress) => {
 };
 
 // marker — 작업이 속한 상위 실행 표시 ({ sequenceRunId }, #952). 일반 히스토리 제외에 쓰인다.
+// { conversationId } 는 채팅 대화에서 만든 작업 (#1342) — 등록과 함께 적어, 등록 직후 서버가 내려가도 대화가 그 작업을 찾는다.
 const addImageGenerationJob = async (userId, workboardId, inputData, marker = {}) => {
   try {
     const Workboard = require('../models/Workboard');
@@ -1438,7 +1439,8 @@ const addImageGenerationJob = async (userId, workboardId, inputData, marker = {}
       inputData,
       workflowData: workboard.workflowData,
       queueJobId: jobId.toString(),
-      ...(marker.sequenceRunId ? { sequenceRunId: marker.sequenceRunId } : {})
+      ...(marker.sequenceRunId ? { sequenceRunId: marker.sequenceRunId } : {}),
+      ...(marker.conversationId ? { conversationId: marker.conversationId } : {})
     }, { outputFormat: workboard.outputFormat, workboardName: workboard.name });
     
     try {

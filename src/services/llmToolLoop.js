@@ -44,12 +44,13 @@ const serializeResult = (value, maxChars) => {
 };
 
 const errorResult = (message) => JSON.stringify({ error: message });
+const defaultDescribeError = (e) => String(e?.message || e);
 
 /**
  * 도구 호출 하나를 실행해 도구 결과 문자열과 판정을 돌려준다. throw 하지 않는다.
  * outcome: 'ok' | 'unknown_tool' | 'bad_arguments' | 'handler_error'
  */
-async function runToolCall(call, handlers, maxResultChars) {
+async function runToolCall(call, handlers, maxResultChars, describeError = defaultDescribeError) {
   const handler = Object.prototype.hasOwnProperty.call(handlers, call.name) ? handlers[call.name] : null;
   if (typeof handler !== 'function') {
     return {
@@ -72,7 +73,7 @@ async function runToolCall(call, handlers, maxResultChars) {
     return { outcome: 'ok', content: text, truncated, args };
   } catch (e) {
     // 오류 문구도 길이를 자른다 — 그대로 대화에 저장된다
-    return { outcome: 'handler_error', content: errorResult(String(e?.message || e).slice(0, 2000)), args };
+    return { outcome: 'handler_error', content: errorResult(String(describeError(e)).slice(0, 2000)), args };
   }
 }
 
@@ -99,6 +100,8 @@ async function runToolLoop({
   maxResultChars = DEFAULT_MAX_RESULT_CHARS,
   maxCallsPerRound = DEFAULT_MAX_CALLS_PER_ROUND,
   maxArgumentChars = DEFAULT_MAX_ARGUMENT_CHARS,
+  // 핸들러가 던진 오류를 모델에게 줄 문구로 — 문구는 대화에 저장되고 다음 호출에도 실린다. 가릴 것이 있으면 호출자가 정한다
+  describeError = defaultDescribeError,
   onToolCall,
   onToolResult,
   onRound,
@@ -147,7 +150,7 @@ async function runToolLoop({
       if (typeof onToolCall === 'function') onToolCall(call);
       const result = call.oversized
         ? { outcome: 'bad_arguments', content: errorResult(`도구 인자가 너무 깁니다 (${call.oversized}자, 상한 ${maxArgumentChars}자).`) }
-        : await runToolCall(call, handlers, maxResultChars);
+        : await runToolCall(call, handlers, maxResultChars, describeError);
       outcomes[result.outcome] += 1;
       log(`[llmToolLoop] round=${rounds} tool=${call.name} outcome=${result.outcome} resultChars=${result.content.length}${result.truncated ? ' truncated=true' : ''}`);
       const toolMessage = { role: 'tool', toolCallId: call.id, name: call.name, content: result.content };
