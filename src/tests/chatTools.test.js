@@ -312,6 +312,14 @@ describe('병합 전 전체 리뷰 반영 (#1340)', () => {
     notRegistered();
   });
 
+  test('턴 표가 있으면 표까지 맞아야 이 턴의 것이다 — 넘겨받은 쪽의 processing 에 속지 않는다 (#1397)', async () => {
+    ConversationJob.exists.mockResolvedValue(null);
+    const r = await make({ turnToken: 'tok-1' }).handlers.generate({ workboardId: id('a'), prompt: '고양이' });
+    expect(r.error).toMatch(/더는 유효하지 않습니다/);
+    expect(ConversationJob.exists).toHaveBeenCalledWith({ _id: conversation._id, status: 'processing', turnToken: 'tok-1' });
+    notRegistered();
+  });
+
   test('턴 기한이 지났으면 등록하지 않는다', async () => {
     expect((await generate({ deadlineAt: Date.now() - 1 })).error).toMatch(/더는 유효하지 않습니다/);
     notRegistered();

@@ -245,3 +245,20 @@ describe('한 응답의 도구 호출 양 (#1340)', () => {
     expect(r.newMessages[1].content.length).toBeLessThan(2100);
   });
 });
+
+describe('중간 실패 (#1397)', () => {
+  test('모델 호출이 중간에 실패하면 그때까지의 사용량을 오류에 실어 보낸다', async () => {
+    const { runToolLoop } = require('../services/llmToolLoop');
+    let n = 0;
+    const callModel = async () => {
+      n += 1;
+      if (n === 1) return { content: '', toolCalls: [{ id: 'a', name: 'echo', arguments: '{}' }], usage: { promptTokens: 10, completionTokens: 2, totalTokens: 12 } };
+      throw new Error('끊김');
+    };
+    const err = await runToolLoop({ messages: [{ role: 'user', content: 'hi' }], tools: [{ name: 'echo' }], handlers: { echo: async () => ({}) }, callModel, log: () => {} }).catch((e) => e);
+    expect(err.message).toBe('끊김');
+    expect(err.usage).toEqual({ promptTokens: 10, completionTokens: 2, totalTokens: 12 });
+    expect(err.usages).toEqual([{ promptTokens: 10, completionTokens: 2, totalTokens: 12 }]);
+  });
+});
+

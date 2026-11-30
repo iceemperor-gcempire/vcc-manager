@@ -22,8 +22,7 @@ import ChatComposer, { MAX_CHAT_ATTACHMENTS, addAttachments } from '../component
 import ChatJobPanel from '../components/chat/ChatJobPanel';
 import MetadataPickerModal from '../components/common/MetadataPickerModal';
 import { chosenModelFor, effectiveModel, withModelChoice, modelLabel } from '../utils/chatModelChoice';
-import { SESSION_PAGE_SIZE, mergeSessionPages, pushedOutSessions, nextSessionCursor, appendSessions } from '../utils/chatSessionPages';
-import { createTurnWatchers } from '../utils/watchTurnEnd';
+import { SESSION_PAGE_SIZE, mergeSessionPages, pushedOutSessions, nextSessionCursor, appendSessions, continuesFrom } from '../utils/chatSessionPages';
 import config from '../config';
 import {
   toChatRows, applyChatEvent, emptyLiveTurn, mergeJobs, isJobActive, isSessionBusy,
@@ -64,8 +63,6 @@ function useFillHeight(bottomGap) {
 const sessionKey = (id) => ['chatSession', id];
 const sessionFetch = (id) => () => chatAPI.getSession(id).then((r) => r.data.data);
 const sessionJobsKey = (id) => ['chatSessionJobs', id];
-// 화면을 떠나며 끊은 턴의 감시 — 화면이 다시 열려도 이어지도록 화면 밖에 둔다
-const leftTurnWatchers = createTurnWatchers();
 
 /**
  * 열어 둔 대화를 다시 읽는 간격. 서버가 주는 미디어 주소는 서명돼 있고 기본 1시간 뒤 만료된다 (SIGNED_URL_EXPIRY) —
@@ -134,28 +131,47 @@ export default function Chat() {
   const firstSessions = sessionsQuery.data?.sessions;
   const [olderSessions, setOlderSessions] = useState([]);
   const [loadingMore, setLoadingMore] = useState(false);
+  // 이어 읽기가 끝까지 갔는가 — 마지막으로 받은 쪽이 덜 찼을 때. 전체 건수와 견주지 않는다: 다른 탭에서 지운 대화가
+  // 이 화면에 남아 있으면 건수가 차 보여 "더 보기"가 일찍 사라진다 (#1397)
+  const [olderDone, setOlderDone] = useState(false);
+  const olderRef = useRef([]);
+  const olderEpoch = useRef(0);
+  olderRef.current = olderSessions;
   const prevFirst = useRef(null);
   // 이 화면에서 지운 대화 — 첫 쪽에서 밀려난 것으로 보여도, 늦게 도착한 "더 보기" 응답에 들어 있어도 되살리지 않는다
   const removedSessions = useRef(new Set());
   useEffect(() => {
     if (!firstSessions) return;
-    // 새 대화가 생겨 첫 쪽 끝에서 밀려난 대화는 이어 읽은 쪽으로 옮긴다 — 목록 사이가 비지 않게
-    const pushed = pushedOutSessions(prevFirst.current, firstSessions);
+    const before = prevFirst.current;
     prevFirst.current = firstSessions;
+    // 그사이 새 대화가 한 쪽 넘게 생겼으면 새 첫 쪽과 들고 있던 목록 사이가 비었을 수 있다 — 이어 읽어 둔 쪽을 버리고
+    // 첫 쪽 뒤부터 다시 읽게 한다. 그대로 붙이면 사이의 대화는 영영 안 보인다 (#1397)
+    if (before && !continuesFrom([...before, ...olderRef.current], firstSessions)) {
+      olderEpoch.current += 1; // 이미 떠난 "더 보기" 응답은 버린다 — 옛 자리에서 읽은 것이다
+      setOlderSessions([]);
+      setOlderDone(false);
+      return;
+    }
+    // 새 대화가 생겨 첫 쪽 끝에서 밀려난 대화는 이어 읽은 쪽으로 옮긴다 — 목록 사이가 비지 않게
+    const pushed = pushedOutSessions(before, firstSessions);
     if (pushed.length > 0) setOlderSessions((cur) => appendSessions(cur, pushed, removedSessions.current));
   }, [firstSessions]);
   const sessions = useMemo(
     () => mergeSessionPages((firstSessions || []).filter((x) => !removedSessions.current.has(String(x._id))), olderSessions),
     [firstSessions, olderSessions],
   );
-  const hasMoreSessions = sessions.length < (sessionsQuery.data?.pagination?.total || 0);
+  const hasMoreSessions = (firstSessions || []).length >= SESSION_PAGE_SIZE && !olderDone;
   const loadMoreSessions = async () => {
     const cursor = nextSessionCursor(sessions);
     if (!cursor || loadingMore) return;
     setLoadingMore(true);
+    const epoch = olderEpoch.current;
     try {
       const more = await chatAPI.getSessions({ limit: SESSION_PAGE_SIZE, ...cursor }).then((r) => r.data.data.sessions || []);
-      if (mounted.current) setOlderSessions((cur) => appendSessions(cur, more, removedSessions.current));
+      if (mounted.current && epoch === olderEpoch.current) {
+        setOlderSessions((cur) => appendSessions(cur, more, removedSessions.current));
+        if (more.length < SESSION_PAGE_SIZE) setOlderDone(true);
+      }
     } catch (err) {
       toast.error(err.response?.data?.message || '대화 목록을 더 불러오지 못했습니다.');
     } finally {
@@ -245,6 +261,13 @@ export default function Chat() {
 
   // 턴이 끝났다(성공이든 실패든) — 서버 저장본을 다시 읽고 나서 스트림 표시를 걷는다 (그 사이 깜빡임 없이)
   const settle = useCallback(async (sid, liveKey) => {
+    // 화면을 떠난 뒤에 끝난 턴 — 직접 읽지 않는다 (그사이 로그아웃했거나 계정을 바꿨을 수 있다). 열려 있는 조회만 다시 읽게 한다
+    if (!mounted.current) {
+      queryClient.invalidateQueries({ queryKey: ['chatSessions'] });
+      queryClient.invalidateQueries({ queryKey: ['history'] });
+      if (sid) { queryClient.invalidateQueries({ queryKey: sessionKey(sid) }); queryClient.invalidateQueries({ queryKey: sessionJobsKey(sid) }); }
+      return;
+    }
     try {
       if (sid) {
         // 턴이 끝나기 전에 떠난 조회가 남아 있으면 그 옛 결과를 받게 된다 — 끊고 새로 읽는다
@@ -267,34 +290,9 @@ export default function Chat() {
   // 저장 여부를 모른 채 실패한 전송 — 보낸 곳(대화 id · 새 대화)마다 하나: { [draftKey]: { key, requestId, at, workboardId } }.
   // 한 벌만 두면 다른 대화로 보내는 순간 지워진다 (#1342)
   const retryRef = useRef({});
-  // 이 화면이 연 스트림들 — 화면을 떠날 때 끊는다. 서버는 끊겨도 턴을 끝까지 돌려 저장한다.
-  // 이미 열린(서버가 받은) 것만 끊는다 — 아직 보내는 중인 요청을 끊으면 그 전송이 조용히 사라진다
-  const streams = useRef(new Set());
-  useEffect(() => {
-    // 채팅 화면에 있는 동안은 화면이 스스로 읽는다 — 떠나 있던 동안의 감시는 멈춘다
-    leftTurnWatchers.stopAll();
-    return () => {
-      for (const s of streams.current) {
-        if (!s.isOpen()) continue;
-        s.controller.abort();
-        // 끊은 뒤에도 서버의 턴은 돈다 — 끝날 때까지 저장본으로 지켜보며, 그 턴이 등록한 작업이 열려 있는 목록(작업 히스토리 등)에 보이게 한다
-        const sid = s.sessionId();
-        if (!sid) continue;
-        leftTurnWatchers.watch(sid, {
-          fetchSession: sessionFetch(sid),
-          intervalMs: config.monitoring.recentJobsInterval,
-          // 돌고 있는 재조회는 끊지 않는다 — 끊고 다시 시작하면 여러 쪽을 읽는 목록은 주기 안에 끝나지 못한다
-          onTick: () => queryClient.invalidateQueries({ queryKey: ['history'] }, { cancelRefetch: false }),
-          onEnd: () => {
-            queryClient.invalidateQueries({ queryKey: ['chatSessions'] });
-            queryClient.invalidateQueries({ queryKey: sessionKey(sid) });
-            queryClient.invalidateQueries({ queryKey: sessionJobsKey(sid) });
-          },
-        });
-      }
-      streams.current.clear();
-    };
-  }, [queryClient]);
+  // 화면을 떠나도 열린 스트림은 끊지 않는다 (#1397) — 끝까지 읽어야 턴이 끝난 때를 알고, 그 턴이 등록한 작업을
+  // 열려 있는 다른 목록(작업 히스토리)에 알릴 수 있다. 끊고 조회로 지켜보는 방식은 화면 · 로그인 수명 밖에서 돌아 틈이 많았다.
+  // 떠난 뒤에는 화면 상태를 건드리지 않는다 (아래 onEvent). 동시에 받는 턴은 MAX_LIVE_TURNS 로 묶여 있다
   const handleSend = () => {
     const body = text.trim();
     if (!body || !canStartLive(lives, sessionId)) return;
@@ -321,9 +319,7 @@ export default function Chat() {
     let opened = false; // 스트림이 열렸는가 — 열리기 전의 실패는 보낸 것이 저장되지 않은 것이다
     markSent();
     const liveKey = newRequestId(); // 이 전송의 턴을 가리키는 화면 안의 키 — 정리할 때 자기 것만 걷는다
-    const stream = { controller: new AbortController(), isOpen: () => opened, sessionId: () => sid };
-    streams.current.add(stream);
-    const finish = () => { if (!settled) { settled = true; streams.current.delete(stream); settle(sid, liveKey); } };
+    const finish = () => { if (!settled) { settled = true; settle(sid, liveKey); } };
 
     setLives((all) => addLive(all, liveKey, {
       sessionId,
@@ -336,12 +332,16 @@ export default function Chat() {
     setAttachments([]);
 
     const handlers = {
-        signal: stream.controller.signal,
         onEvent: (event, data) => {
           opened = true;
-          if (!mounted.current) return;
+          if (event === 'session') sid = data.sessionId;
+          // 화면을 떠난 뒤에도 하는 일은 둘뿐이다: 등록된 작업을 열려 있는 목록에 알리고, 끝나면 저장본을 다시 읽게 한다
+          if (event === 'job') queryClient.invalidateQueries({ queryKey: ['history'] });
+          if (!mounted.current) {
+            if (event === 'done' || event === 'error' || event === 'duplicate') finish();
+            return;
+          }
           if (event === 'session') {
-            sid = data.sessionId;
             setLives((all) => patchLive(all, liveKey, (l) => ({ ...l, sessionId: sid })));
             // 새 대화를 보낸 그 화면에 아직 있을 때만 옮긴다 — 그 사이 다른 대화를 열었으면 끌고 가지 않는다
             if (!startedIn && routeRef.current === null) navigate(`/chat/${sid}`, { replace: true });
@@ -380,7 +380,6 @@ export default function Chat() {
               return patchDraft(all, draftKey, { text: now.text || sent.text, attachments: addAttachments(sent.attachments, now.attachments) });
             });
             settled = true;
-            streams.current.delete(stream);
             setLives((all) => removeLive(all, liveKey));
             if (sid) queryClient.invalidateQueries({ queryKey: sessionKey(sid) });
             queryClient.invalidateQueries({ queryKey: ['chatSessions'] }); queryClient.invalidateQueries({ queryKey: ['history'] }); // 새 대화가 저장됐다면 목록에 보이게

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { mergeSessionPages, pushedOutSessions, nextSessionCursor, appendSessions } from './chatSessionPages';
+import { mergeSessionPages, pushedOutSessions, nextSessionCursor, appendSessions, continuesFrom } from './chatSessionPages';
 
 const s = (id, minute, extra = {}) => ({ _id: id, updatedAt: `2026-11-01T00:${String(minute).padStart(2, '0')}:00.000Z`, ...extra });
 
@@ -71,3 +71,29 @@ describe('이어 읽어 둔 쪽에 더하기 (#1342)', () => {
     expect(appendSessions(undefined, undefined)).toEqual([]);
   });
 });
+
+describe('continuesFrom (#1397)', () => {
+  const held = [s('c', 30), s('b', 20), s('a', 10)];
+
+  it('새 첫 쪽의 마지막 항목이 들고 있던 그대로면 이어진다 — 새 대화 하나가 생긴 보통의 경우', () => {
+    expect(continuesFrom(held, [s('n', 50), s('c', 30), s('b', 20)], 3)).toBe(true);
+  });
+
+  it('새 첫 쪽이 덜 찼으면 그 뒤에 아무것도 없다', () => {
+    expect(continuesFrom(held, [s('n', 50), s('c', 30)], 3)).toBe(true);
+    expect(continuesFrom([], [], 3)).toBe(true);
+  });
+
+  it('그사이 새 대화가 한 쪽 넘게 생기면 사이가 비었을 수 있다 — 마지막 항목이 처음 보는 것이다', () => {
+    expect(continuesFrom(held, [s('z', 59), s('y', 58), s('x', 57)], 3)).toBe(false);
+  });
+
+  it('마지막 항목이 들고 있던 것이어도 자리를 옮겼으면(다시 쓴 대화) 그 뒤는 모른다', () => {
+    expect(continuesFrom(held, [s('z', 59), s('y', 58), s('a', 57)], 3)).toBe(false);
+  });
+
+  it('처음 읽을 때(들고 있던 것이 없다)는 꽉 찬 쪽이면 이어진 것으로 치지 않는다 — 버릴 것도 없다', () => {
+    expect(continuesFrom([], [s('c', 30), s('b', 20), s('a', 10)], 3)).toBe(false);
+  });
+});
+

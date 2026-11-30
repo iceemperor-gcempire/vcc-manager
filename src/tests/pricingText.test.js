@@ -13,8 +13,8 @@ describe('표의 모양', () => {
       // 긴 입력 구간은 셋이 함께 있어야 한다 — 하나만 있으면 NaN 이 된다
       const long = [r.input_long, r.output_long, r.long_threshold].filter((v) => v !== undefined);
       expect([model, long.length === 0 || (long.length === 3 && long.every((v) => v > 0))]).toEqual([model, true]);
-      if (r.then) {
-        expect([model, /^\d{4}-\d{2}-\d{2}$/.test(r.then.from), r.then.input > 0, r.then.output > 0]).toEqual([model, true, true, true]);
+      for (const step of Array.isArray(r.then) ? r.then : r.then ? [r.then] : []) {
+        expect([model, /^\d{4}-\d{2}-\d{2}$/.test(step.from), step.input > 0, step.output > 0]).toEqual([model, true, true, true]);
       }
     }
   });
@@ -94,11 +94,29 @@ describe('textCostFor', () => {
   });
 });
 
+describe('다른 모델로 넘겨지는 모델 (#1397)', () => {
+  const at = (iso) => new Date(iso);
+
+  test('넘겨진 날부터 넘겨받은 모델의 요율이다 — 앞 단가의 긴 입력 구간을 물려받지 않는다', () => {
+    const before = computeGeminiTextCost('gemini-2.5-pro', usage(300_000, 0), at('2026-11-30T12:00:00Z'));
+    const after = computeGeminiTextCost('gemini-2.5-pro', usage(300_000, 0), at('2026-12-01T00:00:00Z'));
+    expect(before.breakdown).toEqual({ input: 0.75, output: 0, tier: 'long' }); // 30만 × $2.50
+    expect(after.breakdown).toEqual({ input: 0.225, output: 0, tier: 'standard' }); // 30만 × $0.75, 긴 구간 없음
+    expect(after.pricingVersion).toBe(`${PRICING_VERSION}+2026-12-01`);
+  });
+
+  test('단계가 여럿이면 날짜가 지난 것 가운데 가장 늦은 것', () => {
+    expect(computeGeminiTextCost('gemini-2.5-pro', usage(1_000_000, 0), at('2026-12-31T23:59:59Z')).amount).toBe(0.75);
+    const later = computeGeminiTextCost('gemini-2.5-pro', usage(1_000_000, 0), at('2027-01-01T00:00:00Z'));
+    expect([later.amount, later.pricingVersion]).toEqual([1.5, `${PRICING_VERSION}+2027-01-01`]);
+  });
+});
+
 describe('ratesAt', () => {
   test('인상 전에는 지금 단가, 인상 뒤에는 바뀐 단가 — then 은 결과에 남지 않는다', () => {
     const r = { input: 1, output: 2, then: { from: '2027-01-01', input: 3, output: 4 } };
     expect(ratesAt(r, new Date('2026-12-31T23:00:00Z'))).toEqual({ input: 1, output: 2 });
-    expect(ratesAt(r, new Date('2027-01-01T00:00:00Z'))).toEqual({ input: 3, output: 4 });
+    expect(ratesAt(r, new Date('2027-01-01T00:00:00Z'))).toEqual({ input: 3, output: 4, since: '2027-01-01' });
     expect(ratesAt(null)).toBeNull();
   });
 });

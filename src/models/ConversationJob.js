@@ -72,6 +72,10 @@ const conversationJobSchema = new mongoose.Schema({
   title: { type: String, trim: true, maxlength: 200 },
   serverType: String,
   model: String,
+  // 채팅 대화를 시작할 때 판이 붙어 있던 서버 (#1397) — 판이 다른 서버로 옮겨지면 이 대화의 모델을 그 서버에서 다시 확인한다
+  chatServerId: { type: mongoose.Schema.Types.ObjectId, ref: 'Server' },
+  // 지금 이 대화의 턴을 돌리는 실행의 표 (#1397) — 턴을 잡을 때마다 새로 찍는다. 넘겨받기 당한 옛 실행이 쓰지 못하게 한다
+  turnToken: String,
   // 프로젝트 컨텍스트 (#396). 실행 시 사용자가 지정한 프로젝트 ID. null 가능.
   // 프로젝트 작업 히스토리 / 사전 컨텍스트 표시에 사용. (#397 후속 — tags 와 함께 보존)
   projectId: {

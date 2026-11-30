@@ -425,7 +425,9 @@ describe('POST /messages', () => {
     expect(filter.$or[0]).toEqual({ status: { $ne: 'processing' } });
     expect(filter.$or[1].updatedAt.$lte).toBeInstanceOf(Date);
     expect(update.$push.messages).toMatchObject({ role: 'user', content: '하나 더', attachments: [] });
-    expect(update.$set).toEqual({ status: 'processing' });
+    expect(update.$set).toEqual({ status: 'processing', turnToken: expect.any(String) });
+    // 그 표를 턴에 넘긴다 — 넘겨받기 당한 실행을 가려낸다 (#1397)
+    expect(runChatTurn.mock.calls[0][0].turnToken).toBe(update.$set.turnToken);
     expect(update.$unset).toEqual({ error: 1 });
     expect(options).toEqual({ new: true });
     expect(doc.save).not.toHaveBeenCalled();
@@ -776,6 +778,30 @@ describe('POST /messages — 메시지만 올라가고 턴이 죽은 요청을 �
       expect(runChatTurn.mock.calls[0][0].conversation).toBe(claimed);
     });
 
+    test('대화에 적힌 생성 작업을 사용자가 지웠어도 그 턴은 다시 돌리지 않는다 — 작업 줄이 없어도 생성은 이미 한 것이다 (#1397)', async () => {
+      const claimed = withSavedRound({ updatedAt: new Date() });
+      ConversationJob.findById.mockResolvedValue(withSavedRound());
+      ConversationJob.findOneAndUpdate.mockResolvedValue(claimed);
+      ImageGenerationJob.find.mockReturnValue(chain([])); // 지워져서 남은 작업이 없다
+      const res = await send({ sessionId: CONV, text: '고양이', requestId: RID });
+      const events = sseEvents(res.text);
+      expect(events.map((e) => e[0])).toEqual(['session', 'token', 'done']);
+      expect(events[2][1].jobIds).toEqual([]);
+      expect(claimed.messages[claimed.messages.length - 1].content).toMatch(/이미 등록된 생성 작업 1건/);
+      expect(claimed.status).toBe('completed');
+      expect(runChatTurn).not.toHaveBeenCalled();
+    });
+
+    test('넘겨받을 때 턴 표를 새로 찍고, 이어 돌리는 턴에 그 표를 넘긴다 (#1397)', async () => {
+      ConversationJob.findById.mockResolvedValue(withSentAt());
+      ConversationJob.findOneAndUpdate.mockResolvedValue(withSentAt({ updatedAt: new Date() }));
+      ImageGenerationJob.find.mockReturnValue(chain([]));
+      await send({ sessionId: CONV, text: '고양이', requestId: RID });
+      const token = ConversationJob.findOneAndUpdate.mock.calls[0][1].$set.turnToken;
+      expect(token).toEqual(expect.any(String));
+      expect(runChatTurn.mock.calls[0][0].turnToken).toBe(token);
+    });
+
     test('이어 돌리기가 아닌 보통 전송에서는 작업을 찾아보지 않는다', async () => {
       ConversationJob.findById.mockResolvedValue(chatDoc());
       ConversationJob.findOneAndUpdate.mockResolvedValue(chatDoc({ status: 'processing' }));
@@ -805,6 +831,161 @@ describe('POST /messages — 메시지만 올라가고 턴이 죽은 요청을 �
     expect(sseEvents(res.text).map((e) => e[0])).toEqual(['session', 'duplicate']);
     expect(ConversationJob.findOneAndUpdate).not.toHaveBeenCalled();
     expect(runChatTurn).not.toHaveBeenCalled();
+  });
+});
+
+describe('POST /messages — 답 없이 죽은 턴 뒤에 새 요청이 오면 그 턴을 먼저 닫는다 (#1397)', () => {
+  const send = (body) => request(app).post('/api/chat/messages').send(body);
+  const LONG_AGO = new Date(Date.now() - 60 * 60 * 1000);
+  const SENT_AT = new Date(Date.now() - 50 * 60 * 1000);
+  const JOB = hex('j');
+  const deadOpen = (extra = {}) => chatDoc({
+    status: 'processing', updatedAt: LONG_AGO,
+    messages: [{ role: 'system', content: 'sys' }, { role: 'user', content: '고양이', requestId: 'old-request-1', createdAt: SENT_AT }],
+    ...extra,
+  });
+
+  test('그 턴이 등록해 둔 작업을 대화에 적고 새 메시지를 붙인다 — 한 번의 갱신으로', async () => {
+    ConversationJob.findById.mockResolvedValue(deadOpen());
+    ConversationJob.findOneAndUpdate.mockResolvedValue(deadOpen({ updatedAt: new Date() }));
+    ImageGenerationJob.find.mockReturnValue(chain([{ _id: JOB, status: 'processing', workboardId: { _id: WB, name: '그림 판', outputFormat: 'image' } }]));
+    const res = await send({ sessionId: CONV, text: '고양이', requestId: 'new-request-2' });
+    expect(sseEvents(res.text).map((e) => e[0])).toEqual(['session', 'token', 'done']);
+    expect(ImageGenerationJob.find).toHaveBeenCalledWith({ conversationId: CONV, userId: ME, createdAt: { $gte: SENT_AT } });
+    const pushed = ConversationJob.findOneAndUpdate.mock.calls[0][1].$push.messages.$each;
+    expect(pushed.map((m) => m.role)).toEqual(['assistant', 'user']);
+    expect(pushed[0].content).toMatch(/생성 작업 1건이 이미 등록됐습니다/);
+    expect(pushed[0].content).toContain(JOB); // 모델이 그 작업을 알아보게
+    expect(pushed[1]).toMatchObject({ content: '고양이', requestId: 'new-request-2' });
+    expect(runChatTurn).toHaveBeenCalledTimes(1);
+  });
+
+  test('닫는 말은 그 턴이 지금도 죽어 있을 때만 붙는다 — 그사이 끝났으면 메시지만 붙인다 (정상 답 뒤에 "중단됐다"가 붙지 않게)', async () => {
+    ConversationJob.findById.mockResolvedValue(deadOpen());
+    ConversationJob.findOneAndUpdate.mockResolvedValueOnce(null).mockResolvedValueOnce(chatDoc({ status: 'processing' }));
+    ImageGenerationJob.find.mockReturnValue(chain([]));
+    const res = await send({ sessionId: CONV, text: '고양이', requestId: 'new-request-2' });
+    expect(res.status).toBe(200);
+    const [first, second] = ConversationJob.findOneAndUpdate.mock.calls;
+    // 첫 시도: 읽은 그대로일 때만 (여전히 processing, 메시지 수 그대로)
+    expect(first[0]).toMatchObject({ _id: CONV, status: 'processing', messages: { $size: 2 } });
+    expect(first[1].$push.messages.$each).toHaveLength(2);
+    // 둘째 시도: 닫는 말 없이
+    expect(second[0]).not.toHaveProperty('messages');
+    expect(second[1].$push.messages).toMatchObject({ role: 'user', content: '고양이' });
+    expect(runChatTurn).toHaveBeenCalledTimes(1);
+  });
+
+  test('등록된 작업이 없어도 앞 턴이 답하지 못했다는 말은 남긴다 — 대화의 짝이 맞게', async () => {
+    ConversationJob.findById.mockResolvedValue(deadOpen());
+    ConversationJob.findOneAndUpdate.mockResolvedValue(deadOpen({ updatedAt: new Date() }));
+    ImageGenerationJob.find.mockReturnValue(chain([]));
+    await send({ sessionId: CONV, text: '다른 것', requestId: 'new-request-2' });
+    const pushed = ConversationJob.findOneAndUpdate.mock.calls[0][1].$push.messages.$each;
+    expect(pushed[0]).toMatchObject({ role: 'assistant', content: '앞선 요청은 서버가 중단되어 답하지 못했습니다.' });
+  });
+
+  test('도구 라운드를 저장한 뒤 죽은 턴도 닫는다 — 대화에 적힌 작업은 지워졌어도 센다', async () => {
+    const withRound = (extra = {}) => deadOpen({
+      messages: [
+        { role: 'system', content: 'sys' },
+        { role: 'user', content: '고양이', requestId: 'old-request-1', createdAt: SENT_AT },
+        { role: 'assistant', content: '', toolCalls: [{ id: 't1', name: 'generate', arguments: '{}' }] },
+        { role: 'tool', toolCallId: 't1', name: 'generate', content: JSON.stringify({ jobId: JOB, status: 'pending' }) },
+      ],
+      ...extra,
+    });
+    ConversationJob.findById.mockResolvedValue(withRound());
+    ConversationJob.findOneAndUpdate.mockResolvedValue(withRound({ updatedAt: new Date() }));
+    ImageGenerationJob.find.mockReturnValue(chain([]));
+    await send({ sessionId: CONV, text: '고양이', requestId: 'new-request-2' });
+    const pushed = ConversationJob.findOneAndUpdate.mock.calls[0][1].$push.messages.$each;
+    expect(pushed[0].content).toMatch(/생성 작업 1건이 이미 등록됐습니다/);
+  });
+
+  test.each([
+    ['앞 턴이 답으로 끝난 보통 대화', {}],
+    ['앞 턴이 실패로 끝난 대화', { status: 'failed', messages: [{ role: 'user', content: 'hi' }] }],
+  ])('닫을 턴이 없으면 메시지만 붙인다 — %s', async (_n, extra) => {
+    ConversationJob.findById.mockResolvedValue(chatDoc(extra));
+    ConversationJob.findOneAndUpdate.mockResolvedValue(chatDoc({ status: 'processing' }));
+    await send({ sessionId: CONV, text: '하나 더', requestId: 'new-request-2' });
+    expect(ConversationJob.findOneAndUpdate.mock.calls[0][1].$push.messages).toMatchObject({ role: 'user', content: '하나 더' });
+    expect(ImageGenerationJob.find).not.toHaveBeenCalled();
+  });
+});
+
+describe('POST /messages — 대화를 시작한 뒤 판이 다른 서버로 옮겨진 경우 (#1397)', () => {
+  const send = (body) => request(app).post('/api/chat/messages').send(body);
+  const OLD_SERVER = hex('o');
+
+  test('이 대화의 모델을 새 서버에서 고를 수 없으면 받지 않는다 — 새 대화를 시작하라고 알린다', async () => {
+    ConversationJob.findById.mockResolvedValue(chatDoc({ chatServerId: OLD_SERVER, model: 'no-such-model' }));
+    const res = await send({ sessionId: CONV, text: '하나 더' });
+    expect(res.status).toBe(400);
+    expect(res.body.message).toMatch(/다른 서버로 옮겨져/);
+    expect(ConversationJob.findOneAndUpdate).not.toHaveBeenCalled();
+    expect(runChatTurn).not.toHaveBeenCalled();
+  });
+
+  test.each([
+    ['새 서버의 목록에 있는 모델', { chatServerId: OLD_SERVER, model: 'other-model' }],
+    ['판의 기본 모델', { chatServerId: OLD_SERVER, model: 'board-model' }],
+    ['서버가 그대로인 대화', { chatServerId: hex('s'), model: 'no-such-model' }],
+    ['시작할 때의 서버를 적어 두지 않은 옛 대화', { model: 'no-such-model' }],
+  ])('이어 간다 — %s', async (_n, extra) => {
+    ConversationJob.findById.mockResolvedValue(chatDoc(extra));
+    ConversationJob.findOneAndUpdate.mockResolvedValue(chatDoc({ status: 'processing', ...extra }));
+    const res = await send({ sessionId: CONV, text: '하나 더' });
+    expect(res.status).toBe(200);
+    expect(runChatTurn).toHaveBeenCalledTimes(1);
+  });
+
+  test('죽은 턴을 넘겨받는 요청은 돌려보내지 않는다 — 넘겨받아 실패로 닫는다 (돌려보내면 응답 중에 갇힌다)', async () => {
+    const RID = 'moved-request-1';
+    const dead = (extra = {}) => chatDoc({
+      status: 'processing', updatedAt: new Date(Date.now() - 60 * 60 * 1000), chatServerId: OLD_SERVER, model: 'no-such-model',
+      messages: [{ role: 'system', content: 'sys' }, { role: 'user', content: '고양이', requestId: RID, createdAt: new Date(Date.now() - 50 * 60 * 1000) }],
+      ...extra,
+    });
+    const claimed = dead({ updatedAt: new Date() });
+    ConversationJob.findById.mockResolvedValue(dead());
+    ConversationJob.findOneAndUpdate.mockResolvedValue(claimed);
+    ImageGenerationJob.find.mockReturnValue(chain([]));
+    const res = await send({ sessionId: CONV, text: '고양이', requestId: RID });
+    expect(res.status).toBe(200);
+    const events = sseEvents(res.text);
+    expect(events.map((e) => e[0])).toEqual(['session', 'error']);
+    expect(events[1][1].message).toMatch(/다른 서버로 옮겨져/);
+    expect(claimed.status).toBe('failed');
+    expect(claimed.save).toHaveBeenCalledTimes(1);
+    expect(claimed.$where).toMatchObject({ status: 'processing', turnToken: expect.any(String) }); // 표가 맞을 때만 저장
+    expect(runChatTurn).not.toHaveBeenCalled();
+  });
+
+  test('넘겨받은 턴이 작업을 등록해 뒀으면 판이 옮겨졌어도 그 턴을 닫는다 — 모델을 부르지 않으니 모델을 따질 일이 없다', async () => {
+    const RID = 'moved-request-2';
+    const SENT = new Date(Date.now() - 50 * 60 * 1000);
+    const dead = (extra = {}) => chatDoc({
+      status: 'processing', updatedAt: new Date(Date.now() - 60 * 60 * 1000), chatServerId: OLD_SERVER, model: 'no-such-model',
+      messages: [{ role: 'system', content: 'sys' }, { role: 'user', content: '고양이', requestId: RID, createdAt: SENT }],
+      ...extra,
+    });
+    const claimed = dead({ updatedAt: new Date() });
+    ConversationJob.findById.mockResolvedValue(dead());
+    ConversationJob.findOneAndUpdate.mockResolvedValue(claimed);
+    ImageGenerationJob.find.mockReturnValue(chain([{ _id: hex('j'), status: 'processing', workboardId: { _id: WB, name: '그림 판', outputFormat: 'image' } }]));
+    const res = await send({ sessionId: CONV, text: '고양이', requestId: RID });
+    expect(sseEvents(res.text).map((e) => e[0])).toEqual(['session', 'job', 'token', 'done']);
+    expect(claimed.status).toBe('completed');
+  });
+
+  test('새 대화에는 시작할 때의 서버를 적어 둔다', async () => {
+    ConversationJob.create.mockImplementation(async (doc) => ({ _id: CONV, ...doc }));
+    await send({ workboardId: WB, text: '고양이 그려 줘' });
+    const created = ConversationJob.create.mock.calls[0][0];
+    expect(created).toMatchObject({ chatServerId: hex('s'), turnToken: expect.any(String) });
+    expect(runChatTurn.mock.calls[0][0].turnToken).toBe(created.turnToken);
   });
 });
 
