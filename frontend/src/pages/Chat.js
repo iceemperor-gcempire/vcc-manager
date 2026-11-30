@@ -281,10 +281,13 @@ export default function Chat() {
     const target = { sessionId, workboardId: board?._id };
     const found = findRetry(retryRef.current, { draftKey, newKey: NEW_DRAFT, key, target });
     // 새 대화를 다른 모델로 다시 보낸 것은 새 요청이다 (#1385)
-    const retry = found && sameModelChoice(found.pending, payload) ? found : null;
+    // 견주는 것은 실제로 쓰일 모델이다 — 고르지 않고 보낸 두 전송도 그사이 판의 기본 모델이 바뀌었으면 다른 요청이다
+    const retry = found && sameModelChoice(found.pending, { sessionId, model: newChatModel }) ? found : null;
     const requestId = retry ? retry.pending.requestId : newRequestId();
     // 다시 쓴 실패와, 이 대화에 남아 있던 실패(다른 글을 보내면 옛 것은 끝난 일이다)만 지운다. 다른 대화의 것은 둔다
     if (retry) delete retryRef.current[retry.from];
+    // 밀려나는 옛 실패 — 이 전송이 서버에서 거절되면(없던 일이 된다) 되돌려 놓는다
+    const displaced = retry ? null : retryRef.current[draftKey];
     delete retryRef.current[draftKey];
     let sid = sessionId;
     let settled = false;
@@ -341,7 +344,8 @@ export default function Chat() {
             if (err.code === 'CHAT_MODEL_REJECTED' && payload.model) setModelChoices((all) => withModelChoice(all, { _id: payload.workboardId }, ''));
             // 서버가 거절한 것(4xx)은 저장되지 않았다. 그 밖에는 저장됐을 수 있다 — 같은 내용으로 다시 보내면 같은 요청으로 친다
             pruneRetries(retryRef.current);
-            if (mayHaveBeenSaved(err.status)) retryRef.current[draftKey] = { key, requestId, at: Date.now(), workboardId: startedIn ? null : target.workboardId, model: payload.model || '' };
+            if (mayHaveBeenSaved(err.status)) retryRef.current[draftKey] = { key, requestId, at: Date.now(), workboardId: startedIn ? null : target.workboardId, model: startedIn ? '' : (newChatModel || '') };
+            else if (displaced && !retryRef.current[draftKey]) { retryRef.current[draftKey] = displaced; pruneRetries(retryRef.current); }
             // 보낸 대화의 입력란으로 되돌린다 (이 setter 들은 보낸 대화에 묶여 있다 — 그사이 다른 대화를 열었어도 거기에 넣지 않는다).
             // 기다리는 동안 더 쓴 글 · 붙인 첨부는 버리지 않는다 (#1331)
             setDrafts((all) => {
