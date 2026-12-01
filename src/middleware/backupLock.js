@@ -98,6 +98,12 @@ function blockDuringBackup(req, res, next) {
     return next();
   }
 
+  // 재설정 토큰 검증은 읽기다 — 토큰을 주소에 싣지 않으려고 POST 로 받을 뿐이다 (#1402).
+  // 막으면 유효한 링크가 유지보수 동안 "만료"로 보인다. 실제 비밀번호 저장(/auth/reset-password)은 계속 막는다
+  if (req.path === '/auth/verify-reset-token') {
+    return next();
+  }
+
   // 백업 중에는 백업 제어 API 허용 (백업 시작은 핸들러 자체 가드로 중복 방지).
   // 단 복원(restore)은 진행 중 백업과 동시 실행 금지.
   // 복원 중에는 어떤 백업/복원 제어 쓰기도 차단 (재시작/중복 방지) — 상태 조회는 GET 이라 위에서 통과.

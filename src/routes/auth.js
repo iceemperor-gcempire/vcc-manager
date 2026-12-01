@@ -310,7 +310,8 @@ router.post('/forgot-password', forgotPasswordRateLimit, async (req, res) => {
 
       // Build reset URL
       const frontendUrl = process.env.FRONTEND_URL || 'http://localhost:3001';
-      const resetUrl = `${frontendUrl}/reset-password/${resetToken}`;
+      // 토큰은 주소의 조각(#)에 싣는다 (#1402) — 조각은 서버로 전송되지 않아 접근 로그 · 프록시 로그 · Referer 에 남지 않는다
+      const resetUrl = `${frontendUrl}/reset-password#token=${resetToken}`;
 
       try {
         await sendPasswordResetEmail(user.email, resetUrl);
@@ -338,22 +339,28 @@ router.post('/forgot-password', forgotPasswordRateLimit, async (req, res) => {
   }
 });
 
-// Verify reset token
-router.get('/verify-reset-token/:token', async (req, res) => {
+/**
+ * 재설정 토큰의 해시 — 저장된 해시와 견줄 값. 토큰 꼴(16진수 64자)이 아니면 null.
+ * 본문으로 받는 값이라 글이 아닐 수 있다 (객체 · 배열 · 숫자) — 그대로 해시에 넣으면 던진다.
+ */
+const RESET_TOKEN = /^[0-9a-f]{64}$/i;
+function hashResetToken(token) {
+  if (typeof token !== 'string' || !RESET_TOKEN.test(token)) return null;
+  return crypto.createHash('sha256').update(token).digest('hex');
+}
+
+/** 유효한(만료 전) 재설정 토큰의 주인. 토큰 꼴이 아니거나 맞는 사용자가 없으면 null */
+async function findUserByResetToken(token) {
+  const hashedToken = hashResetToken(token);
+  if (!hashedToken) return null;
+  return User.findOne({ passwordResetToken: hashedToken, passwordResetExpires: { $gt: Date.now() } });
+}
+
+// Verify reset token — 토큰은 본문으로 받는다 (#1402). 주소에 실으면 접근 로그 · 프록시 로그 · Referer 에 남는다.
+// 예전의 GET /verify-reset-token/:token 은 없앴다 (옛 메일의 링크는 받지 않는다 — 다시 요청하면 된다)
+router.post('/verify-reset-token', async (req, res) => {
   try {
-    const { token } = req.params;
-
-    // Hash the token to compare with stored hash
-    const hashedToken = crypto
-      .createHash('sha256')
-      .update(token)
-      .digest('hex');
-
-    // Find user with valid token
-    const user = await User.findOne({
-      passwordResetToken: hashedToken,
-      passwordResetExpires: { $gt: Date.now() }
-    });
+    const user = await findUserByResetToken(req.body?.token);
 
     if (!user) {
       return res.status(400).json({
@@ -368,7 +375,7 @@ router.get('/verify-reset-token/:token', async (req, res) => {
     });
 
   } catch (error) {
-    console.error('Verify reset token error:', error);
+    console.error('Verify reset token error:', error.message);
     res.status(500).json({
       valid: false,
       message: '토큰 검증 중 오류가 발생했습니다'
@@ -398,17 +405,7 @@ router.post('/reset-password', async (req, res) => {
       return res.status(400).json({ message: PASSWORD_POLICY_MESSAGE });
     }
 
-    // Hash the token to compare with stored hash
-    const hashedToken = crypto
-      .createHash('sha256')
-      .update(token)
-      .digest('hex');
-
-    // Find user with valid token
-    const user = await User.findOne({
-      passwordResetToken: hashedToken,
-      passwordResetExpires: { $gt: Date.now() }
-    });
+    const user = await findUserByResetToken(token);
 
     if (!user) {
       return res.status(400).json({

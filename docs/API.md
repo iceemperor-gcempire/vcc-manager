@@ -23,8 +23,8 @@ VCC Manager 의 REST API 엔드포인트 목록. 모든 요청의 기본 URL 은
 | `GET` | `/auth/check-nickname/:nickname` | 닉네임 중복 확인 | - |
 | `GET` | `/auth/status` | Health check | - |
 | `POST` | `/auth/forgot-password` | 비밀번호 재설정 이메일 발송 | - |
-| `GET` | `/auth/verify-reset-token/:token` | 재설정 토큰 검증 | - |
-| `POST` | `/auth/reset-password` | 비밀번호 재설정 실행 | - |
+| `POST` | `/auth/verify-reset-token` | 재설정 토큰 검증 — body `{ token }`. 토큰은 주소가 아니라 본문으로 보낸다 | - |
+| `POST` | `/auth/reset-password` | 비밀번호 재설정 실행 — body `{ token, password, confirmPassword }` | - |
 
 ## 사용자 (Users)
 
