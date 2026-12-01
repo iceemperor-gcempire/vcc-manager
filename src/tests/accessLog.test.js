@@ -37,7 +37,10 @@ describe('safeUrl — 값은 남기지 않고 어느 경로인지만 남긴다',
 
   test('쿼리의 이름 자리에 값이 온 경우 · 퍼센트로 적힌 토큰도 가린다', () => {
     expect(safeUrl(`/api/x?${TOKEN}`)).toBe('/api/x?<가림>');
-    expect(safeUrl(`/api/auth/verify-reset-token/${encodeURIComponent(TOKEN)}`)).not.toContain(TOKEN);
+    // 글자마다 퍼센트로 적은 토큰 — 풀어서 본다 (encodeURIComponent 는 이 글자들을 바꾸지 않아 시험이 되지 않는다)
+    const percent = [...TOKEN].map((c) => `%${c.charCodeAt(0).toString(16)}`).join('');
+    expect(percent).not.toContain(TOKEN);
+    expect(safeUrl(`/api/auth/verify-reset-token/${percent}`)).toBe('/api/auth/verify-reset-token/<가림>');
     expect(safeUrl('/api/x/%E0%A4%A')).toBe('/api/x/%E0%A4%A'); // 풀리지 않는 조각에 던지지 않는다
   });
 
@@ -83,15 +86,88 @@ describe('구성 — 두 접근 로그가 가린 형식을 쓴다', () => {
     expect(uses.map((l) => l.trim())).toEqual(['app.use(morgan(accessLogFormat(morgan)));']);
   });
 
-  test('프런트 nginx: 접근 로그가 가린 주소 변수를 쓰고, 토큰이 든 두 경로와 쿼리를 가린다', () => {
+  describe('프런트 nginx', () => {
     const conf = read('nginx.conf.template');
-    expect(conf).toMatch(/access_log\s+\S+\s+vcc_access;/);
-    const format = conf.slice(conf.indexOf('log_format vcc_access'), conf.indexOf('server {'));
-    expect(format).toContain('$log_request_uri');
-    expect(format).toContain('$log_referer');
-    // 원문 주소 변수는 형식에 쓰지 않는다
-    for (const raw of ['$request ', '$request"', '$request_uri', '$http_referer', '$args', '$query_string']) expect(format).not.toContain(raw);
-    expect(conf).toContain('api/auth/verify-reset-token|reset-password');
-    expect(conf).toMatch(/map \$request_uri \$log_request_uri \{[\s\S]*\\\?[\s\S]*<args>/);
+    /** 템플릿의 map 블록을 읽어 nginx 처럼 적용한다 — 위에서부터 처음 맞는 정규식의 값, 없으면 default */
+    const mapOf = (source, target) => {
+      const block = new RegExp(`map \\${source} \\${target} \\{([\\s\\S]*?)\\n\\}`).exec(conf);
+      expect(block).not.toBeNull();
+      const rules = [];
+      let fallback = null;
+      for (const line of block[1].split('\n').map((l) => l.trim()).filter((l) => l && !l.startsWith('#'))) {
+        const regex = /^"~(\*?)(.+?)"\s+"(.*)";$/.exec(line);
+        if (regex) rules.push({ re: new RegExp(regex[2], regex[1] ? 'i' : ''), value: regex[3] });
+        else if (/^default\s/.test(line)) fallback = line;
+        else throw new Error(`읽지 못한 map 줄: ${line}`);
+      }
+      expect(fallback).toBe(`default  ${source};`);
+      return (input) => {
+        for (const { re, value } of rules) {
+          const m = re.exec(input);
+          if (m) return value.replace(/\$\{(\w+)\}/g, (_, name) => (m.groups && m.groups[name]) || '');
+        }
+        return input;
+      };
+    };
+
+    test('접근 로그가 가린 주소 변수만 쓴다', () => {
+      expect(conf).toMatch(/access_log\s+\S+\s+vcc_access;/);
+      const format = conf.slice(conf.indexOf('log_format vcc_access'), conf.indexOf('server {'));
+      expect(format).toContain('$log_request_uri');
+      expect(format).toContain('$log_referer');
+      for (const raw of ['$request ', '$request"', '$request_uri', '$http_referer', '$args', '$query_string']) expect(format).not.toContain(raw);
+    });
+
+    test('요청 주소 — 토큰이 든 경로는 이름 · 대소문자와 상관없이 가리고, 쿼리는 통째로 뺀다', () => {
+      const log = mapOf('$request_uri', '$log_request_uri');
+      const cases = {
+        [`/reset-password/${TOKEN}`]: '/reset-password/<masked>',
+        [`/api/auth/verify-reset-token/${TOKEN}`]: '/api/auth/verify-reset-token/<masked>',
+        [`/api/auth/Verify-Reset-Token/${TOKEN}`]: '/api/auth/Verify-Reset-Token/<masked>',
+        [`/API/AUTH/VERIFY-RESET-TOKEN/${TOKEN}?x=1`]: '/API/AUTH/VERIFY-RESET-TOKEN/<masked>',
+        [`/some/new/route/${TOKEN}/more`]: '/some/new/route/<masked>/more',
+        [`/api/files/generated/a.png?expires=1700000000&sig=${SIG}`]: '/api/files/generated/a.png?<args>',
+        [`/api/Files/backup/x.zip?sig=${SIG}`]: '/api/Files/backup/x.zip?<args>',
+        ['/api/history?type=image&q=words']: '/api/history?<args>',
+        // 가리지 않는 것 — 로그로 어느 요청인지 볼 수 있어야 한다
+        [`/api/jobs/${OBJECT_ID}`]: `/api/jobs/${OBJECT_ID}`,
+        [`/api/files/generated/${UUID}.png`]: `/api/files/generated/${UUID}.png`,
+        ['/jobs']: '/jobs',
+      };
+      for (const [input, expected] of Object.entries(cases)) {
+        const out = log(input);
+        expect(out).toBe(expected);
+        expect(out).not.toContain(TOKEN);
+        expect(out).not.toContain(SIG);
+      }
+    });
+
+    test('Referer — 화면 주소의 토큰 · 쿼리 · 조각을 가린다', () => {
+      const log = mapOf('$http_referer', '$log_referer');
+      expect(log(`https://vcc.example.com/reset-password/${TOKEN}`)).toBe('https://vcc.example.com/reset-password/<masked>');
+      expect(log(`https://vcc.example.com/Reset-Password/${TOKEN}?a=b`)).toBe('https://vcc.example.com/Reset-Password/<masked>');
+      expect(log(`https://vcc.example.com/oauth/callback#token=${TOKEN}`)).toBe('https://vcc.example.com/oauth/callback');
+      expect(log(`https://vcc.example.com/jobs?x=${TOKEN}`)).toBe('https://vcc.example.com/jobs');
+      expect(log('https://vcc.example.com/jobs')).toBe('https://vcc.example.com/jobs');
+    });
+
+    test('오류 로그 — 주소에 자격 증명이 실리는 경로는 업스트림 오류 줄을 남기지 않는다', () => {
+      // 오류 로그는 형식을 바꿀 수 없다. 인증 · 파일 경로만 crit 로 올리고, 그 안에서 다시 프록시한다
+      const nested = /location ~\* \^\/api\/\(auth\|files\)\/ \{([\s\S]*?)\}/.exec(conf);
+      expect(nested).not.toBeNull();
+      expect(nested[1]).toMatch(/error_log\s+\S+\s+crit;/);
+      expect(nested[1]).toMatch(/proxy_pass\s+http:\/\/backend:3000;/);
+      // /api 프록시 블록 안에 있어야 나머지 프록시 설정(헤더 · 시간 제한 · 버퍼링)을 물려받는다
+      const api = conf.slice(conf.indexOf('location /api {'), conf.indexOf('location /uploads'));
+      expect(api).toContain('location ~* ^/api/(auth|files)/');
+      // 대소문자를 가리지 않는 위치 지정이다 (Express 의 경로 맞춤도 가리지 않는다)
+      for (const path of ['/api/auth/verify-reset-token/x', '/api/Auth/Reset-Password', '/API/FILES/backup/x.zip']) expect(/^\/api\/(auth|files)\//i.test(path)).toBe(true);
+    });
+
+    test('화면 문서가 Referer 를 보내지 않게 한다 — 토큰이 든 화면 주소가 다른 요청에 실려 가지 않는다', () => {
+      const spa = /location \/ \{([\s\S]*?)\n    \}/.exec(conf);
+      expect(spa).not.toBeNull();
+      expect(spa[1]).toMatch(/add_header Referrer-Policy "no-referrer" always;/);
+    });
   });
 });
