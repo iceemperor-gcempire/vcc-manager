@@ -1,4 +1,18 @@
+/** 요청 본문을 읽다 난 오류인가 (JSON 문법 · 크기 · 인코딩) — body-parser 는 이런 오류에 type 을 붙인다 */
+const isBodyParseError = (err) => !!err && typeof err.type === 'string' && err.type.startsWith('entity.');
+
 const errorHandler = (err, req, res, next) => {
+  // 본문을 읽다 난 오류는 **오류 객체를 통째로 찍지 않는다** (#1402). body-parser 가 요청 원문을 err.body 에 붙이고,
+  // 문구(err.message)에도 원문의 조각이 들어간다 — 로그인 · 재설정 요청이면 비밀번호와 토큰이 로그에 남는다.
+  // 어떤 종류의 오류인지만 남기고, 응답에도 원문이 든 문구를 돌려주지 않는다
+  if (isBodyParseError(err)) {
+    const status = Number.isInteger(err.status) && err.status >= 400 && err.status < 500 ? err.status : 400;
+    console.error(`Error: 요청 본문을 읽지 못했다 (${err.type}, HTTP ${status}) ${req.method} ${String(req.originalUrl || req.url || '').split('?')[0]}`);
+    return res.status(status).json({
+      message: status === 413 ? '요청 본문이 너무 큽니다.' : '요청 본문의 형식이 올바르지 않습니다.'
+    });
+  }
+
   console.error('Error:', err);
 
   if (err.name === 'ValidationError') {
