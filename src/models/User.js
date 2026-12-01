@@ -3,6 +3,11 @@ const { version: APP_VERSION } = require('../../package.json');
 const bcrypt = require('bcryptjs');
 const crypto = require('crypto');
 
+/** 응답으로 나가면 안 되는 필드 — 비밀번호 해시, 외부 계정 식별자, 재설정 토큰 해시와 그 기한 */
+const CREDENTIAL_FIELDS = Object.freeze(['password', 'googleId', 'passwordResetToken', 'passwordResetExpires']);
+/** 사용자를 읽어 내보내는 조회에 쓰는 select — lean() 조회에는 toJSON 이 걸리지 않는다 */
+const SAFE_SELECT = CREDENTIAL_FIELDS.map((f) => `-${f}`).join(' ');
+
 const userSchema = new mongoose.Schema({
   email: {
     type: String,
@@ -137,7 +142,16 @@ const userSchema = new mongoose.Schema({
     type: Date
   }
 }, {
-  timestamps: true
+  timestamps: true,
+  // 응답으로 내보낼 때(res.json · JSON.stringify)는 자격 증명 필드를 뺀다 (#1402). 라우트가 필드를 골라 담는 것을
+  // 잊어도 비밀번호 해시 · 재설정 토큰 해시가 나가지 않게 모델에서 막는다. 문서 자체(user.password · comparePassword)와
+  // lean() 조회 · 백업(lean 커서)은 그대로다 — lean 으로 읽어 내보내는 곳은 SAFE_SELECT 를 쓴다
+  toJSON: {
+    transform(doc, ret) {
+      for (const field of CREDENTIAL_FIELDS) delete ret[field];
+      return ret;
+    },
+  },
 });
 
 // Pre-save middleware to hash password
@@ -228,5 +242,8 @@ userSchema.methods.clearPasswordResetToken = function() {
   this.passwordResetToken = undefined;
   this.passwordResetExpires = undefined;
 };
+
+userSchema.statics.CREDENTIAL_FIELDS = CREDENTIAL_FIELDS;
+userSchema.statics.SAFE_SELECT = SAFE_SELECT;
 
 module.exports = mongoose.model('User', userSchema);
