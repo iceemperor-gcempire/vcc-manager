@@ -11,6 +11,7 @@ const TOKEN = 'ab12'.repeat(16);
 function appWith(handler, limit) {
   const app = express();
   app.use(express.json(limit ? { limit } : {}));
+  app.use(express.urlencoded({ extended: true })); // 서버는 폼 본문도 읽는다
   app.post('/api/auth/signin', (req, res) => res.json({ ok: true }));
   app.post('/api/auth/reset-password', (req, res) => res.json({ ok: true }));
   app.post('/api/boom', () => { throw Object.assign(new Error('boom'), { status: 418 }); });
@@ -42,6 +43,30 @@ describe('깨진 본문', () => {
     // 무엇이 났는지는 남긴다 — 종류 · 상태 · 어느 경로인지
     expect(logged.join('\n')).toMatch(/entity\.parse\.failed/);
     expect(logged.join('\n')).toContain(`POST ${path}`);
+  });
+
+  // 폼(urlencoded) 본문 — JSON 과 다른 종류의 오류가 난다 (항목 수 · 깊이). 원문이 오류에 실려 오는 것은 같다
+  const form = [
+    ['항목이 너무 많은 폼', `token=${TOKEN}&password=${encodeURIComponent(PASSWORD)}&` + Array.from({ length: 1100 }, (_, i) => `f${i}=1`).join('&'), 413],
+    ['너무 깊게 겹친 폼', `token=${TOKEN}&password=${encodeURIComponent(PASSWORD)}&a${'[x]'.repeat(40)}=1`, 400],
+  ];
+  test.each(form)('%s: 로그에도 응답에도 본문이 없고, 상태 코드는 그대로다', async (_, body, status) => {
+    const res = await request(appWith(errorHandler)).post('/api/auth/reset-password').set('Content-Type', 'application/x-www-form-urlencoded').send(body);
+    expect(res.status).toBe(status);
+    const all = logged.join('\n') + res.text;
+    expect(all).not.toContain(PASSWORD);
+    expect(all).not.toContain(encodeURIComponent(PASSWORD));
+    expect(all).not.toContain(TOKEN);
+    expect(logged.join('\n')).toContain('요청 본문을 읽지 못했다');
+  });
+
+  test('종류가 무엇이든 원문(body)이 실린 오류는 통째로 찍지 않는다 — 앞으로 생길 종류도', async () => {
+    const app = express();
+    app.post('/x', (req, res, next) => next(Object.assign(new Error(`bad ${PASSWORD}`), { status: 422, type: 'some.future.type', body: `password=${PASSWORD}` })));
+    app.use(errorHandler);
+    const res = await request(app).post('/x');
+    expect(res.status).toBe(422);
+    expect(logged.join('\n') + res.text).not.toContain(PASSWORD);
   });
 
   test('주소의 쿼리는 로그에 남기지 않는다', async () => {
