@@ -77,7 +77,8 @@ export const authAPI = {
   checkEmail: (email) => api.get(`/auth/check-email/${encodeURIComponent(email)}`),
   checkNickname: (nickname) => api.get(`/auth/check-nickname/${encodeURIComponent(nickname)}`),
   requestPasswordReset: (email) => api.post('/auth/forgot-password', { email }),
-  verifyResetToken: (token) => api.get(`/auth/verify-reset-token/${token}`),
+  // 토큰은 본문으로 보낸다 — 주소에 실으면 서버 · 프록시의 로그에 남는다 (#1402)
+  verifyResetToken: (token) => api.post('/auth/verify-reset-token', { token }),
   resetPassword: (data) => api.post('/auth/reset-password', data)
 };
 
