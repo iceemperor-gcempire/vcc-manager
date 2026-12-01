@@ -14,6 +14,7 @@ const geminiService = require('./geminiService');
 const { getFieldValueByRole } = require('../utils/customFieldHelpers');
 const { userHasWorkboardAccess, userHasSequenceAccess } = require('../middleware/auth');
 const { decryptSecret } = require('../utils/secretCrypto');
+const { parseRedisUrl } = require('../utils/connectionTarget');
 const { FIELD_ROLES } = require('../constants/fieldRoles');
 const { computeOpenAITextCost, computeGeminiTextCost } = require('../utils/pricing');
 const {
@@ -36,13 +37,8 @@ const queueService = require('./queueService');
 let pipelineRunQueue;
 
 function getRedisConfig() {
-  const REDIS_URL = process.env.REDIS_URL || 'redis://redis:6379';
-  const u = new URL(REDIS_URL);
-  return {
-    host: u.hostname,
-    port: parseInt(u.port, 10) || 6379,
-    password: u.password || undefined,
-  };
+  // 주소를 담지 않은 오류를 던지는 공용 읽기를 쓴다 — new URL() 의 오류는 주소 원문(비밀번호 포함)을 담는다 (#1400)
+  return parseRedisUrl(process.env.REDIS_URL || 'redis://redis:6379');
 }
 
 async function initPipelineRunQueue() {

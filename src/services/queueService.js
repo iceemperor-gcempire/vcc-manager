@@ -23,6 +23,7 @@ const UploadedAudio = require('../models/UploadedAudio');
 const { DEFAULT_IMAGE_SIZE, getFieldValueByRole, getImageSizeValue, getModelValue, getNegativePromptValue } = require('../utils/customFieldHelpers');
 const { FIELD_ROLES, WELL_KNOWN_FIELD_NAME_TO_ROLE } = require('../constants/fieldRoles');
 const { decryptSecret } = require('../utils/secretCrypto');
+const { describeConnectionTarget, parseRedisUrl } = require('../utils/connectionTarget');
 
 let imageGenerationQueue;
 let redisClient;
@@ -45,14 +46,15 @@ const initializeQueues = async () => {
   try {
     // Parse Redis URL or use default
     const redisUrl = process.env.REDIS_URL || 'redis://localhost:6379';
-    console.log('Connecting to Redis:', redisUrl);
+    // 주소를 그대로 찍지 않는다 — 비밀번호가 주소 안에 있다 (#1400)
+    console.log('Connecting to Redis:', describeConnectionTarget(redisUrl));
     
-    const redisUrlParsed = new URL(redisUrl);
-    
+    // 읽지 못하는 주소면 주소를 담지 않은 오류가 난다 — 아래 catch 와 서버 시작 로그가 오류를 그대로 찍는다 (#1400)
+    const parsed = parseRedisUrl(redisUrl);
     const redisConfig = {
-      host: redisUrlParsed.hostname,
-      port: parseInt(redisUrlParsed.port) || 6379,
-      password: redisUrlParsed.password || process.env.REDIS_PASSWORD || undefined
+      host: parsed.host,
+      port: parsed.port,
+      password: parsed.password || process.env.REDIS_PASSWORD || undefined
     };
 
     console.log('Redis config for Bull queue:', { 
