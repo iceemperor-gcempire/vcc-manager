@@ -33,7 +33,8 @@ function describeConnectionTarget(url) {
 function parseRedisUrl(url, name = 'REDIS_URL') {
   let u = null;
   try { u = new URL(url); } catch { u = null; }
-  if (!u || (u.protocol !== 'redis:' && u.protocol !== 'rediss:') || !u.hostname) {
+  // 호스트를 생략한 주소(redis://, redis:///0)는 지금까지처럼 받는다 — 클라이언트가 빈 호스트를 localhost 로 붙는다
+  if (!u || (u.protocol !== 'redis:' && u.protocol !== 'rediss:')) {
     throw new Error(`${name} 을 읽을 수 없습니다 — redis://[:비밀번호@]호스트[:포트] 꼴인지 확인하세요.`);
   }
   return {

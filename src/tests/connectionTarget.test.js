@@ -49,7 +49,7 @@ describe('parseRedisUrl — 읽지 못하는 주소의 오류에 주소가 담�
   test.each([
     [`redis://:${SECRET}@[::1:6379`, '닫지 않은 IPv6 괄호'],
     [`redis://:${SECRET}@redis:99999`, '범위 밖의 포트'],
-    [`redis://:${SECRET}@`, '호스트 없음'],
+    [`redis://:${SECRET}@`, '비밀번호만 있고 호스트가 없음 — URL 로 읽히지 않는다'],
     [`http://user:${SECRET}@redis:6379`, 'redis 주소가 아님'],
     [`${SECRET}`, '주소가 아닌 글'],
   ])('%s (%s)', (url) => {
@@ -70,14 +70,21 @@ describe('parseRedisUrl — 읽지 못하는 주소의 오류에 주소가 담�
     expect(parseRedisUrl(`redis://:${SECRET}@redis:6379`)).toEqual({ host: 'redis', port: 6379, password: SECRET });
     expect(parseRedisUrl('redis://localhost')).toEqual({ host: 'localhost', port: 6379, password: undefined });
     expect(parseRedisUrl('rediss://cache.example.com:6380/1')).toEqual({ host: 'cache.example.com', port: 6380, password: undefined });
+    // 호스트를 생략한 주소는 전처럼 받는다 — 빈 호스트를 그대로 넘기고 클라이언트가 localhost 로 붙는다.
+    // 거절하면 그렇게 쓰던 설치가 시작하지 못한다
+    expect(parseRedisUrl('redis://')).toEqual({ host: '', port: 6379, password: undefined });
+    expect(parseRedisUrl('redis:///0')).toEqual({ host: '', port: 6379, password: undefined });
+    // 프로토콜은 대소문자를 가리지 않는다. 호스트는 적힌 그대로다 (전과 같다)
+    expect(parseRedisUrl('REDIS://Cache.Example.com')).toEqual({ host: 'Cache.Example.com', port: 6379, password: undefined });
     // 주소에 적힌 그대로 — 풀어 읽지 않는다 (전과 같다)
     expect(parseRedisUrl('redis://:p%40ss@redis:6379').password).toBe('p%40ss');
   });
 });
 
 describe('대기열 초기화 — 잘못된 주소로 시작해도 로그에 비밀번호가 없다', () => {
-  const OLD = process.env.REDIS_URL;
-  afterEach(() => { if (OLD === undefined) delete process.env.REDIS_URL; else process.env.REDIS_URL = OLD; jest.restoreAllMocks(); jest.resetModules(); });
+  let before;
+  beforeEach(() => { before = process.env.REDIS_URL; });
+  afterEach(() => { if (before === undefined) delete process.env.REDIS_URL; else process.env.REDIS_URL = before; jest.restoreAllMocks(); jest.resetModules(); });
 
   test.each([
     ['queueService', (m) => m.initializeQueues()],
@@ -95,6 +102,7 @@ describe('대기열 초기화 — 잘못된 주소로 시작해도 로그에 비
     });
     const error = await thrown;
     expect(error).toBeInstanceOf(Error); // 시작은 실패한다 — 조용히 넘어가지 않는다
+    expect(error.message).toContain('REDIS_URL'); // 다른 이유로 실패한 것이 아니라 주소를 읽지 못해서다
     // 서버 시작 코드는 이 오류도 그대로 찍는다
     lines.push(util.inspect(error, { depth: 6, showHidden: true }));
     expect(lines.join('\n')).not.toContain(SECRET);
