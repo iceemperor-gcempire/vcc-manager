@@ -3,6 +3,7 @@ const cors = require('cors');
 const helmet = require('helmet');
 const compression = require('compression');
 const morgan = require('morgan');
+const { accessLogFormat } = require('./utils/accessLog');
 const passport = require('passport');
 const dotenv = require('dotenv');
 
@@ -74,7 +75,8 @@ app.set('trust proxy', 1);
 // Security middleware
 app.use(helmet());
 app.use(compression());
-app.use(morgan('combined'));
+// 접근 로그 — 'combined' 와 같은 줄이되 주소의 쿼리 값 · 토큰은 가린다 (재설정 토큰 · 다운로드 서명이 로그에 남지 않게, #1402)
+app.use(morgan(accessLogFormat(morgan)));
 
 // CORS configuration
 app.use(cors({

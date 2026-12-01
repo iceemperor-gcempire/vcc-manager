@@ -1,6 +1,24 @@
+# 접근 로그의 주소에서 토큰과 쿼리 값을 가린다 (#1402).
+# 그대로 남기면 비밀번호 재설정 토큰(/reset-password/<토큰>, /api/auth/verify-reset-token/<토큰>)과
+# 파일 · 백업 다운로드의 서명(?expires=…&sig=…)이 컨테이너 로그에 평문으로 남는다. 백엔드의 접근 로그도 같은 식으로 가린다
+# (src/utils/accessLog.js). 변수 이름은 ${…} 로 적어도 envsubst 가 건드리지 않는다 (치환 대상은 NGINX_ 접두 변수뿐이다).
+map $request_uri $log_request_uri {
+    "~^(?<lr_head>/(?:api/auth/verify-reset-token|reset-password)/)[^/?#]+"  "${lr_head}<masked>";
+    "~^(?<lr_path>[^?]*)\?"  "${lr_path}?<args>";
+    default  $request_uri;
+}
+map $http_referer $log_referer {
+    "~^(?<lf_head>[a-z]+://[^/]+/reset-password/)[^/?#]+"  "${lf_head}<masked>";
+    "~^(?<lf_path>[^?#]*)[?#]"  "${lf_path}";
+    default  $http_referer;
+}
+log_format vcc_access '$remote_addr - $remote_user [$time_local] "$request_method $log_request_uri $server_protocol" '
+                      '$status $body_bytes_sent "$log_referer" "$http_user_agent"';
+
 server {
     listen 80;
     server_name localhost;
+    access_log /var/log/nginx/access.log vcc_access;
 
     # 업로드 상한 — 백엔드 MAX_FILE_SIZE 와 짝을 이룬다 (#815).
     # 이 값이 더 작으면 nginx 가 먼저 413 으로 잘라내고, 그 오류는 앱 로그에 남지 않아
