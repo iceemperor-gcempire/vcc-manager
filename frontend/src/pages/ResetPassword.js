@@ -105,10 +105,11 @@ function PasswordStrengthIndicator({ password }) {
  * 토큰이 경로에 든 옛 링크(/reset-password/<토큰>)는 쓰지 않는다 — 다시 요청하라고 안내한다.
  */
 function ResetPassword() {
-  const { hash } = useLocation();
+  const { pathname, hash } = useLocation();
   const { token: legacyPathToken } = useParams();
   const token = legacyPathToken ? null : readResetToken(hash);
-  return <ResetPasswordLink key={hash} token={token} />;
+  // 주소(경로 + 조각)가 바뀌면 새 화면이다 — 조각이 같아도 경로가 다르면(옛 형식의 주소) 앞 화면을 이어 쓰지 않는다
+  return <ResetPasswordLink key={`${pathname}${hash}`} token={token} />;
 }
 
 /** 링크 하나의 화면 — 검증 · 입력 · 제출 · 완료. 상태는 전부 여기 있고, 주소의 조각이 바뀌면 새로 만들어진다 */
@@ -140,6 +141,8 @@ function ResetPasswordLink({ token }) {
       }
     },
     enabled: !!token,
+    // 오프라인이어도 미루지 않고 바로 시도해 실패로 끝낸다 — 미뤄 두면 검증 없이 입력 화면이 열린다
+    networkMode: 'always',
     gcTime: 0,
     retry: false,
     refetchOnWindowFocus: false });
@@ -147,6 +150,9 @@ function ResetPasswordLink({ token }) {
   // 토큰은 제출하는 순간의 값을 요청에 실어 보낸다 (변수로 넘긴다).
   // 결과 · 오류는 필요한 것만 남긴다 — 응답 · 오류 객체에는 요청 본문(토큰 · 새 비밀번호)이 들어 있다
   const resetPasswordMutation = useMutation({
+    // 오프라인이어도 미루지 않고 바로 시도해 실패로 끝낸다 — 미뤄 둔 제출이 화면을 떠난 뒤 저절로 나가지 않고,
+    // 그동안 토큰과 새 비밀번호가 캐시에 남지 않는다
+    networkMode: 'always',
     gcTime: 0,
     mutationFn: async ({ token: submittedToken, password, confirmPassword }) => {
       try {

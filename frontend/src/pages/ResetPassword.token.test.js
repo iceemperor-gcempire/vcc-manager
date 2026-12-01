@@ -1,8 +1,8 @@
 import React from 'react';
-import { describe, test, expect, vi, beforeEach } from 'vitest';
+import { describe, test, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, waitFor, fireEvent, act } from '@testing-library/react';
 import { MemoryRouter, BrowserRouter, Routes, Route, useLocation, useNavigate } from 'react-router-dom';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { QueryClient, QueryClientProvider, onlineManager } from '@tanstack/react-query';
 
 // 재설정 화면은 주소만 보고 그린다 (#1402): 토큰은 주소의 조각(#token=…)에서 읽고, 서버에는 본문으로만 보낸다.
 // 주소가 곧 어느 링크인지다 — 뒤로 · 앞으로 · 새로 고침 · 같은 탭의 다른 링크가 브라우저가 하는 대로 맞아야 한다.
@@ -210,6 +210,70 @@ describe('주소가 바뀌면 — 화면은 언제나 지금 주소의 링크다
     expect(typed(container)).toBe('');
     expect(window.location.hash).toBe(`#token=${B}`);
     window.history.replaceState(null, '', '/');
+  });
+});
+
+describe('조각이 같아도 경로가 다르면 다른 화면이다', () => {
+  test('완료한 뒤 옛 형식의 주소(같은 조각)에 갔다 돌아와도 앞의 완료 화면이 남지 않는다', async () => {
+    const { container } = open(`/reset-password#token=${A}`);
+    await screen.findByText('새 비밀번호 설정');
+    fill(container, 'Abcdef1!');
+    submit(container);
+    expect(await screen.findByText('비밀번호 변경 완료')).toBeInTheDocument();
+
+    await act(async () => { go(`/reset-password/old-link#token=${A}`); });
+    expect(await screen.findByText('링크 만료')).toBeInTheDocument();
+    expect(screen.queryByText('비밀번호 변경 완료')).not.toBeInTheDocument();
+
+    await act(async () => { go(-1); });
+    await screen.findByText('새 비밀번호 설정'); // 다시 그 링크의 처음 화면 — 완료 상태를 이어 쓰지 않는다
+    expect(screen.queryByText('비밀번호 변경 완료')).not.toBeInTheDocument();
+  });
+
+  test('옛 형식의 주소에 있는 동안, 앞 화면에서 낸 제출의 응답이 와도 알리지 않는다', async () => {
+    let finish;
+    authAPI.resetPassword.mockImplementationOnce(() => new Promise((resolve) => { finish = () => resolve({ data: {} }); }));
+    const { container } = open(`/reset-password#token=${A}`);
+    await screen.findByText('새 비밀번호 설정');
+    fill(container, 'Abcdef1!');
+    submit(container);
+    await waitFor(() => expect(authAPI.resetPassword).toHaveBeenCalledTimes(1));
+    await act(async () => { go(`/reset-password/old-link#token=${A}`); });
+    await screen.findByText('링크 만료');
+    await act(async () => { finish(); });
+    expect(toast.success).not.toHaveBeenCalled();
+    expect(screen.queryByText('비밀번호 변경 완료')).not.toBeInTheDocument();
+  });
+});
+
+describe('오프라인 — 미뤄 두지 않는다', () => {
+  beforeEach(() => { onlineManager.setOnline(false); });
+  afterEach(() => { onlineManager.setOnline(true); });
+
+  test('검증을 미루지 않고 바로 시도한다 — 실패하면 입력 화면이 아니라 "잠시 뒤 다시 시도"다', async () => {
+    authAPI.verifyResetToken.mockRejectedValueOnce(new Error('Network Error'));
+    const { container } = open(`/reset-password#token=${A}`);
+    expect(await screen.findByText('잠시 뒤 다시 시도해주세요')).toBeInTheDocument();
+    expect(authAPI.verifyResetToken).toHaveBeenCalledTimes(1);
+    expect(container.querySelector('form')).toBeNull(); // 검증 없이 입력 화면이 열리지 않는다
+  });
+
+  test('제출도 미루지 않는다 — 바로 시도해 실패로 끝나고, 캐시에 토큰 · 비밀번호가 남지 않는다', async () => {
+    onlineManager.setOnline(true);
+    const qc = newClient();
+    const { container } = open(`/reset-password#token=${A}`, qc);
+    await screen.findByText('새 비밀번호 설정');
+    onlineManager.setOnline(false);
+    authAPI.resetPassword.mockRejectedValueOnce(new Error('Network Error'));
+    fill(container, 'Abcdef1!');
+    submit(container);
+    await waitFor(() => expect(authAPI.resetPassword).toHaveBeenCalledTimes(1)); // 미뤄 두면 호출되지 않는다
+    await waitFor(() => expect(toast.error).toHaveBeenCalledTimes(1));
+    await waitFor(() => {
+      const pending = qc.getMutationCache().getAll().filter((m) => m.state.status === 'pending' || m.state.isPaused);
+      expect(pending).toHaveLength(0);
+      expect(JSON.stringify(qc.getMutationCache().getAll().map((m) => m.state.variables))).not.toContain('Abcdef1!');
+    });
   });
 });
 
