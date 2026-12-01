@@ -155,24 +155,39 @@ describe('구성 — 두 접근 로그가 가린 형식을 쓴다', () => {
       expect(log('https://vcc.example.com/jobs')).toBe('https://vcc.example.com/jobs');
     });
 
-    test('오류 로그 — 서명이 쿼리에 실리는 파일 경로만 줄인다. 다른 경로의 오류 로그는 그대로다', () => {
-      // 오류 로그는 형식을 바꿀 수 없고 줄마다 요청 주소 원문이 붙는다. 주소에 자격 증명이 실리는 곳은 파일 · 백업 다운로드뿐이다
-      // (재설정 토큰은 주소의 조각으로 옮겼다) — 그 경로만 줄이고, 운영에 필요한 나머지 오류 줄은 잃지 않는다
+    test('오류 로그 — 주소의 쿼리에 자격 증명이 실리는 경로만 줄인다. 다른 경로의 오류 로그는 그대로다', () => {
+      // 오류 로그는 형식을 바꿀 수 없고 줄마다 요청 주소 원문이 붙는다. 주소로 자격 증명을 받는 경로는 둘이다:
+      // 파일 · 백업 다운로드(서명)와 Google 로그인 콜백(인가 코드). 그 둘만 줄이고, 운영에 필요한 나머지 오류 줄은 잃지 않는다
       const server = conf.slice(conf.indexOf('server {'));
       const api = server.slice(server.indexOf('location /api {'), server.indexOf('location /uploads'));
-      const nested = /location ~\* \^\/api\/files\/ \{([\s\S]*?)\}/.exec(api);
+      const nested = /location ~\* (\^\/api\/\S+) \{([\s\S]*?)\}/.exec(api);
       expect(nested).not.toBeNull();
-      expect(nested[1]).toMatch(/error_log\s+\S+\s+crit;/);
-      expect(nested[1]).toMatch(/proxy_pass\s+http:\/\/backend:3000;/); // proxy_pass 는 물려받지 않는다
+      expect(nested[2]).toMatch(/error_log\s+\S+\s+crit;/);
+      expect(nested[2]).toMatch(/proxy_pass\s+http:\/\/backend:3000;/); // proxy_pass 는 물려받지 않는다
 
-      // 수준을 바꾸는 곳은 그 하나뿐이다 — 서버 전체나 인증 경로의 오류 로그를 줄이지 않는다
+      // 그 위치 지정을 실제 주소에 대 본다 (nginx 의 ~* 는 대소문자를 가리지 않는다)
+      const quiet = new RegExp(nested[1], 'i');
+      for (const path of ['/api/files/generated/a.png', '/api/files/backup/x.zip', '/api/Files/backup/x.zip', '/api/auth/google/callback', '/api/auth/google/callback/']) expect(quiet.test(path)).toBe(true);
+      // 줄이지 않는 것 — 로그인 · 재설정 · 일반 API 의 오류 원인은 로그에 남는다
+      for (const path of ['/api/auth/signin', '/api/auth/verify-reset-token', '/api/auth/reset-password', '/api/auth/google', '/api/auth/me', '/api/history', '/api/jobs/6b0c4c30a529374504ca9726', '/api/filesystem']) expect(quiet.test(path)).toBe(false);
+
+      // 수준을 바꾸는 곳은 그 하나뿐이다 — 서버 전체의 오류 로그를 줄이지 않는다
       const levels = [...server.matchAll(/^\s*error_log\s+\S+\s+(\w+);/gm)].map((m) => m[1]);
       expect(levels).toEqual(['crit']);
-      expect(server).not.toMatch(/location[^{]*\(auth\|files\)/);
     });
 
-    test('화면 문서에 Referrer-Policy 를 따로 걸지 않는다 — 토큰이 주소의 조각에 있어 Referer 에 실리지 않는다', () => {
-      expect(conf).not.toMatch(/Referrer-Policy/);
+    test('주소로 자격 증명을 받는 백엔드 경로는 오류 로그를 줄인 범위 안에 있다', () => {
+      // 쿼리로 서명을 받는 곳(파일 라우트)과 OAuth 콜백 — 라우트가 늘거나 옮겨지면 여기서 드러난다
+      const auth = read('src', 'routes', 'auth.js');
+      expect(auth).toMatch(/router\.get\('\/google\/callback'/);
+      expect(read('src', 'utils', 'signedUrl.js')).toMatch(/\/api\/files\$\{filePath\}\?expires=/);
+      // 경로에 토큰을 받는 인증 라우트는 없다 (재설정 토큰은 본문으로 받는다 — 별도 변경)
+    });
+
+    test('화면 문서가 Referer 를 보내지 않게 한다 — 옛 메일의 링크(토큰이 경로에 있다)를 연 화면의 주소가 다른 요청에 실려 가지 않는다', () => {
+      const spa = /location \/ \{([\s\S]*?)\n    \}/.exec(conf);
+      expect(spa).not.toBeNull();
+      expect(spa[1]).toMatch(/add_header Referrer-Policy "no-referrer" always;/);
     });
   });
 });

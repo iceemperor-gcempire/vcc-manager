@@ -37,6 +37,10 @@ server {
     location / {
         try_files $uri $uri/ /index.html;
         add_header Cache-Control "no-cache, no-store, must-revalidate" always;
+        # 화면 주소를 다른 요청의 Referer 로 보내지 않는다 (#1402). 새 재설정 링크는 토큰이 조각에 있어 Referer 에 실리지
+        # 않지만, 옛 메일의 링크(/reset-password/<토큰>)는 토큰이 경로에 있고 만료 전(발급 뒤 1시간)에는 아직 쓸 수 있다 —
+        # 그 화면에서 나가는 요청의 Referer 가 오류 로그 · 앞단 프록시의 로그에 남지 않게 한다
+        add_header Referrer-Policy "no-referrer" always;
     }
 
     location /api {
@@ -58,11 +62,13 @@ server {
         proxy_buffering off;
         proxy_cache off;
 
-        # 파일 · 백업 다운로드는 서명이 주소의 쿼리에 실린다 (#1402). 오류 로그는 형식을 바꿀 수 없어 업스트림 오류
-        # (연결 실패 · 시간 초과) 때 요청 줄이 그대로 남으므로, **이 경로만** 오류 로그를 crit 로 올려 그런 줄을 남기지 않는다 —
-        # 실패는 접근 로그의 상태 코드(502 · 504)와 백엔드 로그로 본다. 다른 경로의 오류 로그는 그대로 남는다.
+        # 주소의 쿼리에 자격 증명이 실리는 두 경로 (#1402): 파일 · 백업 다운로드(서명 ?expires=…&sig=…)와
+        # Google 로그인 콜백(인가 코드 ?code=…). 오류 로그는 형식을 바꿀 수 없어 업스트림 오류(연결 실패 · 시간 초과) 때
+        # 요청 줄이 그대로 남으므로, **이 경로들만** 오류 로그를 crit 로 올려 그런 줄을 남기지 않는다 — 실패는 접근 로그의
+        # 상태 코드(502 · 504)와 백엔드 로그로 본다. 다른 경로의 오류 로그는 그대로 남는다.
+        # 주소로 자격 증명을 받는 경로를 새로 만들면 여기에 넣는다.
         # proxy_pass 는 물려받지 않아 다시 적고, 나머지 proxy 설정은 물려받는다
-        location ~* ^/api/files/ {
+        location ~* ^/api/(files/|auth/google/callback) {
             error_log /var/log/nginx/error.log crit;
             proxy_pass http://backend:3000;
         }
