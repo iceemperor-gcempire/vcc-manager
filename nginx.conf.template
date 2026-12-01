@@ -3,13 +3,14 @@
 # 파일 · 백업 다운로드의 서명(?expires=…&sig=…)이 컨테이너 로그에 평문으로 남는다. 백엔드의 접근 로그도 같은 식으로 가린다
 # (src/utils/accessLog.js). 변수 이름은 ${…} 로 적어도 envsubst 가 건드리지 않는다 (치환 대상은 NGINX_ 접두 변수뿐이다).
 map $request_uri $log_request_uri {
-    # 경로에 든 긴 불투명 조각(재설정 토큰 등)을 가린다 — 경로 이름이나 대소문자에 기대지 않는다. 쿼리는 통째로 뺀다
-    "~^(?<lr_head>[^?]*/)[A-Za-z0-9_%-]{40,}(?<lr_tail>(?:/[^?]*)?)"  "${lr_head}<masked>${lr_tail}";
+    # 경로에 든 긴 불투명 조각(재설정 토큰 등)을 가린다 — 경로 이름이나 대소문자에 기대지 않는다.
+    # 처음 나오는 그런 조각부터 뒤는 통째로 뺀다 (뒤에 조각이 더 있어도 남지 않게). 쿼리도 뺀다
+    "~^(?<lr_head>[^?]*?/)[A-Za-z0-9_%-]{40,}"  "${lr_head}<masked>";
     "~^(?<lr_path>[^?]*)\?"  "${lr_path}?<args>";
     default  $request_uri;
 }
 map $http_referer $log_referer {
-    "~^(?<lf_head>[^?#]*/)[A-Za-z0-9_%-]{40,}(?<lf_tail>(?:/[^?#]*)?)"  "${lf_head}<masked>${lf_tail}";
+    "~^(?<lf_head>[^?#]*?/)[A-Za-z0-9_%-]{40,}"  "${lf_head}<masked>";
     "~^(?<lf_path>[^?#]*)[?#]"  "${lf_path}";
     default  $http_referer;
 }
@@ -20,6 +21,10 @@ server {
     listen 80;
     server_name localhost;
     access_log /var/log/nginx/access.log vcc_access;
+    # 오류 로그는 형식을 바꿀 수 없고, 줄마다 요청 주소 원문과 Referer 가 붙는다 (#1402). 주소에 토큰이 실리는 화면
+    # (/reset-password/<토큰>)이 이 서버로 오므로 기본 수준을 crit 로 둔다 — 아래 /api 프록시만 error 로 되돌려
+    # 백엔드 연결 실패 같은 운영 정보를 남긴다 (그 안에서도 자격 증명이 실리는 경로는 다시 crit)
+    error_log /var/log/nginx/error.log crit;
 
     # 업로드 상한 — 백엔드 MAX_FILE_SIZE 와 짝을 이룬다 (#815).
     # 이 값이 더 작으면 nginx 가 먼저 413 으로 잘라내고, 그 오류는 앱 로그에 남지 않아
@@ -41,6 +46,7 @@ server {
     }
 
     location /api {
+        error_log /var/log/nginx/error.log error;
         proxy_pass http://backend:3000;
         proxy_http_version 1.1;
         proxy_set_header Upgrade $http_upgrade;
@@ -60,9 +66,9 @@ server {
         proxy_cache off;
 
         # 주소에 자격 증명이 실리는 경로 (#1402) — 인증(재설정 토큰이 경로와 Referer 에)과 파일 · 백업 다운로드(서명이 쿼리에).
-        # 접근 로그는 위에서 가리지만, **오류 로그는 형식을 바꿀 수 없어** 업스트림 오류(연결 실패 · 시간 초과) 때 요청 줄과
-        # Referer 가 그대로 남는다. 이 경로들만 오류 로그를 crit 로 올려 그런 줄을 남기지 않는다 — 실패는 접근 로그의
-        # 상태 코드(502 · 504)로 본다. proxy_pass 는 물려받지 않아 다시 적고, 나머지 proxy 설정은 물려받는다
+        # 업스트림 오류(연결 실패 · 시간 초과) 때 오류 로그에 요청 줄과 Referer 가 그대로 남으므로, 이 경로들은 다시 crit 로
+        # 올려 그런 줄을 남기지 않는다 — 실패는 접근 로그의 상태 코드(502 · 504)로 본다.
+        # proxy_pass 는 물려받지 않아 다시 적고, 나머지 proxy 설정은 물려받는다
         location ~* ^/api/(auth|files)/ {
             error_log /var/log/nginx/error.log crit;
             proxy_pass http://backend:3000;

@@ -125,7 +125,10 @@ describe('구성 — 두 접근 로그가 가린 형식을 쓴다', () => {
         [`/api/auth/verify-reset-token/${TOKEN}`]: '/api/auth/verify-reset-token/<masked>',
         [`/api/auth/Verify-Reset-Token/${TOKEN}`]: '/api/auth/Verify-Reset-Token/<masked>',
         [`/API/AUTH/VERIFY-RESET-TOKEN/${TOKEN}?x=1`]: '/API/AUTH/VERIFY-RESET-TOKEN/<masked>',
-        [`/some/new/route/${TOKEN}/more`]: '/some/new/route/<masked>/more',
+        // 처음 나오는 토큰부터 뒤는 통째로 뺀다 — 뒤에 토큰이 더 있어도 남지 않는다
+        [`/some/new/route/${TOKEN}/more`]: '/some/new/route/<masked>',
+        [`/reset-password/${TOKEN}/${SIG}`]: '/reset-password/<masked>',
+        [`/reset-password/${TOKEN}/${TOKEN}?x=${SIG}`]: '/reset-password/<masked>',
         [`/api/files/generated/a.png?expires=1700000000&sig=${SIG}`]: '/api/files/generated/a.png?<args>',
         [`/api/Files/backup/x.zip?sig=${SIG}`]: '/api/Files/backup/x.zip?<args>',
         ['/api/history?type=image&q=words']: '/api/history?<args>',
@@ -146,22 +149,29 @@ describe('구성 — 두 접근 로그가 가린 형식을 쓴다', () => {
       const log = mapOf('$http_referer', '$log_referer');
       expect(log(`https://vcc.example.com/reset-password/${TOKEN}`)).toBe('https://vcc.example.com/reset-password/<masked>');
       expect(log(`https://vcc.example.com/Reset-Password/${TOKEN}?a=b`)).toBe('https://vcc.example.com/Reset-Password/<masked>');
+      expect(log(`https://vcc.example.com/reset-password/${TOKEN}/${SIG}/x`)).toBe('https://vcc.example.com/reset-password/<masked>');
       expect(log(`https://vcc.example.com/oauth/callback#token=${TOKEN}`)).toBe('https://vcc.example.com/oauth/callback');
       expect(log(`https://vcc.example.com/jobs?x=${TOKEN}`)).toBe('https://vcc.example.com/jobs');
       expect(log('https://vcc.example.com/jobs')).toBe('https://vcc.example.com/jobs');
     });
 
-    test('오류 로그 — 주소에 자격 증명이 실리는 경로는 업스트림 오류 줄을 남기지 않는다', () => {
-      // 오류 로그는 형식을 바꿀 수 없다. 인증 · 파일 경로만 crit 로 올리고, 그 안에서 다시 프록시한다
-      const nested = /location ~\* \^\/api\/\(auth\|files\)\/ \{([\s\S]*?)\}/.exec(conf);
+    test('오류 로그 — 기본은 crit, /api 프록시만 error, 그 안의 인증 · 파일 경로는 다시 crit', () => {
+      // 오류 로그는 형식을 바꿀 수 없고 줄마다 요청 주소 원문이 붙는다. 토큰이 든 화면 주소(/reset-password/<토큰>)는
+      // /api 밖이라 서버 기본 수준으로 막고, 운영에 필요한 백엔드 연결 오류만 /api 에서 남긴다
+      const server = conf.slice(conf.indexOf('server {'));
+      const beforeLocations = server.slice(0, server.indexOf('location '));
+      expect(beforeLocations).toMatch(/\n    error_log\s+\S+\s+crit;/);
+
+      const api = server.slice(server.indexOf('location /api {'), server.indexOf('location /uploads'));
+      expect(api).toMatch(/location \/api \{\s*\n\s*error_log\s+\S+\s+error;/);
+      const nested = /location ~\* \^\/api\/\(auth\|files\)\/ \{([\s\S]*?)\}/.exec(api);
       expect(nested).not.toBeNull();
       expect(nested[1]).toMatch(/error_log\s+\S+\s+crit;/);
-      expect(nested[1]).toMatch(/proxy_pass\s+http:\/\/backend:3000;/);
-      // /api 프록시 블록 안에 있어야 나머지 프록시 설정(헤더 · 시간 제한 · 버퍼링)을 물려받는다
-      const api = conf.slice(conf.indexOf('location /api {'), conf.indexOf('location /uploads'));
-      expect(api).toContain('location ~* ^/api/(auth|files)/');
-      // 대소문자를 가리지 않는 위치 지정이다 (Express 의 경로 맞춤도 가리지 않는다)
-      for (const path of ['/api/auth/verify-reset-token/x', '/api/Auth/Reset-Password', '/API/FILES/backup/x.zip']) expect(/^\/api\/(auth|files)\//i.test(path)).toBe(true);
+      expect(nested[1]).toMatch(/proxy_pass\s+http:\/\/backend:3000;/); // proxy_pass 는 물려받지 않는다
+
+      // error 수준으로 남기는 곳은 /api 프록시 하나뿐이다 — 다른 location 이 수준을 낮추면 토큰이 든 주소가 다시 남는다
+      const levels = [...server.matchAll(/error_log\s+\S+\s+(\w+);/g)].map((m) => m[1]);
+      expect(levels).toEqual(['crit', 'error', 'crit']);
     });
 
     test('화면 문서가 Referer 를 보내지 않게 한다 — 토큰이 든 화면 주소가 다른 요청에 실려 가지 않는다', () => {
