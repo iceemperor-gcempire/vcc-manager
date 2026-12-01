@@ -155,29 +155,24 @@ describe('구성 — 두 접근 로그가 가린 형식을 쓴다', () => {
       expect(log('https://vcc.example.com/jobs')).toBe('https://vcc.example.com/jobs');
     });
 
-    test('오류 로그 — 기본은 crit, /api 프록시만 error, 그 안의 인증 · 파일 경로는 다시 crit', () => {
-      // 오류 로그는 형식을 바꿀 수 없고 줄마다 요청 주소 원문이 붙는다. 토큰이 든 화면 주소(/reset-password/<토큰>)는
-      // /api 밖이라 서버 기본 수준으로 막고, 운영에 필요한 백엔드 연결 오류만 /api 에서 남긴다
+    test('오류 로그 — 서명이 쿼리에 실리는 파일 경로만 줄인다. 다른 경로의 오류 로그는 그대로다', () => {
+      // 오류 로그는 형식을 바꿀 수 없고 줄마다 요청 주소 원문이 붙는다. 주소에 자격 증명이 실리는 곳은 파일 · 백업 다운로드뿐이다
+      // (재설정 토큰은 주소의 조각으로 옮겼다) — 그 경로만 줄이고, 운영에 필요한 나머지 오류 줄은 잃지 않는다
       const server = conf.slice(conf.indexOf('server {'));
-      const beforeLocations = server.slice(0, server.indexOf('location '));
-      expect(beforeLocations).toMatch(/\n    error_log\s+\S+\s+crit;/);
-
       const api = server.slice(server.indexOf('location /api {'), server.indexOf('location /uploads'));
-      expect(api).toMatch(/location \/api \{\s*\n\s*error_log\s+\S+\s+error;/);
-      const nested = /location ~\* \^\/api\/\(auth\|files\)\/ \{([\s\S]*?)\}/.exec(api);
+      const nested = /location ~\* \^\/api\/files\/ \{([\s\S]*?)\}/.exec(api);
       expect(nested).not.toBeNull();
       expect(nested[1]).toMatch(/error_log\s+\S+\s+crit;/);
       expect(nested[1]).toMatch(/proxy_pass\s+http:\/\/backend:3000;/); // proxy_pass 는 물려받지 않는다
 
-      // error 수준으로 남기는 곳은 /api 프록시 하나뿐이다 — 다른 location 이 수준을 낮추면 토큰이 든 주소가 다시 남는다
-      const levels = [...server.matchAll(/error_log\s+\S+\s+(\w+);/g)].map((m) => m[1]);
-      expect(levels).toEqual(['crit', 'error', 'crit']);
+      // 수준을 바꾸는 곳은 그 하나뿐이다 — 서버 전체나 인증 경로의 오류 로그를 줄이지 않는다
+      const levels = [...server.matchAll(/^\s*error_log\s+\S+\s+(\w+);/gm)].map((m) => m[1]);
+      expect(levels).toEqual(['crit']);
+      expect(server).not.toMatch(/location[^{]*\(auth\|files\)/);
     });
 
-    test('화면 문서가 Referer 를 보내지 않게 한다 — 토큰이 든 화면 주소가 다른 요청에 실려 가지 않는다', () => {
-      const spa = /location \/ \{([\s\S]*?)\n    \}/.exec(conf);
-      expect(spa).not.toBeNull();
-      expect(spa[1]).toMatch(/add_header Referrer-Policy "no-referrer" always;/);
+    test('화면 문서에 Referrer-Policy 를 따로 걸지 않는다 — 토큰이 주소의 조각에 있어 Referer 에 실리지 않는다', () => {
+      expect(conf).not.toMatch(/Referrer-Policy/);
     });
   });
 });
