@@ -9,14 +9,38 @@
  * @param {string} url
  * @returns {string}
  */
+// 아는 프로토콜만 표기한다 — 주소가 아닌 글("비밀번호:나머지")은 앞부분이 프로토콜로 읽혀 그대로 찍힌다
+const KNOWN_PROTOCOLS = new Set(['redis:', 'rediss:', 'mongodb:', 'mongodb+srv:', 'http:', 'https:']);
+
 function describeConnectionTarget(url) {
   if (typeof url !== 'string' || !url) return '(주소 없음)';
   try {
     const u = new URL(url);
+    if (!KNOWN_PROTOCOLS.has(u.protocol) || !u.hostname) return '(읽을 수 없는 주소)';
     return `${u.protocol}//${u.hostname}${u.port ? `:${u.port}` : ''}`;
   } catch {
     return '(읽을 수 없는 주소)';
   }
 }
 
-module.exports = { describeConnectionTarget };
+/**
+ * Redis 접속 주소를 읽어 { host, port, password } 로 준다.
+ * 읽지 못하면 **주소를 담지 않은** 오류를 던진다 — `new URL()` 이 던지는 오류는 원문 주소를 `input` 에 담고 있어,
+ * 그 오류를 로그에 찍으면 주소 안의 비밀번호가 함께 찍힌다 (#1400).
+ * @param {string} url
+ * @param {string} [name] 오류 문구에 쓸 설정 이름
+ */
+function parseRedisUrl(url, name = 'REDIS_URL') {
+  let u = null;
+  try { u = new URL(url); } catch { u = null; }
+  if (!u || (u.protocol !== 'redis:' && u.protocol !== 'rediss:') || !u.hostname) {
+    throw new Error(`${name} 을 읽을 수 없습니다 — redis://[:비밀번호@]호스트[:포트] 꼴인지 확인하세요.`);
+  }
+  return {
+    host: u.hostname,
+    port: parseInt(u.port, 10) || 6379,
+    password: u.password || undefined, // 지금까지처럼 주소에 적힌 그대로 (풀어 읽지 않는다)
+  };
+}
+
+module.exports = { describeConnectionTarget, parseRedisUrl };
