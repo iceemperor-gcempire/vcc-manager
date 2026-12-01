@@ -23,6 +23,7 @@ const UploadedAudio = require('../models/UploadedAudio');
 const { DEFAULT_IMAGE_SIZE, getFieldValueByRole, getImageSizeValue, getModelValue, getNegativePromptValue } = require('../utils/customFieldHelpers');
 const { FIELD_ROLES, WELL_KNOWN_FIELD_NAME_TO_ROLE } = require('../constants/fieldRoles');
 const { decryptSecret } = require('../utils/secretCrypto');
+const { describeConnectionTarget } = require('../utils/connectionTarget');
 
 let imageGenerationQueue;
 let redisClient;
@@ -45,7 +46,8 @@ const initializeQueues = async () => {
   try {
     // Parse Redis URL or use default
     const redisUrl = process.env.REDIS_URL || 'redis://localhost:6379';
-    console.log('Connecting to Redis:', redisUrl);
+    // 주소를 그대로 찍지 않는다 — 비밀번호가 주소 안에 있다 (#1400)
+    console.log('Connecting to Redis:', describeConnectionTarget(redisUrl));
     
     const redisUrlParsed = new URL(redisUrl);
     
