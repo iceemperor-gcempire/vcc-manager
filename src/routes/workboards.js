@@ -16,7 +16,7 @@ const { serverApiKey } = require('../utils/serverSecrets');
 const { escapeRegex } = require('../utils/escapeRegex');
 const { validateBody, workboardCreateSchema, workboardUpdateSchema } = require('../utils/validation');
 const { errorMessage, logError, logFields, val } = require('../utils/logError');
-const { outsideText } = require('../utils/outsideText');
+const { jsonErrorPlace, outsideText } = require('../utils/outsideText');
 const router = express.Router();
 
 const { WORKBOARD_EXPORT_VERSION: EXPORT_VERSION, APP_VERSION, buildWorkboardExportEntry } = require('../utils/workboardExport');
@@ -200,7 +200,7 @@ router.post('/:id/favorite', requireAuth, async (req, res) => {
 function prepareWorkflowInput(workflow, objectInfo) {
   let obj = workflow;
   if (typeof workflow === 'string') {
-    try { obj = JSON.parse(workflow); } catch (e) { throw new Error(`워크플로 JSON 파싱 실패: ${outsideText(e.message)}`); }
+    try { obj = JSON.parse(workflow); } catch (e) { throw new Error(`워크플로 JSON 파싱 실패${jsonErrorPlace(e) ? ` (${jsonErrorPlace(e)})` : ''}`); }
   }
   const format = workflowConverter.detectFormat(obj);
   if (format !== 'ui') {

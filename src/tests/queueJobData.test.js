@@ -161,10 +161,10 @@ describe('실행할 때 — 그 자리에서 읽는다', () => {
     expect(Server.findById).not.toHaveBeenCalled();
   });
 
-  test('이 변경 전에 들어간 작업 가운데 주소 없이 키만 실린 것도 실린 대로 끝낸다', async () => {
-    geminiService.generateImage.mockRejectedValue(STOP);
-    await expect(queueService.processImageGeneration(bull({ serverType: 'Gemini', outputFormat: 'image', serverUrl: undefined, apiKey: 'older', additionalInputFields: [] })))
-      .rejects.toBe(STOP);
+  test.each([[undefined], [null], [''], ['  ']])('이 변경 전에 들어간 작업이라도 주소가 비어 있으면(%p) 돌리지 않는다 — 실린 키를 서비스의 기본 주소로 보내지 않는다', async (url) => {
+    await expect(queueService.processImageGeneration(bull({ serverType: 'Gemini', outputFormat: 'image', serverUrl: url, apiKey: 'older', additionalInputFields: [] })))
+      .rejects.toThrow('작업을 실행할 서버 정보를 찾을 수 없습니다');
+    expect(geminiService.generateImage).not.toHaveBeenCalled();
     expect(Server.findById).not.toHaveBeenCalled();
   });
 

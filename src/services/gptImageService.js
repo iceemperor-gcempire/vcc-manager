@@ -1,6 +1,6 @@
 const axios = require('axios');
 const { val } = require('../utils/logError');
-const { outsideText } = require('../utils/outsideText');
+const { outsideText, sentSecrets } = require('../utils/outsideText');
 
 const DEFAULT_SERVER_URL = 'https://api.openai.com';
 
@@ -169,13 +169,13 @@ const generateImage = async (serverUrl, apiKey, prompt, options = {}) => {
     // 2.6 의 GIF·SVG 오류는 무엇을 바꿔야 하는지 한국어로 덧붙인다 (#1132, 실호출 2026-11-07)
     if (apiMessage && /No supported sheet fits/i.test(apiMessage)) {
       throw new Error(
-        `GIF 프레임이 너무 큽니다 — 프레임 여러 장을 긴 변 3840 이하의 시트 한 장에 그려 만드는데, 이 크기로는 들어가지 않습니다. 512x512 처럼 작게 고르세요. (OpenAI: ${outsideText(apiMessage, { secrets: [apiKey] })})`
+        `GIF 프레임이 너무 큽니다 — 프레임 여러 장을 긴 변 3840 이하의 시트 한 장에 그려 만드는데, 이 크기로는 들어가지 않습니다. 512x512 처럼 작게 고르세요. (OpenAI: ${outsideText(apiMessage, { secrets: sentSecrets(resolvedServerUrl, apiKey) })})`
       );
     }
     if (apiMessage && /requires 'svg\.model'/i.test(apiMessage)) {
-      throw new Error(`이 계정은 SVG 작성 모델을 정해야 합니다 — 판의 "SVG 작성 모델" 을 고르세요. (OpenAI: ${outsideText(apiMessage, { secrets: [apiKey] })})`);
+      throw new Error(`이 계정은 SVG 작성 모델을 정해야 합니다 — 판의 "SVG 작성 모델" 을 고르세요. (OpenAI: ${outsideText(apiMessage, { secrets: sentSecrets(resolvedServerUrl, apiKey) })})`);
     }
-    if (apiMessage) throw new Error(`OpenAI: ${outsideText(apiMessage, { secrets: [apiKey] })}`);
+    if (apiMessage) throw new Error(`OpenAI: ${outsideText(apiMessage, { secrets: sentSecrets(resolvedServerUrl, apiKey) })}`);
     throw err;
   }
 

@@ -2,7 +2,7 @@ const fs = require('fs');
 const path = require('path');
 const traverse = require('@babel/traverse').default;
 const { ROOT, listSourceFiles, parse } = require('../../scripts/log-call-rule');
-const { outsideText, jsonErrorPlace, MASK } = require('../utils/outsideText');
+const { outsideText, jsonErrorPlace, sentSecrets, dropKeysOnOtherHost, MASK } = require('../utils/outsideText');
 
 // 밖에서 온 글을 오류 문구 · 기록에 넣기 전에 거치는 곳 (#1412).
 // 외부 서버가 돌려준 문구에 우리가 보낸 인증 값이 그대로 적혀 와도, 그 문구로 만든 오류에는 남지 않아야 한다.
@@ -25,6 +25,20 @@ describe('outsideText', () => {
     expect(out).not.toContain(Buffer.from(SECRET).toString('base64'));
     expect(out.split(MASK).length - 1).toBe(4);
     expect(out.startsWith('Incorrect API key provided: Bearer <가림>.')).toBe(true);
+  });
+
+  test('한 값이 다른 값의 앞부분이어도 긴 쪽이 통째로 가려진다 (넘긴 순서와 무관)', () => {
+    expect(outsideText('key abc123DEF456 end', { secrets: ['abc123', 'abc123DEF456'] })).toBe(`key ${MASK} end`);
+    expect(outsideText('key abc123DEF456 end', { secrets: ['abc123DEF456', 'abc123'] })).toBe(`key ${MASK} end`);
+  });
+
+  test('주소 인코딩의 다른 표기(소문자 · + 로 적은 공백)와 base64url 도 가린다', () => {
+    const secret = 'pa ss/wo+rd?x';
+    const lower = encodeURIComponent(secret).replace(/%[0-9A-F]{2}/g, (m) => m.toLowerCase());
+    const form = encodeURIComponent(secret).replace(/%20/g, '+');
+    const b64url = Buffer.from(secret).toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+    const out = outsideText(`a ${lower} b ${form} c ${b64url} d`, { secrets: [secret] });
+    expect(out).toBe(`a ${MASK} b ${MASK} c ${MASK} d`);
   });
 
   test('여러 번 나와도 전부 가린다', () => {
@@ -71,10 +85,59 @@ describe('jsonErrorPlace', () => {
     expect(jsonErrorPlace(new SyntaxError('Unexpected token } in JSON at position 42'))).toBe('position 42');
   });
 
+  test('읽던 원문에 같은 글자가 있어도 위치로 읽지 않는다 — 문구의 끝에 붙은 것만', () => {
+    expect(jsonErrorPlace(new SyntaxError('Unexpected token \'p\', "position 123 line 9 column 9" is not valid JSON'))).toBe('');
+    let real;
+    try { JSON.parse('position 123'); } catch (e) { real = e; }
+    expect(jsonErrorPlace(real)).not.toContain('123');
+  });
+
   test('위치가 없으면 빈 글, 오류가 아니어도 던지지 않는다', () => {
     expect(jsonErrorPlace(new SyntaxError(`"${SECRET}" is not valid JSON`))).toBe('');
     expect(jsonErrorPlace(undefined)).toBe('');
     expect(jsonErrorPlace({ message: { toString() { throw new Error('x'); } } })).toBe('');
+  });
+});
+
+describe('sentSecrets — 이 호출에 보낸 인증 값', () => {
+  test('키와, 주소에 적힌 사용자 정보(Basic 인증으로 나간다)를 모은다', () => {
+    const secrets = sentSecrets('http://us%40er:p%40ss-word@llm.example.com:8080/v1', SECRET);
+    expect(secrets).toContain(SECRET);
+    expect(secrets).toContain('p@ss-word');
+    expect(secrets).toContain('us@er:p@ss-word');
+    const basic = Buffer.from('us@er:p@ss-word').toString('base64');
+    const out = outsideText(`denied Basic ${basic} for http://us%40er:p%40ss-word@llm.example.com:8080/v1 with p@ss-word`, { secrets });
+    expect(out).not.toContain(basic);
+    expect(out).not.toContain('p@ss-word');
+    expect(out).not.toContain('p%40ss-word');
+  });
+
+  test('주소가 없거나 읽히지 않으면 키만', () => {
+    expect(sentSecrets(undefined, SECRET)).toEqual([SECRET]);
+    expect(sentSecrets('not a url', SECRET, null, '')).toEqual([SECRET]);
+    expect(sentSecrets('http://plain.example.com')).toEqual([]);
+  });
+});
+
+describe('dropKeysOnOtherHost — 다른 호스트로 넘어가면 인증 헤더를 뗀다', () => {
+  const hook = dropKeysOnOtherHost('https://api.example.com/v1beta/models', ['x-goog-api-key', 'X-Api-Key']).beforeRedirect;
+
+  test('다른 호스트면 뗀다 (헤더 이름의 대소문자와 무관)', () => {
+    const options = { host: 'elsewhere.example.net', headers: { 'X-Goog-Api-Key': SECRET, 'x-api-key': SECRET, accept: 'a' } };
+    hook(options);
+    expect(options.headers).toEqual({ accept: 'a' });
+  });
+
+  test('같은 호스트면 그대로 둔다 (http → https 처럼)', () => {
+    const options = { host: 'api.example.com', headers: { 'x-goog-api-key': SECRET } };
+    hook(options);
+    expect(options.headers['x-goog-api-key']).toBe(SECRET);
+  });
+
+  test('처음 주소를 읽지 못했으면 어디로 넘어가든 뗀다', () => {
+    const options = { host: 'api.example.com', headers: { 'x-goog-api-key': SECRET } };
+    dropKeysOnOtherHost('not a url', ['x-goog-api-key']).beforeRedirect(options);
+    expect(options.headers).toEqual({});
   });
 });
 
@@ -106,6 +169,28 @@ describe('provider 서비스가 만드는 오류', () => {
     await expect(run).rejects.not.toThrow(SECRET);
   });
 
+  test('주소에 사용자 정보가 있는 서버: 되돌아온 Basic 인증 값도 가려진다', async () => {
+    jest.spyOn(axios, 'post').mockImplementation(async () => {
+      const err = new Error('Request failed with status code 401');
+      err.response = { status: 401, data: { error: { message: `bad credentials Basic ${Buffer.from('gateuser:gate-pass-123').toString('base64')}` } } };
+      throw err;
+    });
+    const { complete } = require('../services/openAIChatService');
+    const run = complete('http://gateuser:gate-pass-123@llm.example.com', SECRET, [{ role: 'user', content: 'hi' }], { model: 'example-model' });
+    await expect(run).rejects.toThrow('OpenAI: bad credentials Basic <가림>');
+  });
+
+  test('Gemini 모델 목록 조회도 키를 헤더로 보낸다', async () => {
+    const get = jest.spyOn(axios, 'get').mockResolvedValue({ data: { models: [] } });
+    const { getGeminiProviderModels } = require('../services/modelMetadataService');
+    await getGeminiProviderModels('http://gemini.example.com', SECRET);
+    const [url, config] = get.mock.calls[0];
+    expect(url).not.toContain(SECRET);
+    expect(config.params).toBeUndefined();
+    expect(config.headers['x-goog-api-key']).toBe(SECRET);
+    expect(typeof config.beforeRedirect).toBe('function');
+  });
+
   test('Gemini: 키를 주소가 아니라 헤더로 보낸다', async () => {
     const post = jest.spyOn(axios, 'post').mockResolvedValue({ data: { candidates: [{ content: { parts: [{ text: 'ok' }] } }] } });
     const { complete } = require('../services/geminiService');
@@ -114,6 +199,7 @@ describe('provider 서비스가 만드는 오류', () => {
     expect(url).not.toContain(SECRET);
     expect(config.params).toBeUndefined();
     expect(config.headers['x-goog-api-key']).toBe(SECRET);
+    expect(typeof config.beforeRedirect).toBe('function');
   });
 });
 

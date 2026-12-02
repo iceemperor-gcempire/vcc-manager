@@ -98,6 +98,8 @@ serverSchema.methods.checkHealth = async function() {
 
     if (spec?.healthCheck?.auth === 'goog-api-key' && apiKey) {
       requestConfig.headers = { 'x-goog-api-key': apiKey };
+      // 다른 호스트로 넘어가면 키를 떼어 낸다
+      Object.assign(requestConfig, require('../utils/outsideText').dropKeysOnOtherHost(healthEndpoint, ['x-goog-api-key']));
     }
 
     const response = await axios.get(healthEndpoint, requestConfig);

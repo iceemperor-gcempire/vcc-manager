@@ -2,23 +2,8 @@ const axios = require('axios');
 const WebSocket = require('ws');
 const { v4: uuidv4 } = require('uuid');
 const { errorMessage, logError, logFields, val } = require('../utils/logError');
-const { outsideText } = require('../utils/outsideText');
+const { outsideText, sentSecrets } = require('../utils/outsideText');
 const { describeConnectionTarget } = require('../utils/connectionTarget');
-
-/** 주소 문자열들과, 그 안에 적힌 사용자 이름 · 비밀번호 */
-function urlSecrets(...urls) {
-  const out = [];
-  for (const url of urls) {
-    if (typeof url !== 'string' || !url) continue;
-    out.push(url);
-    try {
-      const u = new URL(url);
-      if (u.password) out.push(u.password, decodeURIComponent(u.password));
-      if (u.username) out.push(u.username);
-    } catch { /* 읽지 못하는 주소는 통째로만 가린다 */ }
-  }
-  return out;
-}
 
 // ComfyUI 가 작업을 거절하며 돌려준 본문에서 진단에 쓸 것만 고른다 (#1410).
 // 본문의 글(입력 값 · 선택지 목록 · 예외 문구)은 옮기지 않는다 — 이 요약은 로그와 작업 기록, 사용자 화면까지 간다.
@@ -376,7 +361,7 @@ const submitWorkflow = async (serverUrl, workflowJson, progressCallback, executi
   const clientId = uuidv4();
   const wsUrl = `${serverUrl.replace('http', 'ws')}/ws?clientId=${clientId}`;
   // 소켓 오류 문구에 주소가 통째로 실려 올 수 있다 — 주소와 그 안의 사용자 정보를 가릴 값으로 넘긴다
-  const connectionSecrets = urlSecrets(serverUrl, wsUrl);
+  const connectionSecrets = [serverUrl, wsUrl, ...sentSecrets(serverUrl)];
   if (signal?.aborted) throw cancelledError();
 
   console.log(`🔗 ComfyUI Service: Connecting to ${val(describeConnectionTarget(serverUrl))}`);
@@ -517,7 +502,7 @@ const submitWorkflow = async (serverUrl, workflowJson, progressCallback, executi
         if (settled) return true;   // 조회하는 사이 끝났으면 (취소 등) 결과를 받지 않는다
         if (!history) return false;
         if (history.status?.status_str === 'error') {
-          safeReject(new Error(`ComfyUI execution error: ${outsideText(extractHistoryError(history)) || 'Unknown error'}`));
+          safeReject(new Error(`ComfyUI execution error: ${outsideText(extractHistoryError(history), { secrets: connectionSecrets }) || 'Unknown error'}`));
           return true;
         }
         const result = await processHistoryResult(serverUrl, history);
@@ -559,7 +544,7 @@ const submitWorkflow = async (serverUrl, workflowJson, progressCallback, executi
           } catch (checkError) {
             livenessFailures += 1;
             if (livenessFailures >= 3) {
-              safeReject(new Error(`Workflow execution timeout (${timeoutSec}s) — ComfyUI unreachable during liveness check: ${outsideText(checkError.message)}`));
+              safeReject(new Error(`Workflow execution timeout (${timeoutSec}s) — ComfyUI unreachable during liveness check: ${outsideText(checkError.message, { secrets: sentSecrets(serverUrl) })}`));
               return;
             }
             console.warn(`⚠️ Liveness check failed (${val(livenessFailures)}/3): ${errorMessage(checkError)} — retrying`);
@@ -616,7 +601,7 @@ const submitWorkflow = async (serverUrl, workflowJson, progressCallback, executi
           }
 
           if (message.type === 'execution_error' && message.data.prompt_id === promptId) {
-            safeReject(new Error(`ComfyUI execution error: ${outsideText(message.data.exception_message) || 'Unknown error'}`));
+            safeReject(new Error(`ComfyUI execution error: ${outsideText(message.data.exception_message, { secrets: connectionSecrets }) || 'Unknown error'}`));
           }
         } catch (parseError) {
           // 읽지 못한 메시지의 원문은 오류 문구에 실려 온다 — 종류만 남긴다
@@ -672,7 +657,7 @@ const getObjectInfo = async (serverUrl) => {
     });
     return response.data;
   } catch (error) {
-    throw new Error(`Failed to get object info: ${outsideText(error.message)}`);
+    throw new Error(`Failed to get object info: ${outsideText(error.message, { secrets: sentSecrets(serverUrl) })}`);
   }
 };
 
@@ -784,7 +769,7 @@ const getQueue = async (serverUrl) => {
     const response = await axios.get(`${serverUrl}/queue`);
     return response.data;
   } catch (error) {
-    throw new Error(`Failed to get queue: ${outsideText(error.message)}`);
+    throw new Error(`Failed to get queue: ${outsideText(error.message, { secrets: sentSecrets(serverUrl) })}`);
   }
 };
 
@@ -800,7 +785,7 @@ const getLoraModels = async (serverUrl) => {
     
     return [];
   } catch (error) {
-    throw new Error(`Failed to get LoRA models: ${outsideText(error.message)}`);
+    throw new Error(`Failed to get LoRA models: ${outsideText(error.message, { secrets: sentSecrets(serverUrl) })}`);
   }
 };
 
@@ -816,7 +801,7 @@ const getCheckpointModels = async (serverUrl) => {
 
     return [];
   } catch (error) {
-    throw new Error(`Failed to get checkpoint models: ${outsideText(error.message)}`);
+    throw new Error(`Failed to get checkpoint models: ${outsideText(error.message, { secrets: sentSecrets(serverUrl) })}`);
   }
 };
 
@@ -853,7 +838,7 @@ const uploadImage = async (serverUrl, imageBuffer, filename, contentType = 'imag
     };
   } catch (error) {
     console.error(`❌ Failed to upload image to ComfyUI: ${errorMessage(error)}`);
-    throw new Error(`Failed to upload image to ComfyUI: ${outsideText(error.message)}`);
+    throw new Error(`Failed to upload image to ComfyUI: ${outsideText(error.message, { secrets: sentSecrets(serverUrl) })}`);
   }
 };
 

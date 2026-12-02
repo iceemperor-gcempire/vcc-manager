@@ -479,7 +479,8 @@ const processImageGeneration = async (job) => {
 
     // 서버 종류 · 주소 · 키는 대기열에 싣지 않는다 — 지금 서버 문서에서 함께 읽어 이 실행 동안만 들고 있는다 (#1411).
     // (이 변경 전에 대기열에 들어간 작업은 데이터에 주소나 키가 실려 있다 — 그런 작업은 실린 대로 끝낸다)
-    const isOlderShape = !queued.serverId && ('serverUrl' in queued || 'apiKey' in queued);
+    // 주소가 실제로 실려 있을 때만이다 — 주소 없이 키만 있는 것을 그대로 돌리면 키가 서비스의 기본 주소로 나간다
+    const isOlderShape = !queued.serverId && typeof queued.serverUrl === 'string' && queued.serverUrl.trim() !== '';
     const workboardData = isOlderShape ? queued : { ...queued, ...(await resolveJobConnection(queued)) };
 
     const { key, serverType, outputFormat } = resolveServiceKey(workboardData);

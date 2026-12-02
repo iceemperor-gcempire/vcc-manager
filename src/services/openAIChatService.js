@@ -1,6 +1,6 @@
 const axios = require('axios');
 const { StringDecoder } = require('string_decoder');
-const { outsideText } = require('../utils/outsideText');
+const { outsideText, sentSecrets } = require('../utils/outsideText');
 
 const extractValue = (input) => {
   if (input && typeof input === 'object' && input.value !== undefined) {
@@ -119,7 +119,7 @@ const complete = async (serverUrl, apiKey, messages, options = {}) => {
         `${model} 모델 사용에는 OpenAI 조직 인증(Verify Organization)이 필요합니다. https://platform.openai.com/settings/organization/general 에서 인증 후 약 15분 대기하세요.`
       );
     }
-    if (apiMessage) throw new Error(`OpenAI: ${outsideText(apiMessage, { secrets: [apiKey] })}`);
+    if (apiMessage) throw new Error(`OpenAI: ${outsideText(apiMessage, { secrets: sentSecrets(resolvedServerUrl, apiKey) })}`);
     throw err;
   }
 
@@ -231,7 +231,7 @@ const completeStream = async (serverUrl, apiKey, messages, options = {}, onToken
         `${model} 모델 사용에는 OpenAI 조직 인증(Verify Organization)이 필요합니다. https://platform.openai.com/settings/organization/general 에서 인증 후 약 15분 대기하세요.`
       );
     }
-    if (apiMessage) throw new Error(`OpenAI: ${outsideText(apiMessage, { secrets: [apiKey] })}`);
+    if (apiMessage) throw new Error(`OpenAI: ${outsideText(apiMessage, { secrets: sentSecrets(resolvedServerUrl, apiKey) })}`);
     throw err;
   }
 
@@ -323,7 +323,8 @@ const completeStream = async (serverUrl, apiKey, messages, options = {}, onToken
       }
     });
     stream.on('end', () => finish());
-    stream.on('error', (err) => finish(err));
+    // 응답을 받던 중의 전송 오류 — 문구를 그대로 올리지 않는다
+    stream.on('error', (err) => finish(new Error(`OpenAI: 응답을 받다가 끊겼습니다 (${outsideText(err?.message, { secrets: sentSecrets(resolvedServerUrl, apiKey), max: 200 })})`)));
   });
 
   const normalizedUsage = usage

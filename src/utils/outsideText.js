@@ -17,11 +17,38 @@ const escapeRegExp = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 /** 비밀 값이 글에 나타날 수 있는 꼴들 */
 function formsOf(secret) {
   const forms = new Set([secret]);
-  try { forms.add(encodeURIComponent(secret)); } catch { /* 인코딩할 수 없는 값은 그대로만 본다 */ }
+  try {
+    const encoded = encodeURIComponent(secret);
+    forms.add(encoded);
+    forms.add(encoded.replace(/%[0-9A-F]{2}/g, (m) => m.toLowerCase()));   // 소문자로 적는 쪽도 있다
+    forms.add(encoded.replace(/%20/g, '+'));                                // 폼 인코딩
+  } catch { /* 인코딩할 수 없는 값은 그대로만 본다 */ }
   const b64 = Buffer.from(secret, 'utf8').toString('base64');
-  forms.add(b64);
-  forms.add(b64.replace(/=+$/, ''));
+  for (const form of [b64, b64.replace(/=+$/, '')]) {
+    forms.add(form);
+    forms.add(form.replace(/\+/g, '-').replace(/\//g, '_'));               // base64url
+  }
   return [...forms].filter((form) => form.length >= MIN_SECRET);
+}
+
+/**
+ * 이 호출에 우리가 보낸 인증 값들 — 키, 그리고 서버 주소에 적힌 사용자 정보(주소에 `사용자:비밀번호@` 가 있으면
+ * HTTP 클라이언트가 그것으로 Basic 인증을 보낸다).
+ * @param {string|null|undefined} serverUrl
+ * @param {...(string|null|undefined)} keys
+ * @returns {string[]}
+ */
+function sentSecrets(serverUrl, ...keys) {
+  const out = keys.filter((key) => typeof key === 'string' && key);
+  try {
+    const u = new URL(String(serverUrl || ''));
+    const user = decodeURIComponent(u.username);
+    const pass = decodeURIComponent(u.password);
+    if (pass) out.push(pass, u.password);
+    if (user && pass) out.push(`${user}:${pass}`);   // Basic 인증에 실리는 꼴 (base64 는 outsideText 가 함께 본다)
+    if (user && pass) out.push(`${u.username}:${u.password}@`);
+  } catch { /* 주소로 읽히지 않으면 주소에서 보낸 값도 없다 */ }
+  return out;
 }
 
 /**
@@ -34,10 +61,13 @@ function outsideText(text, options) {
     const { secrets = [], max = DEFAULT_MAX } = options || {};
     if (typeof text !== 'string' || text === '') return '';
     let out = text;
+    // 긴 꼴부터 가린다 — 한 값이 다른 값의 앞부분이면 짧은 쪽을 먼저 가렸을 때 뒷부분이 남는다
+    const forms = new Set();
     for (const secret of Array.isArray(secrets) ? secrets : []) {
       if (typeof secret !== 'string' || secret.length < MIN_SECRET) continue;
-      for (const form of formsOf(secret)) out = out.replace(new RegExp(escapeRegExp(form), 'g'), MASK);
+      formsOf(secret).forEach((form) => forms.add(form));
     }
+    for (const form of [...forms].sort((a, b) => b.length - a.length)) out = out.replace(new RegExp(escapeRegExp(form), 'g'), MASK);
     // eslint-disable-next-line no-control-regex
     out = out.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, ' ').trim();
     const limit = Number.isInteger(max) && max > 0 ? max : DEFAULT_MAX;
@@ -55,14 +85,34 @@ function outsideText(text, options) {
 function jsonErrorPlace(err) {
   try {
     const message = err && typeof err.message === 'string' ? err.message : '';
-    const at = message.match(/position (\d{1,12})/);
-    const line = message.match(/line (\d{1,9}) column (\d{1,9})/);
-    if (at && line) return `position ${at[1]}, line ${line[1]} column ${line[2]}`;
-    if (at) return `position ${at[1]}`;
-    return line ? `line ${line[1]} column ${line[2]}` : '';
+    // 엔진이 문구 끝에 붙이는 꼴만 읽는다 — 읽던 원문 안에 같은 글자가 있어도 위치로 읽지 않는다
+    const found = message.match(/ at position (\d{1,12})(?: \(line (\d{1,9}) column (\d{1,9})\))?$/);
+    if (!found) return '';
+    return found[2] ? `position ${found[1]}, line ${found[2]} column ${found[3]}` : `position ${found[1]}`;
   } catch {
     return '';
   }
 }
 
-module.exports = { outsideText, jsonErrorPlace, MASK };
+/**
+ * 인증 값을 실은 요청이 다른 호스트로 넘어갈 때(리다이렉트) 그 값을 떼어 낸다.
+ * HTTP 클라이언트는 Authorization 은 스스로 떼지만, 서비스마다 쓰는 다른 인증 헤더는 그대로 넘긴다.
+ * axios 요청 옵션에 펼쳐 넣는다: `{ ...dropKeysOnOtherHost(url, ['x-goog-api-key']) }`
+ * @param {string} originalUrl
+ * @param {string[]} headerNames
+ */
+function dropKeysOnOtherHost(originalUrl, headerNames) {
+  let host = null;
+  try { host = new URL(originalUrl).host; } catch { host = null; }
+  const names = headerNames.map((name) => name.toLowerCase());
+  return {
+    beforeRedirect(options) {
+      if (host && options && options.host === host) return;
+      for (const key of Object.keys((options && options.headers) || {})) {
+        if (names.includes(key.toLowerCase())) delete options.headers[key];
+      }
+    },
+  };
+}
+
+module.exports = { outsideText, jsonErrorPlace, sentSecrets, dropKeysOnOtherHost, MASK };

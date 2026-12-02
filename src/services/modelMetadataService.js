@@ -6,7 +6,7 @@ const { getServerTypeSpec } = require('../constants/serverTypes');
 const { foldersOfModels } = require('../utils/modelFolders');
 const { workboardFilterReason } = require('../utils/workboardModelFilters');
 const { errorMessage, logError, val } = require('../utils/logError');
-const { outsideText } = require('../utils/outsideText');
+const { dropKeysOnOtherHost, outsideText } = require('../utils/outsideText');
 
 // LoRA service 와 동일한 Civitai rate limit / 재시도 정책.
 // 단순 재구현 (Phase B 에서는 두 서비스가 독립으로 진화할 여지를 두기 위해
@@ -343,7 +343,9 @@ const getGeminiProviderModels = async (serverUrl, apiKey) => {
   try {
     const response = await axios.get(`${serverUrl}/v1beta/models`, {
       timeout: 30000,
-      params: apiKey ? { key: apiKey } : undefined
+      // 키는 주소가 아니라 헤더로 (#1412). 다른 호스트로 넘어가면 떼어 낸다
+      headers: apiKey ? { 'x-goog-api-key': apiKey } : undefined,
+      ...dropKeysOnOtherHost(serverUrl, ['x-goog-api-key'])
     });
     const list = response.data?.models || [];
     return list.map(m => ({

@@ -1,4 +1,5 @@
 const axios = require('axios');
+const { dropKeysOnOtherHost } = require('../utils/outsideText');
 
 const DEFAULT_SERVER_URL = 'https://generativelanguage.googleapis.com';
 
@@ -83,6 +84,7 @@ const generateImage = async (serverUrl, apiKey, prompt, options = {}) => {
         'Content-Type': 'application/json',
         'x-goog-api-key': apiKey
       },
+      ...dropKeysOnOtherHost(resolvedServerUrl, ['x-goog-api-key']),
       timeout: options.timeout || 300000,
       signal: options.signal
     }
@@ -153,6 +155,7 @@ const complete = async (serverUrl, apiKey, messages, options = {}) => {
     { contents, generationConfig },
     {
       headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
+      ...dropKeysOnOtherHost(resolvedServerUrl, ['x-goog-api-key']),
       timeout: options.timeout || 60000,
     }
   );
