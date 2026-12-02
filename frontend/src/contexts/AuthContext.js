@@ -32,23 +32,12 @@ export function AuthProvider({ children }) {
     const token = Cookies.get('token');
     try {
       if (token) {
-        // 서버에 닿지 못했거나 서버가 확인하지 못했으면(5xx) 잠깐 뒤 다시 묻는다 — 일시적인 장애로 로그인 화면에 떨어지지 않게
-        let lastError = null;
-        for (let attempt = 0; attempt < 3; attempt += 1) {
-          try {
-            const response = await authAPI.getProfile();
-            setUser(response.data.user);
-            lastError = null;
-            break;
-          } catch (error) {
-            lastError = error;
-            if (error.response?.status === 401) break;
-            await new Promise((resolve) => setTimeout(resolve, 1500));
-          }
-        }
-        if (lastError) throw lastError;
+        const response = await authAPI.getProfile();
+        // 응답을 기다리는 사이 로그인이 바뀌었으면(다른 계정으로 로그인 · 로그아웃) 이 응답은 버린다
+        if (Cookies.get('token') === token) setUser(response.data.user);
       }
     } catch (error) {
+      // 서버에 닿지 못했거나 서버가 확인하지 못한 경우(5xx)에는 쿠키를 두므로, 새로 고치면 다시 로그인돼 있다
       console.error('Auth check failed:', error);
       dropTokenIfRejected(error, token);
     } finally {
@@ -63,7 +52,7 @@ export function AuthProvider({ children }) {
 
     try {
       const response = await authAPI.getProfile();
-      setUser(response.data.user);
+      if (Cookies.get('token') === token) setUser(response.data.user);
     } catch (error) {
       console.error('❌ Failed to fetch profile after login:', error);
       dropTokenIfRejected(error, token);

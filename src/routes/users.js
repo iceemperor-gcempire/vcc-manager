@@ -1,4 +1,5 @@
 const express = require('express');
+const mongoose = require('mongoose');
 const { generateJWT, requireAuth, requireNonApiKeyAuth } = require('../middleware/auth');
 const User = require('../models/User');
 const ApiKey = require('../models/ApiKey');
@@ -117,13 +118,14 @@ router.put('/password', requireAuth, async (req, res) => {
     // 읽은 뒤에 세대가 바뀌었으면(다른 요청이 먼저 끊었다) 저장하지 않는다 — 그대로 저장하면 돌려주는 새 토큰의
     // 번호가 저장된 번호와 어긋나고, 그 사이의 끊기를 새 토큰이 덮게 된다
     const readVersion = Number.isInteger(user.tokenVersion) ? user.tokenVersion : 0;
-    user.$where = { tokenVersion: readVersion };
+    // 복원 세대도 같아야 한다 — 읽은 뒤에 백업이 복원됐으면 이 문서는 이미 다른 것이다
+    user.$where = { tokenVersion: readVersion, sessionEpoch: typeof user.sessionEpoch === 'string' ? user.sessionEpoch : '' };
     user.revokeAllSessionsOnSave();
     try {
       await user.save();
     } catch (saveError) {
       // 조건에 맞는 문서가 없었다 = 읽은 뒤에 세대가 바뀌었다 (Mongoose 는 이것을 두 가지 이름으로 알린다)
-      if (saveError?.name === 'VersionError' || saveError?.name === 'DocumentNotFoundError') {
+      if (saveError instanceof mongoose.Error.VersionError || saveError instanceof mongoose.Error.DocumentNotFoundError) {
         return res.status(409).json({ message: '로그인 상태가 바뀌었습니다. 다시 로그인한 뒤 시도해 주세요.' });
       }
       throw saveError;

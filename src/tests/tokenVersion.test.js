@@ -202,7 +202,7 @@ describe('세대를 올리는 자리', () => {
     const original = RealUser.collection.updateOne;
     RealUser.collection.updateOne = async (filter, update) => { seen = { filter, update }; return { acknowledged: true, matchedCount: 0, modifiedCount: 0 }; };
     try {
-      user.$where = { tokenVersion: 3 };
+      user.$where = { tokenVersion: 3, sessionEpoch: '' };
       user.revokeAllSessionsOnSave();
       user.nickname = 'changed';
       await expect(user.save()).rejects.toMatchObject({ name: expect.stringMatching(/^(VersionError|DocumentNotFoundError)$/) });
@@ -211,6 +211,7 @@ describe('세대를 올리는 자리', () => {
     }
     expect(String(seen.filter._id)).toBe('5f00000000000000000000aa');
     expect(seen.filter.tokenVersion).toBe(3);
+    expect(seen.filter.sessionEpoch).toBe('');
     expect(seen.update.$inc.tokenVersion).toBe(1);
     // 저장이 됐다면 새 토큰의 번호는 저장된 번호(읽은 번호 + 1)와 같다
     expect(jwt.decode(generateJWT(user)).tv).toBe(4);
@@ -233,8 +234,9 @@ describe('세대를 올리는 자리', () => {
     // 비밀번호를 바꾼 화면은 새 토큰을 받아 이어 간다
     expect(password).toMatch(/token: generateJWT\(user\)/);
     // 읽은 뒤에 세대가 바뀌었으면 저장하지 않는다 — 저장 조건에 읽은 번호를 넣는다
-    expect(password).toMatch(/user\.\$where = \{ tokenVersion: readVersion \};/);
-    expect(password).toMatch(/VersionError[\s\S]{0,120}status\(409\)/);
+    expect(password).toMatch(/user\.\$where = \{ tokenVersion: readVersion, sessionEpoch: /);
+    // 이름이 아니라 오류의 종류로 가린다 — 이름만 같은 다른 오류를 409 로 삼키지 않는다
+    expect(password).toMatch(/saveError instanceof mongoose\.Error\.VersionError \|\| saveError instanceof mongoose\.Error\.DocumentNotFoundError[\s\S]{0,60}\n[\s\S]{0,40}status\(409\)/);
     // 따로 한 번 더 쓰는 방식은 쓰지 않는다
     expect(read('routes/auth.js') + read('routes/users.js') + read('routes/admin.js') + read('models/User.js')).not.toMatch(/revokeAllSessions\(/);
   });
@@ -292,11 +294,11 @@ describe('reconcileAdminsAfterRestore — 복원 뒤 관리자 상태를 지금 
     const { User: Model, reconcileAdminsAfterRestore } = load();
     await expect(reconcileAdminsAfterRestore('epoch-now')).resolves.toEqual({ verified: 1, demoted: 1, stamped: 1 });
     expect(Model.updateMany.mock.calls).toEqual([
+      // 먼저 로그인을 끊는다 — 복원이 넣지 않은 계정(백업에 없던 계정 · 건너뛴 계정)까지. 뒤 단계가 실패해도 끊겨 있다
+      [{ sessionEpoch: { $ne: 'epoch-now' } }, { $set: { sessionEpoch: 'epoch-now' } }],
       [{ isAdmin: true, isEmailVerified: { $ne: true } }, { $set: { isEmailVerified: true } }],
       // 목록은 소문자로 맞춰 견준다. 끄는 것은 관리자 표시뿐이다 — 계정을 지우거나 승인을 바꾸지 않는다
       [{ isAdmin: true, email: { $nin: ['owner@example.com', 'second@example.com'] } }, { $set: { isAdmin: false } }],
-      // 복원이 넣지 않은 계정(백업에 없던 계정 · 건너뛴 계정)의 로그인도 끊는다
-      [{ sessionEpoch: { $ne: 'epoch-now' } }, { $set: { sessionEpoch: 'epoch-now' } }],
     ]);
   });
 
@@ -306,9 +308,12 @@ describe('reconcileAdminsAfterRestore — 복원 뒤 관리자 상태를 지금 
     expect(Model.updateMany).toHaveBeenCalledTimes(2);
   });
 
-  test('중간에 실패하면 던진다 — 조용히 넘어가지 않는다', async () => {
+  test.each([[0, '로그인 끊기'], [1, '관리자 확인 넘기기'], [2, '관리자 표시 끄기']])('%i번째 쓰기(%s)가 실패하면 던진다 — 조용히 넘어가지 않는다', async (failAt) => {
     const { User: Model, reconcileAdminsAfterRestore } = load();
-    Model.updateMany.mockRejectedValueOnce(new Error('db down'));
-    await expect(reconcileAdminsAfterRestore()).rejects.toThrow('db down');
+    let call = 0;
+    Model.updateMany.mockImplementation(async () => { call += 1; if (call - 1 === failAt) throw new Error('db down'); return { modifiedCount: 1 }; });
+    await expect(reconcileAdminsAfterRestore('epoch-now')).rejects.toThrow('db down');
+    // 로그인 끊기는 늘 가장 먼저다 — 뒤 단계가 실패했다면 그 전에 끊겨 있다
+    expect(Model.updateMany.mock.calls[0]).toEqual([{ sessionEpoch: { $ne: 'epoch-now' } }, { $set: { sessionEpoch: 'epoch-now' } }]);
   });
 });

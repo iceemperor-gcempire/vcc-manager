@@ -25,16 +25,17 @@ async function verifyExistingAdmins() {
  * 목록에 없는 관리자 표시는 그 계정이 로그인할 때도 꺼진다
  */
 async function reconcileAdminsAfterRestore(sessionEpoch) {
-  const verified = await verifyExistingAdmins();
-  const adminEmails = (process.env.ADMIN_EMAILS || '').split(',').map((email) => email.trim().toLowerCase()).filter(Boolean);
-  const demoted = await User.updateMany({ isAdmin: true, email: { $nin: adminEmails } }, { $set: { isAdmin: false } });
-  // 복원이 넣지 않은 계정(백업에 없던 계정 · 병합에서 건너뛴 계정)에도 이번 복원의 세대를 적는다 —
-  // DB 를 복원했으면 그 전의 로그인은 계정을 가리지 않고 전부 끊는다. 넣은 계정은 넣을 때 이미 적었다
+  // 먼저 로그인을 끊는다: 복원이 넣지 않은 계정(백업에 없던 계정 · 병합에서 건너뛴 계정)에도 이번 복원의 세대를 적는다.
+  // DB 를 복원했으면 그 전의 로그인은 계정을 가리지 않고 전부 끊는다. 넣은 계정은 넣을 때 이미 적었다.
+  // 뒤의 관리자 정리가 실패해도 로그인은 이미 끊겨 있다
   let stamped = 0;
   if (typeof sessionEpoch === 'string' && sessionEpoch) {
     stamped = (await User.updateMany({ sessionEpoch: { $ne: sessionEpoch } }, { $set: { sessionEpoch } })).modifiedCount;
   }
-  console.log(`[복원] 관리자 상태 맞추기: 확인으로 넘김 ${val(verified.updated)} · 목록에 없어 끔 ${val(demoted.modifiedCount)} · 남은 계정의 로그인 끊음 ${val(stamped)}`);
+  const verified = await verifyExistingAdmins();
+  const adminEmails = (process.env.ADMIN_EMAILS || '').split(',').map((email) => email.trim().toLowerCase()).filter(Boolean);
+  const demoted = await User.updateMany({ isAdmin: true, email: { $nin: adminEmails } }, { $set: { isAdmin: false } });
+  console.log(`[복원] 관리자 상태 맞추기: 남은 계정의 로그인 끊음 ${val(stamped)} · 확인으로 넘김 ${val(verified.updated)} · 목록에 없어 끔 ${val(demoted.modifiedCount)}`);
   return { verified: verified.updated, demoted: demoted.modifiedCount, stamped };
 }
 
