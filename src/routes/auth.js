@@ -10,6 +10,7 @@ const Group = require('../models/Group');
 const { sendPasswordResetEmail } = require('../services/emailService');
 const { isValidPassword, PASSWORD_POLICY_MESSAGE } = require('../utils/passwordPolicy');
 const { errorMessage, logError } = require('../utils/logError');
+const { startOAuthState, checkOAuthState } = require('../middleware/oauthState');
 const router = express.Router();
 
 // Rate limit for forgot password - 3 requests per hour per IP
@@ -23,11 +24,19 @@ const forgotPasswordRateLimit = rateLimit({
   legacyHeaders: false,
 });
 
+// 시작한 브라우저와 돌아온 브라우저가 같은지 확인한다 (#1415) — 값은 middleware/oauthState 가 만들고 대조한다
+const rejectGoogleReturn = (req, res) => {
+  const frontendUrl = process.env.FRONTEND_URL || 'http://localhost:3001';
+  res.redirect(`${frontendUrl}/login?error=auth_failed`);
+};
+
 router.get('/google',
-  passport.authenticate('google', { session: false, scope: ['profile', 'email'] })
+  startOAuthState,
+  (req, res, next) => passport.authenticate('google', { session: false, scope: ['profile', 'email'], state: res.locals.oauthState })(req, res, next)
 );
 
 router.get('/google/callback',
+  checkOAuthState(rejectGoogleReturn),
   passport.authenticate('google', { session: false, failureRedirect: '/login' }),
   async (req, res) => {
     try {

@@ -60,7 +60,9 @@ cp .env.production.example .env.production
 | 변수 | 설명 |
 |---|---|
 | `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | GCP OAuth Credentials |
-| `GOOGLE_CALLBACK_URL` | 콜백 URL (개발: `http://localhost:3136/auth/google/callback`, 프로덕션: `https://<domain>/auth/google/callback`) |
+| `GOOGLE_CALLBACK_URL` | 콜백 URL (개발: `http://localhost:3136/api/auth/google/callback`, 프로덕션: `https://<domain>/api/auth/google/callback`) |
+
+> 콜백 주소는 로그인 화면과 **같은 호스트**여야 한다 — 로그인을 시작한 브라우저에 둔 쿠키를 돌아올 때 대조한다 (호스트가 다르면 쿠키가 실리지 않아 로그인이 거절된다). 경로는 `/api/auth/google/callback` 이고, Google Cloud Console 의 승인된 리디렉션 URI 에도 같은 주소를 등록한다.
 
 ## 파일 / 백업
 

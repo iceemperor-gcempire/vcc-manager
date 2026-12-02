@@ -213,6 +213,21 @@ out = raw('POST', API + '/auth/logout', {}, {'Authorization': 'Bearer %s' % seco
 second_after = raw('GET', API + '/users/profile', None, {'Authorization': 'Bearer %s' % second}, 'second-after-logout')[0] if second else -2
 first_after = api('GET', '/users/profile', label='first-after-second-logout')[0]
 LOGOUT_SCOPE = (out, second_after, first_after)
+# Google 로그인 — 시작한 브라우저와 돌아온 브라우저가 같은지 (제공자에게 가기 전에 우리 쪽에서 끝나는 확인만 본다)
+import http.client, urllib.parse
+def hop(path, cookie=None):
+    c = http.client.HTTPConnection('127.0.0.1', 3936, timeout=30)
+    c.request('GET', '/api' + path, headers=({'Cookie': cookie} if cookie else {}))
+    r = c.getresponse(); r.read(); out = (r.status, r.getheader('Location') or '', r.getheader('Set-Cookie') or ''); c.close()
+    steps.append(('google' + path.split('?')[0], out[0])); return out
+g_code, g_loc, g_cookie = hop('/auth/google')
+g_state = (urllib.parse.parse_qs(urllib.parse.urlparse(g_loc).query).get('state') or [''])[0]
+g_pair = g_cookie.split(';')[0]
+g_bound = len(g_state) == 43 and g_pair == 'vcc_oauth_state=' + g_state
+no_cookie = hop('/auth/google/callback?code=x&state=' + g_state)
+other = hop('/auth/google/callback?code=x&state=' + 'A' * 43, g_pair)
+turned = lambda r: r[0] == 302 and 'error=auth_failed' in r[1]
+GOOGLE_STATE = (g_code, g_bound, turned(no_cookie), turned(other))
 json.dump(DYN, open(os.path.join(D, 'dynamic.json'), 'w'))
 from collections import Counter
 print('steps', len(steps)); print('codes', sorted(Counter('%s:%s' % (l.split('-')[0], c) for l, c in steps).items()))
@@ -235,6 +250,7 @@ if bst != 'completed': problems.append('백업이 끝나지 않았다')
 if not sid or MCP_OWNER != (401, 401): problems.append('MCP 세션 주인 확인 실패 (키 없이 %s · 다른 키로 %s — 기대 401 · 401)' % (MCP_OWNER if sid else ('?', '?')))
 if LOGOUT_SCOPE != (204, 401, 200): problems.append('로그아웃 범위 확인 실패 (로그아웃 %s · 로그아웃한 토큰 %s · 같은 계정의 다른 토큰 %s — 기대 204 · 401 · 200)' % LOGOUT_SCOPE)
 if ADMIN_GATE != (403, 0, 200, 2, 401): problems.append('관리자 문 확인 실패 (가입만 한 계정 %s · 명령 %s · 명령 뒤 %s · 표시 없이 실행 %s · 로그아웃 뒤 %s — 기대 403 · 0 · 200 · 2 · 401)' % ADMIN_GATE)
+if GOOGLE_STATE != (302, True, True, True): problems.append('Google 로그인 state 확인 실패 (시작 %s · 쿠키와 같은 값 %s · 쿠키 없이 거절 %s · 다른 값 거절 %s — 기대 302 · True · True · True)' % GOOGLE_STATE)
 if not any(l == 'forgot-ok' and c == 200 for l, c in steps): problems.append('재설정 메일을 보내지 못했다')
 if problems:
     print('[canary] 점검이 성립하지 않는다: ' + ' · '.join(problems))

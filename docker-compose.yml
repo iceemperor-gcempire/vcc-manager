@@ -57,7 +57,7 @@ services:
       REDIS_URL: redis://:${REDIS_PASSWORD:-redispassword}@redis:6379
       GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID}
       GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET}
-      GOOGLE_CALLBACK_URL: ${GOOGLE_CALLBACK_URL:-http://localhost:8136/auth/google/callback}
+      GOOGLE_CALLBACK_URL: ${GOOGLE_CALLBACK_URL:-http://localhost:8136/api/auth/google/callback}
       ADMIN_EMAILS: ${ADMIN_EMAILS}
       UPLOAD_PATH: /app/uploads
       MAX_FILE_SIZE: ${MAX_FILE_SIZE:-31457280}
