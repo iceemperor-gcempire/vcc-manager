@@ -24,8 +24,6 @@ test.describe('Anonymous', () => {
 });
 
 test.describe('Authenticated user', () => {
-  // E2E_ADMIN_SECRET 미설정 시 signup 계정이 승인 대기(pending) 상태라 페이지 접근이 막힘 (#381)
-  test.skip(!process.env.E2E_ADMIN_SECRET, 'E2E_ADMIN_SECRET 미설정 — 가입 승인 게이트로 skip (#381)');
 
   test.beforeEach(async ({ context, baseURL }) => {
     const url = new URL(baseURL || 'http://localhost:8136');

@@ -39,7 +39,6 @@ services:
       SMTP_PASSWORD: ${SMTP_PASSWORD}
       SMTP_FROM_EMAIL: canary@example.com
       SIGNUP_RATE_LIMIT_MAX: 100
-      E2E_ADMIN_SECRET: ${E2E_ADMIN_SECRET}
     ports: ["127.0.0.1:3936:3000"]
     volumes: [uploads:/app/uploads, backups:/app/backups]
     depends_on: [mongodb, redis, stub]

@@ -14,6 +14,23 @@ function uniqueNickname(prefix = 'e2e') {
   return `${prefix}_${ts}${rnd}`;
 }
 
+const { execFileSync } = require('child_process');
+const path = require('path');
+
+/**
+ * 백엔드 컨테이너에서 테스트 관리자 지정 명령을 실행한다 (src/scripts/grantTestAdmin.js).
+ * 다른 방식으로 띄운 백엔드라면 E2E_BACKEND_EXEC 에 "컨테이너 안에서 명령을 실행하는 앞부분"을 적는다
+ * (기본: docker compose exec -T backend).
+ */
+function grantTestAdmin(email) {
+  const prefix = (process.env.E2E_BACKEND_EXEC || 'docker compose exec -T backend').split(/\s+/).filter(Boolean);
+  execFileSync(prefix[0], [...prefix.slice(1), 'node', 'src/scripts/grantTestAdmin.js', email, '--apply'], {
+    cwd: path.join(__dirname, '..', '..'),
+    stdio: 'pipe',
+    timeout: 30000,
+  });
+}
+
 /**
  * API 직접 호출로 회원가입 + 토큰 획득. UI signup 페이지보다 빠르고 안정적.
  * 반환: { email, password, nickname, token, user }
@@ -22,21 +39,17 @@ async function signupViaAPI(request, overrides = {}) {
   const email = overrides.email || uniqueEmail();
   const password = overrides.password || 'TestPass!23';
   const nickname = overrides.nickname || uniqueNickname();
-  // E2E_ADMIN_SECRET 이 설정돼 있으면 admin + approved 로 생성 (#381).
-  // 백엔드도 같은 값을 가져야 함 (.env → docker-compose 로 주입, playwright.config 가 .env 로드).
-  const headers = {};
-  if (process.env.E2E_ADMIN_SECRET) {
-    headers['X-E2E-Admin-Secret'] = process.env.E2E_ADMIN_SECRET;
-  }
   const response = await request.post('/api/auth/signup', {
     data: { email, password, confirmPassword: password, nickname },
-    headers
   });
   if (!response.ok()) {
     const body = await response.text();
     throw new Error(`Signup failed (${response.status()}): ${body}`);
   }
   const json = await response.json();
+  // 가입한 계정을 승인된 관리자로 만든다 (#1413) — 백엔드 컨테이너에서 테스트용 명령을 실행한다.
+  // 가입 때 받은 토큰을 그대로 쓴다 (권한은 요청마다 DB 에서 읽는다).
+  if (overrides.admin !== false) grantTestAdmin(email);
   return { email, password, nickname, token: json.token, user: json.user };
 }
 
@@ -72,6 +85,7 @@ async function authenticatedSession(page, request, baseURL) {
 }
 
 module.exports = {
+  grantTestAdmin,
   uniqueEmail,
   uniqueNickname,
   signupViaAPI,

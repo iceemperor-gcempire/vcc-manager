@@ -92,6 +92,27 @@ describe('가입 · 로그인 경로 (소스 확인)', () => {
     expect(auth.match(/isEmailVerified\s*=\s*true/g)).toHaveLength(1);
   });
 
+  test('가입 요청으로 관리자 · 승인 상태를 정하는 길이 없다 — 요청의 헤더 · 본문을 보고 권한을 주지 않는다', () => {
+    const signup = read('routes/auth.js').split("router.post('/signup'")[1].split("router.post('/signin'")[0];
+    expect(signup).not.toMatch(/isAdmin\s*=/);
+    expect(signup).not.toMatch(/approvalStatus\s*=/);
+    expect(signup).not.toMatch(/req\.header\(|req\.headers/);
+    // 환경 변수로 여는 가입 분기를 다시 넣지 않는다
+    expect(read('routes/auth.js')).not.toMatch(/process\.env\.[A-Z0-9_]*(E2E|TEST)[A-Z0-9_]*/);
+  });
+
+  test('관리자 표시(isAdmin)를 직접 켜는 곳은 정해 둔 파일뿐이다', () => {
+    const { listSourceFiles, ROOT } = require('../../scripts/log-call-rule');
+    const where = listSourceFiles(['src'])
+      .filter((file) => /\.isAdmin\s*=\s*(?!false)/.test(fs.readFileSync(file, 'utf8')))
+      .map((file) => path.relative(ROOT, file).split(path.sep).join('/'))
+      .sort();
+    expect(where).toEqual([
+      'src/models/User.js',               // ADMIN_EMAILS 와 메일 확인으로 정한다
+      'src/scripts/grantTestAdmin.js',    // 서버에서 실행하는 테스트용 명령 (@example.com 만)
+    ]);
+  });
+
   test('메일을 확인된 것으로 적는 곳은 정해 둔 파일뿐이다', () => {
     const { listSourceFiles, ROOT } = require('../../scripts/log-call-rule');
     const where = listSourceFiles(['src'])
@@ -102,6 +123,7 @@ describe('가입 · 로그인 경로 (소스 확인)', () => {
       'src/config/passport.js',                 // Google 이 확인한 주소
       'src/migrations/verifyExistingAdmins.js', // 이미 관리자인 계정을 넘긴다
       'src/routes/auth.js',                     // 비밀번호 재설정 완료
+      'src/scripts/grantTestAdmin.js',          // 서버에서 실행하는 테스트용 명령 (@example.com 만)
       'src/scripts/verifyEmail.js',             // 서버에서 실행하는 확인 명령
     ]);
   });
