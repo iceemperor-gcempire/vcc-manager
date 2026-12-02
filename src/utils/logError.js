@@ -6,6 +6,7 @@
 //
 // 규칙: console.* 에는 글 하나만 넘긴다. 오류를 함께 남기려면 logError / logWarn 을, 값을 여럿 남기려면
 // logFields({ 이름: 값 }) 를 글 안에 넣는다. 객체를 통째로 글로 바꾸지 않는다 (JSON.stringify · inspect).
+// 규칙의 본문은 scripts/log-call-rule.js, 검사는 src/tests/logCallShape.test.js, 일괄 변환은 scripts/convert-log-calls.js.
 
 const MAX_TEXT = 2000;
 
