@@ -135,7 +135,10 @@ function findLogCallViolations(code, rel = 'src/services/example.js') {
     argPath.traverse({
       Identifier(i) {
         // logFields 는 호출하는 쪽이 이름을 댄 값만 적는 함수다 — logFields(req.body) 나 .map(logFields) 처럼 객체를 통째로 넘기지 않는다
-        if (i.node.name !== 'logFields' || !isListed(FORMATTERS, importedFrom(i.scope, 'logFields', rel))) return;
+        // 이름이 아니라 무엇을 가리키는지를 본다 — 다른 이름으로 가져온 logFields 도, 철자만 같은 객체 키도 가린다
+        if (!i.isReferencedIdentifier()) return;
+        const from = importedFrom(i.scope, i.node.name, rel);
+        if (!isListed(FORMATTERS, from) || from.imported !== 'logFields') return;
         const call = i.parent;
         const named = call.type === 'CallExpression' && call.callee === i.node && call.arguments.length === 1
           && call.arguments[0].type === 'ObjectExpression' && call.arguments[0].properties.every((prop) => prop.type === 'ObjectProperty' && !prop.computed);

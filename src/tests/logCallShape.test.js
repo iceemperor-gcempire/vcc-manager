@@ -63,6 +63,7 @@ describe('규칙이 잡는 것 · 넘기는 것', () => {
     ['console.error(`작업 ${val(id)} 실패: ${errorMessage(error)}`);'],
     ['console.warn(`값: ${logFields({ id, count })} 이름: ${logKeys(body)}`);'],
     ["console.log(`목록: ${val(items.map((c) => logFields({ id: c.id })).join(' | '))}`);"],
+    ['console.log(`값: ${logFields({ logFields: record.logFields })}`);'],
     ['console.log(`붙는 곳: ${val(describeConnectionTarget(url))}`);'],
     ["console.log(`건수 ${val(items.length)} ${val(flag ? `뒤 ${b}` : '없음')}`);"],
     ["logError('작업 실패:', error);"],
@@ -170,6 +171,15 @@ describe('규칙이 잡는 것 · 넘기는 것', () => {
     expect(from('../utils/logError', 'mcp-server/src/tools/a.js')).toBe(1);       // ESM 에서 확장자 없는 경로는 불러오지 못한다
     expect(from('../utils/logError.js', 'mcp-server/src/tools/a.js')).toBe(0);    // MCP 서버는 자기 사본을, 확장자까지 적어 쓴다
     expect(from('../../../src/utils/logError.js', 'mcp-server/src/tools/a.js')).toBe(0);
+  });
+
+  test('다른 이름으로 가져온 logFields 에도 같은 규칙을 적용한다', () => {
+    const cjs = "const { logFields: fields, val } = require('../utils/logError');\nconsole.log(`값 ${val(fields(body))}`);\n";
+    const esm = "import { logFields as fields, val } from '../utils/logError.js';\nconsole.log(`값 ${val(fields(body))}`);\n";
+    const named = "const { logFields: fields } = require('../utils/logError');\nconsole.log(`값 ${fields({ id })}`);\n";
+    expect(findLogCallViolations(cjs).map((v) => v.reason.split(' — ')[0])).toEqual(['logFields 에 객체를 통째로 넘긴다']);
+    expect(findLogCallViolations(esm).map((v) => v.reason.split(' — ')[0])).toEqual(['logFields 에 객체를 통째로 넘긴다']);
+    expect(findLogCallViolations(named)).toEqual([]);
   });
 
   test('어긋난 줄 번호를 알려 준다', () => {

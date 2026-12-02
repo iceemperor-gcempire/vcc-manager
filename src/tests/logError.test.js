@@ -86,6 +86,14 @@ describe('describeError · errorMessage', () => {
     expect(lines.length).toBeGreaterThan(1);
   });
 
+  test('종류 이름이 식별자 꼴이 아니어도 호출 위치를 남긴다', () => {
+    for (const name of ['Validation-Error', 'My Error', '오류']) {
+      class Custom extends Error {}
+      Custom.prototype.name = name;
+      expect(describeError(new Custom('boom')).split('\n').length).toBeGreaterThan(1);
+    }
+  });
+
   test('문구가 종류 이름과 같은 글이어도 호출 위치를 남긴다', () => {
     expect(describeError(new Error('Error')).split('\n').length).toBeGreaterThan(1);
     expect(describeError(new TypeError('TypeError: x')).split('\n').length).toBeGreaterThan(1);

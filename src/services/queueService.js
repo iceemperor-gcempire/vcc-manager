@@ -1296,7 +1296,7 @@ const saveGeneratedMedia = async (jobId, mediaItems, inputData, mediaType, workb
           const { probeVideoMetadata } = require('../utils/videoUpload');
           const probed = await probeVideoMetadata(filePath);
           metadata = { ...metadata, ...probed };
-          console.log(`video ${val(i + 1)} metadata: ${logFields({ duration: metadata?.duration, width: metadata?.width, height: metadata?.height, fps: metadata?.fps, hasAudio: metadata?.hasAudio })}`);
+          console.log(`video ${val(i + 1)} metadata: ${logFields({ duration: metadata?.duration, width: metadata?.width, height: metadata?.height, frameRate: metadata?.frameRate, hasAudio: metadata?.hasAudio })}`);
         } catch (videoMetaError) {
           console.warn(`Failed to extract video metadata for ${val(i + 1)}: ${errorMessage(videoMetaError)}`);
         }

@@ -72,7 +72,8 @@ dc exec -T stub cat /tmp/mail.txt > "$CANARY_WORK/out/mail/mail.txt"
   dc exec -T -e REDISCLI_AUTH="$REDIS_PASSWORD" redis sh -c 'redis-cli --no-auth-warning --scan | while read k; do t=$(redis-cli --no-auth-warning type "$k"); echo "### $k ($t)"; case $t in string) redis-cli --no-auth-warning get "$k";; hash) redis-cli --no-auth-warning hgetall "$k";; list) redis-cli --no-auth-warning lrange "$k" 0 -1;; set) redis-cli --no-auth-warning smembers "$k";; zset) redis-cli --no-auth-warning zrange "$k" 0 -1 withscores;; esac; done' ) > "$CANARY_WORK/out/redis/all.txt"
 dc exec -T mongodb sh -c 'mongodump --quiet -u admin -p "$MONGO_INITDB_ROOT_PASSWORD" --authenticationDatabase admin --archive' > "$CANARY_WORK/out/mongo/dump.archive"
 docker cp "$(dc ps -q backend)":/app/backups "$CANARY_WORK/out/backup/raw" >/dev/null
-find "$CANARY_WORK/out/backup/raw" -name '*.zip' | while read -r z; do
+for z in "$CANARY_WORK"/out/backup/raw/*.zip; do
+  [ -f "$z" ] || continue
   mkdir -p "$CANARY_WORK/out/backup/unzipped/$(basename "$z" .zip)"
   unzip -q -o "$z" -d "$CANARY_WORK/out/backup/unzipped/$(basename "$z" .zip)"
 done

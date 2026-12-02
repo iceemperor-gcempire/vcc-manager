@@ -80,11 +80,11 @@ function readError(err, withStack) {
     // 스택을 만든 뒤 문구가 바뀐 오류는 어디까지가 옛 문구인지 알 수 없으므로 호출 위치를 옮기지 않는다
     let rest = '';
     if (typeof rawMessage === 'string' && rawMessage !== '') {
-      // 머리는 "종류: 문구" — 스택의 첫머리가 짧은 종류 이름 뒤에 바로 이 문구이고, 문구 뒤가 줄 끝일 때만 인정한다
-      const head = rawStack.match(/^[\w$]{1,60}: /);
-      const from = head ? head[0].length : 0;
-      const tail = rawStack.charAt(from + rawMessage.length);
-      if (head && rawStack.startsWith(rawMessage, from) && (tail === '\n' || tail === '')) rest = rawStack.slice(from + rawMessage.length);
+      // 머리는 "종류: 문구" — 첫 줄이 `: 문구` 로 끝날 때만 인정한다 (종류 이름은 무엇이든 될 수 있어 줄바꿈이 없는 짧은 글이면 된다)
+      const mark = `: ${rawMessage}`;
+      const at = rawStack.indexOf(mark);
+      const tail = at >= 0 ? rawStack.charAt(at + mark.length) : 'x';
+      if (at >= 1 && at <= 80 && !rawStack.slice(0, at).includes('\n') && (tail === '\n' || tail === '')) rest = rawStack.slice(at + mark.length);
     } else {
       const firstBreak = rawStack.indexOf('\n');
       if (firstBreak >= 0 && /^[\w$]{1,60}:? ?$/.test(rawStack.slice(0, firstBreak))) rest = rawStack.slice(firstBreak);

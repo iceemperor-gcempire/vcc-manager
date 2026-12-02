@@ -40,7 +40,7 @@ def sse_events(text):
         for line in block.split('\n'):
             if line.startswith('event:'): name = line[6:].strip()
             elif line.startswith('data:'): data.append(line[5:].lstrip())
-        events.append((name, '\n'.join(data)))
+        if data: events.append((name, '\n'.join(data)))   # 데이터가 없는 덩어리(주석 · 하트비트)는 이벤트가 아니다
     return events
 def last_event(text):
     events = sse_events(text)
@@ -52,7 +52,7 @@ def rpc_result(body, want_id):
         try: msgs.append(json.loads(data))
         except Exception: pass
     for msg in msgs:
-        if not isinstance(msg, dict) or msg.get('id') != want_id: continue
+        if not isinstance(msg, dict) or msg.get('jsonrpc') != '2.0' or msg.get('id') != want_id: continue
         if 'error' in msg: return 'rpc-error'
         if isinstance(msg.get('result'), dict): return 'tool-error' if msg['result'].get('isError') is True else 'ok'
     return 'none'
