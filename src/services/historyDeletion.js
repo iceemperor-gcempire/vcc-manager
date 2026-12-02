@@ -15,6 +15,7 @@ const SequenceRun = require('../models/SequenceRun');
 const historyService = require('./historyService');
 const jobDeletion = require('./jobDeletionService');
 const { isChatConversation, isTurnInProgress, idleTurnFilter } = require('../utils/conversationView');
+const { errorMessage } = require('../utils/logError');
 
 const BULK_DELETE_MAX = 200;
 const ID = /^[0-9a-fA-F]{24}$/;
@@ -95,7 +96,7 @@ async function deleteConversationById(id, user, { ownerOnly = false, chatOnly = 
     const unlinked = await ImageGenerationJob.updateMany({ conversationId: item._id, userId: item.userId }, { $unset: { conversationId: 1 } });
     unlinkedJobs = unlinked.modifiedCount || 0;
   } catch (e) {
-    console.error(`대화 삭제 — 작업 연결 끊기 실패 conversation=${item._id}: ${e.message}`);
+    console.error(`대화 삭제 — 작업 연결 끊기 실패 conversation=${item._id}: ${errorMessage(e)}`);
   }
   return { ok: true, kind: 'chat', unlinkedJobs };
 }
@@ -136,7 +137,7 @@ async function deleteSequenceRunById(id, user) {
     deletedConversations = conversations.deletedCount || 0;
     await historyService.forget('ConversationJob', conversationIds);
   } catch (error) {
-    console.error(`⚠️ 작업 절차 실행 ${run._id} 은 지웠지만 단계 기록 정리가 끝나지 않았다: ${error.message}`);
+    console.error(`⚠️ 작업 절차 실행 ${run._id} 은 지웠지만 단계 기록 정리가 끝나지 않았다: ${errorMessage(error)}`);
     return { ok: true, partial: true, deletedImageJobs: imageJobs.length, deletedConversations };
   }
   return { ok: true, deletedImageJobs: imageJobs.length, deletedConversations };
@@ -203,7 +204,7 @@ async function bulkDelete(user, { items, deleteContent }) {
     try {
       outcome = await KINDS.find((k) => k.kind === kind).remove(id, user, { deleteContent });
     } catch (error) {
-      console.error(`히스토리 삭제 실패 ${kind}:${id}: ${error.message}`);
+      console.error(`히스토리 삭제 실패 ${kind}:${id}: ${errorMessage(error)}`);
       outcome = { ok: false, reason: '삭제하지 못했습니다' };
     }
     if (!outcome.ok) {

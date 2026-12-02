@@ -12,7 +12,7 @@ const UploadedVideo = require('../models/UploadedVideo');
 const GeneratedVideo = require('../models/GeneratedVideo');
 const { probeVideoMetadata } = require('../utils/videoUpload');
 const fs = require('fs');
-const { logFields } = require('../utils/logError');
+const { errorMessage, logFields } = require('../utils/logError');
 
 // true/false = 판정, null = 미상 (문서 없음 · 파일 없음 · probe 실패)
 const videoHasAudioTrack = async (videoId) => {
@@ -34,7 +34,7 @@ const videoHasAudioTrack = async (videoId) => {
 
   // 다음 제출부터는 probe 없이 판정하도록 저장 (구 레코드 점진 backfill)
   await Model.updateOne({ _id: doc._id }, { $set: { 'metadata.hasAudio': probed.hasAudio } })
-    .catch((e) => console.warn(`⚠️ hasAudio backfill 실패: ${e.message}`));
+    .catch((e) => console.warn(`⚠️ hasAudio backfill 실패: ${errorMessage(e)}`));
 
   return probed.hasAudio;
 };

@@ -5,7 +5,7 @@ const { decryptSecret } = require('../utils/secretCrypto');
 const { getServerTypeSpec } = require('../constants/serverTypes');
 const { foldersOfModels } = require('../utils/modelFolders');
 const { workboardFilterReason } = require('../utils/workboardModelFilters');
-const { logError } = require('../utils/logError');
+const { errorMessage, logError } = require('../utils/logError');
 
 // LoRA service 와 동일한 Civitai rate limit / 재시도 정책.
 // 단순 재구현 (Phase B 에서는 두 서비스가 독립으로 진화할 여지를 두기 위해
@@ -27,7 +27,7 @@ const getCivitaiApiKey = async () => {
   try {
     return await SystemSettings.getCivitaiApiKey();
   } catch (error) {
-    console.error(`Failed to get Civitai API key from DB: ${error.message}`);
+    console.error(`Failed to get Civitai API key from DB: ${errorMessage(error)}`);
     return process.env.CIVITAI_API_KEY || null;
   }
 };
@@ -70,7 +70,7 @@ const getDiffusionModelFilenames = async (serverUrl) => {
     return [];
   } catch (error) {
     if (error.response?.status === 404) return [];
-    console.warn(`[ModelSync] UNETLoader unavailable: ${error.message}`);
+    console.warn(`[ModelSync] UNETLoader unavailable: ${errorMessage(error)}`);
     return [];
   }
 };
@@ -142,7 +142,7 @@ const refreshFolderCache = async (serverUrl, folderType) => {
   } catch (error) {
     // 404 (endpoint 없음) 은 정상적인 fallback. 다른 에러는 로깅만.
     if (error.response?.status !== 404) {
-      console.warn(`[ModelSync] folder refresh failed for ${folderType}: ${error.message}`);
+      console.warn(`[ModelSync] folder refresh failed for ${folderType}: ${errorMessage(error)}`);
     }
   }
   return false;
@@ -164,7 +164,7 @@ const getModelHash = async (serverUrl, filename, source = 'checkpoints') => {
     }
     return null;
   } catch (error) {
-    console.error(`Failed to get model hash for ${source}/${filename}: ${error.message}`);
+    console.error(`Failed to get model hash for ${source}/${filename}: ${errorMessage(error)}`);
     return null;
   }
 };
@@ -230,7 +230,7 @@ const fetchCivitaiMetadataByHash = async (hash, apiKey = null, retryCount = 0) =
       return fetchCivitaiMetadataByHash(hash, apiKey, retryCount + 1);
     }
 
-    console.error(`Civitai API error for hash ${hash}: ${error.message}`);
+    console.error(`Civitai API error for hash ${hash}: ${errorMessage(error)}`);
     return {
       found: false,
       error: error.response?.status === 429 ? 'Rate limit exceeded' : error.message
@@ -618,7 +618,7 @@ const getSyncStatus = async (serverId) => {
       try {
         await cache.save();
       } catch (e) {
-        console.error(`[Model stale cleanup] save error: ${e.message}`);
+        console.error(`[Model stale cleanup] save error: ${errorMessage(e)}`);
       }
     }
   }

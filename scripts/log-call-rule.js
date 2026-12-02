@@ -4,7 +4,8 @@
 //   - 인자는 하나, 문자열 · 템플릿 · 그것들을 + 로 이은 것
 //   - 객체를 통째로 글로 바꾸지 않는다 (JSON.stringify · inspect · util.format)
 //   - console.dir · console.table 처럼 값을 펼쳐 찍는 메서드는 쓰지 않는다
-// 오류는 logError / logWarn, 여러 값은 logFields({ 이름: 값 }) 로 남긴다 (src/utils/logError.js).
+//   - 오류 문구(.message · .stack)를 글에 직접 넣지 않는다
+// 오류는 logError / logWarn / errorMessage, 여러 값은 logFields({ 이름: 값 }) 로 남긴다 (src/utils/logError.js).
 //
 // 로그 함수를 밖에서 받는 자리(테스트에서 바꿔 끼우려고)는 기본값으로만 `log = console.log` 를 쓸 수 있고,
 // 그렇게 받은 log(…) 호출도 같은 규칙을 지킨다.
@@ -19,8 +20,10 @@ const traverse = require('@babel/traverse').default;
 const ROOT = path.join(__dirname, '..');
 const CHECKED_DIRS = ['src', 'mcp-server/src'];
 const ALLOWED_METHODS = new Set(['log', 'info', 'warn', 'error', 'debug']);
-/** 오류를 찍는 한 곳 — 여기만 만들어 둔 글을 변수로 넘긴다 */
+/** 오류를 찍는 한 곳과 그 사본 — 여기만 만들어 둔 글을 변수로 넘긴다 */
 const THE_ONE_PLACE = 'src/utils/logError.js';
+const THE_ONE_PLACE_MIRROR = 'mcp-server/src/utils/logError.js';
+const isTheOnePlace = (rel) => rel === THE_ONE_PLACE || rel === THE_ONE_PLACE_MIRROR;
 const DUMPERS = /\bJSON\s*\.\s*stringify\b|\binspect\s*\(|\butil\s*\.\s*format\b/;
 
 const isTestFile = (rel) => /(^|\/)tests\//.test(rel) || /\.test\.[cm]?js$/.test(rel);
@@ -106,9 +109,23 @@ function findLogCallViolations(code) {
       const [arg] = args;
       if (arg.type === 'SpreadElement' || !isTextExpression(arg)) return report(p.node, '인자가 글이 아니다');
       if (DUMPERS.test(code.slice(arg.start, arg.end))) report(p.node, '객체를 통째로 글로 바꾼다 (JSON.stringify · inspect)');
+      // 오류 문구를 직접 넣으면 길이 제한과 "글이 아닌 문구" 처리를 건너뛴다
+      p.get('arguments.0').traverse({
+        'MemberExpression|OptionalMemberExpression'(m) {
+          const prop = m.node.property;
+          // logFields({ 이름: x.message }) 는 된다 — 값의 종류를 보고 길이를 자른다
+          const holder = m.parentPath;
+          const inFields = holder.isObjectProperty() && holder.node.value === m.node
+            && holder.parentPath.parentPath.isCallExpression() && holder.parentPath.parentPath.node.callee.name === 'logFields';
+          if (inFields) return;
+          if (!m.node.computed && prop.type === 'Identifier' && (prop.name === 'message' || prop.name === 'stack')) {
+            report(m.node, `.${prop.name} 을 글에 직접 넣는다 — errorMessage(err) · logError(글, err) 를 쓴다`);
+          }
+        },
+      });
     },
   });
   return found;
 }
 
-module.exports = { ROOT, CHECKED_DIRS, THE_ONE_PLACE, listSourceFiles, findLogCallViolations, parse };
+module.exports = { ROOT, CHECKED_DIRS, THE_ONE_PLACE, THE_ONE_PLACE_MIRROR, isTheOnePlace, listSourceFiles, findLogCallViolations, parse };

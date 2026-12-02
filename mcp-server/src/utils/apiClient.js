@@ -6,6 +6,8 @@
  * - stdio mode: API key comes from VCC_API_KEY environment variable
  */
 
+import { logFields } from './logError.js';
+
 const API_URL = process.env.VCC_API_URL || 'http://localhost:3000';
 
 /**
@@ -101,7 +103,7 @@ export function createApiClient(apiKey, { onAuthFailure } = {}) {
     try {
       data = JSON.parse(rawText);
     } catch (parseError) {
-      console.error(`[MCP] JSON parse error on ${method} ${path} (${res.status}): 본문 ${rawText.length}자`);
+      console.error(`[MCP] JSON parse error on ${method} ${path} (${res.status}): ${logFields({ contentType: String(res.headers?.get?.('content-type') || '').split(';')[0], length: rawText.length })}`);
       throw new Error(`API response is not valid JSON (${res.status} ${method} ${path})`);
     }
 

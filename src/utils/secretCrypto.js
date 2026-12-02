@@ -11,6 +11,7 @@
  * 키: CONFIG_ENCRYPTION_KEY 우선, 없으면 BACKUP_ENCRYPTION_KEY 재사용 (64자리 hex = 32바이트).
  */
 const crypto = require('crypto');
+const { errorMessage } = require('./logError');
 
 const ALGORITHM = 'aes-256-gcm';
 const PREFIX = 'enc:v1:';
@@ -69,7 +70,7 @@ function decryptSecret(value) {
     pt += decipher.final('utf8');
     return pt;
   } catch (error) {
-    console.error(`[secretCrypto] 복호화 실패: ${error.message}`);
+    console.error(`[secretCrypto] 복호화 실패: ${errorMessage(error)}`);
     return null;
   }
 }

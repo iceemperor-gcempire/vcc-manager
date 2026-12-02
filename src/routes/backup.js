@@ -5,7 +5,7 @@ const fs = require('fs');
 const { requireAdmin, requireNonApiKeyAuth } = require('../middleware/auth');
 const backupService = require('../services/backupService');
 const restoreService = require('../services/restoreService');
-const { logError } = require('../utils/logError');
+const { errorMessage, logError } = require('../utils/logError');
 const {
   startBackupLock, endBackupLock, isBackupInProgress, getCurrentBackupJobId,
   startRestoreLock, endRestoreLock, isRestoreInProgress, getCurrentRestoreJobId
@@ -25,7 +25,7 @@ const ensureUploadDir = () => {
       fs.mkdirSync(UPLOAD_DIR, { recursive: true });
     }
   } catch (err) {
-    console.error(`백업 업로드 디렉토리 생성 실패: ${err.message}`);
+    console.error(`백업 업로드 디렉토리 생성 실패: ${errorMessage(err)}`);
   }
 };
 ensureUploadDir();

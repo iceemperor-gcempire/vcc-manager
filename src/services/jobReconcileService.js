@@ -16,6 +16,7 @@
  * 백엔드 인스턴스가 하나라는 전제다 (대기열의 중단 신호도 같은 전제 — queueService).
  */
 const ImageGenerationJob = require('../models/ImageGenerationJob');
+const { errorMessage } = require('../utils/logError');
 
 const INTERRUPTED_CODE = 'INTERRUPTED';
 const MESSAGES = Object.freeze({
@@ -61,7 +62,7 @@ async function failInterruptedOnStartup(queue) {
       if (await markInterrupted(job._id, MESSAGES.notQueued)) result.failedPending += 1;
     } catch (error) {
       result.unknown += 1;
-      console.error(`⚠️ 작업 ${job._id} 정리 실패: ${error.message}`);
+      console.error(`⚠️ 작업 ${job._id} 정리 실패: ${errorMessage(error)}`);
     }
   }
   console.log(`🩹 시작 시 작업 정리: 처리 중 ${result.processing} → 실패 ${result.failedProcessing} · 대기 중 ${result.pending} → 실패 ${result.failedPending} · 그대로 ${result.keptPending} · 확인 못 함 ${result.unknown}`);
@@ -88,7 +89,7 @@ async function failInterruptedAfterRestore({ before } = {}) {
     try {
       if (await markInterrupted(job._id, MESSAGES.restore)) failed += 1;
     } catch (error) {
-      console.error(`⚠️ 작업 ${job._id} 정리 실패: ${error.message}`);
+      console.error(`⚠️ 작업 ${job._id} 정리 실패: ${errorMessage(error)}`);
     }
   }
   console.log(`🩹 복원 뒤 작업 정리: 복원 전에 만들어진 대기 중 · 처리 중 ${active.length} → 실패 ${failed}`);

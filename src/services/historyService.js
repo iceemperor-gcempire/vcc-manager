@@ -12,6 +12,7 @@
 
 const HistoryEntry = require('../models/HistoryEntry');
 const { KINDS, ROW_VERSION, kindsOfModel, kindOfDoc } = require('./historyKinds');
+const { errorMessage } = require('../utils/logError');
 
 const BATCH = 500;
 // 맞추기가 "원본 없는 줄"로 보고 지우기까지 두는 여유. 줄을 먼저 쓰고 원본을 저장하는 사이의 줄을 지우지 않는다
@@ -47,7 +48,7 @@ async function lookUp(kind, doc, ctx) {
   try {
     return (await kind.context([doc])).get(String(doc._id)) || {};
   } catch (error) {
-    console.error(`⚠️ 히스토리 줄에 넣을 이름을 읽지 못했다 ${kind.kind}:${doc._id}: ${error.message}`);
+    console.error(`⚠️ 히스토리 줄에 넣을 이름을 읽지 못했다 ${kind.kind}:${doc._id}: ${errorMessage(error)}`);
     return {};
   }
 }
@@ -63,7 +64,7 @@ async function record(modelName, doc, ctx) {
     await HistoryEntry.updateOne({ kind: kind.kind, refId: doc._id }, { $setOnInsert: fields }, { upsert: true });
     return true;
   } catch (error) {
-    console.error(`⚠️ 히스토리 줄 쓰기 실패 ${kind.kind}:${doc._id}: ${error.message}`);
+    console.error(`⚠️ 히스토리 줄 쓰기 실패 ${kind.kind}:${doc._id}: ${errorMessage(error)}`);
     return false;
   }
 }
@@ -104,7 +105,7 @@ async function idsOf(Model, filter) {
   try {
     return await Model.find(filter).distinct('_id');
   } catch (error) {
-    console.error(`⚠️ 히스토리 줄을 거둘 원본 id 를 읽지 못했다 ${Model.modelName}: ${error.message}`);
+    console.error(`⚠️ 히스토리 줄을 거둘 원본 id 를 읽지 못했다 ${Model.modelName}: ${errorMessage(error)}`);
     return [];
   }
 }
@@ -129,7 +130,7 @@ async function forget(modelName, ids) {
     const result = await HistoryEntry.deleteMany({ kind: { $in: kinds.map((k) => k.kind) }, refId: { $in: gone } });
     return result?.deletedCount || 0;
   } catch (error) {
-    console.error(`⚠️ 히스토리 줄 지우기 실패 ${modelName} ${wanted.length}건 — 다음 맞추기가 지운다: ${error.message}`);
+    console.error(`⚠️ 히스토리 줄 지우기 실패 ${modelName} ${wanted.length}건 — 다음 맞추기가 지운다: ${errorMessage(error)}`);
     return 0;
   }
 }
@@ -154,7 +155,7 @@ async function forgetEntries(modelName, entries, { userId, before } = {}) {
     const result = await HistoryEntry.deleteMany({ _id: { $in: gone }, userId, kind: { $in: kinds.map((k) => k.kind) }, createdAt: { $lt: before } });
     return result?.deletedCount || 0;
   } catch (error) {
-    console.error(`⚠️ 원본 없는 히스토리 기록 정리 실패 ${modelName} ${list.length}건: ${error.message}`);
+    console.error(`⚠️ 원본 없는 히스토리 기록 정리 실패 ${modelName} ${list.length}건: ${errorMessage(error)}`);
     return 0;
   }
 }
@@ -193,7 +194,7 @@ async function refresh(modelName, id) {
     }
     return true;
   } catch (error) {
-    console.error(`⚠️ 히스토리 줄 고치기 실패 ${modelName}:${id}: ${error.message}`);
+    console.error(`⚠️ 히스토리 줄 고치기 실패 ${modelName}:${id}: ${errorMessage(error)}`);
     return false;
   }
 }
@@ -231,7 +232,7 @@ async function insertMissing(kind, docs, counts) {
     const failed = errors.length - raced;
     counts.inserted += Math.max(0, rows.length - errors.length);
     counts.failed += failed;
-    if (failed) console.error(`⚠️ 히스토리 줄 ${kind.kind} ${failed}건을 넣지 못했다: ${error.message}`);
+    if (failed) console.error(`⚠️ 히스토리 줄 ${kind.kind} ${failed}건을 넣지 못했다: ${errorMessage(error)}`);
   }
 }
 
@@ -339,14 +340,14 @@ async function reconcile({ now = new Date(), log = console.log, full = false, si
   try {
     await HistoryEntry.init();
   } catch (error) {
-    console.error(`⚠️ 히스토리 색인을 확인하지 못해 맞추기를 건너뛴다: ${error.message}`);
+    console.error(`⚠️ 히스토리 색인을 확인하지 못해 맞추기를 건너뛴다: ${errorMessage(error)}`);
     return results;
   }
   for (const kind of KINDS) {
     try {
       results.push(await reconcileKind(kind, { now, full, since, settledBefore }));
     } catch (error) {
-      console.error(`⚠️ 히스토리 맞추기 실패 ${kind.kind}: ${error.message}`);
+      console.error(`⚠️ 히스토리 맞추기 실패 ${kind.kind}: ${errorMessage(error)}`);
       results.push({ kind: kind.kind, sources: 0, inserted: 0, rewritten: 0, removed: 0, unclassified: 0, failed: 0, error: error.message });
     }
   }

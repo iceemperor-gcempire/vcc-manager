@@ -18,6 +18,7 @@ const { decryptSecret } = require('../utils/secretCrypto');
 const { computeOpenAITextCost } = require('../utils/pricing');
 const { getFieldByRole } = require('../utils/customFieldHelpers');
 const { FIELD_ROLES, WELL_KNOWN_FIELD_NAME_TO_ROLE } = require('../constants/fieldRoles');
+const { errorMessage } = require('../utils/logError');
 
 /**
  * 채팅 상대가 될 수 있는 서버 종류. Gemini 는 응답 형식이 달라 보류.
@@ -174,7 +175,7 @@ async function runChatTurn({ user, conversation, workboard, emit = () => {}, log
     // STALE_TURN_MS 뒤에는 예전처럼 삭제·재전송을 받는다
     if (Date.now() - turnStarted > TURN_HEARTBEAT_MAX_MS) return;
     ConversationJob.updateOne({ _id: conversation._id, status: 'processing' }, { $set: { updatedAt: new Date() } })
-      .catch((e) => log(`[chat] heartbeat 실패 conversation=${conversation._id}: ${e.message}`));
+      .catch((e) => log(`[chat] heartbeat 실패 conversation=${conversation._id}: ${errorMessage(e)}`));
   }, TURN_HEARTBEAT_MS);
   if (typeof heartbeat.unref === 'function') heartbeat.unref();
 

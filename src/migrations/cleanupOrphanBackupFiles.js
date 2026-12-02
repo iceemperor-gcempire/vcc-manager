@@ -1,5 +1,6 @@
 const fs = require('fs');
 const path = require('path');
+const { errorMessage } = require('../utils/logError');
 
 // #624 / #640: 백업 디렉토리의 임시(transient) 잔재만 정리.
 // 크래시(디스크 부족 등)로 백업이 죽으면 스트리밍 임시 디렉토리(.db-tmp-*) / 추출 임시(restore-temp)가
@@ -58,7 +59,7 @@ async function cleanupOrphanBackupFiles() {
       console.log('[Migration] 백업 임시 잔재 정리 불필요 (대상 없음)');
     }
   } catch (error) {
-    console.error(`[Migration] 고아 백업 파일 정리 오류: ${error.message}`);
+    console.error(`[Migration] 고아 백업 파일 정리 오류: ${errorMessage(error)}`);
   }
 }
 

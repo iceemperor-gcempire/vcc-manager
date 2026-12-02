@@ -15,7 +15,7 @@ const geminiService = require('../services/geminiService');
 const { decryptSecret } = require('../utils/secretCrypto');
 const { escapeRegex } = require('../utils/escapeRegex');
 const { validateBody, workboardCreateSchema, workboardUpdateSchema } = require('../utils/validation');
-const { logError, logFields } = require('../utils/logError');
+const { errorMessage, logError, logFields } = require('../utils/logError');
 const router = express.Router();
 
 const { WORKBOARD_EXPORT_VERSION: EXPORT_VERSION, APP_VERSION, buildWorkboardExportEntry } = require('../utils/workboardExport');
@@ -480,7 +480,7 @@ async function readinessOf(workboardData, server) {
   try {
     return await checkWorkboardReadiness({ workboard: workboardData, server });
   } catch (e) {
-    console.warn(`⚠️ 작업판 준비 검사 실패 (${workboardData && workboardData.name}): ${e.message}`);
+    console.warn(`⚠️ 작업판 준비 검사 실패 (${workboardData && workboardData.name}): ${errorMessage(e)}`);
     return { checked: { nodes: 0, values: 0, defaultModel: false }, issues: [], unavailable: `준비 검사 실패 — ${e.message}`, skipped: null };
   }
 }

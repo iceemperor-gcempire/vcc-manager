@@ -1,5 +1,5 @@
 const express = require('express');
-const { logError } = require('../utils/logError');
+const { errorMessage, logError } = require('../utils/logError');
 const router = express.Router();
 const Server = require('../models/Server');
 const ServerLoraCache = require('../models/ServerLoraCache');
@@ -144,7 +144,7 @@ router.post('/', requireAdmin, validateBody(serverCreateSchema), async (req, res
     try {
       await server.checkHealth();
     } catch (error) {
-      console.warn(`서버 생성 후 헬스체크 실패: ${error.message}`);
+      console.warn(`서버 생성 후 헬스체크 실패: ${errorMessage(error)}`);
     }
     
     await server.populate('createdBy', 'email nickname');
@@ -234,7 +234,7 @@ router.put('/:id', requireAdmin, validateBody(serverUpdateSchema), async (req, r
       try {
         await server.checkHealth();
       } catch (error) {
-        console.warn(`서버 수정 후 헬스체크 실패: ${error.message}`);
+        console.warn(`서버 수정 후 헬스체크 실패: ${errorMessage(error)}`);
       }
       healthCheck = server.healthCheck || null;
     }

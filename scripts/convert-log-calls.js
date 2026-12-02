@@ -10,16 +10,18 @@
 const fs = require('fs');
 const path = require('path');
 const traverse = require('@babel/traverse').default;
-const { ROOT: root, THE_ONE_PLACE, listSourceFiles, findLogCallViolations, parse } = require('./log-call-rule');
+const { ROOT: root, isTheOnePlace, listSourceFiles, findLogCallViolations, parse } = require('./log-call-rule');
 
 const WRITE = process.argv.includes('--write');
 const files = listSourceFiles();
 const ERR_NAME = /^(e|err|error|ex|reason|[a-z]\w*(Error|Err))$/;
 const SAFE_MEMBER = /\.(message|stack|code|status|statusCode|name|length)$/;
-const manual = []; let changedFiles = 0; const stats = { kept: 0, merged: 0, toLogError: 0, manual: 0 };
+// 글 안의 err.message → errorMessage(err). 오류로 보이는 이름만 옮긴다 (그 밖의 .message 는 규칙 검사가 알려 준다)
+const viaErrorMessage = (text) => text.replace(/(^|[^.\w$])((?:e|err|error|ex|reason|[a-z]\w*(?:Error|Err)))\??\.message\b(?!\s*\()/g, '$1errorMessage($2)');
+const manual = []; let changedFiles = 0; const stats = { kept: 0, merged: 0, toLogError: 0, message: 0, manual: 0 };
 for (const f of files) {
   const rel = path.relative(root, f).split(path.sep).join('/');
-  if (rel === THE_ONE_PLACE) continue;
+  if (isTheOnePlace(rel)) continue;
   const code = fs.readFileSync(f, 'utf8'); let ast;
   try { ast = parse(code); } catch (e) { manual.push(`${rel}: 구문 분석 실패`); continue; }
   const src = (n) => code.slice(n.start, n.end);
@@ -39,12 +41,17 @@ for (const f of files) {
     const c = p.node.callee;
     if (c.type !== 'MemberExpression' || c.object.type !== 'Identifier' || c.object.name !== 'console' || c.property.type !== 'Identifier') return;
     const args = p.node.arguments; const kinds = args.map(kind); const where = `${rel}:${p.node.loc.start.line}`;
-    if (args.length === 1 && (kinds[0] === 'str' || kinds[0] === 'tpl')) { stats.kept++; return; }
+    if (args.length === 1 && (kinds[0] === 'str' || kinds[0] === 'tpl')) {
+      const next = viaErrorMessage(src(p.node));
+      if (next !== src(p.node) && !isEsm) { need.add('errorMessage'); edits.push([p.node.start, p.node.end, next]); stats.message++; } else stats.kept++;
+      return;
+    }
     if (args.length === 0) { stats.kept++; return; }
     if (kinds.includes('manual')) { stats.manual++; manual.push(`${where}: ${src(p.node).replace(/\s+/g, ' ').slice(0, 150)}`); return; }
     const last = kinds[kinds.length - 1]; const head = last === 'err' ? args.slice(0, -1) : args;
     if (head.some((a, i) => kinds[i] === 'err')) { stats.manual++; manual.push(`${where}: ${src(p.node).replace(/\s+/g, ' ').slice(0, 150)}`); return; }
-    const text = '`' + head.map(piece).join(' ') + '`';
+    let text = '`' + head.map(piece).join(' ') + '`';
+    if (!isEsm) { const next = viaErrorMessage(text); if (next !== text) { need.add('errorMessage'); text = next; } }
     if (last === 'err') {
       if (isEsm) { stats.manual++; manual.push(`${where}: (ESM) ${src(p.node).replace(/\s+/g, ' ').slice(0, 150)}`); return; }
       const fn = c.property.name === 'warn' ? 'logWarn' : 'logError'; need.add(fn);
@@ -71,13 +78,13 @@ for (const f of files) {
   }
   if (out !== code) { changedFiles++; if (WRITE) fs.writeFileSync(f, out); }
 }
-console.log(`파일 ${files.length}개 · 바뀐 파일 ${changedFiles}개 · 그대로 ${stats.kept} · 글 하나로 합침 ${stats.merged} · logError 로 ${stats.toLogError}${WRITE ? '' : ' (쓰지 않음 — 고치려면 --write)'}`);
+console.log(`파일 ${files.length}개 · 바뀐 파일 ${changedFiles}개 · 그대로 ${stats.kept} · 글 하나로 합침 ${stats.merged} · logError 로 ${stats.toLogError} · errorMessage 로 ${stats.message}${WRITE ? '' : ' (쓰지 않음 — 고치려면 --write)'}`);
 
 // 남은 것 — 규칙으로 다시 본다 (기계로 못 옮긴 것 포함)
 let left = 0;
 for (const f of files) {
   const rel = path.relative(root, f).split(path.sep).join('/');
-  if (rel === THE_ONE_PLACE) continue;
+  if (isTheOnePlace(rel)) continue;
   for (const v of findLogCallViolations(fs.readFileSync(f, 'utf8'))) {
     left += 1;
     console.log(`${rel}:${v.line} ${v.reason} — ${v.text}`);

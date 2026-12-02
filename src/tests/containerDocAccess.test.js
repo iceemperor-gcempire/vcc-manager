@@ -79,13 +79,13 @@ describe('loadContextDocs', () => {
       .mockReturnValueOnce(chainable([{ _id: 'd1', userId: 'owner1' }])); // 사유 분류
     const docs = await loadContextDocs({ docIds: ['d1'], viewer: outsider, project: sharedProject });
     expect(docs).toEqual([]);
-    expect(console.log).toHaveBeenCalledWith(expect.stringContaining('"reason":"owner_not_allowed"'));
+    expect(console.log).toHaveBeenCalledWith(expect.stringContaining('reason=owner_not_allowed'));
   });
 
   test('삭제된 문서는 not_found', async () => {
     UploadedText.find.mockReturnValueOnce(chainable([])).mockReturnValueOnce(chainable([]));
     await loadContextDocs({ docIds: ['gone'], viewer: owner, project: sharedProject });
-    expect(console.log).toHaveBeenCalledWith(expect.stringContaining('"reason":"not_found"'));
+    expect(console.log).toHaveBeenCalledWith(expect.stringContaining('reason=not_found'));
   });
 
   test('빈 입력 → 조회 없이 []', async () => {

@@ -1,7 +1,32 @@
 const axios = require('axios');
 const WebSocket = require('ws');
 const { v4: uuidv4 } = require('uuid');
-const { logError, logFields } = require('../utils/logError');
+const { errorMessage, logError, logFields } = require('../utils/logError');
+const { describeConnectionTarget } = require('../utils/connectionTarget');
+
+// ComfyUI 가 돌려준 오류에서 정해 둔 항목만 고른다 — 오류 종류 · 노드 번호와 종류 · 입력 이름.
+// 본문 원문(입력 값 · 선택지 목록 · 예외 문구)은 옮기지 않는다: 로그와 작업 기록, 사용자 화면까지 그대로 가기 때문이다 (#1410)
+const comfyIdent = (value) => (typeof value === 'string' && /^[\w .:-]{1,80}$/.test(value) ? value : null);
+function summarizeComfyError(data) {
+  try {
+    if (!data || typeof data !== 'object') return '';
+    const parts = [];
+    const type = comfyIdent(data.error?.type);
+    if (type) parts.push(`type=${type}`);
+    const nodeErrors = data.node_errors && typeof data.node_errors === 'object' ? Object.entries(data.node_errors) : [];
+    for (const [nodeId, info] of nodeErrors.slice(0, 10)) {
+      const items = (Array.isArray(info?.errors) ? info.errors.slice(0, 5) : [])
+        .map((e) => [comfyIdent(e?.type), comfyIdent(e?.extra_info?.input_name)].filter(Boolean).join(':'))
+        .filter(Boolean);
+      const classType = comfyIdent(info?.class_type);
+      parts.push(`node ${comfyIdent(String(nodeId)) || '?'}${classType ? ` ${classType}` : ''}${items.length ? ` [${items.join(', ')}]` : ''}`);
+    }
+    if (nodeErrors.length > 10) parts.push(`…(노드 ${nodeErrors.length}개 중 10개)`);
+    return parts.join(' · ');
+  } catch {
+    return '';
+  }
+}
 
 const getMediaTypeFromFilename = (filename) => {
   const ext = filename.toLowerCase().split('.').pop();
@@ -112,7 +137,6 @@ const processHistoryResult = async (serverUrl, history) => {
           console.log(`⬇️ Downloading media: ${logFields({ filename: imageInfo?.filename, subfolder: imageInfo?.subfolder, type: imageInfo?.type })}`);
           
           const mediaUrl = `${serverUrl}/view?filename=${imageInfo.filename}&subfolder=${imageInfo.subfolder || ''}&type=${imageInfo.type || 'output'}`;
-          console.log(`🔗 Media URL: ${mediaUrl}`);
           
           const mediaResponse = await axios.get(mediaUrl, { responseType: 'arraybuffer' });
           const mediaType = getMediaTypeFromFilename(imageInfo.filename);
@@ -144,7 +168,6 @@ const processHistoryResult = async (serverUrl, history) => {
           console.log(`⬇️ Downloading gif/video: ${logFields({ filename: gifInfo?.filename, subfolder: gifInfo?.subfolder, type: gifInfo?.type })}`);
           
           const mediaUrl = `${serverUrl}/view?filename=${gifInfo.filename}&subfolder=${gifInfo.subfolder || ''}&type=${gifInfo.type || 'output'}`;
-          console.log(`🔗 Media URL: ${mediaUrl}`);
           
           const mediaResponse = await axios.get(mediaUrl, { responseType: 'arraybuffer' });
           const mediaType = getMediaTypeFromFilename(gifInfo.filename);
@@ -232,7 +255,7 @@ const cancelPrompt = async (serverUrl, promptId) => {
   } catch (error) {
     const status = error.response?.status;
     if (status !== 404 && status !== 405) {
-      console.error(`⚠️ ComfyUI 취소 요청 실패 (prompt ${promptId}): ${error.message}`);
+      console.error(`⚠️ ComfyUI 취소 요청 실패 (prompt ${promptId}): ${errorMessage(error)}`);
       return { action: 'none', reason: 'unreachable' };
     }
   }
@@ -241,7 +264,7 @@ const cancelPrompt = async (serverUrl, promptId) => {
     await axios.post(`${serverUrl}/queue`, { delete: [promptId] }, opts);
     return { action: 'dequeue-requested', reason: 'no-job-cancel-api' };
   } catch (error) {
-    console.error(`⚠️ ComfyUI 대기열 삭제 실패 (prompt ${promptId}): ${error.message}`);
+    console.error(`⚠️ ComfyUI 대기열 삭제 실패 (prompt ${promptId}): ${errorMessage(error)}`);
     return { action: 'none', reason: 'unreachable' };
   }
 };
@@ -284,7 +307,7 @@ const submitWorkflow = async (serverUrl, workflowJson, progressCallback, executi
   const clientId = uuidv4();
   if (signal?.aborted) throw cancelledError();
 
-  console.log(`🔗 ComfyUI Service: Connecting to ${serverUrl}`);
+  console.log(`🔗 ComfyUI Service: Connecting to ${describeConnectionTarget(serverUrl)}`);
   console.log(`🆔 Client ID: ${clientId}`);
 
   let ws = null;
@@ -467,7 +490,7 @@ const submitWorkflow = async (serverUrl, workflowJson, progressCallback, executi
               safeReject(new Error(`Workflow execution timeout (${timeoutSec}s) — ComfyUI unreachable during liveness check: ${checkError.message}`));
               return;
             }
-            console.warn(`⚠️ Liveness check failed (${livenessFailures}/3): ${checkError.message} — retrying`);
+            console.warn(`⚠️ Liveness check failed (${livenessFailures}/3): ${errorMessage(checkError)} — retrying`);
             armLivenessTimer();
           }
         }, executionTimeout);
@@ -489,7 +512,7 @@ const submitWorkflow = async (serverUrl, workflowJson, progressCallback, executi
               }
             }
           } catch (pollError) {
-            console.warn(`⚠️ Polling check failed: ${pollError.message}`);
+            console.warn(`⚠️ Polling check failed: ${errorMessage(pollError)}`);
           }
         }, 10000);
       };
@@ -524,7 +547,8 @@ const submitWorkflow = async (serverUrl, workflowJson, progressCallback, executi
             safeReject(new Error(`ComfyUI execution error: ${message.data.exception_message || 'Unknown error'}`));
           }
         } catch (parseError) {
-          logError(`Error parsing WebSocket message:`, parseError);
+          // 읽지 못한 메시지의 원문은 오류 문구에 실려 온다 — 종류만 남긴다
+          console.error(`Error parsing WebSocket message: ${logFields({ kind: parseError?.name, length: data?.length })}`);
         }
       });
 
@@ -544,12 +568,12 @@ const submitWorkflow = async (serverUrl, workflowJson, progressCallback, executi
     // 대기 단계로 넘어가기 전에 끝났으면 소켓을 여기서 닫는다
     if (!handedOff && ws) { try { ws.close(); } catch (_) { /* already closed */ } }
     if (error.code === 'ERR_CANCELED' && signal?.aborted) throw error;   // 취소는 제출 실패가 아니다 (#1327)
-    // ComfyUI 응답 본문 로깅 — 400 등 에러 시 root cause (validation 메시지 / node mismatch 등) 보존
-    const respBody = error.response?.data ? JSON.stringify(error.response.data).substring(0, 1500) : '';
-    if (respBody) {
-      console.error(`❌ ComfyUI 응답 본문: ${respBody}`);
+    // 400 등의 원인(검증 종류 · 어느 노드의 어느 입력인지)은 남기되, 응답 본문을 통째로 옮기지 않는다 (#1410)
+    const cause = summarizeComfyError(error.response?.data);
+    if (cause) {
+      console.error(`❌ ComfyUI 거절 사유: ${cause}`);
     }
-    throw new Error(`Failed to submit workflow: ${error.message}${respBody ? ` | body: ${respBody}` : ''}`);
+    throw new Error(`Failed to submit workflow: ${errorMessage(error)}${cause ? ` | ${cause}` : ''}`);
   }
 };
 
@@ -757,12 +781,13 @@ const uploadImage = async (serverUrl, imageBuffer, filename, contentType = 'imag
       type: response.data.type || 'input'
     };
   } catch (error) {
-    console.error(`❌ Failed to upload image to ComfyUI: ${error.message}`);
+    console.error(`❌ Failed to upload image to ComfyUI: ${errorMessage(error)}`);
     throw new Error(`Failed to upload image to ComfyUI: ${error.message}`);
   }
 };
 
 module.exports = {
+  summarizeComfyError,
   submitWorkflow,
   managerV4Available,
   managerQueueInstall,

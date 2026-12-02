@@ -8,7 +8,7 @@ const User = require('../models/User');
 const Group = require('../models/Group');
 const { sendPasswordResetEmail } = require('../services/emailService');
 const { isValidPassword, PASSWORD_POLICY_MESSAGE } = require('../utils/passwordPolicy');
-const { logError } = require('../utils/logError');
+const { errorMessage, logError } = require('../utils/logError');
 const router = express.Router();
 
 // E2E admin 시크릿 헤더 검증 (#381) — 타이밍 공격 방지를 위해 timingSafeEqual 사용.
@@ -376,7 +376,7 @@ router.post('/verify-reset-token', async (req, res) => {
     });
 
   } catch (error) {
-    console.error(`Verify reset token error: ${error.message}`);
+    console.error(`Verify reset token error: ${errorMessage(error)}`);
     res.status(500).json({
       valid: false,
       message: '토큰 검증 중 오류가 발생했습니다'

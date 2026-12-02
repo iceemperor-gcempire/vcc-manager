@@ -17,6 +17,7 @@ const ImageGenerationJob = require('../models/ImageGenerationJob');
 const { deleteFile } = require('../utils/fileUpload');
 const { deleteMediaFilesFor } = require('./mediaFileCleanup');
 const { decrementTagCounts } = require('../utils/tagUsage');
+const { errorMessage } = require('../utils/logError');
 
 const CONTENT_KINDS = [
   { field: 'resultImages', Model: GeneratedImage, label: 'image', countKey: 'deletedImagesCount' },
@@ -189,7 +190,7 @@ async function deleteFinishedJobRecords(jobIds, { userId } = {}) {
     try {
       kept = await ImageGenerationJob.countDocuments({ _id: { $in: ids }, userId, status: { $nin: FINISHED_STATUSES } });
     } catch (error) {
-      console.error(`⚠️ 남긴 작업 수를 세지 못했다: ${error.message}`);
+      console.error(`⚠️ 남긴 작업 수를 세지 못했다: ${errorMessage(error)}`);
     }
   }
   console.log(`🗑️  콘텐츠에 딸린 작업 기록: 요청 ${ids.length} → 삭제 ${deleted} · 진행 중이라 남김 ${kept}`);
@@ -229,7 +230,7 @@ async function cancelActiveJobsOf(userId) {
       if (job.queueJobId) toDequeue.push(job);
     } catch (error) {
       result.failed += 1;
-      console.error(`⚠️ 작업 ${job._id} 취소 실패: ${error.message}`);
+      console.error(`⚠️ 작업 ${job._id} 취소 실패: ${errorMessage(error)}`);
     }
   }
 
@@ -274,7 +275,7 @@ async function deleteJobRecord(job, { deleteContent = false } = {}) {
           if (item.path) await deleteFile(item.path);
         } catch (fileError) {
           // 파일이 이미 없어도 레코드는 지운다 — 고아 레코드가 남는 쪽이 더 나쁘다
-          console.error(`⚠️  ${kind.label} 파일 삭제 실패 ${id}: ${fileError.message}`);
+          console.error(`⚠️  ${kind.label} 파일 삭제 실패 ${id}: ${errorMessage(fileError)}`);
         }
         await kind.Model.findByIdAndDelete(id);
         counts[kind.countKey]++;

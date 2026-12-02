@@ -7,6 +7,7 @@ const BackupJob = require('../models/BackupJob');
 
 // 백업 대상 컬렉션 — backup/restore 공유 단일 소스 (#588)
 const { BACKUP_COLLECTIONS, BACKUP_FILE_DIRS } = require('./backupCollections');
+const { errorMessage } = require('../utils/logError');
 
 // 백업 디렉토리
 const BACKUP_DIR = process.env.BACKUP_PATH || './backups';
@@ -357,7 +358,7 @@ async function executeBackup(jobId) {
     fs.rmSync(dbTmpDir, { recursive: true, force: true });
 
     await job.fail(error);
-    console.error(`❌ 백업 실패: ${error.message}`);
+    console.error(`❌ 백업 실패: ${errorMessage(error)}`);
     throw error;
   }
 }

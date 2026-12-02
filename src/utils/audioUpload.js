@@ -3,6 +3,7 @@ const path = require('path');
 const fs = require('fs');
 const { execFile } = require('child_process');
 const { v4: uuidv4 } = require('uuid');
+const { errorMessage } = require('./logError');
 
 // 참조 오디오 업로드 (#772) — videoUpload.js 와 같은 구조.
 // diskStorage 를 쓰는 이유도 동일하다 (긴 오디오가 Node 힙에 통째로 올라가는 것을 피한다).
@@ -87,7 +88,7 @@ const probeAudioMetadata = (filePath) => {
       filePath
     ], { timeout: 15000 }, (error, stdout) => {
       if (error) {
-        console.warn(`⚠️ ffprobe failed, saving audio without metadata: ${error.message}`);
+        console.warn(`⚠️ ffprobe failed, saving audio without metadata: ${errorMessage(error)}`);
         return resolve({});
       }
       try {

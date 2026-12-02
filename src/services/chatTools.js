@@ -22,6 +22,7 @@ const { checkWorkboardReadiness } = require('./workboardReadiness');
 const { submitGenerationRequest, GenerationRequestError } = require('./generationRequest');
 const { normalizeGenerationParams, attachmentLimit, MAX_LISTED_OPTIONS } = require('./generationParams');
 const { isPromptOptional } = require('../utils/workflowDirectives');
+const { errorMessage } = require('../utils/logError');
 
 /** 채팅으로 만들 수 있는 출력 종류 — 텍스트 판은 대화 상대이지 생성 대상이 아니다 */
 const GENERATION_OUTPUTS = ['image', 'video', 'audio'];
@@ -288,7 +289,7 @@ function createChatTools({ user, conversation, onJob, deadlineAt = Infinity, log
       try {
         await ImageGenerationJob.updateOne({ _id: job._id }, { $set: { conversationId: conversation._id } });
       } catch (e) {
-        log(`[chatTools] 작업 ${job._id} 를 대화 ${conversation._id} 에 잇지 못함: ${e.message}`);
+        log(`[chatTools] 작업 ${job._id} 를 대화 ${conversation._id} 에 잇지 못함: ${errorMessage(e)}`);
       }
       log(`[chatTools] generate 등록 job=${job._id} workboard=${wb._id} filledDefaults=${normalized.filled.length} turnGenerations=${state.generations}`);
       if (typeof onJob === 'function') onJob(job, wb);

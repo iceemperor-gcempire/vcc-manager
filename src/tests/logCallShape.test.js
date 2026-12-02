@@ -1,6 +1,7 @@
 const fs = require('fs');
 const path = require('path');
-const { ROOT, THE_ONE_PLACE, listSourceFiles, findLogCallViolations } = require('../../scripts/log-call-rule');
+const { ROOT, THE_ONE_PLACE, THE_ONE_PLACE_MIRROR, isTheOnePlace, listSourceFiles, findLogCallViolations } = require('../../scripts/log-call-rule');
+const mirror = require('../../scripts/sync-log-error-mirror');
 
 // 로그 호출 규칙 (#1410) — 소스를 읽어 확인한다. 규칙의 본문은 scripts/log-call-rule.js.
 // 어긋난 호출이 있으면: 오류는 logError(글, err), 여러 값은 logFields({ 이름: 값 }) 로 옮긴다.
@@ -19,7 +20,7 @@ describe('로그 호출은 글 하나만 받는다', () => {
     const violations = [];
     for (const file of files) {
       const rel = path.relative(ROOT, file).split(path.sep).join('/');
-      if (rel === THE_ONE_PLACE) continue;
+      if (isTheOnePlace(rel)) continue;
       for (const v of findLogCallViolations(fs.readFileSync(file, 'utf8'))) {
         violations.push(`${rel}:${v.line} ${v.reason} — ${v.text}`);
       }
@@ -31,6 +32,12 @@ describe('로그 호출은 글 하나만 받는다', () => {
     const code = fs.readFileSync(path.join(ROOT, THE_ONE_PLACE), 'utf8');
     const own = findLogCallViolations(code).map((v) => v.text);
     expect(own).toEqual(['console.error(line(message, err))', 'console.warn(line(message, err))']);
+    expect(findLogCallViolations(fs.readFileSync(path.join(ROOT, THE_ONE_PLACE_MIRROR), 'utf8')).map((v) => v.text)).toEqual(own);
+  });
+
+  test('MCP 서버용 사본이 백엔드 파일과 같다 — 어긋나면 node scripts/sync-log-error-mirror.js', () => {
+    expect(mirror.TARGET.split(path.sep).join('/').endsWith(THE_ONE_PLACE_MIRROR)).toBe(true);
+    expect(fs.readFileSync(mirror.TARGET, 'utf8')).toBe(mirror.render());
   });
 });
 
@@ -49,7 +56,7 @@ describe('규칙이 잡는 것 · 넘기는 것', () => {
 
   test.each([
     ["console.log('글');"],
-    ['console.error(`작업 ${id} 실패: ${error.message}`);'],
+    ['console.error(`작업 ${id} 실패: ${errorMessage(error)}`);'],
     ["console.log('앞 ' + count + '건');"],
     ['console.log(`앞 ${a}` + (flag ? ` 뒤 ${b}` : \' 없음\'));'],
     ['console.log();'],
@@ -57,6 +64,8 @@ describe('규칙이 잡는 것 · 넘기는 것', () => {
     ["logError('작업 실패:', error);"],
     ['const o = { console: 1 }; o.console;'],
     ['function run({ log = console.log } = {}) { log(`끝 ${n}`); }'],
+    ['console.error(`실패: ${errorMessage(error)}`);'],
+    ['console.error(`실패: ${logFields({ error: job.error.message, code })}`);'],
     ["function other() { const log = (id, r, tail) => id; log(a, b, 'c'); }"],
   ])('넘긴다: %s', (code) => {
     expect(reasons(code)).toEqual([]);
@@ -92,6 +101,11 @@ describe('규칙이 잡는 것 · 넘기는 것', () => {
     ['function run({ out = console.log } = {}) { out(error); }', 'console 의 메서드를 호출하지 않고 값으로 쓴다'],
     ['function run({ log = console.dir } = {}) { log(`x`); }', 'console 의 메서드를 호출하지 않고 값으로 쓴다'],
     ['let log; log = console.log;', 'console 의 메서드를 호출하지 않고 값으로 쓴다'],
+    ['console.error(`실패: ${error.message}`);', '.message 을 글에 직접 넣는다'],
+    ['console.error(`실패: ${e?.message}`);', '.message 을 글에 직접 넣는다'],
+    ["console.error('실패: ' + err.stack);", '.stack 을 글에 직접 넣는다'],
+    ['console.error(`실패: ${other({ error: e.message })}`);', '.message 을 글에 직접 넣는다'],
+    ['function run({ log = console.log } = {}) { log(`실패 ${e.message}`); }', '.message 을 글에 직접 넣는다'],
   ])('잡는다: %s', (code, expected) => {
     const got = reasons(code);
     expect(got.length).toBeGreaterThan(0);

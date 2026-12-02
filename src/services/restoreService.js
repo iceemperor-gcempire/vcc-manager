@@ -5,7 +5,7 @@ const readline = require('readline');
 const unzipper = require('unzipper');
 const RestoreJob = require('../models/RestoreJob');
 const backupService = require('./backupService');
-const { logFields } = require('../utils/logError');
+const { errorMessage, logFields } = require('../utils/logError');
 const { ENCRYPTION_KEY } = backupService;
 
 // 복원 대상 컬렉션 — backup/restore 공유 단일 소스 (#588).
@@ -124,7 +124,7 @@ async function restoreOneDoc(doc, config, options, statistics) {
     }
     return true;
   } catch (docError) {
-    console.error(`${config.name} 문서 복구 오류: ${docError.message}`);
+    console.error(`${config.name} 문서 복구 오류: ${errorMessage(docError)}`);
     recordError(statistics, { type: 'db', collection: config.name, docId: docId ? String(docId) : undefined, message: docError.message });
     return false;
   }
@@ -165,7 +165,7 @@ async function restoreCollection(config, tempExtractDir, options, statistics) {
       try {
         doc = JSON.parse(trimmed);
       } catch (parseErr) {
-        console.error(`${config.name} NDJSON 파싱 오류: ${parseErr.message}`);
+        console.error(`${config.name} NDJSON 파싱 오류: ${errorMessage(parseErr)}`);
         recordError(statistics, { type: 'db', collection: config.name, message: `NDJSON 파싱 오류: ${parseErr.message}` });
         continue;
       }
@@ -334,7 +334,7 @@ async function executeRestore(jobId, zipPath, options = {}) {
     } catch (snapErr) {
       job.snapshotWarning = `복원 전 스냅샷 생성 실패: ${snapErr.message} (롤백 스냅샷 없이 복원이 진행됩니다)`;
       await job.save();
-      console.error(`⚠️ 복원 전 스냅샷 생성 실패: ${snapErr.message}`);
+      console.error(`⚠️ 복원 전 스냅샷 생성 실패: ${errorMessage(snapErr)}`);
     }
   }
 
@@ -382,7 +382,7 @@ async function executeRestore(jobId, zipPath, options = {}) {
             statistics.collectionsRestored[name] = restoredCount;
           }
         } catch (colError) {
-          console.error(`${name} 컬렉션 복구 오류: ${colError.message}`);
+          console.error(`${name} 컬렉션 복구 오류: ${errorMessage(colError)}`);
           recordError(statistics, { type: 'db', collection: name, message: `컬렉션 복구 오류: ${colError.message}` });
         }
       }
@@ -419,7 +419,7 @@ async function executeRestore(jobId, zipPath, options = {}) {
                 statistics.skipped++;
               }
             } catch (fileError) {
-              console.error(`파일 복구 오류 (${file}): ${fileError.message}`);
+              console.error(`파일 복구 오류 (${file}): ${errorMessage(fileError)}`);
               recordError(statistics, { type: 'file', dir, file, message: fileError.message });
             }
           }
@@ -438,7 +438,7 @@ async function executeRestore(jobId, zipPath, options = {}) {
           await c.model.deleteMany({});
           console.log(`🧹 캐시 컬렉션 비움(완전 교체): ${c.name}`);
         } catch (cacheErr) {
-          console.error(`캐시 컬렉션 ${c.name} 정리 실패: ${cacheErr.message}`);
+          console.error(`캐시 컬렉션 ${c.name} 정리 실패: ${errorMessage(cacheErr)}`);
         }
       }
     }
@@ -451,7 +451,7 @@ async function executeRestore(jobId, zipPath, options = {}) {
       imageQueueCleared = !!cleared?.cleared;
       await require('./pipelineRunService').clearPipelineRunQueue();
     } catch (queueErr) {
-      console.error(`복원 후 큐 정리 실패: ${queueErr.message}`);
+      console.error(`복원 후 큐 정리 실패: ${errorMessage(queueErr)}`);
     }
 
     // 복원된 작업 기록 가운데 "대기 중 · 처리 중"인 것은 실행될 길이 없다 — 실패로 정리한다 (#1338).
@@ -461,7 +461,7 @@ async function executeRestore(jobId, zipPath, options = {}) {
       if (imageQueueCleared) await require('./jobReconcileService').failInterruptedAfterRestore({ before: restoreStartedAt });
       else console.warn('복원 후 작업 정리 건너뜀: 이미지 대기열을 비우지 못했다 (다음 백엔드 시작 때 정리된다)');
     } catch (reconcileErr) {
-      console.error(`복원 후 작업 정리 실패: ${reconcileErr.message}`);
+      console.error(`복원 후 작업 정리 실패: ${errorMessage(reconcileErr)}`);
     }
 
     // 복원은 mongoose 를 거치지 않고 넣으므로 히스토리 줄이 따라오지 않는다 — 원본대로 전부 다시 쓴다 (#1348).
@@ -470,7 +470,7 @@ async function executeRestore(jobId, zipPath, options = {}) {
       // 복원을 시작하기 전에 쓴 줄은 기다릴 원본이 없다 — 원본이 없으면 유예 없이 지운다 (#1388)
       if (!options.skipDatabase) await require('./historyService').rebuild({ full: true, settledBefore: restoreStartedAt });
     } catch (historyErr) {
-      console.error(`복원 후 히스토리 맞추기 실패: ${historyErr.message}`);
+      console.error(`복원 후 히스토리 맞추기 실패: ${errorMessage(historyErr)}`);
     }
 
     await job.complete(statistics);

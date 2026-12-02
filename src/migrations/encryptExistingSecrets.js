@@ -1,6 +1,7 @@
 const Server = require('../models/Server');
 const SystemSettings = require('../models/SystemSettings');
 const { encryptSecret, isEncrypted } = require('../utils/secretCrypto');
+const { errorMessage } = require('../utils/logError');
 
 // #594: 기존에 평문으로 저장된 provider API 키를 at-rest 암호화로 전환.
 // 멱등 — 이미 enc: 접두사면 건너뜀. 암호화 키가 없으면 encryptSecret 가 평문을 그대로
@@ -48,7 +49,7 @@ async function encryptExistingSecrets() {
       console.log('[Migration] provider 키 at-rest 암호화 불필요 (이미 암호화됨 또는 대상 없음)');
     }
   } catch (error) {
-    console.error(`[Migration] provider 키 at-rest 암호화 실패: ${error.message}`);
+    console.error(`[Migration] provider 키 at-rest 암호화 실패: ${errorMessage(error)}`);
   }
 }
 

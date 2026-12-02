@@ -1,6 +1,7 @@
 const sharp = require('sharp');
 const UploadedImage = require('../models/UploadedImage');
 const GeneratedImage = require('../models/GeneratedImage');
+const { errorMessage } = require('./logError');
 
 // 비전 LLM 첨부 이미지 처리 (#517).
 // imageId 배열 → 비전 콘텐츠용 base64 이미지 배열로 변환한다.
@@ -44,7 +45,7 @@ async function loadVisionImages(imageIds, userId) {
         mimeType: 'image/jpeg',
       });
     } catch (e) {
-      console.error(`[visionImages] 이미지 로드/변환 실패: ${String(id)} ${e.message}`);
+      console.error(`[visionImages] 이미지 로드/변환 실패: ${String(id)} ${errorMessage(e)}`);
     }
   }
   return out;

@@ -48,7 +48,7 @@ const { withJobListFields } = require('../services/historyItems');
 // 프로젝트의 세계관 UploadedText 들 로드 (#396 → #400 일반화).
 // 더 이상 flag (isWorldviewTag) 가 아닌 name 으로 세계관 태그를 조회 — 일반화된 태그 시스템.
 const { BUILTIN_TAG_NAMES } = require('../constants/builtinTags');
-const { logError, logFields } = require('../utils/logError');
+const { logError, logFields, logKeys } = require('../utils/logError');
 // 세계관 문서는 **프로젝트 소유자**의 문서다 (#923) — 공유 프로젝트의 독자가 실행해도
 // 소유자의 세계관이 주입된다. 접근은 프로젝트가 판정한다 (userHasProjectAccess).
 async function getProjectWorldview(viewer, project) {
@@ -69,7 +69,7 @@ const router = express.Router();
 router.post('/generate', requireAuth, async (req, res) => {
   try {
     console.log('🎯 Image generation request received');
-    console.log(`📋 Request body keys: ${Object.keys(req.body || {}).join(', ')}`);
+    console.log(`📋 Request body keys: ${logKeys(req.body)}`);
 
     // 검증과 작업 등록은 서비스에 있다 (#1269) — 채팅 도구도 같은 함수를 쓴다
     const job = await submitGenerationRequest({ user: req.user, body: req.body });
