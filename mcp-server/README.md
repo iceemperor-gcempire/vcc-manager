@@ -22,8 +22,8 @@ curl http://localhost:3100/health
 ### Claude Code 등록
 
 ```bash
-# HTTP 모드
-claude mcp add --transport http vcc-manager http://your-server:3100/mcp
+# HTTP 모드 — 키를 Bearer 로 싣는다. 세션을 연 뒤의 요청에도 같은 키가 실려야 한다 (클라이언트가 알아서 싣는다)
+claude mcp add --transport http vcc-manager http://your-server:3100/mcp --header "Authorization: Bearer <VCC API Key>"
 
 # stdio 모드
 claude mcp add --transport stdio vcc-manager -- node /absolute/path/to/mcp-server/index.js

@@ -49,8 +49,10 @@ class InMemoryEventStore {
  */
 function extractBearerToken(req) {
   const auth = req.headers.authorization;
-  if (!auth || !auth.startsWith('Bearer ')) return null;
-  return auth.slice(7).trim() || null;
+  if (typeof auth !== 'string') return null;
+  // 인증 방식 이름은 대소문자를 가리지 않는다 (bearer · BEARER). 값이 여럿이 합쳐져 온 것(쉼표)은 받지 않는다
+  const found = auth.match(/^Bearer +([^\s,]+)\s*$/i);
+  return found ? found[1] : null;
 }
 
 /**
@@ -70,7 +72,7 @@ export function mediaBaseUrlWarning(env = process.env) {
 /** 키의 지문 — 세션에 키 자체를 하나 더 들고 있지 않고 지문만 견준다 */
 const keyDigest = (apiKey) => createHash('sha256').update(String(apiKey)).digest();
 
-const SESSION_KEY_MESSAGE = 'Authorization header with the Bearer token (VCC API Key) that opened this session is required';
+const SESSION_KEY_MESSAGE = 'Authorization header with the Bearer token (VCC API Key) that opened this session is required. If the key was replaced, open a new session: send an initialize request without the mcp-session-id header.';
 
 /**
  * 이미 열린 세션으로 온 요청이 세션을 연 쪽의 것인지 확인한다 (#1414).
@@ -83,6 +85,7 @@ function rejectIfNotOwner(req, session, res) {
   const apiKey = extractBearerToken(req);
   const owner = session.keyDigest;
   if (apiKey && owner && timingSafeEqual(keyDigest(apiKey), owner)) return false;
+  res.set('WWW-Authenticate', 'Bearer');
   res.status(401).json({ error: SESSION_KEY_MESSAGE });
   return true;
 }

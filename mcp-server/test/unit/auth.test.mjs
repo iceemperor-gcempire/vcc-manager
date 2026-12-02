@@ -145,6 +145,39 @@ test('열린 세션: 서버가 보내는 흐름(GET)과 세션 닫기(DELETE)도
   await del.text();
 });
 
+test('인증 방식 이름은 대소문자를 가리지 않고, 합쳐진 여러 값은 받지 않는다', async () => {
+  const sid = await openSession('good');
+  const call = async (authorization) => {
+    const r = await fetch(`http://127.0.0.1:${port}/mcp`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', 'mcp-session-id': sid, authorization },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 30, method: 'tools/call', params: { name: 'list_workboards', arguments: {} } }),
+    });
+    await r.text();
+    return r.status;
+  };
+  assert.equal(await call('bearer good'), 200);
+  assert.equal(await call('BEARER   good  '), 200);
+  assert.equal(await call('Bearer good, Bearer other'), 401);
+  assert.equal(await call('Basic good'), 401);
+});
+
+test('키를 바꾼 클라이언트: 옛 세션에서는 401 과 안내를 받고, 세션 번호 없이 다시 열면 된다', async () => {
+  keyState.set('rotated', 'ok');
+  const sid = await openSession('good');
+  const r = await fetch(`http://127.0.0.1:${port}/mcp`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', 'mcp-session-id': sid, authorization: 'Bearer rotated' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 31, method: 'tools/call', params: { name: 'list_workboards', arguments: {} } }),
+  });
+  assert.equal(r.status, 401);
+  assert.equal(r.headers.get('www-authenticate'), 'Bearer');
+  assert.match((await r.json()).error, /open a new session/);
+  const fresh = await openSession('rotated');
+  assert.notEqual(fresh, sid);
+  assert.equal((await callListWorkboards(fresh, 32, 'rotated')).status, 200);
+});
+
 test('세션은 키 자체를 하나 더 들고 있지 않다 — 견줄 지문만 둔다', async () => {
   const sid = await openSession('good');
   const session = sessions.get(sid);
