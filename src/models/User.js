@@ -53,11 +53,18 @@ const userSchema = new mongoose.Schema({
     type: Boolean,
     default: false
   },
-  // 로그인 토큰의 세대 (#1413). 토큰에 이 번호를 싣고, 번호가 다르면 받지 않는다 —
-  // 올리면 그 전에 발급한 토큰이 전부 죽는다 (로그아웃 · 비밀번호 변경 · 재설정)
+  // 로그인 토큰의 세대 (#1413). 토큰에 이 번호를 싣고, 번호가 다르면 받지 않는다 — 올리면 이 계정에
+  // 그 전에 발급한 토큰이 전부 죽는다 (비밀번호 변경 · 재설정 · 승인 거절). 로그아웃은 여기가 아니라
+  // 그 토큰 하나만 끊는다 (RevokedToken)
   tokenVersion: {
     type: Number,
     default: 0
+  },
+  // 복원 세대 (#1413). 백업을 복원하면 모든 계정에 새 무작위 값을 적는다 — 토큰에 실린 값과 다르면 받지 않는다.
+  // 번호(tokenVersion)는 백업 시점의 값으로 돌아가므로, 복원 전의 토큰을 끊는 데는 이 값을 쓴다
+  sessionEpoch: {
+    type: String,
+    default: ''
   },
   approvalStatus: {
     type: String,
@@ -199,9 +206,14 @@ userSchema.methods.updateAdminStatus = function() {
   return this.save();
 };
 
-/** 지금까지 발급한 로그인 토큰을 전부 못 쓰게 한다. 저장은 호출하는 쪽이 한다 */
-userSchema.methods.revokeSessions = function() {
-  this.tokenVersion = (Number.isInteger(this.tokenVersion) ? this.tokenVersion : 0) + 1;
+/**
+ * 이 계정에 지금까지 발급한 로그인 토큰을 전부 못 쓰게 한다. 읽어 둔 값에 더해 저장하지 않고 DB 에서 바로 올린다 —
+ * 동시에 두 요청이 올리거나, 같은 문서를 먼저 읽어 둔 다른 저장이 뒤늦게 도착해도 번호가 뒤로 가지 않는다.
+ * @returns {Promise<number|null>} 올린 뒤의 번호. 계정이 없으면 null
+ */
+userSchema.statics.revokeAllSessions = async function(userId) {
+  const updated = await this.findByIdAndUpdate(userId, { $inc: { tokenVersion: 1 } }, { new: true, select: 'tokenVersion' });
+  return updated ? updated.tokenVersion : null;
 };
 
 userSchema.methods.approve = function(approvedByUserId) {

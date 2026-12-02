@@ -1,22 +1,33 @@
 /**
- * 로그인 토큰의 세대 (#1413) — 실제 발급 · 검증 코드를 사용자 조회만 흉내 내어 돌린다.
+ * 로그인 토큰을 끊는 세 가지 (#1413) — 실제 발급 · 검증 · 로그아웃 코드를 저장소만 흉내 내어 돌린다.
  *
- * 로그아웃 · 비밀번호 변경 · 재설정을 하면 그 전에 발급한 토큰은 더 이상 받지 않는다.
- * 브라우저가 쿠키를 지우는 것만으로는 이미 밖으로 나간 토큰이 만료까지 살아 있다.
+ * - 로그아웃: 그 브라우저의 토큰 하나만 끊는다 (토큰의 고유 번호를 거절 목록에). 다른 기기의 로그인은 그대로다
+ * - 비밀번호 변경 · 재설정 · 승인 거절: 그 계정의 토큰을 전부 끊는다 (계정의 세대 번호)
+ * - 백업 복원: 복원 전의 토큰을 전부 끊는다 (복원 세대)
  */
-jest.mock('../models/User', () => ({ findById: jest.fn() }));
+jest.mock('../models/User', () => ({ findById: jest.fn(), revokeAllSessions: jest.fn(), countDocuments: jest.fn(), updateMany: jest.fn() }));
 jest.mock('../models/ApiKey', () => ({}));
+jest.mock('../models/RevokedToken', () => ({ exists: jest.fn(), updateOne: jest.fn() }));
 
 const jwt = require('jsonwebtoken');
 const User = require('../models/User');
+const RevokedToken = require('../models/RevokedToken');
 
 let previous;
 beforeAll(() => { previous = process.env.JWT_SECRET; process.env.JWT_SECRET = 'unit-test-signing-value-not-used-anywhere'; });
 afterAll(() => { if (previous === undefined) delete process.env.JWT_SECRET; else process.env.JWT_SECRET = previous; });
+beforeEach(() => {
+  User.findById.mockReset();
+  RevokedToken.exists.mockReset().mockResolvedValue(null);
+  RevokedToken.updateOne.mockReset().mockResolvedValue({ upsertedCount: 1 });
+  jest.spyOn(console, 'error').mockImplementation(() => {});
+});
+afterEach(() => jest.restoreAllMocks());
 
-const { generateJWT, verifyJWT } = require('../middleware/auth');
+const { generateJWT, verifyJWT, readLoginToken } = require('../middleware/auth');
 
-const account = (over = {}) => ({ _id: '5f00000000000000000000aa', email: 'a@example.com', isAdmin: false, authProvider: 'local', isActive: true, approvalStatus: 'approved', tokenVersion: 0, ...over });
+const account = (over = {}) => ({ _id: '5f00000000000000000000aa', email: 'a@example.com', isAdmin: false, authProvider: 'local', isActive: true, approvalStatus: 'approved', tokenVersion: 0, sessionEpoch: '', ...over });
+const sign = (payload, options = {}) => jwt.sign(payload, process.env.JWT_SECRET, { issuer: 'vcc-manager', audience: 'vcc-users', expiresIn: '1h', ...options });
 
 /** 미들웨어를 한 번 돌려 통과했는지와 응답 상태를 본다 */
 const pass = async (token, userNow) => {
@@ -28,37 +39,140 @@ const pass = async (token, userNow) => {
   return { passed: next.mock.calls.length === 1, status: res.statusCode };
 };
 
-describe('발급 · 검증', () => {
-  test('토큰에 계정의 세대 번호가 실린다', () => {
-    expect(jwt.decode(generateJWT(account({ tokenVersion: 3 }))).tv).toBe(3);
-    expect(jwt.decode(generateJWT(account({ tokenVersion: undefined }))).tv).toBe(0);
+describe('발급', () => {
+  test('토큰마다 다른 고유 번호가 실린다 — 같은 계정에 같은 순간 발급해도', () => {
+    const a = jwt.decode(generateJWT(account()));
+    const b = jwt.decode(generateJWT(account()));
+    expect(a.jti).toMatch(/^[0-9a-f-]{36}$/);
+    expect(a.jti).not.toBe(b.jti);
   });
 
-  test('세대가 같으면 통과한다', async () => {
+  test('계정의 세대 번호와 복원 세대가 실린다', () => {
+    const decoded = jwt.decode(generateJWT(account({ tokenVersion: 3, sessionEpoch: 'epoch-1' })));
+    expect([decoded.tv, decoded.se]).toEqual([3, 'epoch-1']);
+    const legacyDoc = jwt.decode(generateJWT(account({ tokenVersion: undefined, sessionEpoch: undefined })));
+    expect([legacyDoc.tv, legacyDoc.se]).toEqual([0, '']);
+  });
+});
+
+describe('검증', () => {
+  test('세대가 같고 로그아웃하지 않은 토큰은 통과한다', async () => {
     await expect(pass(generateJWT(account()), account())).resolves.toEqual({ passed: true, status: 200 });
-    await expect(pass(generateJWT(account({ tokenVersion: 4 })), account({ tokenVersion: 4 }))).resolves.toEqual({ passed: true, status: 200 });
+    const user = account({ tokenVersion: 4, sessionEpoch: 'e' });
+    await expect(pass(generateJWT(user), user)).resolves.toEqual({ passed: true, status: 200 });
   });
 
-  test('계정의 세대가 올라가면 그 전에 발급한 토큰은 401 이다', async () => {
+  test('로그아웃한 토큰은 401 — 같은 계정의 다른 토큰은 그대로 통과한다', async () => {
+    const user = account();
+    const phone = generateJWT(user);
+    const laptop = generateJWT(user);
+    const phoneId = jwt.decode(phone).jti;
+    RevokedToken.exists.mockImplementation(async ({ _id }) => (_id === phoneId ? { _id } : null));
+    await expect(pass(phone, user)).resolves.toEqual({ passed: false, status: 401 });
+    await expect(pass(laptop, user)).resolves.toEqual({ passed: true, status: 200 });
+  });
+
+  test('계정의 세대가 올라가면 그 전에 발급한 토큰은 전부 401 이다', async () => {
     const before = generateJWT(account({ tokenVersion: 1 }));
     await expect(pass(before, account({ tokenVersion: 2 }))).resolves.toEqual({ passed: false, status: 401 });
   });
 
-  test('세대가 더 높은 토큰도 받지 않는다 (복원으로 번호가 뒤로 돌아간 경우)', async () => {
-    await expect(pass(generateJWT(account({ tokenVersion: 5 })), account({ tokenVersion: 1 }))).resolves.toEqual({ passed: false, status: 401 });
+  test('복원 세대가 다르면 401 — 세대 번호가 우연히 같아도', async () => {
+    // 백업에 든 번호가 3 이었고 복원 뒤에도 3 이다. 복원 전에 번호 3 으로 발급된 토큰이 살아나면 안 된다
+    const beforeRestore = generateJWT(account({ tokenVersion: 3, sessionEpoch: 'old' }));
+    await expect(pass(beforeRestore, account({ tokenVersion: 3, sessionEpoch: 'new' }))).resolves.toEqual({ passed: false, status: 401 });
+    const neverRestored = generateJWT(account({ tokenVersion: 3, sessionEpoch: '' }));
+    await expect(pass(neverRestored, account({ tokenVersion: 3, sessionEpoch: 'new' }))).resolves.toEqual({ passed: false, status: 401 });
   });
 
-  test('이 기능 전에 발급한 토큰(번호 없음)은 계정이 아직 0 일 때만 통과한다 — 올리는 날 전원이 로그아웃되지 않는다', async () => {
-    const legacy = jwt.sign({ id: '5f00000000000000000000aa', email: 'a@example.com', isAdmin: false }, process.env.JWT_SECRET, { issuer: 'vcc-manager', audience: 'vcc-users', expiresIn: '1h' });
-    await expect(pass(legacy, account({ tokenVersion: 0 }))).resolves.toEqual({ passed: true, status: 200 });
-    await expect(pass(legacy, account({ tokenVersion: undefined }))).resolves.toEqual({ passed: true, status: 200 });
-    await expect(pass(legacy, account({ tokenVersion: 1 }))).resolves.toEqual({ passed: false, status: 401 });
+  test('고유 번호가 없는 토큰(이 기능 전에 발급한 것)은 받지 않는다 — 다시 로그인한다', async () => {
+    const legacy = sign({ id: '5f00000000000000000000aa', email: 'a@example.com', isAdmin: false });
+    await expect(pass(legacy, account())).resolves.toEqual({ passed: false, status: 401 });
+    expect(User.findById).not.toHaveBeenCalled();
   });
 
-  test.each([['글', '1'], ['소수', 1.5], ['객체', { $gt: 0 }], ['음수', -1]])('번호가 정수가 아닌 토큰(%s)은 0 으로 본다 — 세대가 오른 계정에서는 거절', async (_label, tv) => {
-    const forged = jwt.sign({ id: '5f00000000000000000000aa', tv }, process.env.JWT_SECRET, { issuer: 'vcc-manager', audience: 'vcc-users', expiresIn: '1h' });
-    const result = await pass(forged, account({ tokenVersion: 1 }));
-    expect(result.passed).toBe(false);
+  test.each([['글이 아닌 번호', { jti: 12345 }], ['꼴이 틀린 번호', { jti: 'not-a-uuid' }], ['객체', { jti: { $ne: null } }]])('고유 번호가 %s 이면 받지 않는다', async (_label, extra) => {
+    await expect(pass(sign({ id: '5f00000000000000000000aa', tv: 0, se: '', ...extra }), account())).resolves.toEqual({ passed: false, status: 401 });
+    expect(RevokedToken.exists).not.toHaveBeenCalled();
+  });
+
+  test('만료 시각이 없는 토큰은 받지 않는다', async () => {
+    const noExp = jwt.sign({ id: '5f00000000000000000000aa', tv: 0, se: '', jti: '11111111-1111-4111-8111-111111111111' }, process.env.JWT_SECRET, { issuer: 'vcc-manager', audience: 'vcc-users' });
+    await expect(pass(noExp, account())).resolves.toEqual({ passed: false, status: 401 });
+  });
+
+  test('다른 알고리즘으로 서명한 토큰은 받지 않는다', async () => {
+    const other = sign({ id: '5f00000000000000000000aa', tv: 0, se: '', jti: '11111111-1111-4111-8111-111111111111' }, { algorithm: 'HS512' });
+    await expect(pass(other, account())).resolves.toEqual({ passed: false, status: 401 });
+  });
+
+  test.each([['계정 조회', () => User.findById.mockRejectedValue(new Error('db down'))], ['거절 목록 조회', () => RevokedToken.exists.mockRejectedValue(new Error('db down'))]])('%s 를 못 하면 503 — 확인하지 못한 토큰을 받아 주지도, 틀렸다고 답하지도 않는다', async (_label, breakIt) => {
+    const token = generateJWT(account());
+    User.findById.mockResolvedValue(account());
+    breakIt();
+    const req = { header: (name) => (name === 'Authorization' ? `Bearer ${token}` : undefined) };
+    const res = { statusCode: 200, status(code) { this.statusCode = code; return this; }, json() { return this; } };
+    const next = jest.fn();
+    await verifyJWT(req, res, next);
+    expect([next.mock.calls.length, res.statusCode]).toEqual([0, 503]);
+  });
+
+  test('승인 대기 계정의 토큰은 읽히지만(로그아웃은 된다) 보호된 요청은 403 이다', async () => {
+    const user = account({ approvalStatus: 'pending' });
+    const token = generateJWT(user);
+    User.findById.mockResolvedValue(user);
+    await expect(readLoginToken(token)).resolves.toMatchObject({ ok: true });
+    await expect(pass(token, user)).resolves.toEqual({ passed: false, status: 403 });
+  });
+});
+
+describe('POST /auth/logout — 이 토큰 하나만 끊는다', () => {
+  const express = require('express');
+  const request = require('supertest');
+  const app = () => { const a = express(); a.use(express.json()); a.use('/auth', require('../routes/auth')); return a; };
+
+  test('유효한 토큰이면 그 고유 번호를 만료 시각까지 거절 목록에 올린다. 계정의 세대는 건드리지 않는다', async () => {
+    const user = account();
+    const token = generateJWT(user);
+    const decoded = jwt.decode(token);
+    User.findById.mockResolvedValue(user);
+    const res = await request(app()).post('/auth/logout').set('Authorization', `Bearer ${token}`);
+    expect(res.status).toBe(204);
+    expect(RevokedToken.updateOne).toHaveBeenCalledTimes(1);
+    const [filter, change, options] = RevokedToken.updateOne.mock.calls[0];
+    expect(filter).toEqual({ _id: decoded.jti });
+    expect(options).toEqual({ upsert: true });
+    // 토큰보다 먼저 지워지지 않게 만료 시각 뒤로 여유를 둔다
+    expect(change.$setOnInsert.expiresAt.getTime()).toBeGreaterThanOrEqual(decoded.exp * 1000);
+    expect(change.$setOnInsert.expiresAt.getTime()).toBeLessThanOrEqual((decoded.exp + 600) * 1000);
+    expect(User.revokeAllSessions).not.toHaveBeenCalled();
+    // 토큰 자체는 저장하지 않는다
+    expect(JSON.stringify(RevokedToken.updateOne.mock.calls)).not.toContain(token);
+  });
+
+  test.each([['토큰 없음', null], ['만료된 토큰', () => sign({ id: 'x', tv: 0, se: '', jti: '11111111-1111-4111-8111-111111111111' }, { expiresIn: -10 })], ['틀린 토큰', () => 'garbage']])('%s 이면 끊을 것이 없다 — 204 로 끝낸다', async (_label, make) => {
+    const req = request(app()).post('/auth/logout');
+    const res = await (make ? req.set('Authorization', `Bearer ${make()}`) : req);
+    expect(res.status).toBe(204);
+    expect(RevokedToken.updateOne).not.toHaveBeenCalled();
+  });
+
+  test('이미 로그아웃한 토큰으로 다시 불러도 204 다 (응답을 못 받고 다시 누른 경우)', async () => {
+    const user = account();
+    const token = generateJWT(user);
+    User.findById.mockResolvedValue(user);
+    RevokedToken.exists.mockResolvedValue({ _id: 'x' });
+    const res = await request(app()).post('/auth/logout').set('Authorization', `Bearer ${token}`);
+    expect(res.status).toBe(204);
+    expect(RevokedToken.updateOne).not.toHaveBeenCalled();
+  });
+
+  test('거절 목록에 적지 못하면 503 — 로그아웃됐다고 답하지 않는다', async () => {
+    const user = account();
+    User.findById.mockResolvedValue(user);
+    RevokedToken.updateOne.mockRejectedValue(new Error('db down'));
+    const res = await request(app()).post('/auth/logout').set('Authorization', `Bearer ${generateJWT(user)}`);
+    expect(res.status).toBe(503);
   });
 });
 
@@ -67,53 +181,76 @@ describe('세대를 올리는 자리 (소스 확인)', () => {
   const path = require('path');
   const read = (rel) => fs.readFileSync(path.join(__dirname, '..', rel), 'utf8');
 
-  test('모델의 revokeSessions 는 번호를 하나 올린다', () => {
-    const RealUser = jest.requireActual('../models/User');
-    const user = new RealUser({ email: 'a@example.com', nickname: 'n', authProvider: 'local', password: 'Passw0rd!x' });
-    expect(user.tokenVersion).toBe(0);
-    user.revokeSessions();
-    user.revokeSessions();
-    expect(user.tokenVersion).toBe(2);
+  test('세대는 DB 에서 바로 올린다 — 읽어 둔 값에 더해 저장하지 않는다', () => {
+    const model = read('models/User.js');
+    expect(model).toMatch(/findByIdAndUpdate\(userId, \{ \$inc: \{ tokenVersion: 1 \} \}/);
+    expect(model).not.toMatch(/this\.tokenVersion\s*=/);
+    // 번호가 없는 옛 문서에 0 을 적어 둔다 — 뒤늦게 도착한 저장이 기본값으로 번호를 되돌리지 않게
+    expect(read('migrations/verifyExistingAdmins.js')).toMatch(/updateMany\(\{ tokenVersion: \{ \$exists: false \} \}, \{ \$set: \{ tokenVersion: 0 \} \}\)/);
+    expect(read('server.js')).toMatch(/await verifyExistingAdmins\.ensureTokenVersion\(\);/);
   });
 
-  test('비밀번호 재설정 · 비밀번호 변경 · 로그아웃이 세대를 올린다', () => {
-    const auth = read('routes/auth.js');
-    expect(auth.split("router.post('/reset-password'")[1]).toMatch(/user\.revokeSessions\(\);\s*\n\s*await user\.save\(\);/);
-    expect(auth.split("router.post('/logout'")[1].split("router.post('/signup'")[0]).toMatch(/user\.revokeSessions\(\);/);
-    const users = read('routes/users.js').split("router.put('/password'")[1];
-    expect(users).toMatch(/user\.revokeSessions\(\);\s*\n\s*await user\.save\(\);/);
+  test('비밀번호 재설정 · 비밀번호 변경 · 승인 거절이 계정의 토큰을 전부 끊는다', () => {
+    expect(read('routes/auth.js').split("router.post('/reset-password'")[1]).toMatch(/await user\.save\(\);\s*\n[^\n]*\n\s*await User\.revokeAllSessions\(user\._id\);/);
+    const password = read('routes/users.js').split("router.put('/password'")[1];
+    expect(password).toMatch(/user\.tokenVersion = await User\.revokeAllSessions\(user\._id\);/);
     // 비밀번호를 바꾼 화면은 새 토큰을 받아 이어 간다
-    expect(users).toMatch(/token: generateJWT\(user\)/);
+    expect(password).toMatch(/token: generateJWT\(user\)/);
+    expect(read('routes/admin.js').split("router.post('/users/:id/reject'")[1].split('router.')[0]).toMatch(/await User\.revokeAllSessions\(user\._id\);/);
   });
 
-  test('백업을 복원하면 복원 전의 토큰을 전부 끊는다', () => {
-    expect(read('migrations/verifyExistingAdmins.js')).toMatch(/updateMany\(\{\}, \{ \$inc: \{ tokenVersion: 1 \} \}\)/);
-    expect(read('services/restoreService.js')).toMatch(/reconcileAdminsAfterRestore\(\)/);
+  test('로그아웃은 계정의 세대를 올리지 않는다', () => {
+    const logout = read('routes/auth.js').split("router.post('/logout'")[1].split("router.post('/signup'")[0];
+    expect(logout).not.toMatch(/revokeAllSessions|tokenVersion/);
+    expect(logout).toMatch(/RevokedToken\.updateOne/);
+  });
+
+  test('복원 세대는 백업하지 않고, 복원이 끝나면 모든 계정에 새 값을 적는다. 실패하면 복원이 끝난 것으로 적지 않는다', () => {
+    expect(read('services/backupCollections.js')).toMatch(/name: 'User', model: User, sensitiveFields: \['googleId', 'sessionEpoch'\]/);
+    expect(read('migrations/verifyExistingAdmins.js')).toMatch(/updateMany\(\{\}, \{ \$set: \{ sessionEpoch: crypto\.randomUUID\(\) \} \}\)/);
+    const restore = read('services/restoreService.js');
+    const reconcile = restore.indexOf('reconcileAdminsAfterRestore()');
+    const complete = restore.indexOf('await job.complete(statistics);');
+    expect(reconcile).toBeGreaterThan(0);
+    expect(complete).toBeGreaterThan(reconcile);
+    // try 로 감싸 삼키지 않는다
+    expect(restore.slice(reconcile - 200, reconcile)).not.toMatch(/try \{\s*$/);
   });
 });
 
-describe('reconcileAdminsAfterRestore — 복원 뒤 관리자 상태를 지금 설정에 맞춘다', () => {
-  const RealUser = jest.requireActual('../models/User');
+describe('reconcileAdminsAfterRestore — 복원 뒤 관리자 상태와 로그인을 지금 설정에 맞춘다', () => {
   let previousAdmins;
   beforeEach(() => { previousAdmins = process.env.ADMIN_EMAILS; process.env.ADMIN_EMAILS = 'Owner@Example.com, second@example.com'; jest.spyOn(console, 'log').mockImplementation(() => {}); });
-  afterEach(() => { if (previousAdmins === undefined) delete process.env.ADMIN_EMAILS; else process.env.ADMIN_EMAILS = previousAdmins; jest.restoreAllMocks(); });
+  afterEach(() => { if (previousAdmins === undefined) delete process.env.ADMIN_EMAILS; else process.env.ADMIN_EMAILS = previousAdmins; });
 
-  test('백업의 관리자는 확인으로 넘기고, 지금 목록에 없는 관리자 표시는 끄고, 토큰을 끊는다', async () => {
-    jest.isolateModules(() => {});
-    jest.doMock('../models/User', () => RealUser);
-    jest.resetModules();
-    const Model = require('../models/User');
-    const count = jest.spyOn(Model, 'countDocuments').mockResolvedValue(1);
-    const update = jest.spyOn(Model, 'updateMany').mockResolvedValue({ modifiedCount: 1 });
-    const { reconcileAdminsAfterRestore } = require('../migrations/verifyExistingAdmins');
+  const load = () => {
+    User.countDocuments.mockReset().mockResolvedValue(1);
+    User.updateMany.mockReset().mockResolvedValue({ modifiedCount: 1 });
+    return { User, ...require('../migrations/verifyExistingAdmins') };
+  };
+
+  test('백업의 관리자는 확인으로 넘기고, 지금 목록에 없는 관리자 표시는 끄고, 모든 계정에 새 복원 세대를 적는다', async () => {
+    const { User: Model, reconcileAdminsAfterRestore } = load();
     await expect(reconcileAdminsAfterRestore()).resolves.toEqual({ verified: 1, demoted: 1, revoked: 1 });
-    expect(count).toHaveBeenCalledWith({ isAdmin: true, isEmailVerified: { $ne: true } });
-    const calls = update.mock.calls.map(([filter, change]) => [filter, change]);
-    expect(calls).toEqual([
-      [{ isAdmin: true, isEmailVerified: { $ne: true } }, { $set: { isEmailVerified: true } }],
-      // 목록은 소문자로 맞춰 견준다. 끄는 것은 관리자 표시뿐이다 — 계정을 지우거나 승인을 바꾸지 않는다
-      [{ isAdmin: true, email: { $nin: ['owner@example.com', 'second@example.com'] } }, { $set: { isAdmin: false } }],
-      [{}, { $inc: { tokenVersion: 1 } }],
-    ]);
+    const calls = Model.updateMany.mock.calls;
+    expect(calls[0]).toEqual([{ isAdmin: true, isEmailVerified: { $ne: true } }, { $set: { isEmailVerified: true } }]);
+    // 목록은 소문자로 맞춰 견준다. 끄는 것은 관리자 표시뿐이다 — 계정을 지우거나 승인을 바꾸지 않는다
+    expect(calls[1]).toEqual([{ isAdmin: true, email: { $nin: ['owner@example.com', 'second@example.com'] } }, { $set: { isAdmin: false } }]);
+    expect(calls[2][0]).toEqual({});
+    expect(Object.keys(calls[2][1])).toEqual(['$set']);
+    expect(calls[2][1].$set.sessionEpoch).toMatch(/^[0-9a-f-]{36}$/);
+  });
+
+  test('복원할 때마다 복원 세대가 다르다', async () => {
+    const a = load(); await a.reconcileAdminsAfterRestore();
+    const first = a.User.updateMany.mock.calls[2][1].$set.sessionEpoch;
+    const b = load(); await b.reconcileAdminsAfterRestore();
+    expect(b.User.updateMany.mock.calls[2][1].$set.sessionEpoch).not.toBe(first);
+  });
+
+  test('중간에 실패하면 던진다 — 조용히 넘어가지 않는다', async () => {
+    const { User: Model, reconcileAdminsAfterRestore } = load();
+    Model.updateMany.mockRejectedValueOnce(new Error('db down'));
+    await expect(reconcileAdminsAfterRestore()).rejects.toThrow('db down');
   });
 });

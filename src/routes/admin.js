@@ -101,6 +101,8 @@ router.post('/users/:id/reject', requireAdmin, async (req, res) => {
     }
     
     await user.reject(req.user._id);
+    // 거절했다가 다시 승인해도 그 전에 발급한 로그인 토큰이 살아나지 않게 끊는다 (#1413)
+    await User.revokeAllSessions(user._id);
     await user.populate('approvedBy', 'nickname email');
     
     res.json({ 

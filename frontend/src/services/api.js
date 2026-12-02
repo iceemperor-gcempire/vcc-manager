@@ -55,8 +55,14 @@ api.interceptors.response.use(
   (response) => response,
   (error) => {
     if (error.response?.status === 401) {
-      Cookies.remove('token');
-      window.location.href = '/login';
+      // 이 요청이 실어 보낸 토큰이 지금의 토큰과 같을 때만 로그인을 지운다 — 비밀번호를 바꿔 새 토큰을 받은 뒤에
+      // 옛 토큰으로 보냈던 요청의 401 이 늦게 도착해도 새 로그인을 지우지 않는다 (#1413)
+      const sent = String(error.config?.headers?.Authorization || '').replace('Bearer ', '');
+      const current = Cookies.get('token') || '';
+      if (!sent || sent === current) {
+        Cookies.remove('token');
+        window.location.href = '/login';
+      }
     }
 
     // 같은 문구의 알림은 하나만 둔다 (#1298) — 서버가 내려가 있으면 주기적으로 다시 읽는 화면(채팅 응답 대기 ·
@@ -74,7 +80,8 @@ api.interceptors.response.use(
 
 export const authAPI = {
   getProfile: () => api.get('/auth/me'),
-  logout: () => api.post('/auth/logout'),
+  // 실패는 AuthContext 가 알린다 (로그인 상태를 지우지 않고)
+  logout: () => api.post('/auth/logout', undefined, { skipErrorToast: true }),
   getStatus: () => api.get('/auth/status'),
   signup: (data) => api.post('/auth/signup', data),
   signin: (data) => api.post('/auth/signin', data),

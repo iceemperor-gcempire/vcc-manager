@@ -201,6 +201,13 @@ if bj:
         if bst in ('completed', 'failed'): break
         time.sleep(2)
 else: print('backup start failed', c)
+# 로그아웃은 그 로그인 하나만 끊는다 — 같은 계정으로 한 번 더 로그인해 그쪽만 로그아웃해 본다
+c, r, _ = api('POST', '/auth/signin', {'email': 'canary-admin@example.com', 'password': M['ADMIN_PASSWORD']}, auth=None, label='signin-admin-second')
+second = dig(r, 'token') or dig(r, 'data', 'token')
+out = raw('POST', API + '/auth/logout', {}, {'Authorization': 'Bearer %s' % second}, 'second-logout')[0] if second else -2
+second_after = raw('GET', API + '/users/profile', None, {'Authorization': 'Bearer %s' % second}, 'second-after-logout')[0] if second else -2
+first_after = api('GET', '/users/profile', label='first-after-second-logout')[0]
+LOGOUT_SCOPE = (out, second_after, first_after)
 json.dump(DYN, open(os.path.join(D, 'dynamic.json'), 'w'))
 from collections import Counter
 print('steps', len(steps)); print('codes', sorted(Counter('%s:%s' % (l.split('-')[0], c) for l, c in steps).items()))
@@ -220,6 +227,7 @@ if done_image != 2: problems.append('정상 이미지 작업 %d/2' % done_image)
 if failed_image != 6: problems.append('실패 이미지 작업 %d/6' % failed_image)
 if not sid or mcp_calls != 4: problems.append('MCP 도구 호출(정상 1 · 실패 3) %d/4' % mcp_calls)
 if bst != 'completed': problems.append('백업이 끝나지 않았다')
+if LOGOUT_SCOPE != (204, 401, 200): problems.append('로그아웃 범위 확인 실패 (로그아웃 %s · 로그아웃한 토큰 %s · 같은 계정의 다른 토큰 %s — 기대 204 · 401 · 200)' % LOGOUT_SCOPE)
 if ADMIN_GATE != (403, 0, 200, 2, 401): problems.append('관리자 문 확인 실패 (가입만 한 계정 %s · 명령 %s · 명령 뒤 %s · 표시 없이 실행 %s · 로그아웃 뒤 %s — 기대 403 · 0 · 200 · 2 · 401)' % ADMIN_GATE)
 if not any(l == 'forgot-ok' and c == 200 for l, c in steps): problems.append('재설정 메일을 보내지 못했다')
 if problems:

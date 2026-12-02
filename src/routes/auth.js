@@ -1,9 +1,9 @@
 const express = require('express');
-const jwt = require('jsonwebtoken');
+const RevokedToken = require('../models/RevokedToken');
 const passport = require('passport');
 const crypto = require('crypto');
 const rateLimit = require('express-rate-limit');
-const { generateJWT, requireAuth, verifyJWT, authRateLimit, signupRateLimit } = require('../middleware/auth');
+const { authRateLimit, generateJWT, readLoginToken, requireAuth, signupRateLimit, verifyJWT } = require('../middleware/auth');
 const { validate, signupSchema, signinSchema } = require('../utils/validation');
 const User = require('../models/User');
 const Group = require('../models/Group');
@@ -72,24 +72,25 @@ router.get('/me', verifyJWT, (req, res) => {
   });
 });
 
-// 로그아웃 — 이 계정에 발급한 로그인 토큰을 전부 끊는다 (#1413). 브라우저가 쿠키를 지우는 것만으로는
-// 이미 밖으로 나간 토큰이 만료까지 살아 있다. 토큰이 없거나 못 쓰는 토큰이면 그냥 끝낸다
+// 로그아웃 — **이 브라우저의 토큰 하나만** 끊는다 (#1413). 다른 기기의 로그인은 그대로다.
+// 브라우저가 쿠키를 지우는 것만으로는 이미 밖으로 나간 토큰이 만료까지 살아 있으므로, 토큰의 고유 번호를
+// 만료 시각까지 거절 목록에 둔다. 쓸 수 없는 토큰(만료 · 이미 로그아웃)이면 끊을 것이 없으니 그대로 끝낸다.
+// 목록에 적지 못하면 503 — 화면이 "로그아웃됐다"고 믿게 두지 않는다 (다시 누르면 된다)
 router.post('/logout', async (req, res) => {
+  const token = req.header('Authorization')?.replace('Bearer ', '');
+  if (!token) return res.status(204).end();
   try {
-    const token = req.header('Authorization')?.replace('Bearer ', '');
-    if (token && process.env.JWT_SECRET) {
-      const decoded = jwt.verify(token, process.env.JWT_SECRET, { issuer: 'vcc-manager', audience: 'vcc-users' });
-      const user = await User.findById(decoded.id);
-      const tokenVersion = Number.isInteger(decoded.tv) ? decoded.tv : 0;
-      if (user && tokenVersion === (Number.isInteger(user.tokenVersion) ? user.tokenVersion : 0)) {
-        user.revokeSessions();
-        await user.save();
-      }
+    const read = await readLoginToken(token);
+    if (read.ok) {
+      // 만료 시각에 여유를 둔다 — 서버와 DB 의 시계가 조금 달라도 토큰보다 먼저 지워지지 않게
+      const expiresAt = new Date((read.decoded.exp + 300) * 1000);
+      await RevokedToken.updateOne({ _id: read.decoded.jti }, { $setOnInsert: { expiresAt, revokedAt: new Date() } }, { upsert: true });
     }
+    return res.status(204).end();
   } catch (error) {
-    // 만료됐거나 틀린 토큰 — 끊을 것이 없다
+    logError('Logout error:', error);
+    return res.status(503).json({ message: '로그아웃을 처리하지 못했습니다. 잠시 뒤 다시 시도해 주세요.' });
   }
-  res.json({ message: 'Logged out successfully' });
 });
 
 // Email/Password Registration
@@ -412,9 +413,9 @@ router.post('/reset-password', async (req, res) => {
     user.clearPasswordResetToken();
     // 재설정 링크는 그 메일함으로만 간다 — 여기까지 왔으면 메일의 주인이다 (#1413)
     user.isEmailVerified = true;
-    // 재설정 전에 발급된 토큰을 전부 끊는다 — 남이 그 주소로 먼저 가입해 받아 둔 토큰이 살아남지 않게
-    user.revokeSessions();
     await user.save();
+    // 재설정 전에 발급된 토큰을 전부 끊는다 — 남이 그 주소로 먼저 가입해 받아 둔 토큰이 살아남지 않게
+    await User.revokeAllSessions(user._id);
 
     res.json({
       message: '비밀번호가 성공적으로 변경되었습니다. 새 비밀번호로 로그인해주세요.'

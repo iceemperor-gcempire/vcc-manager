@@ -275,6 +275,7 @@ const startServer = async () => {
     await cleanupStuckBackupRestoreJobs();
     await cleanupOrphanBackupFiles();
     await verifyExistingAdmins(); // #1413 — 로그인을 받기 전에 끝나야 한다
+    await verifyExistingAdmins.ensureTokenVersion();
     await initializeDefaultGroup();
     await assignDefaultGroupToWorkboards();
     await repairDanglingGroupRefs();
