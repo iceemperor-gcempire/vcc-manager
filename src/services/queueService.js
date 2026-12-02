@@ -477,7 +477,12 @@ const processImageGeneration = async (job) => {
       return { cancelled: true };
     }
 
-    const { key, serverType, outputFormat } = resolveServiceKey(queued);
+    // 서버 종류 · 주소 · 키는 대기열에 싣지 않는다 — 지금 서버 문서에서 함께 읽어 이 실행 동안만 들고 있는다 (#1411).
+    // (이 변경 전에 대기열에 들어간 작업은 데이터에 주소나 키가 실려 있다 — 그런 작업은 실린 대로 끝낸다)
+    const isOlderShape = !queued.serverId && ('serverUrl' in queued || 'apiKey' in queued);
+    const workboardData = isOlderShape ? queued : { ...queued, ...(await resolveJobConnection(queued)) };
+
+    const { key, serverType, outputFormat } = resolveServiceKey(workboardData);
     const handler = SERVICE_MAP[key];
     if (!handler) {
       throw new Error(
@@ -485,11 +490,6 @@ const processImageGeneration = async (job) => {
       );
     }
     console.log(`[dispatch] job ${val(jobId)} → ${val(key)}`);
-
-    // 서버 주소 · 키는 대기열에 싣지 않는다 — 지금 서버 문서에서 읽어 이 실행 동안만 들고 있는다 (#1411).
-    // (이 변경 전에 대기열에 들어간 작업은 데이터에 주소가 실려 있다 — 그런 작업은 실린 대로 끝낸다)
-    const isOlderShape = !queued.serverId && !queued.workboardId && !!queued.serverUrl;
-    const workboardData = isOlderShape ? queued : { ...queued, ...(await resolveJobConnection(queued)) };
 
     const generationResult = await handler({ workboardData, inputData, job, jobId, signal: aborter.signal });
 
@@ -1453,9 +1453,9 @@ const addImageGenerationJob = async (userId, workboardId, inputData, marker = {}
       workboardData: {
         serverType: workboard.serverId?.serverType,
         outputFormat: workboard.outputFormat,
-        // 서버 주소 · 키 · 제한 시간은 넣지 않는다 — 실행하는 쪽이 식별자로 그 자리에서 읽는다 (#1411, jobConnection)
+        // 서버 주소 · 키 · 제한 시간은 넣지 않는다 — 실행하는 쪽이 식별자로 그 자리에서 읽는다 (#1411, jobConnection).
+        // serverType 은 대기열을 들여다볼 때 알아보기 위한 것이고, 실행은 그때 읽은 서버 문서의 종류로 한다
         serverId: workboard.serverId?._id ? String(workboard.serverId._id) : undefined,
-        workboardId: workboard._id ? String(workboard._id) : String(workboardId),
         workflowData: workboard.workflowData,
         additionalInputFields: workboard.additionalInputFields
       },

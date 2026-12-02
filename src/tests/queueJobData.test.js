@@ -88,7 +88,6 @@ describe('넣을 때 — 식별자만 싣는다', () => {
     expect(mockQueue.added).toHaveLength(1);
     const { data } = mockQueue.added[0];
     expect(data.workboardData.serverId).toBe(SERVER_ID);
-    expect(data.workboardData.workboardId).toBe(BOARD_ID);
     expect(data.workboardData.serverType).toBe('Gemini');
 
     const names = []; const texts = [];
@@ -102,23 +101,26 @@ describe('넣을 때 — 식별자만 싣는다', () => {
     expect(JSON.stringify(mockQueue.added[0])).not.toContain(SECRET);
   });
 
-  test('서버 문서가 없는 옛 작업판은 작업판 식별자만 싣는다', async () => {
+  test('서버가 연결되지 않은 작업판은 서버 식별자 없이 들어가고, 실행할 때 고정 문구로 멈춘다 (넣기에서 실행까지 이어서 본다)', async () => {
     Workboard.findById.mockReturnValue({ populate: async () => workboardDoc({ serverId: null }) });
     await queueService.addImageGenerationJob('user-1', BOARD_ID, { prompt: 'p' });
-    const { workboardData } = mockQueue.added[0].data;
-    expect(workboardData.serverId).toBeUndefined();
-    expect(workboardData.workboardId).toBe(BOARD_ID);
-    expect(JSON.stringify(mockQueue.added[0])).not.toContain(OLD_URL);
+    // 대기열 저장소를 거친 꼴(JSON)로 워커에 넘긴다
+    const queuedData = JSON.parse(JSON.stringify(mockQueue.added[0].data));
+    expect(queuedData.workboardData.serverId).toBeUndefined();
+    expect(JSON.stringify(queuedData)).not.toContain(OLD_URL);
+    await expect(queueService.processImageGeneration({ id: '7', data: queuedData, progress: jest.fn() }))
+      .rejects.toThrow('작업을 실행할 서버 정보를 찾을 수 없습니다');
+    expect(Server.findById).not.toHaveBeenCalled();
   });
 });
 
 describe('실행할 때 — 그 자리에서 읽는다', () => {
   const bull = (workboardData) => ({ id: '7', data: { jobId: 'job-1', workboardData, inputData: { prompt: 'p' } }, progress: jest.fn() });
-  const serverNow = (doc) => Server.findById.mockReturnValue({ select: () => ({ lean: async () => doc }) });
+  const serverNow = (doc) => Server.findById.mockReturnValue({ select: async () => doc });
   const STOP = new Error('여기까지만 본다');
 
   test('주소와 키를 지금의 서버 문서에서 함께 읽어 넘긴다 — 넣을 때의 값이 아니다', async () => {
-    serverNow({ serverUrl: NOW_URL, configuration: { apiKey: encryptSecret(SECRET), timeout: 4321 } });
+    serverNow({ serverType: 'Gemini', serverUrl: `${NOW_URL}/`, configuration: { apiKey: encryptSecret(SECRET), timeout: 4321 } });
     geminiService.generateImage.mockRejectedValue(STOP);
     await expect(queueService.processImageGeneration(bull({ serverType: 'Gemini', outputFormat: 'image', serverId: SERVER_ID, workboardId: BOARD_ID, additionalInputFields: [] })))
       .rejects.toBe(STOP);
@@ -137,9 +139,32 @@ describe('실행할 때 — 그 자리에서 읽는다', () => {
     expect(geminiService.generateImage).not.toHaveBeenCalled();
   });
 
-  test('서버 종류를 모르면 서버 문서를 읽기 전에 멈춘다', async () => {
-    await expect(queueService.processImageGeneration(bull({ serverType: 'NoSuchServer', outputFormat: 'image', serverId: SERVER_ID })))
+  test('서버 종류도 지금의 서버 문서에서 읽는다 — 넣은 뒤에 종류를 바꿨으면 새 종류의 방식으로 보낸다', async () => {
+    serverNow({ serverType: 'NoSuchServer', serverUrl: NOW_URL, configuration: { apiKey: encryptSecret(SECRET) } });
+    await expect(queueService.processImageGeneration(bull({ serverType: 'Gemini', outputFormat: 'image', serverId: SERVER_ID })))
       .rejects.toThrow('지원하지 않는 서비스 조합');
+    // 옛 종류(Gemini)의 방식으로 새 키를 보내지 않았다
+    expect(geminiService.generateImage).not.toHaveBeenCalled();
+  });
+
+  test('서버 문서의 주소가 비어 있으면 멈춘다 — 키를 서비스의 기본 주소로 보내지 않는다', async () => {
+    serverNow({ serverType: 'Gemini', serverUrl: '  ', configuration: { apiKey: encryptSecret(SECRET) } });
+    await expect(queueService.processImageGeneration(bull({ serverType: 'Gemini', outputFormat: 'image', serverId: SERVER_ID })))
+      .rejects.toThrow('서버의 주소가 비어 있습니다');
+    expect(geminiService.generateImage).not.toHaveBeenCalled();
+  });
+
+  test.each([['형식이 틀린 글', 'not-an-id; zz-raw-input-zz'], ['객체', { $ne: null }], ['숫자', 42]])('서버 식별자가 %s 이면 DB 에 묻지 않고 고정 문구로 멈춘다', async (_label, bad) => {
+    const run = queueService.processImageGeneration(bull({ serverType: 'Gemini', outputFormat: 'image', serverId: bad }));
+    await expect(run).rejects.toThrow('작업을 실행할 서버 정보를 찾을 수 없습니다');
+    await expect(run).rejects.not.toThrow('zz-raw-input-zz');
+    expect(Server.findById).not.toHaveBeenCalled();
+  });
+
+  test('이 변경 전에 들어간 작업 가운데 주소 없이 키만 실린 것도 실린 대로 끝낸다', async () => {
+    geminiService.generateImage.mockRejectedValue(STOP);
+    await expect(queueService.processImageGeneration(bull({ serverType: 'Gemini', outputFormat: 'image', serverUrl: undefined, apiKey: 'older', additionalInputFields: [] })))
+      .rejects.toBe(STOP);
     expect(Server.findById).not.toHaveBeenCalled();
   });
 
@@ -161,20 +186,13 @@ describe('실행할 때 — 그 자리에서 읽는다', () => {
 describe('resolveJobConnection', () => {
   const { resolveJobConnection } = require('../services/jobConnection');
 
-  test('서버 문서가 없는 작업판은 판에 적힌 주소를 쓰고 키는 없다', async () => {
-    Workboard.findById.mockReturnValue({ select: () => ({ lean: async () => ({ serverUrl: OLD_URL }) }) });
-    await expect(resolveJobConnection({ workboardId: BOARD_ID })).resolves.toEqual({ serverUrl: OLD_URL, apiKey: undefined, timeout: undefined });
+  test('키가 없는 서버(ComfyUI)는 종류와 주소만 준다 — 주소 끝의 / 는 뗀다', async () => {
+    Server.findById.mockReturnValue({ select: async () => ({ serverType: 'ComfyUI', serverUrl: `${NOW_URL}//`, configuration: { timeout: 300000 } }) });
+    await expect(resolveJobConnection({ serverId: SERVER_ID })).resolves.toEqual({ serverType: 'ComfyUI', serverUrl: NOW_URL, apiKey: undefined, timeout: 300000 });
   });
 
-  test('키가 없는 서버(ComfyUI)는 주소만 준다', async () => {
-    Server.findById.mockReturnValue({ select: () => ({ lean: async () => ({ serverUrl: NOW_URL, configuration: {} }) }) });
-    await expect(resolveJobConnection({ serverId: SERVER_ID })).resolves.toEqual({ serverUrl: NOW_URL, apiKey: undefined, timeout: undefined });
-  });
-
-  test('서버 식별자가 있으면 작업판으로 돌아가지 않는다 — 지워진 서버의 작업을 옛 주소로 보내지 않는다', async () => {
-    Server.findById.mockReturnValue({ select: () => ({ lean: async () => null }) });
-    Workboard.findById.mockClear();
-    await expect(resolveJobConnection({ serverId: SERVER_ID, workboardId: BOARD_ID })).rejects.toThrow('서버를 찾을 수 없습니다');
-    expect(Workboard.findById).not.toHaveBeenCalled();
+  test('식별자가 없으면 고정 문구로 멈춘다', async () => {
+    await expect(resolveJobConnection({})).rejects.toThrow('작업을 실행할 서버 정보를 찾을 수 없습니다');
+    await expect(resolveJobConnection()).rejects.toThrow('작업을 실행할 서버 정보를 찾을 수 없습니다');
   });
 });
