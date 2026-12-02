@@ -334,9 +334,20 @@ describe('completeStream — 끝나지 못한 응답', () => {
     stream.destroy();
   });
 
-  test('지나치게 큰 생각 단계는 돌려주지 않는다 — 대화 문서가 한도 없이 불어나지 않게', async () => {
-    axios.post.mockResolvedValue(sse(created, ...thoughtStep(0, 'S'.repeat(70 * 1024)), ...thoughtStep(1, 'ok-signature'), ...textStep(2, '네'), completedEvent()));
-    expect((await run(USER)).thoughts).toEqual([{ type: 'thought', signature: 'ok-signature' }]);
+  test('이상하게 큰 생각 단계 하나는 돌려주지 않는다 (안전판) — 평소 크기의 것은 그대로', async () => {
+    axios.post.mockResolvedValue(sse(created, ...thoughtStep(0, 'S'.repeat(1024 * 1024 + 10)), ...thoughtStep(1, 'T'.repeat(70 * 1024)), ...textStep(2, '네'), completedEvent()));
+    expect((await run(USER)).thoughts).toEqual([{ type: 'thought', signature: 'T'.repeat(70 * 1024) }]);
+  });
+
+  test('도구 호출이 아닌 단계의 끝 이벤트가 빠진 것은 문제 삼지 않는다 — 글은 그대로 받는다', async () => {
+    axios.post.mockResolvedValue(sse(created,
+      { index: 0, step: { type: 'thought' }, event_type: 'step.start' }, { index: 0, delta: { type: 'thought_signature', signature: 'S' }, event_type: 'step.delta' },
+      { index: 1, step: { type: 'model_output' }, event_type: 'step.start' }, { index: 1, delta: { type: 'text', text: '네' }, event_type: 'step.delta' },
+      completedEvent('completed')));
+    expect(await run(USER)).toMatchObject({ content: '네', thoughts: [{ type: 'thought', signature: 'S' }] });
+    // 출력 한도에서 끊긴 응답도 글을 살린다
+    axios.post.mockResolvedValue(sse(created, { index: 0, step: { type: 'model_output' }, event_type: 'step.start' }, { index: 0, delta: { type: 'text', text: '1, 2, 3' }, event_type: 'step.delta' }, completedEvent('incomplete')));
+    expect((await run(USER)).content).toBe('1, 2, 3');
   });
 
   test('정상 종료(completed)인데 도구 호출 단계가 있어도 실행 대상으로 돌려주지 않는다', async () => {
@@ -419,6 +430,13 @@ describe('completeStream — 다시 보내기', () => {
       .mockResolvedValueOnce(answer());
     expect((await run(USER)).content).toBe('네');
     expect(axios.post).toHaveBeenCalledTimes(2);
+  });
+
+  test('코드를 안 주는 중계 서버의 일시 오류는 문구로 알아본다', async () => {
+    axios.post
+      .mockRejectedValueOnce({ response: { data: Readable.from([Buffer.from(JSON.stringify({ error: { message: 'Model generated a malformed response.' } }))]) } })
+      .mockResolvedValueOnce(answer());
+    expect((await run(USER)).content).toBe('네');
   });
 
   test('일시 오류가 두 번 이어지면 그만둔다', async () => {

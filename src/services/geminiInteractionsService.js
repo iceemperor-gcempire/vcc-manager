@@ -21,9 +21,9 @@ const INTERACTIONS_PATH = '/v1beta/interactions';
 /** 오류 본문을 읽는 상한 — 크기와 시간. 오류를 알리려다 호출이 멎지 않게 */
 const MAX_ERROR_BODY_BYTES = 64 * 1024;
 const ERROR_BODY_TIMEOUT_MS = 5000;
-/** 저장해 둘 생각 단계 하나의 크기 상한 (JSON 글자 수). 이보다 큰 것은 저장하지 않는다 — 대화 문서가 한도 없이 불어나지 않게.
- *  실호출에서 본 서명은 수백~수천 자다 */
-const MAX_THOUGHT_STEP_CHARS = 64 * 1024;
+/** 돌려줄 생각 단계 하나의 크기 상한 (JSON 글자 수) — 이상하게 큰 값 하나가 대화 문서의 저장을 막지 않게 하는 안전판이다.
+ *  실호출에서 본 서명은 수백~수천 자라 평소에는 걸리지 않는다. 쌓이는 양은 여기서 다루지 않는다 (대화 압축의 일이다) */
+const MAX_THOUGHT_STEP_CHARS = 1024 * 1024;
 
 const extractValue = (input) => (input && typeof input === 'object' && input.value !== undefined ? input.value : input);
 
@@ -218,8 +218,6 @@ async function requestOnce({ url, apiKey, body, wantsTools, options, onToken }) 
   if (!completed || ended === 'close') throw geminiError('응답이 중간에 끊겼습니다.', null, apiKey, { emitted });
 
   const received = steps.filter(Boolean);
-  // 끝 이벤트(step.stop)를 못 받은 단계가 있으면 그 단계는 받다 만 것이다 — 인자가 덜 온 도구 호출을 실행하지 않는다
-  if (received.some((s) => !s.stopped)) throw geminiError('응답이 중간에 끊겼습니다.', null, apiKey, { emitted });
   const content = received.filter((s) => s.type === 'model_output').map((s) => s.text).join('');
   // 생각 단계는 받은 그대로 둔다 (우리가 덧붙인 text · args 만 뗀다) — 다음 요청에 그대로 돌려보낸다
   const thoughts = received.filter((s) => s.type === 'thought' && typeof s.signature === 'string' && s.signature)
@@ -245,7 +243,11 @@ async function requestOnce({ url, apiKey, body, wantsTools, options, onToken }) 
 
   const status = completed.status;
   // 도구 호출은 서버가 "도구 결과를 기다린다"로 끝냈을 때만 믿는다
-  if (status === 'requires_action') return { content, toolCalls: wantsTools ? calls : [], thoughts, usage };
+  if (status === 'requires_action') {
+    // 끝 이벤트(step.stop)를 못 받은 도구 호출이 있으면 받다 만 것이다 — 인자가 덜 왔을 수 있다. 실행하지 않는다
+    if (received.some((s) => s.type === 'function_call' && !s.stopped)) throw geminiError('응답이 중간에 끊겼습니다.', null, apiKey, { emitted });
+    return { content, toolCalls: wantsTools ? calls : [], thoughts, usage };
+  }
   if (status === 'completed') return { content, toolCalls: [], thoughts, usage };
   // 출력 한도에서 끊긴 응답 — 도구 호출은 버리고, 글이 있으면 글만 돌려준다 (OpenAI 경로와 같다)
   if (status === 'incomplete' && content.trim()) return { content, toolCalls: [], thoughts, usage };
@@ -258,7 +260,7 @@ async function readErrorBody(err) {
   const data = err?.response?.data;
   if (data && typeof data.on !== 'function' && typeof data[Symbol.asyncIterator] !== 'function') {
     const e = (Array.isArray(data) ? data[0] : data)?.error;
-    return e ? { message: e.message, code: e.code } : null;
+    return e ? { message: e.message, code: e.code || (/malformed response/i.test(String(e.message || '')) ? 'malformed_response' : null) } : null;
   }
   if (!data) return null;
   // 기한이 지나면 스트림을 닫는다 — 읽기 루프가 끝나고, 못 읽은 것으로 돌아간다 (호출자는 원래 오류를 던진다)
@@ -275,7 +277,10 @@ async function readErrorBody(err) {
     const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
     const e = (Array.isArray(body) ? body[0] : body)?.error;
     if (!e) return null;
-    return typeof e === 'string' ? { message: e, code: null } : { message: e.message, code: e.code || null };
+    const message = typeof e === 'string' ? e : e.message;
+    // 코드를 안 주는 중계 서버도 있다 — 그때는 문구로 가른다
+    const code = (typeof e === 'object' && e.code) || (/malformed response/i.test(String(message || '')) ? 'malformed_response' : null);
+    return { message, code };
   } catch (_) {
     return null;
   } finally {
