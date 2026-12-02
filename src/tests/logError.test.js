@@ -69,6 +69,27 @@ describe('describeError · errorMessage', () => {
     expect(text).not.toContain(MARK);
   });
 
+  test('바뀐 문구가 옛 문구의 앞부분이거나 빈 글이어도 옛 문구가 호출 위치로 나오지 않는다', () => {
+    for (const next of ['옛', '']) {
+      const err = new Error(`옛 문구\n    at ${MARK} (/x.js:1:1)`);
+      void err.stack;
+      err.message = next;
+      expect(describeError(err)).not.toContain(MARK);
+    }
+  });
+
+  test('종류 이름을 나중에 바꾼 오류(HTTP 클라이언트의 오류가 그렇다)도 호출 위치를 남긴다', () => {
+    const err = new Error('boom');
+    err.name = 'AxiosError';
+    const lines = describeError(err).split('\n');
+    expect(lines[0]).toBe('AxiosError: boom');
+    expect(lines.length).toBeGreaterThan(1);
+  });
+
+  test('문구가 없는 오류도 호출 위치를 남긴다', () => {
+    expect(describeError(new Error()).split('\n').length).toBeGreaterThan(1);
+  });
+
   test('문구를 읽을 때마다 다른 값을 주는 오류에서도 문구가 호출 위치로 다시 나오지 않는다', () => {
     const err = new Error('x');
     let reads = 0;
@@ -118,8 +139,10 @@ describe('describeError · errorMessage', () => {
 
   test('호출 위치 한 줄의 길이도 자른다', () => {
     const err = new Error('x');
-    err.stack = `Error: x\n    at ${'c'.repeat(5000)}`;
-    expect(describeError(err).length).toBeLessThan(400);
+    err.stack = `Error: x\n    at ${'c'.repeat(5000)} (/app/src/x.js:1:2)`;
+    const text = describeError(err);
+    expect(text.split('\n')).toHaveLength(2);      // 호출 위치로 받아들여진 뒤에 잘린다
+    expect(text.length).toBeLessThan(400);
   });
 
   test.each([
@@ -263,6 +286,11 @@ describe('logFields', () => {
     const array = Object.assign(['507f1f77bcf86cd799439011'], { _bsontype: 'ObjectId' });
     expect(logFields({ real, forged, array })).toBe('real=507f1f77bcf86cd799439011 forged=<object> array=<array 1>');
     expect(val(real)).toBe('507f1f77bcf86cd799439011');
+    // 바이트 배열의 순회 방법을 바꿔 놓아도 12바이트만 읽는다
+    const tricky = new Types.ObjectId('507f1f77bcf86cd799439011');
+    const bytes = new Uint8Array(tricky.id);
+    bytes[Symbol.iterator] = function* hijack() { yield `${MARK}\n`.repeat(40); };
+    expect(val({ _bsontype: 'ObjectId', id: bytes })).toBe('507f1f77bcf86cd799439011');
   });
 
   test('ObjectId 인 척하는 값이 글로 바꿀 때 던져도 던지지 않는다 — 요청 처리가 로그 때문에 실패하지 않는다', () => {
@@ -292,6 +320,11 @@ describe('logFields', () => {
     expect(text).toContain('k29=29');
     expect(text).not.toContain('k30=30');
     expect(text).toContain('(50개 중 30개)');
+  });
+
+  test('배열을 넘기면 풀지 않고 종류만 적는다', () => {
+    expect(logFields([MARK])).toBe('<array 1>');
+    expect(logKeys([MARK])).toBe('<array 1>');
   });
 
   test('객체가 아니면 빈 글, 읽을 수 없는 객체는 표시만', () => {

@@ -73,6 +73,22 @@ describe('summarizeComfyError', () => {
     expect(text).toBe('node 1 (이름 80자 초과) · node 2 (이름 80자 초과)');
   });
 
+  test('노드 번호가 여러 줄이거나 길면 그 노드는 적지 않는다', () => {
+    const badId = `9\n${MARK}`;
+    const longId = 'n'.repeat(2100);
+    const sent = { [badId]: { class_type: 'A', inputs: {} }, [longId]: { class_type: 'B', inputs: {} }, 7: { class_type: 'KSampler', inputs: {} } };
+    const text = summarizeComfyError({ node_errors: { [badId]: { errors: [] }, [longId]: { errors: [] }, 7: { errors: [] } } }, sent);
+    expect(text).toBe('node 7 KSampler · 보낸 워크플로에 없는 노드 2개');
+  });
+
+  test('요약 전체가 1,500자를 넘으면 자르고 원래 길이를 적는다', () => {
+    const sent = Object.fromEntries(Array.from({ length: 10 }, (_, i) => [`n${i}`, { class_type: 'C'.repeat(80), inputs: Object.fromEntries(Array.from({ length: 5 }, (_, j) => [`${'i'.repeat(70)}${j}`, 1])) }]));
+    const node_errors = Object.fromEntries(Object.keys(sent).map((id) => [id, { errors: Object.keys(sent[id].inputs).map((input) => ({ type: 'value_not_in_list', extra_info: { input_name: input } })) }]));
+    const text = summarizeComfyError({ node_errors }, sent);
+    expect(text.length).toBeLessThan(1530);
+    expect(text).toMatch(/…\(\d+자\)$/);
+  });
+
   test('모르는 종류 이름은 other 로 — 식별자처럼 생겼어도 옮기지 않는다', () => {
     const data = { error: { type: SAFE_LOOKING }, node_errors: { 7: { errors: [{ type: SAFE_LOOKING, extra_info: { input_name: SAFE_LOOKING } }] } } };
     const text = summarizeComfyError(data, workflow());
@@ -83,7 +99,10 @@ describe('summarizeComfyError', () => {
   test('보낸 워크플로에 없는 노드는 개수만 적는다', () => {
     // 없는 노드가 앞에 많이 와도 실제 노드를 밀어내지 못한다
     const ghosts = Object.fromEntries(Array.from({ length: 30 }, (_, i) => [`ghost${i}`, { errors: [{ type: 'value_not_in_list' }] }]));
-    expect(summarizeComfyError({ node_errors: { ...ghosts, 7: { errors: [] } } }, workflow())).toBe('node 7 KSampler · 보낸 워크플로에 없는 노드 30개');
+    // 실제 노드가 목록의 맨 뒤에 오도록 글자 이름을 쓴다 (숫자 이름은 객체에서 늘 앞에 나온다)
+    const sent = { zlast: { class_type: 'KSampler', inputs: {} } };
+    expect(Object.keys({ ...ghosts, zlast: {} }).pop()).toBe('zlast');
+    expect(summarizeComfyError({ node_errors: { ...ghosts, zlast: { errors: [] } } }, sent)).toBe('node zlast KSampler · 보낸 워크플로에 없는 노드 30개');
     const data = { node_errors: { [SAFE_LOOKING]: { errors: [{ type: 'value_not_in_list' }] }, 999: { errors: [] }, 7: { errors: [] } } };
     const text = summarizeComfyError(data, workflow());
     expect(text).toBe('node 7 KSampler · 보낸 워크플로에 없는 노드 2개');

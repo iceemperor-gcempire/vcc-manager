@@ -63,7 +63,9 @@ const parse = (code) => parser.parse(code, { sourceType: 'unambiguous', plugins:
 const moduleName = (source, fromRel) => {
   if (typeof source !== 'string' || !/^\.{1,2}\//.test(source) || !fromRel) return null;
   const target = path.posix.normalize(path.posix.join(path.posix.dirname(fromRel), source));
-  return /\.[cm]?js$/.test(target) ? target : `${target}.js`;
+  if (/\.[cm]?js$/.test(target)) return target;
+  // 확장자를 뺀 경로는 CommonJS 에서만 그 파일을 가리킨다 — ESM(MCP 서버)에서는 불러오지 못한다
+  return fromRel.startsWith('mcp-server/') ? null : `${target}.js`;
 };
 
 /**
@@ -78,6 +80,14 @@ function importedFrom(scope, name, fromRel) {
     const mod = moduleName(binding.path.parent.source.value, fromRel);
     const imported = node.imported.type === 'Identifier' ? node.imported.name : node.imported.value;
     return mod ? { module: mod, imported } : null;
+  }
+  // const logError = require('./x').logError;
+  if (binding.path.isVariableDeclarator() && binding.kind === 'const' && node.id.type === 'Identifier' && node.init
+    && node.init.type === 'MemberExpression' && !node.init.computed && node.init.property.type === 'Identifier'
+    && node.init.object.type === 'CallExpression' && node.init.object.callee.type === 'Identifier' && node.init.object.callee.name === 'require'
+    && !binding.path.scope.getBinding('require') && node.init.object.arguments.length === 1 && node.init.object.arguments[0].type === 'StringLiteral') {
+    const mod = moduleName(node.init.object.arguments[0].value, fromRel);
+    return mod ? { module: mod, imported: node.init.property.name } : null;
   }
   if (binding.path.isVariableDeclarator() && binding.kind === 'const' && node.id.type === 'ObjectPattern') {
     const init = node.init;
@@ -161,7 +171,7 @@ function findLogCallViolations(code, rel = 'src/services/example.js') {
     ImportDeclaration(p) {
       if (/^(node:)?console$/.test(p.node.source.value)) report(p.node, 'console 모듈을 가져온다');
     },
-    MemberExpression(p) {
+    'MemberExpression|OptionalMemberExpression'(p) {
       // process.stdout · process.stderr — 다른 이름에 담아 쓰는 것까지 막으려고 꺼내는 것 자체를 본다
       const n = p.node;
       const name = !n.computed && n.property.type === 'Identifier' ? n.property.name : (n.property.type === 'StringLiteral' ? n.property.value : '');

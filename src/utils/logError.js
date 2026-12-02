@@ -74,11 +74,18 @@ function readError(err, withStack) {
 
   let frames = [];
   if (typeof rawStack === 'string') {
-    // 스택은 "종류: 문구" 뒤에 호출 위치가 이어진다. 문구에 든 줄이 호출 위치처럼 보여도 옮기지 않도록 문구 뒤부터 본다
-    // 문구를 스택에서 찾지 못하면(스택을 만든 뒤 문구가 바뀐 오류) 어디까지가 문구인지 알 수 없다 — 그때는 옮기지 않는다
-    const hasMessage = typeof rawMessage === 'string' && rawMessage !== '';
-    const at = hasMessage ? rawStack.indexOf(rawMessage) : -1;
-    const rest = at >= 0 ? rawStack.slice(at + rawMessage.length) : (hasMessage ? '' : rawStack);
+    // 스택은 "종류: 문구" 한 덩어리 뒤에 호출 위치가 이어진다. 그 머리를 정확히 떼어 낼 수 있을 때만 뒤를 본다 —
+    // 스택을 만든 뒤 문구가 바뀐 오류는 어디까지가 옛 문구인지 알 수 없으므로 호출 위치를 옮기지 않는다
+    let rest = '';
+    if (typeof rawMessage === 'string' && rawMessage !== '') {
+      const at = rawStack.indexOf(rawMessage);
+      const head = at >= 0 ? rawStack.slice(0, at) : '\n';
+      const after = at >= 0 ? rawStack.charAt(at + rawMessage.length) : 'x';
+      if (at <= 82 && !head.includes('\n') && (after === '\n' || after === '')) rest = rawStack.slice(at + rawMessage.length);
+    } else {
+      const firstBreak = rawStack.indexOf('\n');
+      if (firstBreak >= 0 && /^[\w$]{1,60}:? ?$/.test(rawStack.slice(0, firstBreak))) rest = rawStack.slice(firstBreak);
+    }
     // 호출 위치는 `at 함수 (파일:줄:칸)` 이나 `at 파일:줄:칸` 꼴만 — 위치가 없는 줄은 옮기지 않는다
     frames = rest.slice(0, 20000).split('\n').filter((line) => /^\s+at .*:\d+:\d+\)?$/.test(line) || /^\s+at .*\((native|<anonymous>)\)$/.test(line))
       .slice(0, MAX_FRAMES).map((line) => oneLine(line, MAX_FRAME));
@@ -122,8 +129,10 @@ function fieldValue(value) {
   // ObjectId 는 값이 스스로 만드는 글(toString)을 쓰지 않고, 12바이트를 직접 16진수로 적는다
   if (typeof value === 'object' && !Array.isArray(value) && value._bsontype === 'ObjectId') {
     const bytes = value.id;
-    if (bytes instanceof Uint8Array && bytes.length === 12) return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
-    return '<object>';
+    if (!(bytes instanceof Uint8Array) || bytes.length !== 12) return '<object>';
+    let hex = '';
+    for (let i = 0; i < 12; i += 1) hex += ((Number(bytes[i]) & 255) + 256).toString(16).slice(1);
+    return hex;
   }
   return kindOf(value);
 }
@@ -148,6 +157,7 @@ function val(value) {
 function logFields(record) {
   try {
     if (!record || typeof record !== 'object') return '';
+    if (Array.isArray(record)) return kindOf(record);
     const keys = Object.keys(record);
     const shown = keys.slice(0, MAX_ENTRIES).map((key) => {
       let value;
@@ -169,6 +179,7 @@ function logFields(record) {
 function logKeys(record) {
   try {
     if (!record || typeof record !== 'object') return '';
+    if (Array.isArray(record)) return kindOf(record);
     const keys = Object.keys(record);
     const shown = keys.slice(0, MAX_ENTRIES).map(keyText).join(',');
     return keys.length > MAX_ENTRIES ? `${shown},…(${keys.length}개)` : shown;

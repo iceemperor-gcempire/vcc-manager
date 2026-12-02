@@ -20,6 +20,7 @@ const COMFY_ERROR_TYPES = new Set([
 const MAX_SUMMARY_NODES = 10;
 const MAX_SUMMARY_ERRORS = 5;
 const MAX_SUMMARY_NAME = 80;
+const MAX_SUMMARY_TEXT = 1500;   // 오류 문구의 길이 제한(2,000자) 안에 들어가게
 
 function summarizeComfyError(data, workflow) {
   try {
@@ -33,7 +34,7 @@ function summarizeComfyError(data, workflow) {
     /** 보낸 워크플로에 있는 노드만 `node 번호 종류` 로 */
     const nodeText = (id) => {
       const key = keyOf(id);
-      if (!has(sent, key) || !name(key)) return null;
+      if (!has(sent, key) || name(key) !== key) return null;
       const classType = sent[key] && typeof sent[key].class_type === 'string' ? name(sent[key].class_type) : '';
       return `node ${key}${classType ? ` ${classType}` : ''}`;
     };
@@ -73,7 +74,8 @@ function summarizeComfyError(data, workflow) {
     }
     if (known.length > MAX_SUMMARY_NODES) parts.push(`…(노드 ${known.length}개 중 ${MAX_SUMMARY_NODES}개)`);
     if (nodeErrors.length > known.length) parts.push(`보낸 워크플로에 없는 노드 ${nodeErrors.length - known.length}개`);
-    return parts.join(' · ');
+    const text = parts.join(' · ');
+    return text.length > MAX_SUMMARY_TEXT ? `${text.slice(0, MAX_SUMMARY_TEXT)}…(${text.length}자)` : text;
   } catch {
     return '';
   }

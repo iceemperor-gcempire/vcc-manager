@@ -26,7 +26,10 @@ def api(method, path, body=None, auth='jwt', label='', **kw):
     if auth == 'jwt' and 'JWT_TOKEN' in DYN: h['Authorization'] = 'Bearer ' + DYN['JWT_TOKEN']
     if auth == 'key': h['X-API-Key'] = DYN['API_KEY']
     return raw(method, API + path, body, h, label, **kw)
-def mode(m): raw('POST', STUB + '/__mode', {'mode': m}, label='stubmode')
+def mode(m):
+    c, _, _ = raw('POST', STUB + '/__mode', {'mode': m}, label='stubmode')
+    if c != 200:
+        print('[canary] 가짜 서버의 응답 방식을 바꾸지 못했다 (%s) — 점검이 성립하지 않는다' % m); sys.exit(2)
 def dig(o, *ks):
     for k in ks:
         if isinstance(o, dict): o = o.get(k)
@@ -102,7 +105,9 @@ for m in ('ok', 'e401', 'e500', 'garbage'):
         if not bid: continue
         inp = defaults(t); inp['userPrompt'] = 'say hi ' + M['PROMPT_TEXT']
         c, r, _ = api('POST', '/jobs/generate-prompt', {'workboardId': bid, 'inputData': inp}, label='text-%s' % m)
-        results.append(('text', tpl, m, c))
+        # 응답은 늘 200 으로 열리는 SSE 다 — 끝났는지는 마지막 이벤트로 본다
+        ended = 'done' if isinstance(r, str) and 'event: done' in r else ('error' if isinstance(r, str) and 'event: error' in r else 'none')
+        results.append(('text', tpl, m, c, ended))
     for tpl in ('OpenAI-image', 'Gemini-image'):
         bid, t = boards[tpl]
         if not bid: continue
@@ -128,6 +133,7 @@ def mcp(body, sid=None, label='mcp'):
     h = {'Authorization': 'Bearer ' + DYN['MCP_KEY'], 'Accept': 'application/json, text/event-stream'}
     if sid: h['mcp-session-id'] = sid
     return raw('POST', MCP, body, h, label)
+mcp_seen = []
 c, r, rh = mcp({'jsonrpc': '2.0', 'id': 1, 'method': 'initialize', 'params': {'protocolVersion': '2025-03-26', 'capabilities': {}, 'clientInfo': {'name': 'canary', 'version': '0'}}}, label='mcp-init')
 sid = rh.get('mcp-session-id') or rh.get('Mcp-Session-Id')
 if sid:
@@ -136,7 +142,9 @@ if sid:
     b = boards['OpenAI Compatible-text'][0]
     for m in ('e500', 'e401', 'garbage', 'ok'):
         mode(m)
-        mcp({'jsonrpc': '2.0', 'id': 3, 'method': 'tools/call', 'params': {'name': 'generate_text', 'arguments': {'workboard_id': b, 'workboardId': b, 'prompt': 'hi ' + M['PROMPT_TEXT'], 'user_prompt': 'hi ' + M['PROMPT_TEXT']}}}, sid, 'mcp-text-' + m)
+        mc, mr, _ = mcp({'jsonrpc': '2.0', 'id': 3, 'method': 'tools/call', 'params': {'name': 'generate_text', 'arguments': {'workboard_id': b, 'workboardId': b, 'prompt': 'hi ' + M['PROMPT_TEXT'], 'user_prompt': 'hi ' + M['PROMPT_TEXT']}}}, sid, 'mcp-text-' + m)
+        mtext = mr if isinstance(mr, str) else json.dumps(mr)
+        mcp_seen.append((m, mc == 200 and '"result"' in mtext, '"isError":true' in mtext.replace(' ', '')))
         mcp({'jsonrpc': '2.0', 'id': 4, 'method': 'tools/call', 'params': {'name': 'list_jobs', 'arguments': {}}}, sid, 'mcp-jobs-' + m)
 else: print('mcp init failed', c)
 # I. 백업
@@ -156,16 +164,18 @@ print('steps', len(steps)); print('codes', sorted(Counter('%s:%s' % (l.split('-'
 print('results', results); print('backup', bst)
 
 # 흐름이 실제로 돌았는지 — 돌지 않았으면 "표식이 없다"가 아니라 "안 봤다"다. 그때는 실패로 끝낸다
-ok_text = sum(1 for r in results if r[0] == 'text' and r[2] == 'ok' and r[3] == 200)
+ok_text = sum(1 for r in results if r[0] == 'text' and r[2] == 'ok' and r[3] == 200 and r[4] == 'done')
+failed_text = sum(1 for r in results if r[0] == 'text' and r[2] != 'ok' and r[4] == 'error')
 done_image = sum(1 for r in results if r[0] == 'image' and r[2] == 'ok' and r[4] == 'completed')
 failed_image = sum(1 for r in results if r[0] == 'image' and r[2] != 'ok' and r[4] == 'failed')
-mcp_calls = sum(1 for l, c in steps if l.startswith('mcp-text') and c == 200)
+mcp_calls = sum(1 for m, answered, is_error in mcp_seen if answered and (is_error if m != 'ok' else not is_error))
 problems = []
 if len(boards) != 4 or not all(b[0] for b in boards.values()): problems.append('작업판 4개를 만들지 못했다')
 if ok_text != 2: problems.append('정상 텍스트 작업 %d/2' % ok_text)
+if failed_text != 6: problems.append('실패 텍스트 작업 %d/6' % failed_text)
 if done_image != 2: problems.append('정상 이미지 작업 %d/2' % done_image)
 if failed_image != 6: problems.append('실패 이미지 작업 %d/6' % failed_image)
-if not sid or mcp_calls != 4: problems.append('MCP 도구 호출 %d/4' % mcp_calls)
+if not sid or mcp_calls != 4: problems.append('MCP 도구 호출(정상 1 · 실패 3) %d/4' % mcp_calls)
 if bst != 'completed': problems.append('백업이 끝나지 않았다')
 if not any(l == 'forgot-ok' and c == 200 for l, c in steps): problems.append('재설정 메일을 보내지 못했다')
 if problems:

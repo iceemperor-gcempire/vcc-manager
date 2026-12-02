@@ -19,28 +19,37 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 REPO="$(cd "$HERE/../.." && pwd)"
 KEEP=0
 [ "${1:-}" = "--keep" ] && KEEP=1
+PROJECT=vcc-canary
+
+# 이 셸에 있는 값이 표식이나 구성을 덮어쓰지 못하게 지우고 시작한다 — compose 는 --env-file 보다 셸의 값을 먼저 쓴다.
+# (docker 가 어느 데몬에 붙는지 정하는 값은 그대로 둔다 — 빌드 · compose · cp 가 같은 데몬을 봐야 한다)
+unset COMPOSE_PROJECT_NAME COMPOSE_FILE COMPOSE_PROFILES COMPOSE_ENV_FILES \
+  JWT_SECRET MONGO_ROOT_PASSWORD REDIS_PASSWORD SMTP_PASSWORD GOOGLE_CLIENT_SECRET E2E_ADMIN_SECRET BACKUP_ENCRYPTION_KEY CONFIG_ENCRYPTION_KEY
+
+# 1. 이미 떠 있는 점검 구성이 있으면 아무것도 건드리지 않고 끝낸다 (확인을 못 해도 끝낸다)
+if ! running="$(docker ps -aq --filter "label=com.docker.compose.project=$PROJECT")"; then
+  echo "[canary] docker 에 물어보지 못했다 — 중단"; exit 2
+fi
+if [ -n "$running" ]; then
+  echo "[canary] 이미 $PROJECT 구성이 있다 — 끝난 뒤 다시 돌린다 (--keep 으로 남긴 것이면: docker compose -p $PROJECT down -v)"; exit 2
+fi
+
 export CANARY_WORK="${CANARY_WORK:-$(mktemp -d)}"
-# 앞선 실행의 산출물이 섞여 세어지지 않게 비우고 시작한다
-rm -rf "${CANARY_WORK:?}/out"
-mkdir -p "$CANARY_WORK/out/logs" "$CANARY_WORK/out/redis" "$CANARY_WORK/out/mongo" "$CANARY_WORK/out/backup" "$CANARY_WORK/out/mail"
+dc() { docker compose -p "$PROJECT" -f "$HERE/docker-compose.yml" --env-file "$CANARY_WORK/canary.env" "$@"; }
 
-python3 "$HERE/gen.py"
-
-# 이 셸에 있는 값(JWT_SECRET · COMPOSE_PROJECT_NAME …)이 표식이나 프로젝트 이름을 덮어쓰지 못하게, 환경을 비우고 부른다.
-# 프로젝트 이름은 늘 vcc-canary — 다른 구성의 컨테이너 · 볼륨에 닿지 않는다
-dc() {
-  env -i PATH="$PATH" HOME="$HOME" ${DOCKER_HOST:+DOCKER_HOST="$DOCKER_HOST"} ${DOCKER_CONFIG:+DOCKER_CONFIG="$DOCKER_CONFIG"} \
-    docker compose -p vcc-canary -f "$HERE/docker-compose.yml" --env-file "$CANARY_WORK/canary.env" "$@"
-}
-if [ -n "$(dc ps -q 2>/dev/null)" ]; then echo "[canary] 이미 떠 있는 vcc-canary 구성이 있다 — 끝난 뒤 다시 돌린다 (--keep 으로 남긴 것이면 docker compose -p vcc-canary down -v)"; exit 2; fi
-down() { [ "$KEEP" = 1 ] || dc down -v >/dev/null 2>&1 || true; }
-trap down EXIT
-
-
+# 2. 이미지 — 여기서 실패하면 띄운 것이 없으니 정리할 것도 없다
 echo "[canary] 이미지 빌드 (작업 트리)"
 docker build -q -f "$REPO/Dockerfile.backend" -t vcc-canary-backend:local "$REPO" >/dev/null
 docker build -q -f "$REPO/Dockerfile.mcp" -t vcc-canary-mcp:local "$REPO" >/dev/null
 
+# 3. 앞선 실행의 산출물이 섞여 세어지지 않게 비우고, 표식을 새로 만든다
+rm -rf "${CANARY_WORK:?}/out"
+mkdir -p "$CANARY_WORK/out/logs" "$CANARY_WORK/out/redis" "$CANARY_WORK/out/mongo" "$CANARY_WORK/out/backup" "$CANARY_WORK/out/mail"
+python3 "$HERE/gen.py"
+
+# 4. 띄운다 — 이 뒤로는 어떻게 끝나든 우리가 띄운 것을 내린다
+down() { [ "$KEEP" = 1 ] || dc down -v >/dev/null 2>&1 || true; }
+trap down EXIT
 dc up -d >/dev/null 2>&1
 
 code=000

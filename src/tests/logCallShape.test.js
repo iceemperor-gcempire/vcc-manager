@@ -103,6 +103,7 @@ describe('규칙이 잡는 것 · 넘기는 것', () => {
     ['const text = `x ${id}`; console.log(text);', '인자가 글이 아니다'],
     ['logError(label, error);', '인자가 글이 아니다'],
     ['logError();', '첫 인자가 글이 아니다'],
+    ["const le = require('../utils/logError').logError; le(payload, err);", '인자가 글이 아니다'],
     // 객체를 통째로 글로
     ['console.log(`본문: ${val(JSON.stringify(body))}`);', '객체를 통째로'],
     ["console.log(`본문: ${val(JSON['stringify'](body))}`);", '객체를 통째로'],
@@ -131,6 +132,7 @@ describe('규칙이 잡는 것 · 넘기는 것', () => {
     ['process.stdout.write(text);', 'process.stdout · stderr 에 직접 쓴다'],
     ['process.stderr.write(`x ${e.message}\\n`);', 'process.stdout · stderr 에 직접 쓴다'],
     ['const out = process.stderr; out.write(x);', 'process.stdout · stderr 에 직접 쓴다'],
+    ['process?.stderr.write(x);', 'process.stdout · stderr 에 직접 쓴다'],
     ['function run({ log = console.log } = {}) { log("실패", error); }', '인자가 2개'],
     ['function run({ log = console.log } = {}) { log(error); }', '인자가 글이 아니다'],
     ['function run({ out = console.log } = {}) { out(error); }', 'console 의 메서드를 호출하지 않고 값으로 쓴다'],
@@ -160,8 +162,9 @@ describe('규칙이 잡는 것 · 넘기는 것', () => {
     expect(from('./barrel/logError', 'src/services/a.js')).toBe(1);
     expect(from('../utils/logError.cjs', 'src/services/a.js')).toBe(1);
     expect(from('../utils/logError', 'src/a.js')).toBe(1);                      // src/a.js 에서 ../utils 는 저장소 밖 utils 다
-    expect(from('../utils/logError', 'mcp-server/src/tools/a.js')).toBe(0);    // MCP 서버는 자기 사본을 쓴다
-    expect(from('../../../src/utils/logError', 'mcp-server/src/tools/a.js')).toBe(0);
+    expect(from('../utils/logError', 'mcp-server/src/tools/a.js')).toBe(1);       // ESM 에서 확장자 없는 경로는 불러오지 못한다
+    expect(from('../utils/logError.js', 'mcp-server/src/tools/a.js')).toBe(0);    // MCP 서버는 자기 사본을, 확장자까지 적어 쓴다
+    expect(from('../../../src/utils/logError.js', 'mcp-server/src/tools/a.js')).toBe(0);
   });
 
   test('어긋난 줄 번호를 알려 준다', () => {
