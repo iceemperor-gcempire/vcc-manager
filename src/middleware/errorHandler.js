@@ -16,7 +16,7 @@ const errorHandler = (err, req, res, next) => {
   if (isBodyParseError(err)) {
     const status = Number.isInteger(err.status) && err.status >= 400 && err.status < 500 ? err.status : 400;
     const kind = typeof err.type === 'string' && /^[\w.]{1,60}$/.test(err.type) ? err.type : '종류 모름';
-    console.error(`Error: 요청 본문을 읽지 못했다 (${val(kind)}, HTTP ${val(status)}) ${val(req.method)} ${safeUrl(String(req.originalUrl || req.url || ''))}`);
+    console.error(`Error: 요청 본문을 읽지 못했다 (${val(kind)}, HTTP ${val(status)}) ${val(req.method)} ${val(safeUrl(String(req.originalUrl || req.url || '')))}`);
     return res.status(status).json({
       message: status === 413 ? '요청 본문이 너무 큽니다.' : '요청 본문의 형식이 올바르지 않습니다.'
     });

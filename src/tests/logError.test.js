@@ -60,6 +60,22 @@ describe('describeError · errorMessage', () => {
     expect(errorMessage(err)).toBe('Error: 읽을 수 있는 문구');
   });
 
+  test('스택을 만든 뒤 문구가 바뀐 오류는 호출 위치를 옮기지 않는다 — 어디까지가 옛 문구인지 알 수 없다', () => {
+    const err = new Error(`옛 문구\n    at ${MARK} (/x.js:1:1)`);
+    void err.stack;
+    err.message = '새 문구';
+    const text = describeError(err);
+    expect(text).toBe('Error: 새 문구');
+    expect(text).not.toContain(MARK);
+  });
+
+  test('문구를 읽을 때마다 다른 값을 주는 오류에서도 문구가 호출 위치로 다시 나오지 않는다', () => {
+    const err = new Error('x');
+    let reads = 0;
+    Object.defineProperty(err, 'message', { get() { reads += 1; return reads === 1 ? '첫 문구' : `    at ${MARK} (/x.js:1:1)`; } });
+    expect(describeError(err).split(MARK).length).toBeLessThanOrEqual(2);
+  });
+
   test('호출 위치는 파일:줄:칸 이 있는 줄만 옮긴다', () => {
     const err = new Error('x');
     err.stack = `Error: x\n    at ${MARK}\n    at fn (/app/src/x.js:1:2)\n    at /app/src/y.js:3:4\n    at new Promise (<anonymous>)`;
@@ -240,16 +256,19 @@ describe('logFields', () => {
     expect(logFields({ at: new Date('2026-01-02T03:04:05Z'), bad: new Date('x') })).toBe('at=2026-01-02T03:04:05.000Z bad=<날짜 아님>');
   });
 
-  test('ObjectId 는 24자리 16진수로 읽힐 때만 글로 적는다', () => {
-    const id = { _bsontype: 'ObjectId', toString: () => '507f1f77bcf86cd799439011' };
-    const forged = { _bsontype: 'ObjectId', toString: () => MARK };
-    expect(logFields({ id, forged })).toBe('id=507f1f77bcf86cd799439011 forged=<object>');
+  test('ObjectId 는 12바이트를 직접 16진수로 적는다 — 값이 스스로 만드는 글(toString)은 쓰지 않는다', () => {
+    const { Types } = require('mongoose');
+    const real = new Types.ObjectId('507f1f77bcf86cd799439011');
+    const forged = { _bsontype: 'ObjectId', toString: () => MARK, id: MARK };
+    const array = Object.assign(['507f1f77bcf86cd799439011'], { _bsontype: 'ObjectId' });
+    expect(logFields({ real, forged, array })).toBe('real=507f1f77bcf86cd799439011 forged=<object> array=<array 1>');
+    expect(val(real)).toBe('507f1f77bcf86cd799439011');
   });
 
   test('ObjectId 인 척하는 값이 글로 바꿀 때 던져도 던지지 않는다 — 요청 처리가 로그 때문에 실패하지 않는다', () => {
     const value = { _bsontype: 'ObjectId', toString: null };
     expect(() => logFields({ seed: value })).not.toThrow();
-    expect(logFields({ seed: value, after: 1 })).toBe('seed=<읽을 수 없는 값> after=1');
+    expect(logFields({ seed: value, after: 1 })).toBe('seed=<object> after=1');
   });
 
   test('읽을 때 던지는 항목이 있어도 나머지는 적는다', () => {
@@ -293,7 +312,7 @@ describe('val', () => {
   });
 
   test('글은 한 줄로, 200자에서 자른다', () => {
-    expect(val('첫 줄\n둘째 줄\r\n셋째\u2028넷째')).toBe('첫 줄⏎둘째 줄⏎셋째⏎넷째');
+    expect(val('첫 줄\n둘째 줄\r\n셋째\u2028넷째\u0085다섯째')).toBe('첫 줄⏎둘째 줄⏎셋째⏎넷째⏎다섯째');
     const long = val('c'.repeat(5000));
     expect(long.length).toBeLessThan(230);
     expect(long).toContain('(5000자)');
@@ -315,7 +334,7 @@ describe('val', () => {
   test('읽으려 하면 던지는 값에도 던지지 않는다', () => {
     const revoked = Proxy.revocable({}, {}); revoked.revoke();
     expect(val(revoked.proxy)).toBe('<읽을 수 없는 값>');
-    expect(val({ _bsontype: 'ObjectId', toString: null })).toBe('<읽을 수 없는 값>');
+    expect(val({ _bsontype: 'ObjectId', toString: null })).toBe('<object>');
   });
 });
 

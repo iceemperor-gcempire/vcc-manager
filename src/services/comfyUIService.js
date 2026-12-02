@@ -8,32 +8,45 @@ const { describeConnectionTarget } = require('../utils/connectionTarget');
 // 본문의 글(입력 값 · 선택지 목록 · 예외 문구)은 옮기지 않는다 — 이 요약은 로그와 작업 기록, 사용자 화면까지 간다.
 // 그래서 응답이 준 글을 그대로 쓰지 않고, **우리가 아는 것과 맞춰 본 것만** 적는다:
 //   - 오류 종류: ComfyUI 가 쓰는 종류 이름 목록에 있는 것만 (그 밖은 other)
-//   - 노드 번호 · 입력 이름: 우리가 보낸 워크플로에 있는 것만. 노드 종류는 응답이 아니라 보낸 워크플로에서 읽는다
+//   - 노드: 우리가 보낸 워크플로에 있는 번호만. 노드 종류와 "어느 노드에서 이어졌는지"는 응답이 아니라 보낸 워크플로에서 읽는다
+//   - 입력 이름: 보낸 워크플로의 그 노드에 있는 이름. 빠진 필수 입력은 보낸 것에 없으니, 그 종류의 오류에서만
+//     짧은 식별자 꼴(영문 · 숫자 · 밑줄 64자)일 때 적는다 — 노드의 입력 정의를 여기서는 알 수 없어서 두는 유일한 예외다
 const COMFY_ERROR_TYPES = new Set([
   'prompt_no_outputs', 'prompt_outputs_failed_validation', 'invalid_prompt', 'missing_node_type',
   'required_input_missing', 'bad_linked_input', 'return_type_mismatch', 'exception_during_inner_validation',
-  'invalid_input_type', 'value_smaller_than_min', 'value_bigger_than_max', 'value_not_in_list',
+  'invalid_input_type', 'invalid_dynamic_input', 'value_smaller_than_min', 'value_bigger_than_max', 'value_not_in_list',
   'custom_validation_failed', 'exception_during_validation', 'dependency_cycle',
 ]);
 const MAX_SUMMARY_NODES = 10;
 const MAX_SUMMARY_ERRORS = 5;
+const MAX_SUMMARY_NAME = 80;
 
 function summarizeComfyError(data, workflow) {
   try {
     if (!data || typeof data !== 'object' || Array.isArray(data)) return '';
     const sent = workflow && typeof workflow === 'object' ? workflow : {};
     const has = (obj, key) => typeof key === 'string' && Object.prototype.hasOwnProperty.call(obj, key);
+    /** 우리 워크플로에서 읽은 이름도 한 줄 · 짧게만 적는다 */
+    const name = (value) => (typeof value === 'string' && /^[^\u0000-\u001f\u007f-\u009f\u2028\u2029]{1,80}$/.test(value) ? value : value === undefined ? '' : `(이름 ${MAX_SUMMARY_NAME}자 초과)`);
     const typeOf = (value) => (typeof value === 'string' && COMFY_ERROR_TYPES.has(value) ? value : 'other');
-    /** 보낸 워크플로에 있는 노드만 `번호 종류` 로. 종류는 보낸 워크플로의 값이다 */
+    const keyOf = (id) => (typeof id === 'number' ? String(id) : id);
+    /** 보낸 워크플로에 있는 노드만 `node 번호 종류` 로 */
     const nodeText = (id) => {
-      const key = typeof id === 'number' ? String(id) : id;
-      if (!has(sent, key)) return null;
-      const classType = sent[key] && typeof sent[key].class_type === 'string' ? sent[key].class_type : '';
+      const key = keyOf(id);
+      if (!has(sent, key) || !name(key)) return null;
+      const classType = sent[key] && typeof sent[key].class_type === 'string' ? name(sent[key].class_type) : '';
       return `node ${key}${classType ? ` ${classType}` : ''}`;
     };
-    const inputText = (id, name) => {
-      const key = typeof id === 'number' ? String(id) : id;
-      return has(sent, key) && sent[key] && sent[key].inputs && has(sent[key].inputs, name) ? name : null;
+    const inputsOf = (id) => (has(sent, keyOf(id)) && sent[keyOf(id)] && typeof sent[keyOf(id)].inputs === 'object' && sent[keyOf(id)].inputs) || {};
+    const inputText = (id, type, input) => {
+      if (typeof input !== 'string') return null;
+      if (has(inputsOf(id), input)) return name(input) || null;
+      return type === 'required_input_missing' && /^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(input) ? input : null;
+    };
+    /** 그 입력이 어느 노드에서 이어졌는지 — 보낸 워크플로의 연결([노드 번호, 출력 번호])에서 읽는다 */
+    const linkedText = (id, input) => {
+      const link = typeof input === 'string' && has(inputsOf(id), input) ? inputsOf(id)[input] : null;
+      return Array.isArray(link) && link.length === 2 ? nodeText(link[0]) : null;
     };
 
     const parts = [];
@@ -43,23 +56,23 @@ function summarizeComfyError(data, workflow) {
       parts.push(`type=${typeOf(top.type)}${where ? ` (${where})` : ''}`);
     }
     const nodeErrors = data.node_errors && typeof data.node_errors === 'object' && !Array.isArray(data.node_errors) ? Object.keys(data.node_errors) : [];
-    let unknownNodes = 0;
-    for (const nodeId of nodeErrors.slice(0, MAX_SUMMARY_NODES)) {
-      const where = nodeText(nodeId);
-      if (!where) { unknownNodes += 1; continue; }
+    const known = nodeErrors.filter((nodeId) => nodeText(nodeId));
+    for (const nodeId of known.slice(0, MAX_SUMMARY_NODES)) {
       const info = data.node_errors[nodeId];
       const errors = info && Array.isArray(info.errors) ? info.errors : [];
       const items = errors.slice(0, MAX_SUMMARY_ERRORS).map((e) => {
+        const type = typeOf(e && e.type);
         const extra = e && e.extra_info && typeof e.extra_info === 'object' ? e.extra_info : {};
-        const input = inputText(nodeId, extra.input_name);
-        const linked = Array.isArray(extra.linked_node) ? nodeText(extra.linked_node[0]) : null;
-        return `${typeOf(e && e.type)}${input ? `:${input}` : ''}${linked ? ` ← ${linked}` : ''}`;
+        const input = inputText(nodeId, type, extra.input_name);
+        const linked = input ? linkedText(nodeId, input) : null;
+        return `${type}${input ? `:${input}` : ''}${linked ? ` ← ${linked}` : ''}`;
       });
       if (errors.length > MAX_SUMMARY_ERRORS) items.push(`…(${errors.length}건 중 ${MAX_SUMMARY_ERRORS}건)`);
-      parts.push(`${where}${items.length ? ` [${items.join(', ')}]` : ''}`);
+      const outputs = info && Array.isArray(info.dependent_outputs) ? info.dependent_outputs.map(nodeText).filter(Boolean).slice(0, 3) : [];
+      parts.push(`${nodeText(nodeId)}${items.length ? ` [${items.join(', ')}]` : ''}${outputs.length ? ` → ${outputs.join(', ')}` : ''}`);
     }
-    if (unknownNodes) parts.push(`보낸 워크플로에 없는 노드 ${unknownNodes}개`);
-    if (nodeErrors.length > MAX_SUMMARY_NODES) parts.push(`…(노드 ${nodeErrors.length}개 중 ${MAX_SUMMARY_NODES}개)`);
+    if (known.length > MAX_SUMMARY_NODES) parts.push(`…(노드 ${known.length}개 중 ${MAX_SUMMARY_NODES}개)`);
+    if (nodeErrors.length > known.length) parts.push(`보낸 워크플로에 없는 노드 ${nodeErrors.length - known.length}개`);
     return parts.join(' · ');
   } catch {
     return '';
@@ -345,7 +358,7 @@ const submitWorkflow = async (serverUrl, workflowJson, progressCallback, executi
   const clientId = uuidv4();
   if (signal?.aborted) throw cancelledError();
 
-  console.log(`🔗 ComfyUI Service: Connecting to ${describeConnectionTarget(serverUrl)}`);
+  console.log(`🔗 ComfyUI Service: Connecting to ${val(describeConnectionTarget(serverUrl))}`);
   console.log(`🆔 Client ID: ${val(clientId)}`);
 
   let ws = null;
@@ -608,10 +621,9 @@ const submitWorkflow = async (serverUrl, workflowJson, progressCallback, executi
     if (error.code === 'ERR_CANCELED' && signal?.aborted) throw error;   // 취소는 제출 실패가 아니다 (#1327)
     // 400 등의 원인(검증 종류 · 어느 노드의 어느 입력인지)은 남기되, 응답 본문을 통째로 옮기지 않는다 (#1410)
     const cause = summarizeComfyError(error.response?.data, workflowJson);
-    if (cause) {
-      console.error(`❌ ComfyUI 거절 사유: ${val(cause)}`);
-    }
-    throw new Error(`Failed to submit workflow: ${errorMessage(error)}${cause ? ` | ${cause}` : ''}`);
+    const failure = new Error(`Failed to submit workflow: ${errorMessage(error)}${cause ? ` | ${cause}` : ''}`);
+    if (cause) logError('❌ ComfyUI 가 작업을 거절했다:', failure);
+    throw failure;
   }
 };
 

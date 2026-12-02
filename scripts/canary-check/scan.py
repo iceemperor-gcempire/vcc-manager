@@ -16,6 +16,12 @@ def files(rel):
     for r, _, fs in os.walk(p):
         for f in fs: yield os.path.join(r, f)
 data = {g: [(f, open(f, 'rb').read()) for rel in rels for f in files(rel)] for g, rels in groups.items()}
+# 모은 것이 비어 있으면 0 은 아무 뜻이 없다
+empty = [g for g, items in data.items() if g not in ('log:mongo', 'log:redis') and sum(len(b) for _, b in items) == 0]
+if empty:
+    print('[canary] 모으지 못한 곳이 있다: ' + ', '.join(empty)); sys.exit(2)
+if not m:
+    print('[canary] 재설정 메일에서 토큰을 찾지 못했다'); sys.exit(2)
 detail = len(sys.argv) > 1
 print('%-24s' % 'name', ' '.join('%-11s' % g for g in groups))
 for name, val in sorted(M.items()):

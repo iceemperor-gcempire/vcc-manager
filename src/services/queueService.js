@@ -48,7 +48,7 @@ const initializeQueues = async () => {
     // Parse Redis URL or use default
     const redisUrl = process.env.REDIS_URL || 'redis://localhost:6379';
     // 주소를 그대로 찍지 않는다 — 비밀번호가 주소 안에 있다 (#1400)
-    console.log(`Connecting to Redis: ${describeConnectionTarget(redisUrl)}`);
+    console.log(`Connecting to Redis: ${val(describeConnectionTarget(redisUrl))}`);
     
     // 읽지 못하는 주소면 주소를 담지 않은 오류가 난다 — 아래 catch 와 서버 시작 로그가 오류를 그대로 찍는다 (#1400)
     const parsed = parseRedisUrl(redisUrl);
@@ -380,7 +380,7 @@ async function handleComfyUIWorkflow({ workboardData, inputData, job, jobId, sig
   }
 
   console.log(`🚀 Submitting workflow to ComfyUI for job ${val(jobId)} with seed: ${val(actualSeed)}`);
-  console.log(`🔗 ComfyUI Server: ${describeConnectionTarget(workboardData.serverUrl)}`);
+  console.log(`🔗 ComfyUI Server: ${val(describeConnectionTarget(workboardData.serverUrl))}`);
   console.log(`📝 Workflow nodes: ${val(Object.keys(workflowJson || {}).length)}`);
 
   const result = await comfyUIService.submitWorkflow(

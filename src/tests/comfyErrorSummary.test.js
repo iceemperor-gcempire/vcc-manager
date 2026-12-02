@@ -25,14 +25,14 @@ const rejected = () => ({
         extra_info: { input_name: 'ckpt_name', input_config: [[MARK]], received_value: MARK },
       }],
     },
-    7: { class_type: 'KSampler', errors: [{ type: 'required_input_missing', extra_info: { input_name: 'seed' } }] },
+    7: { class_type: 'KSampler', errors: [{ type: 'required_input_missing', extra_info: { input_name: 'positive' } }] },
   },
 });
 
 describe('summarizeComfyError', () => {
   test('오류 종류 · 노드 번호와 종류 · 입력 이름을 남긴다 — 노드 종류는 보낸 워크플로에서 읽는다', () => {
     expect(summarizeComfyError(rejected(), workflow())).toBe(
-      'type=prompt_outputs_failed_validation · node 7 KSampler [required_input_missing:seed] · node 12 CheckpointLoaderSimple [value_not_in_list:ckpt_name]'
+      'type=prompt_outputs_failed_validation · node 7 KSampler [required_input_missing:positive] · node 12 CheckpointLoaderSimple [value_not_in_list:ckpt_name]'
     );
   });
 
@@ -47,9 +47,30 @@ describe('summarizeComfyError', () => {
     expect(summarizeComfyError(data, workflow())).toBe('type=missing_node_type (node 12 CheckpointLoaderSimple)');
   });
 
-  test('이어진 입력이 틀렸을 때: 어느 노드에서 온 것인지 남긴다', () => {
-    const data = { node_errors: { 7: { errors: [{ type: 'return_type_mismatch', extra_info: { input_name: 'model', linked_node: ['12', 0], received_type: MARK } }] } } };
+  test('이어진 입력이 틀렸을 때: 어느 노드에서 온 것인지 남긴다 — 응답이 아니라 보낸 워크플로의 연결에서 읽는다', () => {
+    // 응답은 다른 노드(7 자신)를 가리키지만, 보낸 워크플로에서 model 은 12 에 이어져 있다
+    const data = { node_errors: { 7: { errors: [{ type: 'return_type_mismatch', extra_info: { input_name: 'model', linked_node: ['7', 0], received_type: MARK } }] } } };
     expect(summarizeComfyError(data, workflow())).toBe('node 7 KSampler [return_type_mismatch:model ← node 12 CheckpointLoaderSimple]');
+  });
+
+  test('빠진 필수 입력의 이름은 보낸 워크플로에 없으니, 짧은 식별자 꼴일 때만 적는다 — 다른 종류의 오류에서는 적지 않는다', () => {
+    const missing = (input, type = 'required_input_missing') => summarizeComfyError({ node_errors: { 7: { errors: [{ type, extra_info: { input_name: input } }] } } }, workflow());
+    expect(missing('latent_image')).toBe('node 7 KSampler [required_input_missing:latent_image]');
+    expect(missing(`bad name ${MARK}`)).toBe('node 7 KSampler [required_input_missing]');
+    expect(missing('a'.repeat(65))).toBe('node 7 KSampler [required_input_missing]');
+    expect(missing(`x\n${MARK}`)).toBe('node 7 KSampler [required_input_missing]');
+    expect(missing('latent_image', 'value_not_in_list')).toBe('node 7 KSampler [value_not_in_list]');
+  });
+
+  test('영향받는 출력 노드를 남긴다 (보낸 워크플로에 있는 것만, 3개까지)', () => {
+    const data = { node_errors: { 12: { errors: [{ type: 'value_not_in_list', extra_info: { input_name: 'ckpt_name' } }], dependent_outputs: ['7', MARK, '999'] } } };
+    expect(summarizeComfyError(data, workflow())).toBe('node 12 CheckpointLoaderSimple [value_not_in_list:ckpt_name] → node 7 KSampler');
+  });
+
+  test('보낸 워크플로의 이름이 여러 줄이거나 길면 그대로 적지 않는다', () => {
+    const sent = { 1: { class_type: `A\n${MARK}`, inputs: {} }, 2: { class_type: 'B'.repeat(500), inputs: {} } };
+    const text = summarizeComfyError({ node_errors: { 1: { errors: [] }, 2: { errors: [] } } }, sent);
+    expect(text).toBe('node 1 (이름 80자 초과) · node 2 (이름 80자 초과)');
   });
 
   test('모르는 종류 이름은 other 로 — 식별자처럼 생겼어도 옮기지 않는다', () => {
@@ -60,6 +81,9 @@ describe('summarizeComfyError', () => {
   });
 
   test('보낸 워크플로에 없는 노드는 개수만 적는다', () => {
+    // 없는 노드가 앞에 많이 와도 실제 노드를 밀어내지 못한다
+    const ghosts = Object.fromEntries(Array.from({ length: 30 }, (_, i) => [`ghost${i}`, { errors: [{ type: 'value_not_in_list' }] }]));
+    expect(summarizeComfyError({ node_errors: { ...ghosts, 7: { errors: [] } } }, workflow())).toBe('node 7 KSampler · 보낸 워크플로에 없는 노드 30개');
     const data = { node_errors: { [SAFE_LOOKING]: { errors: [{ type: 'value_not_in_list' }] }, 999: { errors: [] }, 7: { errors: [] } } };
     const text = summarizeComfyError(data, workflow());
     expect(text).toBe('node 7 KSampler · 보낸 워크플로에 없는 노드 2개');

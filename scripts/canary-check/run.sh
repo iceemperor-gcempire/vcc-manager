@@ -20,17 +20,27 @@ REPO="$(cd "$HERE/../.." && pwd)"
 KEEP=0
 [ "${1:-}" = "--keep" ] && KEEP=1
 export CANARY_WORK="${CANARY_WORK:-$(mktemp -d)}"
+# 앞선 실행의 산출물이 섞여 세어지지 않게 비우고 시작한다
+rm -rf "${CANARY_WORK:?}/out"
 mkdir -p "$CANARY_WORK/out/logs" "$CANARY_WORK/out/redis" "$CANARY_WORK/out/mongo" "$CANARY_WORK/out/backup" "$CANARY_WORK/out/mail"
 
-dc() { docker compose -f "$HERE/docker-compose.yml" --env-file "$CANARY_WORK/canary.env" "$@"; }
+python3 "$HERE/gen.py"
+
+# 이 셸에 있는 값(JWT_SECRET · COMPOSE_PROJECT_NAME …)이 표식이나 프로젝트 이름을 덮어쓰지 못하게, 환경을 비우고 부른다.
+# 프로젝트 이름은 늘 vcc-canary — 다른 구성의 컨테이너 · 볼륨에 닿지 않는다
+dc() {
+  env -i PATH="$PATH" HOME="$HOME" ${DOCKER_HOST:+DOCKER_HOST="$DOCKER_HOST"} ${DOCKER_CONFIG:+DOCKER_CONFIG="$DOCKER_CONFIG"} \
+    docker compose -p vcc-canary -f "$HERE/docker-compose.yml" --env-file "$CANARY_WORK/canary.env" "$@"
+}
+if [ -n "$(dc ps -q 2>/dev/null)" ]; then echo "[canary] 이미 떠 있는 vcc-canary 구성이 있다 — 끝난 뒤 다시 돌린다 (--keep 으로 남긴 것이면 docker compose -p vcc-canary down -v)"; exit 2; fi
 down() { [ "$KEEP" = 1 ] || dc down -v >/dev/null 2>&1 || true; }
 trap down EXIT
+
 
 echo "[canary] 이미지 빌드 (작업 트리)"
 docker build -q -f "$REPO/Dockerfile.backend" -t vcc-canary-backend:local "$REPO" >/dev/null
 docker build -q -f "$REPO/Dockerfile.mcp" -t vcc-canary-mcp:local "$REPO" >/dev/null
 
-python3 "$HERE/gen.py"
 dc up -d >/dev/null 2>&1
 
 code=000
@@ -47,7 +57,7 @@ python3 "$HERE/driver.py" "$REPO"
 
 echo "[canary] 수집"
 for s in backend mcp-server mongodb redis; do dc logs --no-log-prefix "$s" > "$CANARY_WORK/out/logs/$s.txt" 2>&1; done
-dc exec -T stub cat /tmp/mail.txt > "$CANARY_WORK/out/mail/mail.txt" 2>/dev/null || true
+dc exec -T stub cat /tmp/mail.txt > "$CANARY_WORK/out/mail/mail.txt"
 ( set -a; . "$CANARY_WORK/canary.env"; set +a
   dc exec -T -e REDISCLI_AUTH="$REDIS_PASSWORD" redis sh -c 'redis-cli --no-auth-warning --scan | while read k; do t=$(redis-cli --no-auth-warning type "$k"); echo "### $k ($t)"; case $t in string) redis-cli --no-auth-warning get "$k";; hash) redis-cli --no-auth-warning hgetall "$k";; list) redis-cli --no-auth-warning lrange "$k" 0 -1;; set) redis-cli --no-auth-warning smembers "$k";; zset) redis-cli --no-auth-warning zrange "$k" 0 -1 withscores;; esac; done' ) > "$CANARY_WORK/out/redis/all.txt"
 dc exec -T mongodb sh -c 'mongodump --quiet -u admin -p "$MONGO_INITDB_ROOT_PASSWORD" --authenticationDatabase admin --archive' > "$CANARY_WORK/out/mongo/dump.archive"

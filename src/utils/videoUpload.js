@@ -128,7 +128,7 @@ const remuxMkvToMp4 = (srcPath) =>
           fs.promises.unlink(outPath).catch(() => {});
           const err = new Error('MKV 영상의 코덱을 MP4 로 재포장할 수 없습니다. H.264/AAC 로 인코딩된 파일이거나 MP4·WebM·MOV 형식을 사용해 주세요.');
           err.status = 400;
-          console.warn(`⚠️ MKV remux 실패: ${val(String(stderr || errorMessage(error)).slice(-400))}`);
+          console.warn(`⚠️ MKV remux 실패: ${val(String(stderr || errorMessage(error)).slice(-200))}`);
           return reject(err);
         }
         resolve(outPath);

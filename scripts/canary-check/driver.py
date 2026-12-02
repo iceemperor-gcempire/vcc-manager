@@ -75,7 +75,7 @@ for st, fmt, tpl in (('OpenAI Compatible', 'text', 'OpenAI Compatible-text'), ('
     c, r, _ = api('POST', '/workboards', t, label='board-create')
     bid = dig(r, 'data', 'workboard', '_id') or dig(r, 'data', '_id') or dig(r, 'workboard', '_id')
     boards[tpl] = (bid, t)
-    if not bid: print('board create failed', tpl, c, str(r)[:300])
+    if not bid: print('board create failed', tpl, c)
 def defaults(t):
     d = {}
     for f in t['additionalInputFields']:
@@ -112,7 +112,7 @@ for m in ('ok', 'e401', 'e500', 'garbage'):
         jid = dig(r, 'job', 'id') or dig(r, 'data', 'job', '_id') or dig(r, 'job', '_id') or dig(r, 'data', '_id') or dig(r, 'jobId') or dig(r, 'data', 'jobId')
         st = wait_job(jid, 'jobstatus-' + m) if jid else 'nojob'
         results.append(('image', tpl, m, c, st))
-        if not jid and m == 'ok': print('image submit', tpl, c, str(r)[:300])
+        if not jid and m == 'ok': print('image submit failed', tpl, c)
 # G. 비밀번호 재설정 (메일 성공·실패)
 mode('ok'); api('POST', '/auth/forgot-password', {'email': 'canary-admin@example.com'}, auth=None, label='forgot-ok')
 mode('smtpfail'); api('POST', '/auth/forgot-password', {'email': 'canary-user@example.com'}, auth=None, label='forgot-smtpfail')
@@ -149,8 +149,25 @@ if bj:
         bst = dig(r, 'data', 'status') or dig(r, 'status') or dig(r, 'data', 'job', 'status')
         if bst in ('completed', 'failed'): break
         time.sleep(2)
-else: print('backup start', c, str(r)[:200])
+else: print('backup start failed', c)
 json.dump(DYN, open(os.path.join(D, 'dynamic.json'), 'w'))
 from collections import Counter
 print('steps', len(steps)); print('codes', sorted(Counter('%s:%s' % (l.split('-')[0], c) for l, c in steps).items()))
 print('results', results); print('backup', bst)
+
+# 흐름이 실제로 돌았는지 — 돌지 않았으면 "표식이 없다"가 아니라 "안 봤다"다. 그때는 실패로 끝낸다
+ok_text = sum(1 for r in results if r[0] == 'text' and r[2] == 'ok' and r[3] == 200)
+done_image = sum(1 for r in results if r[0] == 'image' and r[2] == 'ok' and r[4] == 'completed')
+failed_image = sum(1 for r in results if r[0] == 'image' and r[2] != 'ok' and r[4] == 'failed')
+mcp_calls = sum(1 for l, c in steps if l.startswith('mcp-text') and c == 200)
+problems = []
+if len(boards) != 4 or not all(b[0] for b in boards.values()): problems.append('작업판 4개를 만들지 못했다')
+if ok_text != 2: problems.append('정상 텍스트 작업 %d/2' % ok_text)
+if done_image != 2: problems.append('정상 이미지 작업 %d/2' % done_image)
+if failed_image != 6: problems.append('실패 이미지 작업 %d/6' % failed_image)
+if not sid or mcp_calls != 4: problems.append('MCP 도구 호출 %d/4' % mcp_calls)
+if bst != 'completed': problems.append('백업이 끝나지 않았다')
+if not any(l == 'forgot-ok' and c == 200 for l, c in steps): problems.append('재설정 메일을 보내지 못했다')
+if problems:
+    print('[canary] 점검이 성립하지 않는다: ' + ' · '.join(problems))
+    sys.exit(2)

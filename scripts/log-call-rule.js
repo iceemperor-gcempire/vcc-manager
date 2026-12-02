@@ -11,7 +11,9 @@
 //   - process.stdout / process.stderr 에 직접 쓰는 것
 //   - 로그 글 안에서 객체를 통째로 글로 바꾸는 것 (JSON.stringify · inspect · util.format)
 //
-// 이 검사는 실수로 값이 새는 것을 막는다. 작정하고 돌아가는 코드(값을 여러 함수에 거쳐 넘기는 것)까지 따라가지는 않는다.
+// 이 검사는 **실수로** 값이 새는 것을 막는다. 작정하고 돌아가는 코드까지 따라가지는 않는다 — 예를 들어
+// console 을 계산된 이름으로 꺼내는 것, 값을 먼저 글로 바꿔 val 에 넣는 것(그래도 val 이 한 줄 · 길이 제한은 건다),
+// 로그 함수를 다른 객체에 담아 부르는 것. 그런 코드는 리뷰에서 본다.
 // scripts/ 는 운영자가 터미널에서 돌리는 도구라 대상이 아니다.
 
 const fs = require('fs');
@@ -23,14 +25,16 @@ const ROOT = path.join(__dirname, '..');
 const CHECKED_DIRS = ['src', 'mcp-server/src'];
 const LOG_METHODS = new Set(['log', 'info', 'warn', 'error', 'debug']);
 
-/** 값을 로그 글로 바꿔도 되는 함수 — 모듈(파일 이름) → 내보낸 이름 */
+/** 값을 로그 글로 바꿔도 되는 함수 — 파일(저장소 기준 경로) → 내보낸 이름. 모두 "던지지 않고, 한 줄 · 정해 둔 길이 안"을 지킨다 */
 const FORMATTERS = {
-  logError: ['val', 'errorMessage', 'logFields', 'logKeys'],
-  connectionTarget: ['describeConnectionTarget'],
-  accessLog: ['safeUrl'],
+  'src/utils/logError.js': ['val', 'errorMessage', 'logFields', 'logKeys'],
+  'mcp-server/src/utils/logError.js': ['val', 'errorMessage', 'logFields', 'logKeys'],
 };
 /** 글을 받는 로그 함수 — 첫 인자가 글이어야 한다 */
-const LOG_FUNCTIONS = { logError: ['logError', 'logWarn'] };
+const LOG_FUNCTIONS = {
+  'src/utils/logError.js': ['logError', 'logWarn'],
+  'mcp-server/src/utils/logError.js': ['logError', 'logWarn'],
+};
 
 /** 오류를 찍는 한 곳과 그 사본 — 여기만 만들어 둔 글을 변수로 넘긴다 */
 const THE_ONE_PLACE = 'src/utils/logError.js';
@@ -55,18 +59,23 @@ function listSourceFiles(dirs = CHECKED_DIRS, root = ROOT) {
 
 const parse = (code) => parser.parse(code, { sourceType: 'unambiguous', plugins: ['jsx'] });
 
-const moduleName = (source) => (typeof source === 'string' && /^\.{1,2}\//.test(source) ? path.basename(source).replace(/\.[cm]?js$/, '') : null);
+/** 가져오기 경로가 가리키는 파일 (저장소 기준). 상대 경로만 본다 — 패키지 이름은 우리 파일이 아니다 */
+const moduleName = (source, fromRel) => {
+  if (typeof source !== 'string' || !/^\.{1,2}\//.test(source) || !fromRel) return null;
+  const target = path.posix.normalize(path.posix.join(path.posix.dirname(fromRel), source));
+  return /\.[cm]?js$/.test(target) ? target : `${target}.js`;
+};
 
 /**
  * 이 이름이 어느 모듈의 무엇을 가리키는가 — `const { a } = require('./x')` 나 `import { a } from './x.js'` 로 가져온 것만 답한다.
  * @returns {{ module: string, imported: string } | null}
  */
-function importedFrom(scope, name) {
+function importedFrom(scope, name, fromRel) {
   const binding = scope.getBinding(name);
   if (!binding) return null;
   const node = binding.path.node;
   if (binding.path.isImportSpecifier()) {
-    const mod = moduleName(binding.path.parent.source.value);
+    const mod = moduleName(binding.path.parent.source.value, fromRel);
     const imported = node.imported.type === 'Identifier' ? node.imported.name : node.imported.value;
     return mod ? { module: mod, imported } : null;
   }
@@ -76,7 +85,7 @@ function importedFrom(scope, name) {
       && !binding.path.scope.getBinding('require') && init.arguments.length === 1 && init.arguments[0].type === 'StringLiteral';
     if (!isRequire) return null;
     const prop = node.id.properties.find((p) => p.type === 'ObjectProperty' && p.value.type === 'Identifier' && p.value.name === name);
-    const mod = moduleName(init.arguments[0].value);
+    const mod = moduleName(init.arguments[0].value, fromRel);
     if (!prop || prop.computed || prop.key.type !== 'Identifier' || !mod) return null;
     return { module: mod, imported: prop.key.name };
   }
@@ -88,9 +97,10 @@ const isListed = (table, from) => !!from && Array.isArray(table[from.module]) &&
 /**
  * 소스 한 벌에서 규칙에 어긋나는 로그 호출을 찾는다.
  * @param {string} code
+ * @param {string} rel 이 소스의 저장소 기준 경로 — 가져오기 경로가 어느 파일을 가리키는지 풀 때 쓴다
  * @returns {Array<{ line: number, reason: string, text: string }>}
  */
-function findLogCallViolations(code) {
+function findLogCallViolations(code, rel = 'src/services/example.js') {
   const found = [];
   const ast = parse(code);
   const report = (node, reason) => {
@@ -100,7 +110,7 @@ function findLogCallViolations(code) {
 
   const isFormatterCall = (path_) => {
     const node = path_.node;
-    return node.type === 'CallExpression' && node.callee.type === 'Identifier' && isListed(FORMATTERS, importedFrom(path_.scope, node.callee.name));
+    return node.type === 'CallExpression' && node.callee.type === 'Identifier' && isListed(FORMATTERS, importedFrom(path_.scope, node.callee.name, rel));
   };
 
   /** 글인가 — 문자열, 또는 끼워 넣는 자리가 전부 정해 둔 함수 호출인 템플릿 */
@@ -168,7 +178,7 @@ function findLogCallViolations(code) {
       }
       const args = p.get('arguments');
       // logError(글, err) · logWarn(글, err)
-      if (callee.type === 'Identifier' && isListed(LOG_FUNCTIONS, importedFrom(p.scope, callee.name))) {
+      if (callee.type === 'Identifier' && isListed(LOG_FUNCTIONS, importedFrom(p.scope, callee.name, rel))) {
         if (args.length === 0 || args[0].node.type === 'SpreadElement') { report(p.node, '첫 인자가 글이 아니다'); return; }
         checkText(args[0], p.node);
         return;

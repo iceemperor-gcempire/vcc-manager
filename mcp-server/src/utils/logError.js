@@ -33,7 +33,7 @@ const clip = (text, max) => (text.length > max ? `${text.slice(0, max)}…(${tex
 
 /** 한 줄로 — 줄바꿈과 제어 문자를 표시로 바꾼다. 로그 한 줄이 여러 줄처럼 보이게 만들 수 없다 */
 // eslint-disable-next-line no-control-regex
-const oneLine = (text, max) => clip(text, max).replace(/[\u0000-\u001f\u007f\u2028\u2029]+/g, '⏎');
+const oneLine = (text, max) => clip(text, max).replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, '⏎');
 
 const kindOf = (value) => {
   if (value === null || value === undefined) return '<없음>';
@@ -54,6 +54,8 @@ function readError(err, withStack) {
   if (typeof err !== 'object' && typeof err !== 'function') return { text: kindOf(err) };
   if (!(err instanceof Error)) return { text: kindOf(err) };
 
+  // 스택을 먼저 읽는다 — 처음 읽을 때 종류 · 문구를 다시 묻는 엔진이 있어, 그 뒤에 읽은 값이 스택 속 문구와 같다
+  const rawStack = withStack ? err.stack : undefined;
   const rawName = err.name;
   const rawMessage = err.message;
   const rawCode = err.code;
@@ -63,7 +65,6 @@ function readError(err, withStack) {
   const ownStatusCode = err.statusCode;
   const cause = err.cause;
   const causeCode = cause && typeof cause === 'object' ? cause.code : undefined;
-  const rawStack = withStack ? err.stack : undefined;
 
   const name = typeof rawName === 'string' && /^[\w$]{1,60}$/.test(rawName) ? rawName : 'Error';
   const message = typeof rawMessage === 'string' ? oneLine(rawMessage, MAX_TEXT) : kindOf(rawMessage);
@@ -76,8 +77,10 @@ function readError(err, withStack) {
   let frames = [];
   if (typeof rawStack === 'string') {
     // 스택은 "종류: 문구" 뒤에 호출 위치가 이어진다. 문구에 든 줄이 호출 위치처럼 보여도 옮기지 않도록 문구 뒤부터 본다
-    const at = typeof rawMessage === 'string' && rawMessage ? rawStack.indexOf(rawMessage) : -1;
-    const rest = at >= 0 ? rawStack.slice(at + rawMessage.length) : rawStack;
+    // 문구를 스택에서 찾지 못하면(스택을 만든 뒤 문구가 바뀐 오류) 어디까지가 문구인지 알 수 없다 — 그때는 옮기지 않는다
+    const hasMessage = typeof rawMessage === 'string' && rawMessage !== '';
+    const at = hasMessage ? rawStack.indexOf(rawMessage) : -1;
+    const rest = at >= 0 ? rawStack.slice(at + rawMessage.length) : (hasMessage ? '' : rawStack);
     // 호출 위치는 `at 함수 (파일:줄:칸)` 이나 `at 파일:줄:칸` 꼴만 — 위치가 없는 줄은 옮기지 않는다
     frames = rest.slice(0, 20000).split('\n').filter((line) => /^\s+at .*:\d+:\d+\)?$/.test(line) || /^\s+at .*\((native|<anonymous>)\)$/.test(line))
       .slice(0, MAX_FRAMES).map((line) => oneLine(line, MAX_FRAME));
@@ -118,9 +121,11 @@ function fieldValue(value) {
     const time = Date.prototype.getTime.call(value);
     return Number.isNaN(time) ? '<날짜 아님>' : new Date(time).toISOString();
   }
-  if (typeof value === 'object' && value._bsontype === 'ObjectId') {
-    const hex = String(value);
-    return typeof hex === 'string' && /^[0-9a-f]{24}$/i.test(hex) ? hex : '<object>';
+  // ObjectId 는 값이 스스로 만드는 글(toString)을 쓰지 않고, 12바이트를 직접 16진수로 적는다
+  if (typeof value === 'object' && !Array.isArray(value) && value._bsontype === 'ObjectId') {
+    const bytes = value.id;
+    if (bytes instanceof Uint8Array && bytes.length === 12) return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+    return '<object>';
   }
   return kindOf(value);
 }

@@ -21,7 +21,7 @@ describe('로그 글에 끼워 넣는 값은 정해 둔 함수를 거친다', ()
     for (const file of files) {
       const rel = path.relative(ROOT, file).split(path.sep).join('/');
       if (isTheOnePlace(rel)) continue;
-      for (const v of findLogCallViolations(fs.readFileSync(file, 'utf8'))) {
+      for (const v of findLogCallViolations(fs.readFileSync(file, 'utf8'), rel)) {
         violations.push(`${rel}:${v.line} ${v.reason} — ${v.text}`);
       }
     }
@@ -29,19 +29,16 @@ describe('로그 글에 끼워 넣는 값은 정해 둔 함수를 거친다', ()
   });
 
   test('오류를 찍는 한 곳만 만들어 둔 글을 변수로 넘긴다 — 그 밖의 예외는 없다', () => {
-    const own = findLogCallViolations(fs.readFileSync(path.join(ROOT, THE_ONE_PLACE), 'utf8')).map((v) => v.text);
+    const own = findLogCallViolations(fs.readFileSync(path.join(ROOT, THE_ONE_PLACE), 'utf8'), THE_ONE_PLACE).map((v) => v.text);
     expect(own).toEqual(['console.error(line(message, err))', 'console.warn(line(message, err))']);
-    expect(findLogCallViolations(fs.readFileSync(path.join(ROOT, THE_ONE_PLACE_MIRROR), 'utf8')).map((v) => v.text)).toEqual(own);
+    expect(findLogCallViolations(fs.readFileSync(path.join(ROOT, THE_ONE_PLACE_MIRROR), 'utf8'), THE_ONE_PLACE_MIRROR).map((v) => v.text)).toEqual(own);
   });
 
   test('정해 둔 함수는 실제로 그 모듈이 내보낸다', () => {
-    const exported = {
-      logError: require('../utils/logError'),
-      connectionTarget: require('../utils/connectionTarget'),
-      accessLog: require('../utils/accessLog'),
-    };
-    for (const [mod, names] of Object.entries(FORMATTERS)) {
-      for (const name of names) expect(typeof exported[mod][name]).toBe('function');
+    expect(Object.keys(FORMATTERS).sort()).toEqual([THE_ONE_PLACE_MIRROR, THE_ONE_PLACE].sort());
+    const exported = require('../utils/logError');
+    for (const names of Object.values(FORMATTERS)) {
+      for (const name of names) expect(typeof exported[name]).toBe('function');
     }
   });
 
@@ -65,7 +62,7 @@ describe('규칙이 잡는 것 · 넘기는 것', () => {
     ['console.log(`작업 ${val(id)} 끝`);'],
     ['console.error(`작업 ${val(id)} 실패: ${errorMessage(error)}`);'],
     ['console.warn(`값: ${logFields({ id, count })} 이름: ${logKeys(body)}`);'],
-    ['console.log(`붙는 곳: ${describeConnectionTarget(url)}`);'],
+    ['console.log(`붙는 곳: ${val(describeConnectionTarget(url))}`);'],
     ["console.log(`건수 ${val(items.length)} ${val(flag ? `뒤 ${b}` : '없음')}`);"],
     ["logError('작업 실패:', error);"],
     ['logWarn(`작업 ${val(id)} 넘어감:`, error);'],
@@ -94,6 +91,7 @@ describe('규칙이 잡는 것 · 넘기는 것', () => {
     ['function f() { const val = (x) => JSON.stringify(x); console.log(`값 ${val(body)}`); }', '값을 글에 직접 끼워 넣는다'],
     ['function f(errorMessage) { console.log(`값 ${errorMessage(e)}`); }', '값을 글에 직접 끼워 넣는다'],
     ['console.log(`값 ${other.val(x)}`);', '값을 글에 직접 끼워 넣는다'],
+    ['console.log(`붙는 곳: ${describeConnectionTarget(url)}`);', '값을 글에 직접 끼워 넣는다'],
     // 글이 아닌 인자
     ["console.error('실패:', error);", '인자가 2개'],
     ['console.log(error);', '인자가 글이 아니다'],
@@ -152,9 +150,18 @@ describe('규칙이 잡는 것 · 넘기는 것', () => {
     expect(findLogCallViolations("import c from 'node:console';\n").map((v) => v.reason)).toEqual(['console 모듈을 가져온다']);
   });
 
-  test('다른 모듈에서 같은 이름을 가져온 것은 정해 둔 함수가 아니다', () => {
-    const code = "const { val } = require('../utils/other');\nconsole.log(`값 ${val(x)}`);\n";
-    expect(findLogCallViolations(code).some((v) => v.reason.includes('값을 글에 직접 끼워 넣는다'))).toBe(true);
+  test('가져온 파일이 정확히 그 파일이어야 한다 — 이름이 같은 다른 파일 · 다른 폴더는 아니다', () => {
+    const from = (source, rel) => findLogCallViolations(`const { val } = require('${source}');\nconsole.log(\`값 \${val(x)}\`);\n`, rel).length;
+    expect(from('../utils/logError', 'src/services/a.js')).toBe(0);
+    expect(from('./utils/logError', 'src/server.js')).toBe(0);
+    expect(from('../utils/logError.js', 'src/services/a.js')).toBe(0);
+    expect(from('../utils/other', 'src/services/a.js')).toBe(1);
+    expect(from('../legacy/logError', 'src/services/a.js')).toBe(1);
+    expect(from('./barrel/logError', 'src/services/a.js')).toBe(1);
+    expect(from('../utils/logError.cjs', 'src/services/a.js')).toBe(1);
+    expect(from('../utils/logError', 'src/a.js')).toBe(1);                      // src/a.js 에서 ../utils 는 저장소 밖 utils 다
+    expect(from('../utils/logError', 'mcp-server/src/tools/a.js')).toBe(0);    // MCP 서버는 자기 사본을 쓴다
+    expect(from('../../../src/utils/logError', 'mcp-server/src/tools/a.js')).toBe(0);
   });
 
   test('어긋난 줄 번호를 알려 준다', () => {
