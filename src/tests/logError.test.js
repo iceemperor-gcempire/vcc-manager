@@ -70,7 +70,7 @@ describe('describeError · errorMessage', () => {
   });
 
   test('바뀐 문구가 옛 문구의 앞부분이거나 빈 글이어도 옛 문구가 호출 위치로 나오지 않는다', () => {
-    for (const next of ['옛', '']) {
+    for (const next of ['옛', '옛 문', '']) {
       const err = new Error(`옛 문구\n    at ${MARK} (/x.js:1:1)`);
       void err.stack;
       err.message = next;
@@ -84,6 +84,11 @@ describe('describeError · errorMessage', () => {
     const lines = describeError(err).split('\n');
     expect(lines[0]).toBe('AxiosError: boom');
     expect(lines.length).toBeGreaterThan(1);
+  });
+
+  test('문구가 종류 이름과 같은 글이어도 호출 위치를 남긴다', () => {
+    expect(describeError(new Error('Error')).split('\n').length).toBeGreaterThan(1);
+    expect(describeError(new TypeError('TypeError: x')).split('\n').length).toBeGreaterThan(1);
   });
 
   test('문구가 없는 오류도 호출 위치를 남긴다', () => {

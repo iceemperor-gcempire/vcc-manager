@@ -1283,7 +1283,7 @@ const saveGeneratedMedia = async (jobId, mediaItems, inputData, mediaType, workb
         try {
           const { probeAudioMetadata } = require('../utils/audioUpload');
           metadata = await probeAudioMetadata(filePath);
-          console.log(`audio ${val(i + 1)} metadata: ${logFields(metadata)}`);
+          console.log(`audio ${val(i + 1)} metadata: ${logFields({ duration: metadata?.duration, format: metadata?.format, sampleRate: metadata?.sampleRate, channels: metadata?.channels })}`);
         } catch (audioMetaError) {
           console.warn(`Failed to extract audio metadata for ${val(i + 1)}: ${errorMessage(audioMetaError)}`);
         }
@@ -1296,7 +1296,7 @@ const saveGeneratedMedia = async (jobId, mediaItems, inputData, mediaType, workb
           const { probeVideoMetadata } = require('../utils/videoUpload');
           const probed = await probeVideoMetadata(filePath);
           metadata = { ...metadata, ...probed };
-          console.log(`video ${val(i + 1)} metadata: ${logFields(metadata)}`);
+          console.log(`video ${val(i + 1)} metadata: ${logFields({ duration: metadata?.duration, width: metadata?.width, height: metadata?.height, fps: metadata?.fps, hasAudio: metadata?.hasAudio })}`);
         } catch (videoMetaError) {
           console.warn(`Failed to extract video metadata for ${val(i + 1)}: ${errorMessage(videoMetaError)}`);
         }

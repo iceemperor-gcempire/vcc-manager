@@ -34,7 +34,8 @@ if [ -n "$running" ]; then
   echo "[canary] 이미 $PROJECT 구성이 있다 — 끝난 뒤 다시 돌린다 (--keep 으로 남긴 것이면: docker compose -p $PROJECT down -v)"; exit 2
 fi
 
-export CANARY_WORK="${CANARY_WORK:-$(mktemp -d)}"
+if [ -z "${CANARY_WORK:-}" ]; then CANARY_WORK="$(mktemp -d)"; fi
+export CANARY_WORK
 dc() { docker compose -p "$PROJECT" -f "$HERE/docker-compose.yml" --env-file "$CANARY_WORK/canary.env" "$@"; }
 
 # 2. 이미지 — 여기서 실패하면 띄운 것이 없으니 정리할 것도 없다

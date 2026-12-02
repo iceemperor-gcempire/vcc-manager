@@ -30,6 +30,32 @@ def mode(m):
     c, _, _ = raw('POST', STUB + '/__mode', {'mode': m}, label='stubmode')
     if c != 200:
         print('[canary] 가짜 서버의 응답 방식을 바꾸지 못했다 (%s) — 점검이 성립하지 않는다' % m); sys.exit(2)
+def sse_events(text):
+    """SSE 본문을 (이벤트 이름, 데이터) 목록으로 — 빈 줄로 끝난 이벤트만 센다 (끊긴 마지막 조각은 버린다)"""
+    events = []
+    if not isinstance(text, str): return events
+    blocks = text.replace('\r\n', '\n').split('\n\n')
+    for block in blocks[:-1]:
+        name, data = 'message', []
+        for line in block.split('\n'):
+            if line.startswith('event:'): name = line[6:].strip()
+            elif line.startswith('data:'): data.append(line[5:].lstrip())
+        events.append((name, '\n'.join(data)))
+    return events
+def last_event(text):
+    events = sse_events(text)
+    return events[-1][0] if events else 'none'
+def rpc_result(body, want_id):
+    """MCP 응답(JSON 또는 SSE)에서 그 요청의 JSON-RPC 답을 찾는다. 돌려주는 값: 'ok' · 'tool-error' · 'rpc-error' · 'none'"""
+    msgs = [body] if isinstance(body, dict) else []
+    for _, data in sse_events(body if isinstance(body, str) else ''):
+        try: msgs.append(json.loads(data))
+        except Exception: pass
+    for msg in msgs:
+        if not isinstance(msg, dict) or msg.get('id') != want_id: continue
+        if 'error' in msg: return 'rpc-error'
+        if isinstance(msg.get('result'), dict): return 'tool-error' if msg['result'].get('isError') is True else 'ok'
+    return 'none'
 def dig(o, *ks):
     for k in ks:
         if isinstance(o, dict): o = o.get(k)
@@ -106,7 +132,7 @@ for m in ('ok', 'e401', 'e500', 'garbage'):
         inp = defaults(t); inp['userPrompt'] = 'say hi ' + M['PROMPT_TEXT']
         c, r, _ = api('POST', '/jobs/generate-prompt', {'workboardId': bid, 'inputData': inp}, label='text-%s' % m)
         # 응답은 늘 200 으로 열리는 SSE 다 — 끝났는지는 마지막 이벤트로 본다
-        ended = 'done' if isinstance(r, str) and 'event: done' in r else ('error' if isinstance(r, str) and 'event: error' in r else 'none')
+        ended = last_event(r)
         results.append(('text', tpl, m, c, ended))
     for tpl in ('OpenAI-image', 'Gemini-image'):
         bid, t = boards[tpl]
@@ -143,8 +169,7 @@ if sid:
     for m in ('e500', 'e401', 'garbage', 'ok'):
         mode(m)
         mc, mr, _ = mcp({'jsonrpc': '2.0', 'id': 3, 'method': 'tools/call', 'params': {'name': 'generate_text', 'arguments': {'workboard_id': b, 'workboardId': b, 'prompt': 'hi ' + M['PROMPT_TEXT'], 'user_prompt': 'hi ' + M['PROMPT_TEXT']}}}, sid, 'mcp-text-' + m)
-        mtext = mr if isinstance(mr, str) else json.dumps(mr)
-        mcp_seen.append((m, mc == 200 and '"result"' in mtext, '"isError":true' in mtext.replace(' ', '')))
+        mcp_seen.append((m, rpc_result(mr, 3) if mc == 200 else 'none'))
         mcp({'jsonrpc': '2.0', 'id': 4, 'method': 'tools/call', 'params': {'name': 'list_jobs', 'arguments': {}}}, sid, 'mcp-jobs-' + m)
 else: print('mcp init failed', c)
 # I. 백업
@@ -168,7 +193,7 @@ ok_text = sum(1 for r in results if r[0] == 'text' and r[2] == 'ok' and r[3] == 
 failed_text = sum(1 for r in results if r[0] == 'text' and r[2] != 'ok' and r[4] == 'error')
 done_image = sum(1 for r in results if r[0] == 'image' and r[2] == 'ok' and r[4] == 'completed')
 failed_image = sum(1 for r in results if r[0] == 'image' and r[2] != 'ok' and r[4] == 'failed')
-mcp_calls = sum(1 for m, answered, is_error in mcp_seen if answered and (is_error if m != 'ok' else not is_error))
+mcp_calls = sum(1 for m, outcome in mcp_seen if outcome == ('ok' if m == 'ok' else 'tool-error'))
 problems = []
 if len(boards) != 4 or not all(b[0] for b in boards.values()): problems.append('작업판 4개를 만들지 못했다')
 if ok_text != 2: problems.append('정상 텍스트 작업 %d/2' % ok_text)

@@ -62,6 +62,7 @@ describe('규칙이 잡는 것 · 넘기는 것', () => {
     ['console.log(`작업 ${val(id)} 끝`);'],
     ['console.error(`작업 ${val(id)} 실패: ${errorMessage(error)}`);'],
     ['console.warn(`값: ${logFields({ id, count })} 이름: ${logKeys(body)}`);'],
+    ["console.log(`목록: ${val(items.map((c) => logFields({ id: c.id })).join(' | '))}`);"],
     ['console.log(`붙는 곳: ${val(describeConnectionTarget(url))}`);'],
     ["console.log(`건수 ${val(items.length)} ${val(flag ? `뒤 ${b}` : '없음')}`);"],
     ["logError('작업 실패:', error);"],
@@ -111,6 +112,10 @@ describe('규칙이 잡는 것 · 넘기는 것', () => {
     ['console.log(`값: ${val(inspect(v))}`);', '객체를 통째로'],
     ["console.log(`값: ${val(util.format('%j', v))}`);", '객체를 통째로'],
     ['console.log(`값: ${logFields({ body: JSON.stringify(body) })}`);', '객체를 통째로'],
+    ['console.log(`본문: ${logFields(req.body)}`);', 'logFields 에 객체를 통째로 넘긴다'],
+    ['console.log(`값: ${logFields({ ...req.body })}`);', 'logFields 에 객체를 통째로 넘긴다'],
+    ['console.log(`값: ${logFields({ [key]: 1 })}`);', 'logFields 에 객체를 통째로 넘긴다'],
+    ["console.log(`목록: ${val(items.map(logFields).join(' | '))}`);", 'logFields 에 객체를 통째로 넘긴다'],
     // 다른 메서드 · 다른 진입점
     ['console.dir(obj);', 'console.dir 은 쓰지 않는다'],
     ['console.table(rows);', 'console.table 은 쓰지 않는다'],

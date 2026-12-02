@@ -12,6 +12,8 @@
 // 규칙의 본문은 scripts/log-call-rule.js, 검사는 src/tests/logCallShape.test.js.
 //
 // 여기서 막지 못하는 것: 오류의 문구(message) 자체에 밖에서 온 글이 들어 있는 경우. 문구는 오류를 만드는 자리에서 정한다.
+// (스택을 만든 뒤 문구를 바꾼 오류에서, 옛 문구의 둘째 줄부터가 호출 위치와 똑같이 생겼다면 글만 보고는 가를 수 없다 —
+//  그 줄은 호출 위치로 찍힌다. 같은 오류의 옛 문구이고 길이 제한은 그대로 걸린다)
 //
 // 여기 함수들은 **던지지 않는다.** 로그를 남기다 난 예외가 호출한 쪽의 오류 처리를 끊으면 안 된다 —
 // 무엇이 들어와도(읽을 때 던지는 속성 · Proxy · 글이 아닌 문구) 정해 둔 글을 돌려준다.
@@ -78,10 +80,11 @@ function readError(err, withStack) {
     // 스택을 만든 뒤 문구가 바뀐 오류는 어디까지가 옛 문구인지 알 수 없으므로 호출 위치를 옮기지 않는다
     let rest = '';
     if (typeof rawMessage === 'string' && rawMessage !== '') {
-      const at = rawStack.indexOf(rawMessage);
-      const head = at >= 0 ? rawStack.slice(0, at) : '\n';
-      const after = at >= 0 ? rawStack.charAt(at + rawMessage.length) : 'x';
-      if (at <= 82 && !head.includes('\n') && (after === '\n' || after === '')) rest = rawStack.slice(at + rawMessage.length);
+      // 머리는 "종류: 문구" — 스택의 첫머리가 짧은 종류 이름 뒤에 바로 이 문구이고, 문구 뒤가 줄 끝일 때만 인정한다
+      const head = rawStack.match(/^[\w$]{1,60}: /);
+      const from = head ? head[0].length : 0;
+      const tail = rawStack.charAt(from + rawMessage.length);
+      if (head && rawStack.startsWith(rawMessage, from) && (tail === '\n' || tail === '')) rest = rawStack.slice(from + rawMessage.length);
     } else {
       const firstBreak = rawStack.indexOf('\n');
       if (firstBreak >= 0 && /^[\w$]{1,60}:? ?$/.test(rawStack.slice(0, firstBreak))) rest = rawStack.slice(firstBreak);

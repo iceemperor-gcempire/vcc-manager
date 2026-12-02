@@ -133,6 +133,14 @@ function findLogCallViolations(code, rel = 'src/services/example.js') {
     });
     // 정해 둔 함수 안에 넣더라도 객체를 통째로 글로 바꿔 넘기지 않는다
     argPath.traverse({
+      Identifier(i) {
+        // logFields 는 호출하는 쪽이 이름을 댄 값만 적는 함수다 — logFields(req.body) 나 .map(logFields) 처럼 객체를 통째로 넘기지 않는다
+        if (i.node.name !== 'logFields' || !isListed(FORMATTERS, importedFrom(i.scope, 'logFields', rel))) return;
+        const call = i.parent;
+        const named = call.type === 'CallExpression' && call.callee === i.node && call.arguments.length === 1
+          && call.arguments[0].type === 'ObjectExpression' && call.arguments[0].properties.every((prop) => prop.type === 'ObjectProperty' && !prop.computed);
+        if (!named) report(call.type === 'CallExpression' ? call : i.node, 'logFields 에 객체를 통째로 넘긴다 — logFields({ 이름: 값 }) 로 이름을 댄다');
+      },
       CallExpression(c) {
         const callee = c.node.callee;
         const name = callee.type === 'Identifier' ? callee.name
