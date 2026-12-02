@@ -1,7 +1,7 @@
 const axios = require('axios');
 const WebSocket = require('ws');
 const { v4: uuidv4 } = require('uuid');
-const { logError } = require('../utils/logError');
+const { logError, logFields } = require('../utils/logError');
 
 const getMediaTypeFromFilename = (filename) => {
   const ext = filename.toLowerCase().split('.').pop();
@@ -103,13 +103,13 @@ const processHistoryResult = async (serverUrl, history) => {
 
     for (const nodeId of orderedNodeIds) {
       const nodeOutput = history.outputs[nodeId];
-      console.log(`🔍 Node ${nodeId} output:`, nodeOutput);
+      console.log(`🔍 Node ${nodeId} output keys: ${Object.keys(nodeOutput || {}).join(', ')}`);
       
       if (nodeOutput.images) {
         console.log(`🖼️ Node ${nodeId} has ${nodeOutput.images.length} images`);
         
         for (const imageInfo of nodeOutput.images) {
-          console.log(`⬇️ Downloading media:`, imageInfo);
+          console.log(`⬇️ Downloading media: ${logFields({ filename: imageInfo?.filename, subfolder: imageInfo?.subfolder, type: imageInfo?.type })}`);
           
           const mediaUrl = `${serverUrl}/view?filename=${imageInfo.filename}&subfolder=${imageInfo.subfolder || ''}&type=${imageInfo.type || 'output'}`;
           console.log(`🔗 Media URL: ${mediaUrl}`);
@@ -141,7 +141,7 @@ const processHistoryResult = async (serverUrl, history) => {
         console.log(`🎬 Node ${nodeId} has ${nodeOutput.gifs.length} gifs/videos`);
         
         for (const gifInfo of nodeOutput.gifs) {
-          console.log(`⬇️ Downloading gif/video:`, gifInfo);
+          console.log(`⬇️ Downloading gif/video: ${logFields({ filename: gifInfo?.filename, subfolder: gifInfo?.subfolder, type: gifInfo?.type })}`);
           
           const mediaUrl = `${serverUrl}/view?filename=${gifInfo.filename}&subfolder=${gifInfo.subfolder || ''}&type=${gifInfo.type || 'output'}`;
           console.log(`🔗 Media URL: ${mediaUrl}`);
@@ -360,7 +360,7 @@ const submitWorkflow = async (serverUrl, workflowJson, progressCallback, executi
 
     const promptId = promptResponse.data.prompt_id;
     console.log(`✅ Workflow submitted successfully, Prompt ID: ${promptId}`);
-    console.log(`📊 Prompt response:`, promptResponse.data);
+    console.log(`📊 Prompt response: ${logFields({ prompt_id: promptResponse.data?.prompt_id, number: promptResponse.data?.number })}`);
     handedOff = true;
 
     // 3. WebSocket으로 완료 대기
@@ -547,7 +547,7 @@ const submitWorkflow = async (serverUrl, workflowJson, progressCallback, executi
     // ComfyUI 응답 본문 로깅 — 400 등 에러 시 root cause (validation 메시지 / node mismatch 등) 보존
     const respBody = error.response?.data ? JSON.stringify(error.response.data).substring(0, 1500) : '';
     if (respBody) {
-      console.error('❌ ComfyUI 응답 본문:', respBody);
+      console.error(`❌ ComfyUI 응답 본문: ${respBody}`);
     }
     throw new Error(`Failed to submit workflow: ${error.message}${respBody ? ` | body: ${respBody}` : ''}`);
   }
@@ -748,7 +748,7 @@ const uploadImage = async (serverUrl, imageBuffer, filename, contentType = 'imag
       timeout: contentType.startsWith('video/') ? 120000 : 30000
     });
     
-    console.log(`✅ Image uploaded successfully:`, response.data);
+    console.log(`✅ Image uploaded successfully: ${logFields({ name: response.data?.name, subfolder: response.data?.subfolder, type: response.data?.type })}`);
     
     return {
       success: true,

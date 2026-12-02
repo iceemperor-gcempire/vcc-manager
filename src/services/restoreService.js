@@ -5,6 +5,7 @@ const readline = require('readline');
 const unzipper = require('unzipper');
 const RestoreJob = require('../models/RestoreJob');
 const backupService = require('./backupService');
+const { logFields } = require('../utils/logError');
 const { ENCRYPTION_KEY } = backupService;
 
 // 복원 대상 컬렉션 — backup/restore 공유 단일 소스 (#588).
@@ -217,7 +218,7 @@ async function extractZipToDir(zipPath, destDir) {
     if (entry.type !== 'File') continue; // 디렉토리 엔트리 skip
     const dest = safeExtractPath(destDir, entry.path);
     if (!dest) {
-      console.error('zip-slip 차단:', entry.path);
+      console.error(`zip-slip 차단: ${logFields({ path: entry.path })}`);
       continue;
     }
     fs.mkdirSync(path.dirname(dest), { recursive: true });

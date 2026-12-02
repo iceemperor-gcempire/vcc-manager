@@ -1,5 +1,5 @@
 const nodemailer = require('nodemailer');
-const { logError } = require('../utils/logError');
+const { logError, logFields } = require('../utils/logError');
 
 // Create reusable transporter object
 let transporter = null;
@@ -127,7 +127,7 @@ VCC Manager 팀
 
   try {
     const info = await transport.sendMail(mailOptions);
-    console.log('Password reset email sent:', info.messageId);
+    console.log(`Password reset email sent: ${logFields({ messageId: info?.messageId })}`);
     return info;
   } catch (error) {
     logError(`Failed to send password reset email:`, error);

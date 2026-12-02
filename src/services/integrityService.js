@@ -31,6 +31,7 @@ const Group = require('../models/Group');
 const { USER_CONTENT_MODELS } = require('./userDeletionService');
 const { deleteMediaFilesFor } = require('./mediaFileCleanup');
 const { BY_NAME: MEDIA_MODELS_BY_NAME, GENERATED_MEDIA_MODELS_BY_TYPE } = require('../models/mediaModels');
+const { logFields } = require('../utils/logError');
 
 // 구조 리소스 — 소유 필드가 끊겨도 삭제하지 않는다 (소유권 이전 정책 별개, 리포트 전용)
 const STRUCTURAL_CHECKS = [
@@ -348,7 +349,7 @@ async function cleanupOrphanFiles({
         deleted += 1;
       } catch (error) {
         failed += 1;
-        console.error('고아 파일 삭제 실패:', file, error.message);
+        console.error(`고아 파일 삭제 실패: ${logFields({ file })} ${error.message}`);
       }
     }
   }

@@ -4,8 +4,8 @@
 // 요청 설정(주소 · 헤더 · 본문)과 응답이 통째로 붙어 있다. 그래서 오류는 여기를 거쳐서만 찍고,
 // 찍는 항목을 정해 둔다: 종류 · 문구 · HTTP 상태 · 오류 코드 · 스택.
 //
-// 규칙: console.* 에는 글 하나만 넘긴다. 오류를 함께 남기려면 logError / logWarn 을 쓴다
-// (src/tests/logCallShape.test.js 가 소스를 읽어 확인한다).
+// 규칙: console.* 에는 글 하나만 넘긴다. 오류를 함께 남기려면 logError / logWarn 을, 값을 여럿 남기려면
+// logFields({ 이름: 값 }) 를 글 안에 넣는다. 객체를 통째로 글로 바꾸지 않는다 (JSON.stringify · inspect).
 
 const MAX_TEXT = 2000;
 
@@ -50,6 +50,28 @@ function describeError(err) {
   return text;
 }
 
+const MAX_FIELD = 200;
+
+const fieldValue = (value) => {
+  if (value === null || value === undefined) return '-';
+  if (typeof value === 'string') return value.length > MAX_FIELD ? `${value.slice(0, MAX_FIELD)}…(${value.length}자)` : value;
+  if (typeof value === 'number' || typeof value === 'boolean' || typeof value === 'bigint') return String(value);
+  if (value instanceof Date) return value.toISOString();
+  if (typeof value === 'object' && value._bsontype === 'ObjectId') return String(value);
+  return `<${Array.isArray(value) ? `array ${value.length}` : typeof value}>`;
+};
+
+/**
+ * 이름을 댄 값만 `이름=값` 으로 늘어놓는다. 값이 객체 · 배열이면 풀지 않고 종류만 적는다 —
+ * 무엇을 찍을지는 호출하는 쪽이 이름으로 고른다.
+ * @param {Record<string, unknown>} record
+ * @returns {string}
+ */
+function logFields(record) {
+  if (!record || typeof record !== 'object') return '';
+  return Object.entries(record).map(([key, value]) => `${key}=${fieldValue(value)}`).join(' ');
+}
+
 const line = (message, err) => `${textOrKind(message)} ${describeError(err)}`.trim();
 
 /** 오류를 남긴다 (stderr). message 는 어디서 무엇을 하다 났는지 */
@@ -62,4 +84,4 @@ function logWarn(message, err) {
   console.warn(line(message, err));
 }
 
-module.exports = { logError, logWarn, describeError };
+module.exports = { logError, logWarn, describeError, logFields };

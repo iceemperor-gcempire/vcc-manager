@@ -642,7 +642,7 @@ async function processSequenceRun(job) {
       const { values, skippedPrevious } = buildSequenceStepInput({
         workboard, step: definitionStep, stepIndex, previousWorkboard, prevOutput, stepRunInputs, initialPrompt: run.initialPrompt,
       });
-      console.log(`[SequenceRun ${runId}] step ${stepIndex} inputs: values=${Object.keys(values).length} provided=${Object.keys(stepRunInputs || {}).length} skippedPrevious=${JSON.stringify(skippedPrevious)}`);
+      console.log(`[SequenceRun ${runId}] step ${stepIndex} inputs: values=${Object.keys(values).length} provided=${Object.keys(stepRunInputs || {}).length} skippedPrevious=${Array.isArray(skippedPrevious) ? skippedPrevious.length : 0}`);
       return values;
     },
     kindLabel: '작업 절차',

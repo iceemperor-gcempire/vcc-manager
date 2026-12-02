@@ -101,7 +101,7 @@ export function createApiClient(apiKey, { onAuthFailure } = {}) {
     try {
       data = JSON.parse(rawText);
     } catch (parseError) {
-      console.error(`[MCP] JSON parse error on ${method} ${path} (${res.status}):`, rawText.slice(0, 500));
+      console.error(`[MCP] JSON parse error on ${method} ${path} (${res.status}): 본문 ${rawText.length}자`);
       throw new Error(`API response is not valid JSON (${res.status} ${method} ${path})`);
     }
 

@@ -24,7 +24,7 @@ const { DEFAULT_IMAGE_SIZE, getFieldValueByRole, getImageSizeValue, getModelValu
 const { FIELD_ROLES, WELL_KNOWN_FIELD_NAME_TO_ROLE } = require('../constants/fieldRoles');
 const { decryptSecret } = require('../utils/secretCrypto');
 const { describeConnectionTarget, parseRedisUrl } = require('../utils/connectionTarget');
-const { logError } = require('../utils/logError');
+const { logError, logFields } = require('../utils/logError');
 
 let imageGenerationQueue;
 let redisClient;
@@ -48,7 +48,7 @@ const initializeQueues = async () => {
     // Parse Redis URL or use default
     const redisUrl = process.env.REDIS_URL || 'redis://localhost:6379';
     // 주소를 그대로 찍지 않는다 — 비밀번호가 주소 안에 있다 (#1400)
-    console.log('Connecting to Redis:', describeConnectionTarget(redisUrl));
+    console.log(`Connecting to Redis: ${describeConnectionTarget(redisUrl)}`);
     
     // 읽지 못하는 주소면 주소를 담지 않은 오류가 난다 — 아래 catch 와 서버 시작 로그가 오류를 그대로 찍는다 (#1400)
     const parsed = parseRedisUrl(redisUrl);
@@ -58,11 +58,11 @@ const initializeQueues = async () => {
       password: parsed.password || process.env.REDIS_PASSWORD || undefined
     };
 
-    console.log('Redis config for Bull queue:', { 
-      host: redisConfig.host, 
-      port: redisConfig.port, 
-      hasPassword: !!redisConfig.password 
-    });
+    console.log(`Redis config for Bull queue: ${logFields({
+      host: redisConfig.host,
+      port: redisConfig.port,
+      hasPassword: !!redisConfig.password
+    })}`);
 
     redisClient = Redis.createClient({
       url: redisUrl,
@@ -116,7 +116,7 @@ const initializeQueues = async () => {
         return;
       }
       console.log(`Job ${job.id} completed successfully`);
-      console.log(`ComfyUI result:`, JSON.stringify(result, null, 2));
+      console.log(`ComfyUI result keys: ${Object.keys(result || {}).join(', ')}`);
       console.log(`Result images count: ${result?.images?.length || 0}`);
       console.log(`Result videos count: ${result?.videos?.length || 0}`);
       console.log(`Result audios count: ${result?.audios?.length || 0}`);
@@ -381,7 +381,7 @@ async function handleComfyUIWorkflow({ workboardData, inputData, job, jobId, sig
 
   console.log(`🚀 Submitting workflow to ComfyUI for job ${jobId} with seed: ${actualSeed}`);
   console.log(`🔗 ComfyUI Server URL: ${workboardData.serverUrl}`);
-  console.log(`📝 Workflow JSON preview:`, JSON.stringify(workflowJson).substring(0, 200) + '...');
+  console.log(`📝 Workflow nodes: ${Object.keys(workflowJson || {}).length}`);
 
   const result = await comfyUIService.submitWorkflow(
     workboardData.serverUrl,
@@ -393,13 +393,13 @@ async function handleComfyUIWorkflow({ workboardData, inputData, job, jobId, sig
   job.progress(90);
 
   console.log(`✅ ComfyUI workflow completed for job ${jobId}`);
-  console.log(`📊 ComfyUI result:`, {
+  console.log(`📊 ComfyUI result: ${logFields({
     hasImages: !!result.images,
     imageCount: result.images?.length || 0,
     hasVideos: !!result.videos,
     videoCount: result.videos?.length || 0,
-    resultKeys: Object.keys(result),
-  });
+    resultKeys: Object.keys(result).join(','),
+  })}`);
 
   return { ...result, seed: actualSeed };
 }
@@ -503,7 +503,7 @@ const processImageGeneration = async (job) => {
 
     if (!hasImages && !hasVideos && !hasAudios) {
       console.error('❌ No media returned from generation backend!');
-      console.error('🔍 Full generation result for debugging:', JSON.stringify(generationResult, null, 2));
+      console.error(`🔍 Generation result keys: ${Object.keys(generationResult || {}).join(', ')}`);
       throw new Error('No media returned from generation backend');
     }
     
@@ -893,16 +893,14 @@ const generateRandomSeed = () => {
 
 const injectInputsIntoWorkflow = async (workflowTemplate, inputData, workboard = null, uploadedImageMap = {}) => {
   console.log('🔄 Injecting inputs into workflow...');
-  console.log('📝 Input data received:', JSON.stringify(inputData, null, 2));
-  console.log('🖼️ Uploaded image map:', uploadedImageMap);
+  console.log(`📝 Input data received: keys=${Object.keys(inputData || {}).join(',')}`);
+  console.log(`🖼️ Uploaded image fields: ${Object.keys(uploadedImageMap || {}).join(', ')}`);
   
   // 값 추출 헬퍼 함수: 키-값 객체에서 값만 추출하거나 문자열 그대로 반환
   const extractValue = (field) => {
     if (typeof field === 'object' && field?.value !== undefined) {
-      console.log('🔍 Extracting value from object:', field, '-> extracted:', field.value);
       return field.value;
     }
-    console.log('🔍 Using field as-is:', field);
     return field || '';
   };
   
@@ -924,19 +922,19 @@ const injectInputsIntoWorkflow = async (workflowTemplate, inputData, workboard =
         seedValue = parsedSeed;
       }
     } else {
-      console.warn('⚠️ Invalid seed value, using random seed:', extractedSeed);
+      console.warn(`⚠️ Invalid seed value, using random seed: ${logFields({ seed: extractedSeed })}`);
       seedValue = generateRandomSeed();
     }
   } else {
     seedValue = generateRandomSeed();
   }
   
-  console.log('🎲 Processed seed value:', seedValue);
+  console.log(`🎲 Processed seed value: ${logFields({ seed: seedValue })}`);
   
   // 이미지 크기 추출 (예: "512x768" 또는 {key: "512x768", value: "512x768"}).
   // 요청에 없으면 판의 크기 칸 기본값, 그것도 없으면 1024x1024 (#1221 — 전에는 512x512 로 떨어졌다)
   const extractedImageSize = extractValue(getImageSizeValue(workboard, inputData)) || DEFAULT_IMAGE_SIZE;
-  console.log('📐 Extracted image size:', extractedImageSize);
+  console.log(`📐 Extracted image size: ${logFields({ size: extractedImageSize })}`);
 
   const [defaultWidth, defaultHeight] = DEFAULT_IMAGE_SIZE.split('x').map(Number);
   let width = defaultWidth, height = defaultHeight;
@@ -951,7 +949,7 @@ const injectInputsIntoWorkflow = async (workflowTemplate, inputData, workboard =
     width = defaultWidth;
     height = defaultHeight;
   }
-  console.log('📏 Parsed dimensions:', { width, height });
+  console.log(`📏 Parsed dimensions: ${logFields({ width, height })}`);
   
   // 유저 ID 해시 생성
   const hashedUserId = hashUserId(inputData.userId);
@@ -972,7 +970,7 @@ const injectInputsIntoWorkflow = async (workflowTemplate, inputData, workboard =
     '{{##user_id##}}': { value: hashedUserId, type: 'string' }
   };
   
-  console.log('🔧 Built replacements object:', JSON.stringify(replacements, null, 2));
+  console.log(`🔧 Built replacements: ${Object.keys(replacements || {}).length}개`);
 
   // 칸이 비었을 때 요청의 내장 칸 값 (#1174) — REST 의 top-level `aiModel`·`imageSize` 는 판의 모델 칸·크기 칸으로 받는다.
   // 위 {{##base_model##}}·{{##width##}}/{{##height##}} 는 이미 이 값으로 채워졌다. 칸 반복이 같은 자리를 칸 기본값으로
@@ -1078,16 +1076,13 @@ const injectInputsIntoWorkflow = async (workflowTemplate, inputData, workboard =
     // fallback(문자열 치환) 경로에서는 JSON 구조가 없어 지원하지 않는다.
     const { workflow: prunedObj, omitted, bypassed, pruned } = applyOmitDirectives(replacedObj);
     if (omitted.length > 0) {
-      console.log(`✂️ 조건부 입력 생략 (${omitted.length}개):`,
-        omitted.map((o) => `#${o.node}.${o.input}`).join(', '));
+      console.log(`✂️ 조건부 입력 생략 (${omitted.length}개): ${omitted.map((o) => `#${o.node}.${o.input}`).join(', ')}`);
     }
     if (bypassed && bypassed.length > 0) {
-      console.log(`⏭️ 조건부 노드 우회 (${bypassed.length}개):`,
-        bypassed.map((b) => `#${b.node} ${b.classType}`).join(', '));
+      console.log(`⏭️ 조건부 노드 우회 (${bypassed.length}개): ${bypassed.map((b) => `#${b.node} ${b.classType}`).join(', ')}`);
     }
     if (pruned && pruned.length > 0) {
-      console.log(`🧹 끊긴 상류 노드 제거 (${pruned.length}개):`,
-        pruned.map((p) => `#${p.node} ${p.classType}`).join(', '));
+      console.log(`🧹 끊긴 상류 노드 제거 (${pruned.length}개): ${pruned.map((p) => `#${p.node} ${p.classType}`).join(', ')}`);
     }
 
     return {
@@ -1210,8 +1205,8 @@ const getExtensionFromMimeType = (mimeType) => {
 const saveGeneratedMedia = async (jobId, mediaItems, inputData, mediaType, workboard = null) => {
   const typeLabel = { video: 'videos', audio: 'audios' }[mediaType] || 'images';
   console.log(`🖼️ Starting to save ${mediaItems?.length || 0} generated ${typeLabel} for job ${jobId}`);
-  console.log('📊 Media data:', mediaItems);
-  console.log('📋 Input data for saving:', inputData);
+  console.log(`📊 Media items: ${Array.isArray(mediaItems) ? mediaItems.length : 0}`);
+  console.log(`📋 Input data for saving: keys=${Object.keys(inputData || {}).join(',')}`);
   
   if (!mediaItems || mediaItems.length === 0) {
     console.warn(`⚠️ No ${typeLabel} received from ComfyUI to save!`);
@@ -1224,14 +1219,14 @@ const saveGeneratedMedia = async (jobId, mediaItems, inputData, mediaType, workb
   for (let i = 0; i < mediaItems.length; i++) {
     try {
       const itemData = mediaItems[i];
-      console.log(`🔍 Processing ${mediaType} ${i+1}:`, {
+      console.log(`🔍 Processing ${mediaType} ${i+1}: ${logFields({
         hasBuffer: !!itemData.buffer,
         bufferSize: itemData.buffer?.length || 0,
         filename: itemData.filename,
         mimeType: itemData.mimeType,
         mediaType: itemData.mediaType,
-        itemDataKeys: Object.keys(itemData)
-      });
+        itemDataKeys: Object.keys(itemData).join(',')
+      })}`);
       
       if (!itemData.buffer) {
         console.error(`❌ ${mediaType} ${i+1} has no buffer data!`);
@@ -1288,7 +1283,7 @@ const saveGeneratedMedia = async (jobId, mediaItems, inputData, mediaType, workb
         try {
           const { probeAudioMetadata } = require('../utils/audioUpload');
           metadata = await probeAudioMetadata(filePath);
-          console.log(`audio ${i + 1} metadata:`, JSON.stringify(metadata));
+          console.log(`audio ${i + 1} metadata: ${logFields(metadata)}`);
         } catch (audioMetaError) {
           console.warn(`Failed to extract audio metadata for ${i + 1}: ${audioMetaError.message}`);
         }
@@ -1301,7 +1296,7 @@ const saveGeneratedMedia = async (jobId, mediaItems, inputData, mediaType, workb
           const { probeVideoMetadata } = require('../utils/videoUpload');
           const probed = await probeVideoMetadata(filePath);
           metadata = { ...metadata, ...probed };
-          console.log(`video ${i + 1} metadata:`, JSON.stringify(metadata));
+          console.log(`video ${i + 1} metadata: ${logFields(metadata)}`);
         } catch (videoMetaError) {
           console.warn(`Failed to extract video metadata for ${i + 1}: ${videoMetaError.message}`);
         }
@@ -1348,7 +1343,7 @@ const saveGeneratedMedia = async (jobId, mediaItems, inputData, mediaType, workb
         }
       };
       
-      console.log(`💾 Creating Generated${mediaType === 'video' ? 'Video' : 'Image'} with data:`, JSON.stringify(generatedData, null, 2));
+      console.log(`💾 Creating Generated${mediaType === 'video' ? 'Video' : 'Image'}: ${logFields({ filename: generatedData?.filename, size: generatedData?.size, jobId: generatedData?.jobId })}`);
       
       let savedItem;
       if (mediaType === 'video') {

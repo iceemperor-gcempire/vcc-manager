@@ -15,7 +15,7 @@ const geminiService = require('../services/geminiService');
 const { decryptSecret } = require('../utils/secretCrypto');
 const { escapeRegex } = require('../utils/escapeRegex');
 const { validateBody, workboardCreateSchema, workboardUpdateSchema } = require('../utils/validation');
-const { logError } = require('../utils/logError');
+const { logError, logFields } = require('../utils/logError');
 const router = express.Router();
 
 const { WORKBOARD_EXPORT_VERSION: EXPORT_VERSION, APP_VERSION, buildWorkboardExportEntry } = require('../utils/workboardExport');
@@ -713,12 +713,12 @@ router.get('/admin/:id', requireAdmin, async (req, res) => {
       return res.status(404).json({ message: 'Workboard not found' });
     }
     
-    console.log('Admin fetching workboard:', {
+    console.log(`Admin fetching workboard: ${logFields({
       id: workboard._id,
       name: workboard.name,
       hasWorkflowData: !!workboard.workflowData,
       workflowDataLength: workboard.workflowData ? workboard.workflowData.length : 0
-    });
+    })}`);
     
     res.json({ workboard });
   } catch (error) {
@@ -961,7 +961,7 @@ router.put('/:id', requireAdmin, validateBody(workboardUpdateSchema), async (req
       workboard.markModified('llmExtraParams');
     }
 
-    console.log('Before save:', workboard.toObject());
+    console.log(`Before save: ${logFields({ id: workboard._id, name: workboard.name })}`);
     await workboard.save();
     await workboard.populate('createdBy', 'nickname email');
     await workboard.populate('serverId', 'name serverType serverUrl isActive');

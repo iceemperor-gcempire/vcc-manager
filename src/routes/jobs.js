@@ -48,7 +48,7 @@ const { withJobListFields } = require('../services/historyItems');
 // 프로젝트의 세계관 UploadedText 들 로드 (#396 → #400 일반화).
 // 더 이상 flag (isWorldviewTag) 가 아닌 name 으로 세계관 태그를 조회 — 일반화된 태그 시스템.
 const { BUILTIN_TAG_NAMES } = require('../constants/builtinTags');
-const { logError } = require('../utils/logError');
+const { logError, logFields } = require('../utils/logError');
 // 세계관 문서는 **프로젝트 소유자**의 문서다 (#923) — 공유 프로젝트의 독자가 실행해도
 // 소유자의 세계관이 주입된다. 접근은 프로젝트가 판정한다 (userHasProjectAccess).
 async function getProjectWorldview(viewer, project) {
@@ -69,7 +69,7 @@ const router = express.Router();
 router.post('/generate', requireAuth, async (req, res) => {
   try {
     console.log('🎯 Image generation request received');
-    console.log('📋 Request body:', JSON.stringify(req.body, null, 2));
+    console.log(`📋 Request body keys: ${Object.keys(req.body || {}).join(', ')}`);
 
     // 검증과 작업 등록은 서비스에 있다 (#1269) — 채팅 도구도 같은 함수를 쓴다
     const job = await submitGenerationRequest({ user: req.user, body: req.body });
@@ -431,14 +431,14 @@ router.post('/generate-prompt', requireAuth, async (req, res) => {
     // 멀티턴 시 model 은 기존 대화에 저장된 값을 우선 (작업판 변경에도 일관성 유지)
     let model = resolvedModel;
 
-    console.log('Prompt generation request:', {
+    console.log(`Prompt generation request: ${logFields({
       workboardId,
       model,
       temperature,
-      serverUrl: server.serverUrl,
+      serverId: server._id,
       hasApiKey: !!server.configuration?.apiKey,
       isContinuation: !!conversationId,
-    });
+    })}`);
 
     // 비전 첨부 (#517 → #519 통합): 작업판의 image 타입 customField 값(imageId)을 비전 입력으로.
     // 별도 토글 없이 image 필드가 있으면 동작하고, 첨부가 없으면 그냥 일반 채팅으로 진행.

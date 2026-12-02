@@ -44,7 +44,7 @@ async function loadVisionImages(imageIds, userId) {
         mimeType: 'image/jpeg',
       });
     } catch (e) {
-      console.error('[visionImages] 이미지 로드/변환 실패:', String(id), e.message);
+      console.error(`[visionImages] 이미지 로드/변환 실패: ${String(id)} ${e.message}`);
     }
   }
   return out;

@@ -499,7 +499,7 @@ export function registerJobTools(server, apiRequest) {
 
       if (job.status === 'failed') {
         result.error = job.error;
-        console.error(`[MCP] Job ${jobId} failed:`, job.error?.message || 'Unknown error', job.error?.code ? `(${job.error.code})` : '');
+        console.error(`[MCP] Job ${jobId} failed: ${job.error?.message || 'Unknown error'}${job.error?.code ? ` (${job.error.code})` : ''}`);
       }
 
       return {
