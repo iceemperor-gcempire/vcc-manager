@@ -6,6 +6,7 @@ const { getServerTypeSpec } = require('../constants/serverTypes');
 const { foldersOfModels } = require('../utils/modelFolders');
 const { workboardFilterReason } = require('../utils/workboardModelFilters');
 const { errorMessage, logError, val } = require('../utils/logError');
+const { outsideText } = require('../utils/outsideText');
 
 // LoRA service 와 동일한 Civitai rate limit / 재시도 정책.
 // 단순 재구현 (Phase B 에서는 두 서비스가 독립으로 진화할 여지를 두기 위해
@@ -49,7 +50,7 @@ const getCheckpointFilenames = async (serverUrl) => {
 
     return [];
   } catch (error) {
-    throw new Error(`Failed to get checkpoint list from ComfyUI: ${error.message}`);
+    throw new Error(`Failed to get checkpoint list from ComfyUI: ${outsideText(error.message)}`);
   }
 };
 
@@ -330,7 +331,7 @@ const getOpenAIProviderModels = async (serverUrl, apiKey) => {
       ownedBy: m.owned_by || null
     }));
   } catch (error) {
-    throw new Error(`Failed to fetch OpenAI models: ${error.message}`);
+    throw new Error(`Failed to fetch OpenAI models: ${outsideText(error.message)}`);
   }
 };
 
@@ -355,7 +356,7 @@ const getGeminiProviderModels = async (serverUrl, apiKey) => {
       contextWindow: m.inputTokenLimit || null
     }));
   } catch (error) {
-    throw new Error(`Failed to fetch Gemini models: ${error.message}`);
+    throw new Error(`Failed to fetch Gemini models: ${outsideText(error.message)}`);
   }
 };
 
@@ -589,7 +590,7 @@ const getServerCheckpoints = async (serverId, serverUrl) => {
 
       await cache.save();
     } catch (error) {
-      throw new Error(`Failed to get model list: ${error.message}`);
+      throw new Error(`Failed to get model list: ${outsideText(error.message)}`);
     }
   }
 

@@ -96,9 +96,8 @@ serverSchema.methods.checkHealth = async function() {
       } : {}
     };
 
-    if (spec?.healthCheck?.auth === 'query-key' && apiKey) {
-      requestConfig.params = { key: apiKey };
-      requestConfig.headers = {};
+    if (spec?.healthCheck?.auth === 'goog-api-key' && apiKey) {
+      requestConfig.headers = { 'x-goog-api-key': apiKey };
     }
 
     const response = await axios.get(healthEndpoint, requestConfig);

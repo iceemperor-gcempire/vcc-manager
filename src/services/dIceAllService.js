@@ -1,4 +1,5 @@
 const axios = require('axios');
+const { outsideText } = require('../utils/outsideText');
 
 // d-ice-all 게이트웨이 이미지 생성 (#747).
 //
@@ -51,7 +52,7 @@ const generateImage = async (serverUrl, apiKey, prompt, options = {}) => {
     if (err.response?.status === 401) {
       throw new Error('d-ice-all: API key 인증 실패 — 서버 설정의 apiKey 를 확인하세요.');
     }
-    if (apiMessage) throw new Error(`d-ice-all: ${apiMessage}`);
+    if (apiMessage) throw new Error(`d-ice-all: ${outsideText(apiMessage, { secrets: [apiKey] })}`);
     throw err;
   }
 

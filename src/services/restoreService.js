@@ -6,6 +6,7 @@ const unzipper = require('unzipper');
 const RestoreJob = require('../models/RestoreJob');
 const backupService = require('./backupService');
 const { errorMessage, logFields, val } = require('../utils/logError');
+const { jsonErrorPlace } = require('../utils/outsideText');
 const { ENCRYPTION_KEY } = backupService;
 
 // 복원 대상 컬렉션 — backup/restore 공유 단일 소스 (#588).
@@ -165,8 +166,10 @@ async function restoreCollection(config, tempExtractDir, options, statistics) {
       try {
         doc = JSON.parse(trimmed);
       } catch (parseErr) {
-        console.error(`${val(config.name)} NDJSON 파싱 오류: ${errorMessage(parseErr)}`);
-        recordError(statistics, { type: 'db', collection: config.name, message: `NDJSON 파싱 오류: ${parseErr.message}` });
+        // 문구에는 읽던 줄(문서 원문)의 조각이 들어간다 — 위치만 남긴다
+        const place = jsonErrorPlace(parseErr);
+        console.error(`${val(config.name)} NDJSON 파싱 오류 ${val(place)}`);
+        recordError(statistics, { type: 'db', collection: config.name, message: `NDJSON 파싱 오류${place ? ` (${place})` : ''}` });
         continue;
       }
       await restoreOneDoc(doc, config, options, statistics);

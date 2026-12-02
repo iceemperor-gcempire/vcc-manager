@@ -1,5 +1,6 @@
 const axios = require('axios');
 const { StringDecoder } = require('string_decoder');
+const { outsideText } = require('../utils/outsideText');
 
 const extractValue = (input) => {
   if (input && typeof input === 'object' && input.value !== undefined) {
@@ -118,7 +119,7 @@ const complete = async (serverUrl, apiKey, messages, options = {}) => {
         `${model} 모델 사용에는 OpenAI 조직 인증(Verify Organization)이 필요합니다. https://platform.openai.com/settings/organization/general 에서 인증 후 약 15분 대기하세요.`
       );
     }
-    if (apiMessage) throw new Error(`OpenAI: ${apiMessage}`);
+    if (apiMessage) throw new Error(`OpenAI: ${outsideText(apiMessage, { secrets: [apiKey] })}`);
     throw err;
   }
 
@@ -230,7 +231,7 @@ const completeStream = async (serverUrl, apiKey, messages, options = {}, onToken
         `${model} 모델 사용에는 OpenAI 조직 인증(Verify Organization)이 필요합니다. https://platform.openai.com/settings/organization/general 에서 인증 후 약 15분 대기하세요.`
       );
     }
-    if (apiMessage) throw new Error(`OpenAI: ${apiMessage}`);
+    if (apiMessage) throw new Error(`OpenAI: ${outsideText(apiMessage, { secrets: [apiKey] })}`);
     throw err;
   }
 

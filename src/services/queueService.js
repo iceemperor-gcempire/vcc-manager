@@ -23,6 +23,7 @@ const UploadedAudio = require('../models/UploadedAudio');
 const { DEFAULT_IMAGE_SIZE, getFieldValueByRole, getImageSizeValue, getModelValue, getNegativePromptValue } = require('../utils/customFieldHelpers');
 const { FIELD_ROLES, WELL_KNOWN_FIELD_NAME_TO_ROLE } = require('../constants/fieldRoles');
 const { resolveJobConnection } = require('./jobConnection');
+const { jsonErrorPlace } = require('../utils/outsideText');
 const { describeConnectionTarget, parseRedisUrl } = require('../utils/connectionTarget');
 const { errorMessage, logError, logFields, val } = require('../utils/logError');
 
@@ -1172,7 +1173,9 @@ const fallbackStringReplacement = (workflowTemplate, replacements) => {
   try {
     return JSON.parse(workflowString);
   } catch (parseError) {
-    const error = new Error(`Workflow JSON parse failed: ${parseError.message}`);
+    // JSON.parse 의 문구에는 읽던 원문(프롬프트가 든 워크플로)의 조각이 들어간다 — 위치만 남긴다
+    const place = jsonErrorPlace(parseError);
+    const error = new Error(`Workflow JSON parse failed${place ? ` (${place})` : ''}`);
     error.resolvedWorkflowString = workflowString;
     throw error;
   }

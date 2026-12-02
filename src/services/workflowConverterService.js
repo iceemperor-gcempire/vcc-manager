@@ -11,6 +11,8 @@
  * - 리터럴 입력: 사용자가 박은 상수값 → 변수 후보.
  */
 
+const { outsideText } = require('../utils/outsideText');
+
 /**
  * 입력이 ComfyUI 링크(`[sourceNodeId, outputIndex]`)인지 판정.
  * sourceNodeId 가 실제 그래프에 존재해야 링크로 인정(리터럴 2-요소 배열 오인 방지).
@@ -53,7 +55,7 @@ function parseWorkflow(input) {
     try {
       obj = JSON.parse(input);
     } catch (e) {
-      throw new Error(`워크플로 JSON 파싱 실패: ${e.message}`);
+      throw new Error(`워크플로 JSON 파싱 실패: ${outsideText(e.message)}`);
     }
   }
 

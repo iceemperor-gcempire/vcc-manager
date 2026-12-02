@@ -2,7 +2,23 @@ const axios = require('axios');
 const WebSocket = require('ws');
 const { v4: uuidv4 } = require('uuid');
 const { errorMessage, logError, logFields, val } = require('../utils/logError');
+const { outsideText } = require('../utils/outsideText');
 const { describeConnectionTarget } = require('../utils/connectionTarget');
+
+/** 주소 문자열들과, 그 안에 적힌 사용자 이름 · 비밀번호 */
+function urlSecrets(...urls) {
+  const out = [];
+  for (const url of urls) {
+    if (typeof url !== 'string' || !url) continue;
+    out.push(url);
+    try {
+      const u = new URL(url);
+      if (u.password) out.push(u.password, decodeURIComponent(u.password));
+      if (u.username) out.push(u.username);
+    } catch { /* 읽지 못하는 주소는 통째로만 가린다 */ }
+  }
+  return out;
+}
 
 // ComfyUI 가 작업을 거절하며 돌려준 본문에서 진단에 쓸 것만 고른다 (#1410).
 // 본문의 글(입력 값 · 선택지 목록 · 예외 문구)은 옮기지 않는다 — 이 요약은 로그와 작업 기록, 사용자 화면까지 간다.
@@ -358,6 +374,9 @@ const cancelAfterSubmitSettles = (serverUrl, submitting, requestedPromptId) => {
  */
 const submitWorkflow = async (serverUrl, workflowJson, progressCallback, executionTimeout = 300000, { signal } = {}) => {
   const clientId = uuidv4();
+  const wsUrl = `${serverUrl.replace('http', 'ws')}/ws?clientId=${clientId}`;
+  // 소켓 오류 문구에 주소가 통째로 실려 올 수 있다 — 주소와 그 안의 사용자 정보를 가릴 값으로 넘긴다
+  const connectionSecrets = urlSecrets(serverUrl, wsUrl);
   if (signal?.aborted) throw cancelledError();
 
   console.log(`🔗 ComfyUI Service: Connecting to ${val(describeConnectionTarget(serverUrl))}`);
@@ -369,7 +388,7 @@ const submitWorkflow = async (serverUrl, workflowJson, progressCallback, executi
     // 1. WebSocket을 먼저 연결 (ComfyUI 공식 패턴: connect → prompt 순서)
     //    캐시 히트나 빠른 모델의 경우 POST 직후 완료 메시지가 발생하므로
     //    반드시 WebSocket이 먼저 준비되어야 메시지를 놓치지 않음
-    ws = new WebSocket(`${serverUrl.replace('http', 'ws')}/ws?clientId=${clientId}`);
+    ws = new WebSocket(wsUrl);
 
     // WebSocket 연결 대기 — 그 사이 취소되면 바로 끝낸다 (#1327)
     await new Promise((resolve, reject) => {
@@ -388,7 +407,7 @@ const submitWorkflow = async (serverUrl, workflowJson, progressCallback, executi
         console.log(`WebSocket connected to ComfyUI`);
         done(resolve);
       });
-      ws.on('error', (error) => done(reject, new Error(`WebSocket connection error: ${error.message}`)));
+      ws.on('error', (error) => done(reject, new Error(`WebSocket connection error: ${outsideText(error?.message, { secrets: connectionSecrets })}`)));
     });
     if (signal?.aborted) throw cancelledError();
 
@@ -498,7 +517,7 @@ const submitWorkflow = async (serverUrl, workflowJson, progressCallback, executi
         if (settled) return true;   // 조회하는 사이 끝났으면 (취소 등) 결과를 받지 않는다
         if (!history) return false;
         if (history.status?.status_str === 'error') {
-          safeReject(new Error(`ComfyUI execution error: ${extractHistoryError(history) || 'Unknown error'}`));
+          safeReject(new Error(`ComfyUI execution error: ${outsideText(extractHistoryError(history)) || 'Unknown error'}`));
           return true;
         }
         const result = await processHistoryResult(serverUrl, history);
@@ -540,7 +559,7 @@ const submitWorkflow = async (serverUrl, workflowJson, progressCallback, executi
           } catch (checkError) {
             livenessFailures += 1;
             if (livenessFailures >= 3) {
-              safeReject(new Error(`Workflow execution timeout (${timeoutSec}s) — ComfyUI unreachable during liveness check: ${checkError.message}`));
+              safeReject(new Error(`Workflow execution timeout (${timeoutSec}s) — ComfyUI unreachable during liveness check: ${outsideText(checkError.message)}`));
               return;
             }
             console.warn(`⚠️ Liveness check failed (${val(livenessFailures)}/3): ${errorMessage(checkError)} — retrying`);
@@ -597,7 +616,7 @@ const submitWorkflow = async (serverUrl, workflowJson, progressCallback, executi
           }
 
           if (message.type === 'execution_error' && message.data.prompt_id === promptId) {
-            safeReject(new Error(`ComfyUI execution error: ${message.data.exception_message || 'Unknown error'}`));
+            safeReject(new Error(`ComfyUI execution error: ${outsideText(message.data.exception_message) || 'Unknown error'}`));
           }
         } catch (parseError) {
           // 읽지 못한 메시지의 원문은 오류 문구에 실려 온다 — 종류만 남긴다
@@ -607,13 +626,13 @@ const submitWorkflow = async (serverUrl, workflowJson, progressCallback, executi
 
       ws.on('error', (error) => {
         if (settled) return;
-        startPolling(`WebSocket error: ${error.message}`);
+        startPolling(`WebSocket error: ${outsideText(error?.message, { secrets: connectionSecrets })}`);
       });
 
       ws.on('close', (code, reason) => {
         if (settled) return;
         if (code !== 1000) {
-          startPolling(`WebSocket closed unexpectedly: ${code} ${reason}`);
+          startPolling(`WebSocket closed unexpectedly: ${Number.isInteger(code) ? code : '?'} ${outsideText(String(reason || ''), { secrets: connectionSecrets, max: 120 })}`);
         }
       });
     });
@@ -653,7 +672,7 @@ const getObjectInfo = async (serverUrl) => {
     });
     return response.data;
   } catch (error) {
-    throw new Error(`Failed to get object info: ${error.message}`);
+    throw new Error(`Failed to get object info: ${outsideText(error.message)}`);
   }
 };
 
@@ -765,7 +784,7 @@ const getQueue = async (serverUrl) => {
     const response = await axios.get(`${serverUrl}/queue`);
     return response.data;
   } catch (error) {
-    throw new Error(`Failed to get queue: ${error.message}`);
+    throw new Error(`Failed to get queue: ${outsideText(error.message)}`);
   }
 };
 
@@ -781,7 +800,7 @@ const getLoraModels = async (serverUrl) => {
     
     return [];
   } catch (error) {
-    throw new Error(`Failed to get LoRA models: ${error.message}`);
+    throw new Error(`Failed to get LoRA models: ${outsideText(error.message)}`);
   }
 };
 
@@ -797,7 +816,7 @@ const getCheckpointModels = async (serverUrl) => {
 
     return [];
   } catch (error) {
-    throw new Error(`Failed to get checkpoint models: ${error.message}`);
+    throw new Error(`Failed to get checkpoint models: ${outsideText(error.message)}`);
   }
 };
 
@@ -834,7 +853,7 @@ const uploadImage = async (serverUrl, imageBuffer, filename, contentType = 'imag
     };
   } catch (error) {
     console.error(`❌ Failed to upload image to ComfyUI: ${errorMessage(error)}`);
-    throw new Error(`Failed to upload image to ComfyUI: ${error.message}`);
+    throw new Error(`Failed to upload image to ComfyUI: ${outsideText(error.message)}`);
   }
 };
 

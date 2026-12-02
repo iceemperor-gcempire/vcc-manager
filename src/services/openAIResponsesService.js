@@ -10,6 +10,7 @@
 const axios = require('axios');
 const { StringDecoder } = require('string_decoder');
 const { readErrorMessage } = require('./openAIChatService');
+const { outsideText } = require('../utils/outsideText');
 
 // 스트림 조각 사이에 허용하는 침묵. 추론 모델은 첫 글이 나오기까지 오래 조용할 수 있어 넉넉히 둔다
 const STREAM_IDLE_TIMEOUT_MS = 5 * 60 * 1000;
@@ -182,7 +183,7 @@ const completeStream = async (serverUrl, apiKey, messages, options = {}, onToken
         `${model} 모델 사용에는 OpenAI 조직 인증(Verify Organization)이 필요합니다. https://platform.openai.com/settings/organization/general 에서 인증 후 약 15분 대기하세요.`
       );
     }
-    if (apiMessage) throw new Error(`OpenAI: ${apiMessage}`);
+    if (apiMessage) throw new Error(`OpenAI: ${outsideText(apiMessage, { secrets: [apiKey] })}`);
     throw err;
   }
 
@@ -273,7 +274,7 @@ const completeStream = async (serverUrl, apiKey, messages, options = {}, onToken
     stream.on('error', (err) => finish(err));
   });
 
-  if (failure) throw new Error(`OpenAI: ${failure}`);
+  if (failure) throw new Error(`OpenAI: ${outsideText(failure, { secrets: [apiKey] })}`);
   // 완료 이벤트 없이 닫혔다 — 빈 응답으로 넘기면 원인이 사라진다
   if (!final) throw new Error('OpenAI: 응답이 중간에 끊겼습니다.');
 

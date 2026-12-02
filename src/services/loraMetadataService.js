@@ -3,6 +3,7 @@ const ServerLoraCache = require('../models/ServerLoraCache');
 const SystemSettings = require('../models/SystemSettings');
 const { isInModelFolders, foldersOfModels } = require('../utils/modelFolders');
 const { errorMessage, logError, val } = require('../utils/logError');
+const { outsideText } = require('../utils/outsideText');
 
 // Rate limiting을 위한 딜레이 함수
 const delay = (ms) => new Promise(resolve => setTimeout(resolve, ms));
@@ -51,7 +52,7 @@ const getLoraFilenames = async (serverUrl) => {
 
     return [];
   } catch (error) {
-    throw new Error(`Failed to get LoRA list from ComfyUI: ${error.message}`);
+    throw new Error(`Failed to get LoRA list from ComfyUI: ${outsideText(error.message)}`);
   }
 };
 
@@ -376,7 +377,7 @@ const getServerLoras = async (serverId, serverUrl) => {
 
       await cache.save();
     } catch (error) {
-      throw new Error(`Failed to get LoRA list: ${error.message}`);
+      throw new Error(`Failed to get LoRA list: ${outsideText(error.message)}`);
     }
   }
 
