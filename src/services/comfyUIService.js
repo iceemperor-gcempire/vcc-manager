@@ -1,6 +1,7 @@
 const axios = require('axios');
 const WebSocket = require('ws');
 const { v4: uuidv4 } = require('uuid');
+const { logError } = require('../utils/logError');
 
 const getMediaTypeFromFilename = (filename) => {
   const ext = filename.toLowerCase().split('.').pop();
@@ -523,7 +524,7 @@ const submitWorkflow = async (serverUrl, workflowJson, progressCallback, executi
             safeReject(new Error(`ComfyUI execution error: ${message.data.exception_message || 'Unknown error'}`));
           }
         } catch (parseError) {
-          console.error('Error parsing WebSocket message:', parseError);
+          logError(`Error parsing WebSocket message:`, parseError);
         }
       });
 
@@ -678,7 +679,7 @@ const interruptExecution = async (serverUrl) => {
     await axios.post(`${serverUrl}/interrupt`);
     return true;
   } catch (error) {
-    console.error('Failed to interrupt execution:', error);
+    logError(`Failed to interrupt execution:`, error);
     return false;
   }
 };
@@ -756,7 +757,7 @@ const uploadImage = async (serverUrl, imageBuffer, filename, contentType = 'imag
       type: response.data.type || 'input'
     };
   } catch (error) {
-    console.error(`❌ Failed to upload image to ComfyUI:`, error.message);
+    console.error(`❌ Failed to upload image to ComfyUI: ${error.message}`);
     throw new Error(`Failed to upload image to ComfyUI: ${error.message}`);
   }
 };

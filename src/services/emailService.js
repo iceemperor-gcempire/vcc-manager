@@ -1,4 +1,5 @@
 const nodemailer = require('nodemailer');
+const { logError } = require('../utils/logError');
 
 // Create reusable transporter object
 let transporter = null;
@@ -129,7 +130,7 @@ VCC Manager 팀
     console.log('Password reset email sent:', info.messageId);
     return info;
   } catch (error) {
-    console.error('Failed to send password reset email:', error);
+    logError(`Failed to send password reset email:`, error);
     throw new Error('이메일 발송에 실패했습니다');
   }
 };

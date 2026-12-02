@@ -304,7 +304,7 @@ workboardSchema.methods.validateWorkflowData = function() {
     }
   } catch (error) {
     // 검증 실패시 경고만 출력하고 통과시킴 (개발 편의성)
-    console.warn('Workflow validation warning:', error.message);
+    console.warn(`Workflow validation warning: ${error.message}`);
     console.warn('Allowing workflow save despite validation error for development flexibility');
     return true; // 임시로 항상 true 반환하여 저장 허용
   }

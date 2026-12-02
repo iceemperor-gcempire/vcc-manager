@@ -3,6 +3,7 @@ const { isMcpKeyAllowed } = require('../constants/apiKeyScopes');
 const rateLimit = require('express-rate-limit');
 const User = require('../models/User');
 const ApiKey = require('../models/ApiKey');
+const { logError } = require('../utils/logError');
 
 const requireAuth = (req, res, next) => {
   if (!req.user) {
@@ -135,7 +136,7 @@ const requireWorkboardAccess = async (req, res, next) => {
     req.workboard = workboard;
     return next();
   } catch (error) {
-    console.error('requireWorkboardAccess error:', error);
+    logError(`requireWorkboardAccess error:`, error);
     return res.status(500).json({ message: error.message });
   }
 };

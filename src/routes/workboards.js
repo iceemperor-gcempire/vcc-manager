@@ -15,6 +15,7 @@ const geminiService = require('../services/geminiService');
 const { decryptSecret } = require('../utils/secretCrypto');
 const { escapeRegex } = require('../utils/escapeRegex');
 const { validateBody, workboardCreateSchema, workboardUpdateSchema } = require('../utils/validation');
+const { logError } = require('../utils/logError');
 const router = express.Router();
 
 const { WORKBOARD_EXPORT_VERSION: EXPORT_VERSION, APP_VERSION, buildWorkboardExportEntry } = require('../utils/workboardExport');
@@ -144,7 +145,7 @@ router.get('/favorites', requireAuth, async (req, res) => {
       },
     });
   } catch (error) {
-    console.error('Get favorite workboards error:', error);
+    logError(`Get favorite workboards error:`, error);
     res.status(500).json({ success: false, message: '즐겨찾기 작업판 목록 조회 실패' });
   }
 });
@@ -187,7 +188,7 @@ router.post('/:id/favorite', requireAuth, async (req, res) => {
     await User.updateOne({ _id: req.user._id }, { $addToSet: { favoriteWorkboards: workboard._id } });
     res.json({ success: true, data: { isFavorite: true, favoriteCount: ids.length + 1 } });
   } catch (error) {
-    console.error('Toggle favorite workboard error:', error);
+    logError(`Toggle favorite workboard error:`, error);
     res.status(500).json({ success: false, message: '즐겨찾기 토글 실패' });
   }
 });
@@ -423,7 +424,7 @@ router.post('/install-node', requireAdmin, async (req, res) => {
     await comfyUIService.managerQueueInstall(server.serverUrl, installId, uiId);
     res.json({ success: true, data: { uiId } });
   } catch (error) {
-    console.error('Node install error:', error);
+    logError(`Node install error:`, error);
     res.status(500).json({ success: false, message: `설치 요청 실패: ${error.message}` });
   }
 });
@@ -460,7 +461,7 @@ router.post('/reboot-comfyui', requireAdmin, async (req, res) => {
     await comfyUIService.managerReboot(server.serverUrl);
     res.json({ success: true, data: { initiated: true } });
   } catch (error) {
-    console.error('ComfyUI reboot error:', error);
+    logError(`ComfyUI reboot error:`, error);
     res.status(500).json({ success: false, message: error.message });
   }
 });
@@ -660,7 +661,7 @@ router.post('/import', requireAdmin, async (req, res) => {
       readiness
     });
   } catch (error) {
-    console.error('Workboard import error:', error);
+    logError(`Workboard import error:`, error);
     res.status(400).json({ message: error.message });
   }
 });
@@ -721,7 +722,7 @@ router.get('/admin/:id', requireAdmin, async (req, res) => {
     
     res.json({ workboard });
   } catch (error) {
-    console.error('Error fetching workboard for admin:', error);
+    logError(`Error fetching workboard for admin:`, error);
     res.status(500).json({ message: error.message });
   }
 });
@@ -970,7 +971,7 @@ router.put('/:id', requireAdmin, validateBody(workboardUpdateSchema), async (req
       workboard
     });
   } catch (error) {
-    console.error('Workboard update error:', error);
+    logError(`Workboard update error:`, error);
     res.status(400).json({ message: error.message });
   }
 });
@@ -1138,7 +1139,7 @@ router.get('/:id/export', requireAdmin, async (req, res) => {
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
     res.json(exportData);
   } catch (error) {
-    console.error('Workboard export error:', error);
+    logError(`Workboard export error:`, error);
     res.status(500).json({ message: error.message });
   }
 });
@@ -1249,7 +1250,7 @@ router.get('/:id/lora-models', requireAuth, async (req, res) => {
       }
     });
   } catch (error) {
-    console.error('Failed to fetch LoRA models:', error);
+    logError(`Failed to fetch LoRA models:`, error);
     res.status(500).json({ message: error.message });
   }
 });
@@ -1286,7 +1287,7 @@ router.post('/:id/lora-models/refresh', requireAuth, async (req, res) => {
         console.log(`LoRA sync completed for server ${server.name}`);
       })
       .catch((err) => {
-        console.error(`LoRA sync failed for server ${server.name}:`, err);
+        logError(`LoRA sync failed for server ${server.name}:`, err);
       });
 
     res.json({
@@ -1295,7 +1296,7 @@ router.post('/:id/lora-models/refresh', requireAuth, async (req, res) => {
       serverName: server.name
     });
   } catch (error) {
-    console.error('Failed to start LoRA refresh:', error);
+    logError(`Failed to start LoRA refresh:`, error);
     res.status(500).json({ message: error.message });
   }
 });

@@ -4,6 +4,7 @@ const { listHistory, countHistory, parseListQuery, HistoryQueryError } = require
 const { bulkDelete, parseBulkDelete, HistoryDeleteError } = require('../services/historyDeletion');
 const { HISTORY_KINDS } = require('../models/HistoryEntry');
 const { misplacedFlag } = require('../utils/booleanFlag');
+const { logError } = require('../utils/logError');
 
 const router = express.Router();
 
@@ -12,7 +13,7 @@ const router = express.Router();
 
 const fail = (res, error, label) => {
   if (error instanceof HistoryQueryError || error instanceof HistoryDeleteError) return res.status(400).json({ success: false, message: error.message });
-  console.error(`${label}:`, error);
+  logError(`${label}:`, error);
   return res.status(500).json({ success: false, message: error.message });
 };
 

@@ -1,5 +1,6 @@
 const Group = require('../models/Group');
 const Workboard = require('../models/Workboard');
+const { logError } = require('../utils/logError');
 
 // #198 Phase B: allowedGroupIds 필드 자체가 없는 기존 작업판에 기본 그룹 자동 할당.
 // 마이그레이션 후 v2.0 의 권한 미들웨어 (Phase C) 가 활성화돼도 기존 사용자의
@@ -28,7 +29,7 @@ async function assignDefaultGroupToWorkboards() {
       console.log('[Migration] Workboard 기본 그룹 자동 할당 불필요 (대상 없음)');
     }
   } catch (error) {
-    console.error('[Migration] Workboard 기본 그룹 할당 오류:', error);
+    logError(`[Migration] Workboard 기본 그룹 할당 오류:`, error);
   }
 }
 

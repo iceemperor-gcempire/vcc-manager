@@ -1,4 +1,5 @@
 const Workboard = require('../models/Workboard');
+const { logError } = require('../utils/logError');
 
 // #199 Phase F4: baseInputFields 와 additionalInputFields[].role 을 모든 작업판에서 $unset.
 //
@@ -28,7 +29,7 @@ async function dropBaseInputFieldsSchema() {
       console.log('[Migration] baseInputFields / role drop 불필요 (모두 정리됨)');
     }
   } catch (error) {
-    console.error('[Migration] baseInputFields schema drop 오류:', error);
+    logError(`[Migration] baseInputFields schema drop 오류:`, error);
   }
 }
 

@@ -85,7 +85,7 @@ const probeVideoMetadata = (filePath) => {
       filePath
     ], { timeout: 15000 }, (error, stdout) => {
       if (error) {
-        console.warn('⚠️ ffprobe failed, saving video without metadata:', error.message);
+        console.warn(`⚠️ ffprobe failed, saving video without metadata: ${error.message}`);
         return resolve({});
       }
       try {
@@ -160,7 +160,7 @@ const processUploadedVideo = async (file) => {
     await generateVideoThumbnail(file.path, thumbPath);
     thumbnailUrl = `/uploads/${REFERENCE_SUBDIR}/${thumbFilename}`;
   } catch (err) {
-    console.warn('⚠️ Video thumbnail generation failed:', err.message);
+    console.warn(`⚠️ Video thumbnail generation failed: ${err.message}`);
   }
 
   return {

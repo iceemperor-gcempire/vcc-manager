@@ -8,6 +8,7 @@ const User = require('../models/User');
 const Group = require('../models/Group');
 const { sendPasswordResetEmail } = require('../services/emailService');
 const { isValidPassword, PASSWORD_POLICY_MESSAGE } = require('../utils/passwordPolicy');
+const { logError } = require('../utils/logError');
 const router = express.Router();
 
 // E2E admin 시크릿 헤더 검증 (#381) — 타이밍 공격 방지를 위해 timingSafeEqual 사용.
@@ -62,7 +63,7 @@ router.get('/google/callback',
       const frontendUrl = process.env.FRONTEND_URL || 'http://localhost:3001';
       res.redirect(`${frontendUrl}/auth/callback#token=${token}`);
     } catch (error) {
-      console.error('Google auth callback error:', error);
+      logError(`Google auth callback error:`, error);
       const frontendUrl = process.env.FRONTEND_URL || 'http://localhost:3001';
       res.redirect(`${frontendUrl}/login?error=auth_failed`);
     }
@@ -159,7 +160,7 @@ router.post('/signup', signupRateLimit, validate(signupSchema), async (req, res)
     });
 
   } catch (error) {
-    console.error('Signup error:', error);
+    logError(`Signup error:`, error);
     res.status(500).json({ message: '회원가입 처리 중 오류가 발생했습니다' });
   }
 });
@@ -235,7 +236,7 @@ router.post('/signin', authRateLimit, validate(signinSchema), async (req, res) =
     });
 
   } catch (error) {
-    console.error('Signin error:', error);
+    logError(`Signin error:`, error);
     res.status(500).json({ message: '로그인 처리 중 오류가 발생했습니다' });
   }
 });
@@ -319,7 +320,7 @@ router.post('/forgot-password', forgotPasswordRateLimit, async (req, res) => {
         // If email fails, clear the token
         user.clearPasswordResetToken();
         await user.save({ validateBeforeSave: false });
-        console.error('Failed to send password reset email:', emailError);
+        logError(`Failed to send password reset email:`, emailError);
         return res.status(500).json({
           message: '이메일 발송에 실패했습니다. 잠시 후 다시 시도해주세요.'
         });
@@ -332,7 +333,7 @@ router.post('/forgot-password', forgotPasswordRateLimit, async (req, res) => {
     });
 
   } catch (error) {
-    console.error('Forgot password error:', error);
+    logError(`Forgot password error:`, error);
     res.status(500).json({
       message: '비밀번호 재설정 요청 처리 중 오류가 발생했습니다'
     });
@@ -375,7 +376,7 @@ router.post('/verify-reset-token', async (req, res) => {
     });
 
   } catch (error) {
-    console.error('Verify reset token error:', error.message);
+    console.error(`Verify reset token error: ${error.message}`);
     res.status(500).json({
       valid: false,
       message: '토큰 검증 중 오류가 발생했습니다'
@@ -423,7 +424,7 @@ router.post('/reset-password', async (req, res) => {
     });
 
   } catch (error) {
-    console.error('Reset password error:', error);
+    logError(`Reset password error:`, error);
     res.status(500).json({
       message: '비밀번호 재설정 중 오류가 발생했습니다'
     });

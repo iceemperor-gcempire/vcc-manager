@@ -1,4 +1,5 @@
 const BackupJob = require('../models/BackupJob');
+const { logError } = require('../utils/logError');
 
 // #195: BackupJob 의 expiresAt 기반 TTL 인덱스 + 필드 제거. 자동 삭제로 백업이 사라지던 문제 해결.
 async function dropBackupJobTTL() {
@@ -24,7 +25,7 @@ async function dropBackupJobTTL() {
       console.log('[Migration] BackupJob.expiresAt 필드 제거 불필요 (대상 없음)');
     }
   } catch (error) {
-    console.error('[Migration] BackupJob TTL 제거 오류:', error);
+    logError(`[Migration] BackupJob TTL 제거 오류:`, error);
   }
 }
 

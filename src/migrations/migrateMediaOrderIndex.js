@@ -1,6 +1,7 @@
 const ImageGenerationJob = require('../models/ImageGenerationJob');
 const GeneratedImage = require('../models/GeneratedImage');
 const GeneratedVideo = require('../models/GeneratedVideo');
+const { logError } = require('../utils/logError');
 
 async function migrateMediaOrderIndex() {
   try {
@@ -66,7 +67,7 @@ async function migrateMediaOrderIndex() {
 
     console.log(`[Migration] Media orderIndex 완료: 이미지 ${updatedImages}개 + 고아 ${orphanImageResult.modifiedCount}개, 비디오 ${updatedVideos}개 + 고아 ${orphanVideoResult.modifiedCount}개 업데이트`);
   } catch (error) {
-    console.error('[Migration] Media orderIndex 실패:', error);
+    logError(`[Migration] Media orderIndex 실패:`, error);
   }
 }
 

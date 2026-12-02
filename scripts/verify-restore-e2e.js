@@ -215,4 +215,4 @@ async function openNdjson(zip, name) {
   console.log(`\nSUMMARY: ${results.length - failed.length}/${results.length} passed`);
   if (failed.length) console.log('FAILED: ' + failed.map((r) => r.name).join(' | '));
   process.exit(failed.length ? 1 : 0);
-})().catch((e) => { console.error('SCRIPT_ERR=' + e.message); console.error(e.stack); process.exit(1); });
+})().catch((e) => { console.error('SCRIPT_ERR=' + e.message); console.error(`${e.stack}`); process.exit(1); });

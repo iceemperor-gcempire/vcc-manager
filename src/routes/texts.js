@@ -5,6 +5,7 @@ const Project = require('../models/Project');
 const GeneratedText = require('../models/GeneratedText');
 const ConversationJob = require('../models/ConversationJob');
 const { findUploadedTextUsers, describeUsers } = require('../services/deletionGuards');
+const { logError } = require('../utils/logError');
 const { MAX_CONTENT_LENGTH } = UploadedText;
 
 const router = express.Router();
@@ -86,7 +87,7 @@ router.get('/uploaded', requireAuth, async (req, res) => {
       },
     });
   } catch (error) {
-    console.error('UploadedText list error:', error);
+    logError(`UploadedText list error:`, error);
     res.status(500).json({ message: error.message });
   }
 });
@@ -102,7 +103,7 @@ router.get('/uploaded/:id', requireAuth, async (req, res) => {
     }
     res.json({ success: true, data: item });
   } catch (error) {
-    console.error('UploadedText get error:', error);
+    logError(`UploadedText get error:`, error);
     res.status(500).json({ message: error.message });
   }
 });
@@ -124,7 +125,7 @@ router.post('/uploaded', requireAuth, async (req, res) => {
     });
     res.status(201).json({ success: true, data: item });
   } catch (error) {
-    console.error('UploadedText create error:', error);
+    logError(`UploadedText create error:`, error);
     res.status(500).json({ message: error.message });
   }
 });
@@ -150,7 +151,7 @@ router.patch('/uploaded/:id', requireAuth, async (req, res) => {
     const populated = await item.populate('tags', 'name color isProjectTag');
     res.json({ success: true, data: populated });
   } catch (error) {
-    console.error('UploadedText update error:', error);
+    logError(`UploadedText update error:`, error);
     res.status(500).json({ message: error.message });
   }
 });
@@ -173,7 +174,7 @@ router.delete('/uploaded/:id', requireAuth, async (req, res) => {
     await item.deleteOne();
     res.json({ success: true });
   } catch (error) {
-    console.error('UploadedText delete error:', error);
+    logError(`UploadedText delete error:`, error);
     res.status(500).json({ message: error.message });
   }
 });
@@ -206,7 +207,7 @@ router.get('/generated', requireAuth, async (req, res) => {
       },
     });
   } catch (error) {
-    console.error('GeneratedText list error:', error);
+    logError(`GeneratedText list error:`, error);
     res.status(500).json({ message: error.message });
   }
 });
@@ -223,7 +224,7 @@ router.get('/generated/:id', requireAuth, async (req, res) => {
     }
     res.json({ success: true, data: item });
   } catch (error) {
-    console.error('GeneratedText get error:', error);
+    logError(`GeneratedText get error:`, error);
     res.status(500).json({ message: error.message });
   }
 });
@@ -274,7 +275,7 @@ router.post('/generated', requireAuth, async (req, res) => {
     });
     res.status(201).json({ success: true, data: item });
   } catch (error) {
-    console.error('GeneratedText create error:', error);
+    logError(`GeneratedText create error:`, error);
     res.status(500).json({ message: error.message });
   }
 });
@@ -292,7 +293,7 @@ router.patch('/generated/:id', requireAuth, async (req, res) => {
     const populated = await item.populate('tags', 'name color isProjectTag');
     res.json({ success: true, data: populated });
   } catch (error) {
-    console.error('GeneratedText update error:', error);
+    logError(`GeneratedText update error:`, error);
     res.status(500).json({ message: error.message });
   }
 });
@@ -307,7 +308,7 @@ router.delete('/generated/:id', requireAuth, async (req, res) => {
     await item.deleteOne();
     res.json({ success: true });
   } catch (error) {
-    console.error('GeneratedText delete error:', error);
+    logError(`GeneratedText delete error:`, error);
     res.status(500).json({ message: error.message });
   }
 });

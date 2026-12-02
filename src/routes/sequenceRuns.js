@@ -1,4 +1,5 @@
 const express = require('express');
+const { logError } = require('../utils/logError');
 const {
   requireAuth, userHasProjectAccess, userHasSequenceAccess, userHasWorkboardAccess,
 } = require('../middleware/auth');
@@ -46,7 +47,7 @@ router.get('/', requireAuth, async (req, res) => {
       data: { runs, pagination: { current: page, pages: Math.ceil(total / limit), total } },
     });
   } catch (error) {
-    console.error('작업 절차 실행 목록 오류:', error);
+    logError(`작업 절차 실행 목록 오류:`, error);
     res.status(500).json({ success: false, message: '실행 기록을 불러오지 못했습니다' });
   }
 });
@@ -89,7 +90,7 @@ router.get('/:runId', requireAuth, async (req, res) => {
       data: { run, inputLabels, sequence: available ? { _id: sequence._id, name: sequence.name } : null },
     });
   } catch (error) {
-    console.error('작업 절차 실행 조회 오류:', error);
+    logError(`작업 절차 실행 조회 오류:`, error);
     res.status(500).json({ success: false, message: '실행 기록을 불러오지 못했습니다' });
   }
 });
@@ -179,7 +180,7 @@ router.post('/', requireAuth, async (req, res) => {
 
     res.status(201).json({ success: true, data: { run } });
   } catch (error) {
-    console.error('작업 절차 실행 시작 오류:', error);
+    logError(`작업 절차 실행 시작 오류:`, error);
     res.status(500).json({ success: false, message: '실행을 시작하지 못했습니다' });
   }
 });
@@ -223,7 +224,7 @@ router.post('/:runId/retry', requireAuth, async (req, res) => {
     await retrySequenceRun(run._id, fromStep);
     res.json({ success: true, data: { run } });
   } catch (error) {
-    console.error('작업 절차 재실행 오류:', error);
+    logError(`작업 절차 재실행 오류:`, error);
     res.status(500).json({ success: false, message: '재실행하지 못했습니다' });
   }
 });
@@ -238,7 +239,7 @@ router.delete('/:runId', requireAuth, async (req, res) => {
     if (!out.ok) return res.status(out.status).json({ success: false, message: out.status === 404 ? NOT_FOUND : out.reason });
     res.json({ success: true, data: { deletedImageJobs: out.deletedImageJobs, deletedConversations: out.deletedConversations } });
   } catch (error) {
-    console.error('작업 절차 실행 삭제 오류:', error);
+    logError(`작업 절차 실행 삭제 오류:`, error);
     res.status(500).json({ success: false, message: '실행 기록을 삭제하지 못했습니다' });
   }
 });

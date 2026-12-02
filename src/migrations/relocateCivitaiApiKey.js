@@ -25,7 +25,7 @@ async function relocateCivitaiApiKey() {
     await settings.save();
     console.log('[Migration] Civitai API 키 이전 완료 (lora → external)');
   } catch (error) {
-    console.error('[Migration] Civitai API 키 이전 실패:', error.message);
+    console.error(`[Migration] Civitai API 키 이전 실패: ${error.message}`);
   }
 }
 

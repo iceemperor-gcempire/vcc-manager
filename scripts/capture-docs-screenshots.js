@@ -83,4 +83,4 @@ async function main() {
   console.log(`\n캡처 완료 (${done.length}/${shots.length}):\n  ${done.join('\n  ')}`);
 }
 
-main().catch((e) => { console.error('ERR', e.message); process.exit(1); });
+main().catch((e) => { console.error(`ERR ${e.message}`); process.exit(1); });

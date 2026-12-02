@@ -15,6 +15,7 @@ const Tag = require('../models/Tag');
 const { readQueryFlag, misplacedFlag } = require('../utils/booleanFlag');
 const { deleteFinishedJobRecords } = require('../services/jobDeletionService');
 const { decrementTagCounts } = require('../utils/tagUsage');
+const { logError } = require('../utils/logError');
 const {
   buildMediaListFilter, parseTagIds, isObjectIdString, digestOfIds, validateListCondition, MEDIA_TYPES,
 } = require('../utils/mediaSearchFilter');
@@ -164,7 +165,7 @@ router.post('/bulk-delete', requireAuth, async (req, res) => {
       data: { deleted: deleted.length, failed: failed.length, errors, keptJobs }
     });
   } catch (error) {
-    console.error('Bulk delete error:', error);
+    logError(`Bulk delete error:`, error);
     res.status(500).json({ message: error.message });
   }
 });
@@ -214,7 +215,7 @@ router.post('/bulk-delete-by-filter/preview', requireAuth, async (req, res) => {
     }
     res.json({ success: true, data: { count: target.docs.length, digest: digestOfIds(target.docs) } });
   } catch (error) {
-    console.error('Bulk delete preview error:', error);
+    logError(`Bulk delete preview error:`, error);
     res.status(500).json({ message: error.message });
   }
 });
@@ -264,7 +265,7 @@ router.post('/bulk-delete-by-filter', requireAuth, async (req, res) => {
       data: { deleted: deleted.length, failed: failed.length, errors, keptJobs }
     });
   } catch (error) {
-    console.error('Bulk delete by filter error:', error);
+    logError(`Bulk delete by filter error:`, error);
     res.status(500).json({ message: error.message });
   }
 });

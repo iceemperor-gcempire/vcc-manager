@@ -48,7 +48,7 @@ async function encryptExistingSecrets() {
       console.log('[Migration] provider 키 at-rest 암호화 불필요 (이미 암호화됨 또는 대상 없음)');
     }
   } catch (error) {
-    console.error('[Migration] provider 키 at-rest 암호화 실패:', error.message);
+    console.error(`[Migration] provider 키 at-rest 암호화 실패: ${error.message}`);
   }
 }
 

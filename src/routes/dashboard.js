@@ -1,4 +1,5 @@
 const express = require('express');
+const { logError } = require('../utils/logError');
 const router = express.Router();
 
 const { requireAuth, buildWorkboardAccessFilter } = require('../middleware/auth');
@@ -27,7 +28,7 @@ router.get('/active-pipeline-runs', requireAuth, async (req, res) => {
 
     res.json({ success: true, data: { runs: runs.map(mapRun) } });
   } catch (error) {
-    console.error('대시보드 active-pipeline-runs 오류:', error);
+    logError(`대시보드 active-pipeline-runs 오류:`, error);
     res.status(500).json({ success: false, message: error.message });
   }
 });
@@ -55,7 +56,7 @@ router.get('/pipeline-runs', requireAuth, async (req, res) => {
       },
     });
   } catch (error) {
-    console.error('대시보드 pipeline-runs 오류:', error);
+    logError(`대시보드 pipeline-runs 오류:`, error);
     res.status(500).json({ success: false, message: error.message });
   }
 });
@@ -108,7 +109,7 @@ router.get(['/media-trend', '/image-trend'], requireAuth, async (req, res) => {
 
     res.json({ success: true, data: { trend, today, average, peak, days } });
   } catch (error) {
-    console.error('대시보드 media-trend 오류:', error);
+    logError(`대시보드 media-trend 오류:`, error);
     res.status(500).json({ success: false, message: error.message });
   }
 });
@@ -129,7 +130,7 @@ router.get('/workboard-usage', requireAuth, async (req, res) => {
 
     res.json({ success: true, data: { workboards } });
   } catch (error) {
-    console.error('대시보드 workboard-usage 오류:', error);
+    logError(`대시보드 workboard-usage 오류:`, error);
     res.status(500).json({ success: false, message: error.message });
   }
 });

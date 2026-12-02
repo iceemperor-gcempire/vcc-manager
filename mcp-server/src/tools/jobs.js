@@ -156,7 +156,7 @@ export function registerJobTools(server, apiRequest) {
           }],
         };
       } catch (error) {
-        console.error(`[MCP] generate failed:`, error.message);
+        console.error(`[MCP] generate failed: ${error.message}`);
         throw error;
       }
     },
@@ -450,7 +450,7 @@ export function registerJobTools(server, apiRequest) {
           }],
         };
       } catch (error) {
-        console.error(`[MCP] continue_job failed (jobId=${params.jobId}):`, error.message);
+        console.error(`[MCP] continue_job failed (jobId=${params.jobId}): ${error.message}`);
         throw error;
       }
     },

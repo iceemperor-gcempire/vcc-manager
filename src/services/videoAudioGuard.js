@@ -33,7 +33,7 @@ const videoHasAudioTrack = async (videoId) => {
 
   // 다음 제출부터는 probe 없이 판정하도록 저장 (구 레코드 점진 backfill)
   await Model.updateOne({ _id: doc._id }, { $set: { 'metadata.hasAudio': probed.hasAudio } })
-    .catch((e) => console.warn('⚠️ hasAudio backfill 실패:', e.message));
+    .catch((e) => console.warn(`⚠️ hasAudio backfill 실패: ${e.message}`));
 
   return probed.hasAudio;
 };

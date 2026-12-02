@@ -38,7 +38,7 @@ module.exports = async function backfillVideoThumbnails() {
       ok++;
     } catch (err) {
       skip++;
-      console.warn(`[Migration] 썸네일 백필 실패 ${doc._id}:`, err.message);
+      console.warn(`[Migration] 썸네일 백필 실패 ${doc._id}: ${err.message}`);
     }
   }
   console.log(`[Migration] 동영상 썸네일 백필 완료: 생성 ${ok}, skip/실패 ${skip}`);

@@ -60,6 +60,7 @@ const ensureWorldviewTag = require('./migrations/ensureWorldviewTag');
 const backfillConversationTags = require('./migrations/backfillConversationTags');
 const alignTagColorsV2 = require('./migrations/alignTagColorsV2');
 const backfillVideoThumbnails = require('./migrations/backfillVideoThumbnails');
+const { logError } = require('./utils/logError');
 
 dotenv.config();
 
@@ -212,7 +213,7 @@ const shutdown = async (signal) => {
       console.warn(`⚠️ 종료로 중단되는 잡 — 진행 중 ${stats.active}건 / 대기 ${stats.waiting}건`);
     }
   } catch (e) {
-    console.warn('큐 상태 조회 실패 (무시):', e.message);
+    console.warn(`큐 상태 조회 실패 (무시): ${e.message}`);
   }
 
   // 정리가 늦으면 강제 종료 (빠른 종료 우선)
@@ -230,7 +231,7 @@ const shutdown = async (signal) => {
     await require('mongoose').disconnect();
     console.log('🛑 MongoDB disconnected');
   } catch (e) {
-    console.error('Shutdown cleanup error:', e.message);
+    console.error(`Shutdown cleanup error: ${e.message}`);
   }
 
   clearTimeout(forceExit);
@@ -242,7 +243,7 @@ process.on('SIGINT', () => shutdown('SIGINT'));
 
 // Handle uncaught exceptions
 process.on('uncaughtException', (err) => {
-  console.error('Uncaught Exception:', err);
+  logError(`Uncaught Exception:`, err);
   process.exit(1);
 });
 
@@ -287,7 +288,7 @@ const startServer = async () => {
     try {
       await require('./services/historyService').ensureBuilt();
     } catch (historyError) {
-      console.error('시작 시 히스토리 맞추기 실패:', historyError.message);
+      console.error(`시작 시 히스토리 맞추기 실패: ${historyError.message}`);
     }
 
     // Initialize job queues after database connection
@@ -305,12 +306,12 @@ const startServer = async () => {
 
     // Handle server errors
     httpServer.on('error', (err) => {
-      console.error('Server error:', err);
+      logError(`Server error:`, err);
       process.exit(1);
     });
 
   } catch (err) {
-    console.error('Failed to start server:', err);
+    logError(`Failed to start server:`, err);
     process.exit(1);
   }
 };

@@ -2,6 +2,7 @@ const express = require('express');
 const { requireAdmin } = require('../middleware/auth');
 const SequenceDoc = require('../models/SequenceDoc');
 const Sequence = require('../models/Sequence');
+const { logError } = require('../utils/logError');
 
 const router = express.Router();
 
@@ -23,7 +24,7 @@ function handleError(res, error, message) {
   if (error.name === 'ValidationError' || error.name === 'CastError') {
     return res.status(400).json({ success: false, message: error.message });
   }
-  console.error(`${message}:`, error);
+  logError(`${message}:`, error);
   return res.status(500).json({ success: false, message });
 }
 

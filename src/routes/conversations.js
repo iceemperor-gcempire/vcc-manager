@@ -6,6 +6,7 @@ const { toConversationListItem } = require('../utils/conversationView');
 
 const { deleteConversationById } = require('../services/historyDeletion');
 const { withConversationListFields } = require('../services/historyItems');
+const { logError } = require('../utils/logError');
 const router = express.Router();
 
 // 텍스트(LLM) 대화 히스토리 (#373).
@@ -39,7 +40,7 @@ router.get('/my', requireAuth, async (req, res) => {
       },
     });
   } catch (error) {
-    console.error('Conversation list error:', error);
+    logError(`Conversation list error:`, error);
     res.status(500).json({ message: error.message });
   }
 });
@@ -69,7 +70,7 @@ router.get('/all', requireAdmin, async (req, res) => {
       },
     });
   } catch (error) {
-    console.error('Conversation admin list error:', error);
+    logError(`Conversation admin list error:`, error);
     res.status(500).json({ message: error.message });
   }
 });
@@ -89,7 +90,7 @@ router.get('/:id', requireAuth, async (req, res) => {
     }
     res.json({ success: true, data: item });
   } catch (error) {
-    console.error('Conversation get error:', error);
+    logError(`Conversation get error:`, error);
     res.status(500).json({ message: error.message });
   }
 });
@@ -101,7 +102,7 @@ router.delete('/:id', requireAuth, async (req, res) => {
     if (!out.ok) return res.status(out.status).json({ message: out.reason });
     res.json({ success: true });
   } catch (error) {
-    console.error('Conversation delete error:', error);
+    logError(`Conversation delete error:`, error);
     res.status(500).json({ message: error.message });
   }
 });

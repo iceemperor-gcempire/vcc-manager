@@ -8,6 +8,7 @@ const UploadedImage = require('../models/UploadedImage');
 const GeneratedImage = require('../models/GeneratedImage');
 const { MAX_IMAGES } = require('../utils/visionImages');
 const { isChatConversation, idleTurnFilter } = require('../utils/conversationView');
+const { logError } = require('../utils/logError');
 const {
   runChatTurn, buildSystemPrompt, defaultModelOf, titleFrom,
   isChatCapableWorkboard, isTurnInProgress,
@@ -73,7 +74,7 @@ router.get('/workboards', requireAuth, async (req, res) => {
       },
     });
   } catch (error) {
-    console.error('Chat workboards error:', error);
+    logError(`Chat workboards error:`, error);
     res.status(500).json({ message: error.message });
   }
 });
@@ -98,7 +99,7 @@ router.get('/sessions', requireAuth, async (req, res) => {
     const sessions = items.map((s) => ({ ...s, turnInProgress: isTurnInProgress(s) }));
     res.json({ success: true, data: { sessions, pagination: { current: page, pages: Math.ceil(total / limit), total } } });
   } catch (error) {
-    console.error('Chat sessions error:', error);
+    logError(`Chat sessions error:`, error);
     res.status(500).json({ message: error.message });
   }
 });
@@ -118,7 +119,7 @@ router.get('/sessions/:id', requireAuth, async (req, res) => {
       .populate('resultAudios');
     res.json({ success: true, data: { session: conversation, jobs, turnInProgress: isTurnInProgress(conversation) } });
   } catch (error) {
-    console.error('Chat session get error:', error);
+    logError(`Chat session get error:`, error);
     res.status(500).json({ message: error.message });
   }
 });
@@ -136,7 +137,7 @@ router.patch('/sessions/:id', requireAuth, async (req, res) => {
     await historyService.refresh('ConversationJob', conversation._id);
     res.json({ success: true, data: { _id: conversation._id, title } });
   } catch (error) {
-    console.error('Chat session rename error:', error);
+    logError(`Chat session rename error:`, error);
     res.status(500).json({ message: error.message });
   }
 });
@@ -150,7 +151,7 @@ router.delete('/sessions/:id', requireAuth, async (req, res) => {
     console.log(`[chat] session deleted conversation=${req.params.id} unlinkedJobs=${out.unlinkedJobs || 0}`);
     res.json({ success: true });
   } catch (error) {
-    console.error('Chat session delete error:', error);
+    logError(`Chat session delete error:`, error);
     res.status(500).json({ message: error.message });
   }
 });
@@ -331,7 +332,7 @@ router.post('/messages', requireAuth, async (req, res) => {
     finished = true;
     res.end();
   } catch (error) {
-    console.error('Chat message error:', error);
+    logError(`Chat message error:`, error);
     if (heartbeat) clearInterval(heartbeat);
     if (res.headersSent) {
       try { res.write(`event: error\ndata: ${JSON.stringify({ message: error.message })}\n\n`); } catch (_) {}

@@ -1,6 +1,7 @@
 const Group = require('../models/Group');
 const Workboard = require('../models/Workboard');
 const User = require('../models/User');
+const { logError } = require('../utils/logError');
 
 // #740 / #743: 이미 삭제된 Group 의 ObjectId 를 가리키는 참조를 복구한다.
 //
@@ -104,7 +105,7 @@ async function repairDanglingGroupRefs() {
     }
     return { workboards: wbRepaired, users: userRepaired };
   } catch (error) {
-    console.error('[Migration] dangling 그룹 참조 복구 오류:', error);
+    logError(`[Migration] dangling 그룹 참조 복구 오류:`, error);
     return { workboards: 0, users: 0 };
   }
 }

@@ -48,6 +48,7 @@ const { withJobListFields } = require('../services/historyItems');
 // 프로젝트의 세계관 UploadedText 들 로드 (#396 → #400 일반화).
 // 더 이상 flag (isWorldviewTag) 가 아닌 name 으로 세계관 태그를 조회 — 일반화된 태그 시스템.
 const { BUILTIN_TAG_NAMES } = require('../constants/builtinTags');
+const { logError } = require('../utils/logError');
 // 세계관 문서는 **프로젝트 소유자**의 문서다 (#923) — 공유 프로젝트의 독자가 실행해도
 // 소유자의 세계관이 주입된다. 접근은 프로젝트가 판정한다 (userHasProjectAccess).
 async function getProjectWorldview(viewer, project) {
@@ -172,7 +173,7 @@ router.delete('/:id', requireAuth, async (req, res) => {
 
     res.json({ message, deletedImagesCount, deletedVideosCount, deletedAudiosCount });
   } catch (error) {
-    console.error('Job deletion error:', error);
+    logError(`Job deletion error:`, error);
     res.status(500).json({ message: error.message });
   }
 });
@@ -219,7 +220,7 @@ router.post('/bulk-delete', requireAuth, async (req, res) => {
     console.log(`🗑️  bulk-delete (#902): 요청 ${ids.length} → 삭제 ${totals.deleted} · 건너뜀 ${totals.skipped}` + (deleteContent ? ` · 콘텐츠 ${totals.deletedImagesCount}/${totals.deletedVideosCount}/${totals.deletedAudiosCount}` : ' · 콘텐츠 보존'));
     res.json({ message: `${totals.deleted}개 삭제${totals.skipped ? `, ${totals.skipped}개 건너뜀` : ''}`, ...totals, results });
   } catch (error) {
-    console.error('Bulk job deletion error:', error);
+    logError(`Bulk job deletion error:`, error);
     res.status(500).json({ message: error.message });
   }
 });
@@ -686,7 +687,7 @@ router.post('/generate-prompt', requireAuth, async (req, res) => {
     finished = true;
     res.end();
   } catch (error) {
-    console.error('Prompt generation error:', error);
+    logError(`Prompt generation error:`, error);
     if (heartbeat) clearInterval(heartbeat);
     // 헤더가 이미 나갔으면(스트리밍 시작 후) error 이벤트로, 아니면 JSON 으로.
     if (res.headersSent) {

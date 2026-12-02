@@ -3,6 +3,7 @@
  * body-parser 는 이런 오류에 type 을 붙이고, 읽던 원문을 body 에 실어 두기도 한다.
  * 종류 이름을 하나씩 세지 않는다: **원문이 실려 있으면** 무조건 여기로 오고, 그 밖에는 body-parser 가 쓰는 이름 무리로 가린다
  */
+const { logError } = require('../utils/logError');
 const BODY_ERROR_TYPE = /^(entity|parameters|querystring|charset|encoding|request|stream)\./;
 const isBodyParseError = (err) => !!err && typeof err === 'object'
   && ('body' in err || (typeof err.type === 'string' && BODY_ERROR_TYPE.test(err.type)));
@@ -20,7 +21,7 @@ const errorHandler = (err, req, res, next) => {
     });
   }
 
-  console.error('Error:', err);
+  logError(`Error:`, err);
 
   if (err.name === 'ValidationError') {
     const errors = Object.values(err.errors).map(error => error.message);

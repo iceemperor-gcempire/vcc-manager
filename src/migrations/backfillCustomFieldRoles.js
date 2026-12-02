@@ -1,5 +1,6 @@
 const Workboard = require('../models/Workboard');
 const { FIELD_ROLES, LEGACY_BASE_FIELD_TO_ROLE } = require('../constants/fieldRoles');
+const { logError } = require('../utils/logError');
 
 // #199 Phase B: 기존 baseInputFields well-known 키 → additionalInputFields 의 role-부여 항목으로 마이그레이션.
 //
@@ -147,7 +148,7 @@ async function backfillCustomFieldRoles() {
       knownRoles: Object.values(FIELD_ROLES)
     };
   } catch (error) {
-    console.error('[Migration] customField role backfill 오류:', error);
+    logError(`[Migration] customField role backfill 오류:`, error);
   }
 }
 

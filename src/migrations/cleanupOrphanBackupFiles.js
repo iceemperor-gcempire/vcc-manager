@@ -58,7 +58,7 @@ async function cleanupOrphanBackupFiles() {
       console.log('[Migration] 백업 임시 잔재 정리 불필요 (대상 없음)');
     }
   } catch (error) {
-    console.error('[Migration] 고아 백업 파일 정리 오류:', error.message);
+    console.error(`[Migration] 고아 백업 파일 정리 오류: ${error.message}`);
   }
 }
 

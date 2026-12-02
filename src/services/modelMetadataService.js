@@ -5,6 +5,7 @@ const { decryptSecret } = require('../utils/secretCrypto');
 const { getServerTypeSpec } = require('../constants/serverTypes');
 const { foldersOfModels } = require('../utils/modelFolders');
 const { workboardFilterReason } = require('../utils/workboardModelFilters');
+const { logError } = require('../utils/logError');
 
 // LoRA service 와 동일한 Civitai rate limit / 재시도 정책.
 // 단순 재구현 (Phase B 에서는 두 서비스가 독립으로 진화할 여지를 두기 위해
@@ -26,7 +27,7 @@ const getCivitaiApiKey = async () => {
   try {
     return await SystemSettings.getCivitaiApiKey();
   } catch (error) {
-    console.error('Failed to get Civitai API key from DB:', error.message);
+    console.error(`Failed to get Civitai API key from DB: ${error.message}`);
     return process.env.CIVITAI_API_KEY || null;
   }
 };
@@ -163,7 +164,7 @@ const getModelHash = async (serverUrl, filename, source = 'checkpoints') => {
     }
     return null;
   } catch (error) {
-    console.error(`Failed to get model hash for ${source}/${filename}:`, error.message);
+    console.error(`Failed to get model hash for ${source}/${filename}: ${error.message}`);
     return null;
   }
 };
@@ -229,7 +230,7 @@ const fetchCivitaiMetadataByHash = async (hash, apiKey = null, retryCount = 0) =
       return fetchCivitaiMetadataByHash(hash, apiKey, retryCount + 1);
     }
 
-    console.error(`Civitai API error for hash ${hash}:`, error.message);
+    console.error(`Civitai API error for hash ${hash}: ${error.message}`);
     return {
       found: false,
       error: error.response?.status === 429 ? 'Rate limit exceeded' : error.message
@@ -417,7 +418,7 @@ const syncServerProviderModels = async (server, { progressCallback = null } = {}
 
     return cache;
   } catch (error) {
-    console.error('[ModelSync] Provider sync error:', error);
+    logError(`[ModelSync] Provider sync error:`, error);
     await cache.failSync(error.message);
     throw error;
   }
@@ -559,7 +560,7 @@ const syncServerCheckpoints = async (serverId, serverUrl, { progressCallback = n
     console.log(`[ModelSync] Completed: ${filenames.length} checkpoints, ${civitaiCount} with Civitai metadata`);
     return cache;
   } catch (error) {
-    console.error('[ModelSync] Error:', error);
+    logError(`[ModelSync] Error:`, error);
     await cache.failSync(error.message);
     throw error;
   }
@@ -617,7 +618,7 @@ const getSyncStatus = async (serverId) => {
       try {
         await cache.save();
       } catch (e) {
-        console.error('[Model stale cleanup] save error:', e.message);
+        console.error(`[Model stale cleanup] save error: ${e.message}`);
       }
     }
   }

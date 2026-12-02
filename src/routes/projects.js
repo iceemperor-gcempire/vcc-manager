@@ -1,4 +1,5 @@
 const express = require('express');
+const { logError } = require('../utils/logError');
 const { requireAuth, requireAdmin, userHasWorkboardAccess,
   buildProjectAccessFilter, buildProjectManageFilter, buildProjectListFilter } = require('../middleware/auth');
 const { reverseSignedUrl } = require('../utils/signedUrl');
@@ -45,7 +46,7 @@ router.get('/favorites', requireAuth, async (req, res) => {
 
     res.json({ success: true, data: { projects: projectsWithCounts } });
   } catch (error) {
-    console.error('Get favorite projects error:', error);
+    logError(`Get favorite projects error:`, error);
     res.status(500).json({ success: false, message: '즐겨찾기 프로젝트 목록 조회 실패' });
   }
 });
@@ -64,7 +65,7 @@ router.get('/by-tag/:tagId', requireAuth, async (req, res) => {
 
     res.json({ success: true, data: { projectId: project._id } });
   } catch (error) {
-    console.error('Get project by tag error:', error);
+    logError(`Get project by tag error:`, error);
     res.status(500).json({ success: false, message: '프로젝트 조회 실패' });
   }
 });
@@ -107,7 +108,7 @@ router.get('/', requireAuth, async (req, res) => {
       }
     });
   } catch (error) {
-    console.error('Get projects error:', error);
+    logError(`Get projects error:`, error);
     res.status(500).json({ success: false, message: '프로젝트 목록 조회 실패' });
   }
 });
@@ -167,7 +168,7 @@ router.post('/', requireAuth, validateBody(projectCreateSchema), async (req, res
 
     res.status(201).json({ success: true, data: { project } });
   } catch (error) {
-    console.error('Create project error:', error);
+    logError(`Create project error:`, error);
     res.status(500).json({ success: false, message: '프로젝트 생성 실패' });
   }
 });
@@ -201,7 +202,7 @@ router.get('/:id', requireAuth, async (req, res) => {
       }
     });
   } catch (error) {
-    console.error('Get project error:', error);
+    logError(`Get project error:`, error);
     res.status(500).json({ success: false, message: '프로젝트 조회 실패' });
   }
 });
@@ -254,7 +255,7 @@ router.put('/:id', requireAuth, validateBody(projectUpdateSchema), async (req, r
 
     res.json({ success: true, data: { project } });
   } catch (error) {
-    console.error('Update project error:', error);
+    logError(`Update project error:`, error);
     res.status(500).json({ success: false, message: '프로젝트 수정 실패' });
   }
 });
@@ -280,7 +281,7 @@ router.post('/:id/workboards/:workboardId', requireAuth, async (req, res) => {
     }
     res.json({ success: true, data: { workboardIds: project.workboardIds } });
   } catch (error) {
-    console.error('Add workboard to project error:', error);
+    logError(`Add workboard to project error:`, error);
     res.status(500).json({ success: false, message: error.message });
   }
 });
@@ -295,7 +296,7 @@ router.delete('/:id/workboards/:workboardId', requireAuth, async (req, res) => {
     await project.save();
     res.json({ success: true, data: { workboardIds: project.workboardIds } });
   } catch (error) {
-    console.error('Remove workboard from project error:', error);
+    logError(`Remove workboard from project error:`, error);
     res.status(500).json({ success: false, message: error.message });
   }
 });
@@ -316,7 +317,7 @@ router.get('/:id/workboards', requireAuth, async (req, res) => {
     const visible = (project.workboardIds || []).filter((wb) => userHasWorkboardAccess(req.user, wb));
     res.json({ success: true, data: { workboards: visible } });
   } catch (error) {
-    console.error('Project workboards fetch error:', error);
+    logError(`Project workboards fetch error:`, error);
     res.status(500).json({ success: false, message: error.message });
   }
 });
@@ -385,7 +386,7 @@ router.delete('/:id', requireAuth, async (req, res) => {
       data: { deletedPipelines: pipelines.deletedCount ?? 0, deletedPipelineRuns: runs.deletedCount ?? 0 },
     });
   } catch (error) {
-    console.error('Delete project error:', error);
+    logError(`Delete project error:`, error);
     res.status(500).json({ success: false, message: '프로젝트 삭제 실패' });
   }
 });
@@ -428,7 +429,7 @@ router.post('/:id/favorite', requireAuth, async (req, res) => {
       }
     });
   } catch (error) {
-    console.error('Toggle favorite error:', error);
+    logError(`Toggle favorite error:`, error);
     res.status(500).json({ success: false, message: '즐겨찾기 토글 실패' });
   }
 });
@@ -481,7 +482,7 @@ router.get('/:id/images', requireAuth, async (req, res) => {
       }
     });
   } catch (error) {
-    console.error('Get project images error:', error);
+    logError(`Get project images error:`, error);
     res.status(500).json({ success: false, message: '프로젝트 이미지 조회 실패' });
   }
 });
@@ -523,7 +524,7 @@ router.get('/:id/prompt-data', requireAuth, async (req, res) => {
       }
     });
   } catch (error) {
-    console.error('Get project prompt data error:', error);
+    logError(`Get project prompt data error:`, error);
     res.status(500).json({ success: false, message: '프로젝트 프롬프트 데이터 조회 실패' });
   }
 });
@@ -574,7 +575,7 @@ router.get('/:id/jobs', requireAuth, async (req, res) => {
       }
     });
   } catch (error) {
-    console.error('Get project jobs error:', error);
+    logError(`Get project jobs error:`, error);
     res.status(500).json({ success: false, message: '프로젝트 작업 히스토리 조회 실패' });
   }
 });
@@ -619,7 +620,7 @@ router.get('/:id/conversations', requireAuth, async (req, res) => {
       },
     });
   } catch (error) {
-    console.error('Get project conversations error:', error);
+    logError(`Get project conversations error:`, error);
     res.status(500).json({ success: false, message: error.message });
   }
 });
@@ -728,7 +729,7 @@ router.get('/:id/export', requireAdmin, async (req, res) => {
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
     res.json(exportData);
   } catch (error) {
-    console.error('Project export error:', error);
+    logError(`Project export error:`, error);
     res.status(500).json({ success: false, message: '프로젝트 내보내기에 실패했습니다.' });
   }
 });
@@ -927,7 +928,7 @@ router.post('/import', requireAdmin, async (req, res) => {
       },
     });
   } catch (error) {
-    console.error('Project import error:', error);
+    logError(`Project import error:`, error);
     // best-effort 롤백 — 생성 순서 역순
     try {
       const Pipeline2 = require('../models/Pipeline');
@@ -939,7 +940,7 @@ router.post('/import', requireAdmin, async (req, res) => {
       if (created.project) await Project.deleteOne({ _id: created.project._id });
       if (created.tag) await Tag.deleteOne({ _id: created.tag._id });
     } catch (rollbackErr) {
-      console.error('Project import rollback error:', rollbackErr);
+      logError(`Project import rollback error:`, rollbackErr);
     }
     res.status(400).json({ success: false, message: error.message || '프로젝트 가져오기에 실패했습니다.' });
   }

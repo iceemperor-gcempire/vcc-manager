@@ -24,6 +24,7 @@ const { DEFAULT_IMAGE_SIZE, getFieldValueByRole, getImageSizeValue, getModelValu
 const { FIELD_ROLES, WELL_KNOWN_FIELD_NAME_TO_ROLE } = require('../constants/fieldRoles');
 const { decryptSecret } = require('../utils/secretCrypto');
 const { describeConnectionTarget, parseRedisUrl } = require('../utils/connectionTarget');
+const { logError } = require('../utils/logError');
 
 let imageGenerationQueue;
 let redisClient;
@@ -93,7 +94,7 @@ const initializeQueues = async () => {
     try {
       await require('./jobReconcileService').failInterruptedOnStartup({ inspect: inspectQueueJob, discard: discardQueueJob });
     } catch (reconcileError) {
-      console.error('시작 시 작업 정리 실패:', reconcileError.message);
+      console.error(`시작 시 작업 정리 실패: ${reconcileError.message}`);
     }
 
     imageGenerationQueue.process('generateImage', 5, processImageGeneration);
@@ -143,7 +144,7 @@ const initializeQueues = async () => {
     });
 
     imageGenerationQueue.on('failed', async (job, err) => {
-      console.error(`Job ${job.id} failed:`, err);
+      logError(`Job ${job.id} failed:`, err);
       await updateJobStatus(job.data.jobId, 'failed', { 
         startedAt: bullStartedAt(job),
         error: { 
@@ -159,7 +160,7 @@ const initializeQueues = async () => {
 
     console.log('Job queue initialized successfully');
   } catch (error) {
-    console.error('Failed to initialize queues:', error);
+    logError(`Failed to initialize queues:`, error);
     throw error;
   }
 };
@@ -364,7 +365,7 @@ async function handleComfyUIWorkflow({ workboardData, inputData, job, jobId, sig
         resolvedWorkflowData: resolvedString,
       });
     } catch (saveError) {
-      console.error(`⚠️ Failed to save workflow data for job ${jobId}:`, saveError.message);
+      console.error(`⚠️ Failed to save workflow data for job ${jobId}: ${saveError.message}`);
     }
     throw injectError;
   }
@@ -375,7 +376,7 @@ async function handleComfyUIWorkflow({ workboardData, inputData, job, jobId, sig
       resolvedWorkflowData: JSON.stringify(workflowJson),
     });
   } catch (saveError) {
-    console.error(`⚠️ Failed to save resolved workflow data for job ${jobId}:`, saveError.message);
+    console.error(`⚠️ Failed to save resolved workflow data for job ${jobId}: ${saveError.message}`);
   }
 
   console.log(`🚀 Submitting workflow to ComfyUI for job ${jobId} with seed: ${actualSeed}`);
@@ -548,7 +549,7 @@ const processImageGeneration = async (job) => {
       }
       return { cancelled: true };
     }
-    console.error(`Error processing job ${jobId}:`, error);
+    logError(`Error processing job ${jobId}:`, error);
     throw error;
   } finally {
     activeJobAborters.delete(String(jobId));
@@ -733,7 +734,7 @@ const uploadImageFieldsToComfyUI = async (serverUrl, additionalInputFields, inpu
         uploadedImageMap[fieldName] = blankName;
         console.log(`🔳 Image field "${fieldName}" empty, injected blank white PNG: ${blankName}`);
       } catch (error) {
-        console.error(`❌ Failed to inject blank PNG for field "${fieldName}":`, error.message);
+        console.error(`❌ Failed to inject blank PNG for field "${fieldName}": ${error.message}`);
       }
       continue;
     }
@@ -767,7 +768,7 @@ const uploadImageFieldsToComfyUI = async (serverUrl, additionalInputFields, inpu
       console.log(`✅ Uploaded image for field "${fieldName}": ${uploadResult.name}`);
 
     } catch (error) {
-      console.error(`❌ Failed to upload image for field "${fieldName}":`, error.message);
+      console.error(`❌ Failed to upload image for field "${fieldName}": ${error.message}`);
     }
   }
 
@@ -816,7 +817,7 @@ const uploadVideoFieldsToComfyUI = async (serverUrl, additionalInputFields, inpu
       uploadedVideoMap[fieldName] = uploadResult.name;
       console.log(`✅ Uploaded video for field "${fieldName}": ${uploadResult.name}`);
     } catch (error) {
-      console.error(`❌ Failed to upload video for field "${fieldName}":`, error.message);
+      console.error(`❌ Failed to upload video for field "${fieldName}": ${error.message}`);
     }
   }
 
@@ -867,7 +868,7 @@ const uploadAudioFieldsToComfyUI = async (serverUrl, additionalInputFields, inpu
       uploadedAudioMap[fieldName] = uploadResult.name;
       console.log(`✅ Uploaded audio for field "${fieldName}": ${uploadResult.name}`);
     } catch (error) {
-      console.error(`❌ Failed to upload audio for field "${fieldName}":`, error.message);
+      console.error(`❌ Failed to upload audio for field "${fieldName}": ${error.message}`);
     }
   }
 
@@ -946,7 +947,7 @@ const injectInputsIntoWorkflow = async (workflowTemplate, inputData, workboard =
       height = h || defaultHeight;
     }
   } catch (error) {
-    console.warn('⚠️ Error parsing image size, using defaults:', error.message);
+    console.warn(`⚠️ Error parsing image size, using defaults: ${error.message}`);
     width = defaultWidth;
     height = defaultHeight;
   }
@@ -1094,7 +1095,7 @@ const injectInputsIntoWorkflow = async (workflowTemplate, inputData, workboard =
       actualSeed: seedValue
     };
   } catch (error) {
-    console.error('Error parsing workflow template as JSON:', error);
+    logError(`Error parsing workflow template as JSON:`, error);
     // fallback: 기존 문자열 치환 방식
     try {
       const fallbackResult = fallbackStringReplacement(workflowTemplate, replacements);
@@ -1268,7 +1269,7 @@ const saveGeneratedMedia = async (jobId, mediaItems, inputData, mediaType, workb
           };
           console.log(`${mediaType} ${i+1} metadata: ${metadata.width}x${metadata.height} ${metadata.format}`);
         } catch (metadataError) {
-          console.warn(`Failed to extract metadata for ${mediaType} ${i+1}:`, metadataError.message);
+          console.warn(`Failed to extract metadata for ${mediaType} ${i+1}: ${metadataError.message}`);
           if (itemData.width && itemData.height) {
             metadata.width = itemData.width;
             metadata.height = itemData.height;
@@ -1289,7 +1290,7 @@ const saveGeneratedMedia = async (jobId, mediaItems, inputData, mediaType, workb
           metadata = await probeAudioMetadata(filePath);
           console.log(`audio ${i + 1} metadata:`, JSON.stringify(metadata));
         } catch (audioMetaError) {
-          console.warn(`Failed to extract audio metadata for ${i + 1}:`, audioMetaError.message);
+          console.warn(`Failed to extract audio metadata for ${i + 1}: ${audioMetaError.message}`);
         }
       }
 
@@ -1302,7 +1303,7 @@ const saveGeneratedMedia = async (jobId, mediaItems, inputData, mediaType, workb
           metadata = { ...metadata, ...probed };
           console.log(`video ${i + 1} metadata:`, JSON.stringify(metadata));
         } catch (videoMetaError) {
-          console.warn(`Failed to extract video metadata for ${i + 1}:`, videoMetaError.message);
+          console.warn(`Failed to extract video metadata for ${i + 1}: ${videoMetaError.message}`);
         }
       }
 
@@ -1315,7 +1316,7 @@ const saveGeneratedMedia = async (jobId, mediaItems, inputData, mediaType, workb
           thumbnailUrl = `/uploads/${subDir}/${path.basename(thumbPath)}`;
           console.log(`🖼️ 동영상 썸네일 생성: ${thumbnailUrl}`);
         } catch (thumbErr) {
-          console.warn('동영상 썸네일 생성 실패 (프리뷰는 <video> 첫 프레임으로 fallback):', thumbErr.message);
+          console.warn(`동영상 썸네일 생성 실패 (프리뷰는 <video> 첫 프레임으로 fallback): ${thumbErr.message}`);
         }
       }
 
@@ -1364,7 +1365,7 @@ const saveGeneratedMedia = async (jobId, mediaItems, inputData, mediaType, workb
       savedItems.push(savedItem._id);
       console.log(`✅ Successfully saved ${mediaType} ${savedItem._id} to database`);
     } catch (error) {
-      console.error(`Error saving ${mediaType} ${i+1}:`, error);
+      logError(`Error saving ${mediaType} ${i+1}:`, error);
     }
   }
   
@@ -1379,7 +1380,7 @@ const saveGeneratedMedia = async (jobId, mediaItems, inputData, mediaType, workb
       );
       console.log(`📊 Incremented usageCount by ${savedItems.length} for ${mediaTags.length} tags`);
     } catch (tagError) {
-      console.error('Failed to update tag usage counts:', tagError.message);
+      console.error(`Failed to update tag usage counts: ${tagError.message}`);
     }
   }
 
@@ -1401,7 +1402,7 @@ const updateJobStatus = async (jobId, status, data = {}, { onRefused } = {}) => 
     }
     return updated;
   } catch (error) {
-    console.error(`Error updating job status for ${jobId}:`, error);
+    logError(`Error updating job status for ${jobId}:`, error);
     return null;
   }
 };
@@ -1415,7 +1416,7 @@ const updateJobProgress = async (jobId, progress) => {
       { $set: { progress } }
     );
   } catch (error) {
-    console.error(`Error updating job progress for ${jobId}:`, error);
+    logError(`Error updating job progress for ${jobId}:`, error);
   }
 };
 
@@ -1478,7 +1479,7 @@ const addImageGenerationJob = async (userId, workboardId, inputData, marker = {}
     
     return job;
   } catch (error) {
-    console.error('Error adding image generation job:', error);
+    logError(`Error adding image generation job:`, error);
     throw error;
   }
 };
@@ -1512,7 +1513,7 @@ const getQueueStats = async () => {
       delayed: delayed.length
     };
   } catch (error) {
-    console.error('Error getting queue stats:', error);
+    logError(`Error getting queue stats:`, error);
     // Return empty stats instead of null to prevent frontend errors
     return {
       waiting: 0,
@@ -1551,7 +1552,7 @@ const cancelQueueJob = async (queueJobId, { expectedJobId } = {}) => {
     }
     return { removed: false, state };
   } catch (error) {
-    console.error(`Error removing queue job ${queueJobId}:`, error.message);
+    console.error(`Error removing queue job ${queueJobId}: ${error.message}`);
     return { removed: false, state: 'error' };
   }
 };
@@ -1567,7 +1568,7 @@ const inspectQueueJob = async (queueJobId, { expectedJobId } = {}) => {
     if (expectedJobId && String(queueJob.data?.jobId) !== String(expectedJobId)) return null;
     return await queueJob.getState();
   } catch (error) {
-    console.error(`Error inspecting queue job ${queueJobId}:`, error.message);
+    console.error(`Error inspecting queue job ${queueJobId}: ${error.message}`);
     return 'error';
   }
 };
@@ -1604,7 +1605,7 @@ const clearImageGenerationQueue = async () => {
     console.log('🧹 image generation 큐 정리 완료 (복원 후)');
     return { cleared: true };
   } catch (error) {
-    console.error('image generation 큐 정리 실패:', error.message);
+    console.error(`image generation 큐 정리 실패: ${error.message}`);
     return { cleared: false, error: error.message };
   }
 };

@@ -5,6 +5,7 @@ const fs = require('fs');
 const { requireAdmin, requireNonApiKeyAuth } = require('../middleware/auth');
 const backupService = require('../services/backupService');
 const restoreService = require('../services/restoreService');
+const { logError } = require('../utils/logError');
 const {
   startBackupLock, endBackupLock, isBackupInProgress, getCurrentBackupJobId,
   startRestoreLock, endRestoreLock, isRestoreInProgress, getCurrentRestoreJobId
@@ -24,7 +25,7 @@ const ensureUploadDir = () => {
       fs.mkdirSync(UPLOAD_DIR, { recursive: true });
     }
   } catch (err) {
-    console.error('백업 업로드 디렉토리 생성 실패:', err.message);
+    console.error(`백업 업로드 디렉토리 생성 실패: ${err.message}`);
   }
 };
 ensureUploadDir();
@@ -140,7 +141,7 @@ router.post('/', requireAdmin, async (req, res) => {
     // 비동기로 백업 실행
     backupService.executeBackup(job._id)
       .catch((error) => {
-        console.error('백업 실행 오류:', error);
+        logError(`백업 실행 오류:`, error);
       })
       .finally(() => {
         // 백업 완료/실패 시 잠금 해제
@@ -150,7 +151,7 @@ router.post('/', requireAdmin, async (req, res) => {
   } catch (error) {
     // 에러 발생 시 잠금 해제
     endBackupLock();
-    console.error('백업 생성 오류:', error);
+    logError(`백업 생성 오류:`, error);
     res.status(500).json({
       success: false,
       message: error.message
@@ -213,7 +214,7 @@ router.get('/download/:id', requireAdmin, requireNonApiKeyAuth, async (req, res)
 
     res.download(filePath, fileName, (err) => {
       if (err) {
-        console.error('다운로드 오류:', err);
+        logError(`다운로드 오류:`, err);
         if (!res.headersSent) {
           res.status(500).json({
             success: false,
@@ -423,7 +424,7 @@ router.post('/restore', requireAdmin, requireNonApiKeyAuth, async (req, res) => 
     restoreService.executeRestore(jobId, filePath, options)
       .then(cleanupTempFile)
       .catch((err) => {
-        console.error('복구 실행 오류:', err);
+        logError(`복구 실행 오류:`, err);
         cleanupTempFile();
       })
       .finally(() => {

@@ -30,7 +30,7 @@ async function cleanupStuckBackupRestoreJobs() {
       console.log('[Migration] 중단된 백업/복원 작업 정리 불필요 (대상 없음)');
     }
   } catch (error) {
-    console.error('[Migration] 중단된 백업/복원 작업 정리 오류:', error.message);
+    console.error(`[Migration] 중단된 백업/복원 작업 정리 오류: ${error.message}`);
   }
 }
 

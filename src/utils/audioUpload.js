@@ -87,7 +87,7 @@ const probeAudioMetadata = (filePath) => {
       filePath
     ], { timeout: 15000 }, (error, stdout) => {
       if (error) {
-        console.warn('⚠️ ffprobe failed, saving audio without metadata:', error.message);
+        console.warn(`⚠️ ffprobe failed, saving audio without metadata: ${error.message}`);
         return resolve({});
       }
       try {

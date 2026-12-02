@@ -55,7 +55,7 @@ async function initPipelineRunQueue() {
   // 작업 절차 실행 (#952) — 같은 큐를 쓴다. Bull 은 이름별 처리기의 동시 실행 수를 합산한다.
   pipelineRunQueue.process('runSequence', 2, processSequenceRun);
   pipelineRunQueue.on('failed', (job, err) => {
-    console.error(`[PipelineRun] job ${job.id} (${job.name}) failed:`, err.message);
+    console.error(`[PipelineRun] job ${job.id} (${job.name}) failed: ${err.message}`);
   });
   pipelineRunQueue.on('completed', (job) => {
     console.log(`[PipelineRun] job ${job.id} (${job.name}) completed`);
@@ -555,7 +555,7 @@ async function executeRunSteps({ run, definition, fromStep = 0, ctx }) {
       run.markModified('steps');
       await run.save();
     } catch (err) {
-      console.error(`[${ctx.logLabel}] step ${i} failed:`, err.message);
+      console.error(`[${ctx.logLabel}] step ${i} failed: ${err.message}`);
       runStep.status = 'failed';
       runStep.completedAt = new Date();
       runStep.error = { message: err.message };
@@ -666,7 +666,7 @@ const clearPipelineRunQueue = async () => {
     console.log('🧹 pipeline run 큐 정리 완료 (복원 후)');
     return { cleared: true };
   } catch (error) {
-    console.error('pipeline run 큐 정리 실패:', error.message);
+    console.error(`pipeline run 큐 정리 실패: ${error.message}`);
     return { cleared: false, error: error.message };
   }
 };

@@ -15,6 +15,7 @@
  */
 require('dotenv').config();
 const mongoose = require('mongoose');
+const { logError } = require('../utils/logError');
 const {
   checkOwnerOrphans,
   cleanupOwnerOrphans,
@@ -104,6 +105,6 @@ async function main() {
 }
 
 main().catch((err) => {
-  console.error('integrity check failed:', err);
+  logError(`integrity check failed:`, err);
   process.exit(1);
 });

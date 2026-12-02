@@ -2,6 +2,7 @@ const axios = require('axios');
 const ServerLoraCache = require('../models/ServerLoraCache');
 const SystemSettings = require('../models/SystemSettings');
 const { isInModelFolders, foldersOfModels } = require('../utils/modelFolders');
+const { logError } = require('../utils/logError');
 
 // Rate limiting을 위한 딜레이 함수
 const delay = (ms) => new Promise(resolve => setTimeout(resolve, ms));
@@ -29,7 +30,7 @@ const getCivitaiApiKey = async () => {
   try {
     return await SystemSettings.getCivitaiApiKey();
   } catch (error) {
-    console.error('Failed to get Civitai API key from DB:', error.message);
+    console.error(`Failed to get Civitai API key from DB: ${error.message}`);
     return process.env.CIVITAI_API_KEY || null;
   }
 };
@@ -125,7 +126,7 @@ const getLoraHash = async (serverUrl, filename) => {
     }
     return null;
   } catch (error) {
-    console.error(`Failed to get hash for ${filename}:`, error.message);
+    console.error(`Failed to get hash for ${filename}: ${error.message}`);
     return null;
   }
 };
@@ -199,7 +200,7 @@ const fetchCivitaiMetadataByHash = async (hash, apiKey = null, retryCount = 0) =
       return fetchCivitaiMetadataByHash(hash, apiKey, retryCount + 1);
     }
 
-    console.error(`Civitai API error for hash ${hash}:`, error.message);
+    console.error(`Civitai API error for hash ${hash}: ${error.message}`);
     return {
       found: false,
       error: error.response?.status === 429 ? 'Rate limit exceeded' : error.message
@@ -338,7 +339,7 @@ const syncServerLoras = async (serverId, serverUrl, { progressCallback = null, f
 
     return cache;
   } catch (error) {
-    console.error('LoRA sync error:', error);
+    logError(`LoRA sync error:`, error);
     await cache.failSync(error.message);
     throw error;
   }
@@ -410,7 +411,7 @@ const getSyncStatus = async (serverId) => {
       try {
         await cache.save();
       } catch (e) {
-        console.error('[LoRA stale cleanup] save error:', e.message);
+        console.error(`[LoRA stale cleanup] save error: ${e.message}`);
       }
     }
   }

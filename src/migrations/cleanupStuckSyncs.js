@@ -1,5 +1,6 @@
 const ServerLoraCache = require('../models/ServerLoraCache');
 const ServerModelCache = require('../models/ServerModelCache');
+const { logError } = require('../utils/logError');
 
 // #256: backend 재시작 시 in-flight sync 는 fire-and-forget 이라 죽지만,
 // cache 의 status='fetching' 은 그대로 남아 무한 "동기화 중" 상태로 보임.
@@ -28,7 +29,7 @@ async function cleanupStuckSyncs() {
       console.log('[Migration] stuck sync cleanup 불필요 (대상 없음)');
     }
   } catch (error) {
-    console.error('[Migration] stuck sync cleanup 오류:', error);
+    logError(`[Migration] stuck sync cleanup 오류:`, error);
   }
 }
 

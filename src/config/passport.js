@@ -2,6 +2,7 @@ const passport = require('passport');
 const GoogleStrategy = require('passport-google-oauth20').Strategy;
 const User = require('../models/User');
 const Group = require('../models/Group');
+const { logError } = require('../utils/logError');
 
 passport.use(new GoogleStrategy({
   clientID: process.env.GOOGLE_CLIENT_ID,
@@ -39,7 +40,7 @@ passport.use(new GoogleStrategy({
     
     return done(null, newUser);
   } catch (error) {
-    console.error('Error in Google Strategy:', error);
+    logError(`Error in Google Strategy:`, error);
     return done(error, null);
   }
 }));
