@@ -14,6 +14,7 @@ describe('로그 글에 끼워 넣는 값은 정해 둔 함수를 거친다', ()
     // 0개면 "어긋난 것이 없다"가 아니라 "아무것도 안 봤다"다
     expect(files.length).toBeGreaterThan(150);
     expect(files.some((f) => f.includes(`${path.sep}mcp-server${path.sep}`))).toBe(true);
+    expect(files.some((f) => f.endsWith(path.join('mcp-server', 'index.js')))).toBe(true);   // 폴더 밖의 실행 진입점
   });
 
   test('src/ 와 mcp-server/src/ 에 어긋난 호출이 없다', () => {
@@ -183,6 +184,16 @@ describe('규칙이 잡는 것 · 넘기는 것', () => {
     expect(from('../utils/logError.js', 'mcp-server/src/tools/a.js')).toBe(0);    // MCP 서버는 자기 사본을, 확장자까지 적어 쓴다
     expect(from('../../../src/utils/logError.js', 'mcp-server/src/tools/a.js')).toBe(1);   // 백엔드 파일은 MCP 이미지에 없다
     expect(from('../../mcp-server/src/utils/logError', 'src/services/a.js')).toBe(1);
+  });
+
+  test('로그 함수인지는 넓게 본다 — 다른 쪽 파일에서 가져왔든 let 으로 가져왔든 첫 인자를 검사한다', () => {
+    const call = (decl, body, rel) => findLogCallViolations(`${decl}\n${body}\n`, rel).map((v) => v.reason.split(' — ')[0]);
+    const bad = 'logError(`본문 ${payload}`, err);';
+    expect(call("let { logError } = require('../utils/logError');", bad, 'src/services/a.js')).toEqual(['값을 글에 직접 끼워 넣는다']);
+    expect(call("var { logError } = require('../utils/logError');", bad, 'src/services/a.js')).toEqual(['값을 글에 직접 끼워 넣는다']);
+    expect(call("import { logError } from '../../../src/utils/logError.js';", bad, 'mcp-server/src/tools/a.js')).toEqual(['다른 쪽의 logError.js 를 가져왔다', '값을 글에 직접 끼워 넣는다']);
+    expect(call("const { logWarn } = require('../../mcp-server/src/utils/logError.js');", "logWarn('고정 문구', err);", 'src/services/a.js')).toEqual(['다른 쪽의 logError.js 를 가져왔다']);
+    expect(call("const { logError } = require('../utils/logError');", "logError('고정 문구', err);", 'src/services/a.js')).toEqual([]);
   });
 
   test('다른 이름으로 가져온 logFields 에도 같은 규칙을 적용한다', () => {

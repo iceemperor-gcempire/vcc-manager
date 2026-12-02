@@ -23,6 +23,8 @@ const traverse = require('@babel/traverse').default;
 
 const ROOT = path.join(__dirname, '..');
 const CHECKED_DIRS = ['src', 'mcp-server/src'];
+/** 폴더 밖에 있는 실행 진입점 */
+const CHECKED_FILES = ['mcp-server/index.js'];
 const LOG_METHODS = new Set(['log', 'info', 'warn', 'error', 'debug']);
 
 /** 값을 로그 글로 바꿔도 되는 함수 — 파일(저장소 기준 경로) → 내보낸 이름. 모두 "던지지 않고, 한 줄 · 정해 둔 길이 안"을 지킨다 */
@@ -54,6 +56,7 @@ function listSourceFiles(dirs = CHECKED_DIRS, root = ROOT) {
     }
   };
   dirs.forEach((d) => walk(path.join(root, d)));
+  if (dirs === CHECKED_DIRS) CHECKED_FILES.forEach((f) => out.push(path.join(root, f)));
   return out.filter((f) => !isTestFile(path.relative(root, f).split(path.sep).join('/')));
 }
 
@@ -79,7 +82,7 @@ const plainString = (node) => {
  * 이 이름이 어느 모듈의 무엇을 가리키는가 — `const { a } = require('./x')` 나 `import { a } from './x.js'` 로 가져온 것만 답한다.
  * @returns {{ module: string, imported: string } | null}
  */
-function importedFrom(scope, name, fromRel) {
+function importedFrom(scope, name, fromRel, { allowMutable = false } = {}) {
   const binding = scope.getBinding(name);
   if (!binding) return null;
   const node = binding.path.node;
@@ -89,15 +92,17 @@ function importedFrom(scope, name, fromRel) {
     return mod ? { module: mod, imported } : null;
   }
   // const logError = require('./x').logError;
-  if (binding.path.isVariableDeclarator() && binding.kind === 'const' && node.id.type === 'Identifier' && node.init
+  const settled = allowMutable || binding.kind === 'const';
+  if (binding.path.isVariableDeclarator() && settled && node.id.type === 'Identifier' && node.init
     && node.init.type === 'MemberExpression' && !node.init.computed && node.init.property.type === 'Identifier'
     && node.init.object.type === 'CallExpression' && node.init.object.callee.type === 'Identifier' && node.init.object.callee.name === 'require'
     && !binding.path.scope.getBinding('require') && node.init.object.arguments.length === 1 && plainString(node.init.object.arguments[0]) !== null) {
     const mod = moduleName(plainString(node.init.object.arguments[0]), fromRel);
     return mod ? { module: mod, imported: node.init.property.name } : null;
   }
-  // const 로 가져온 것만 믿는다 — let · var 는 뒤에서 다른 함수로 바뀔 수 있다
-  if (binding.path.isVariableDeclarator() && binding.kind === 'const' && node.id.type === 'ObjectPattern') {
+  // 정해 둔 함수로는 const 로 가져온 것만 믿는다 — let · var 는 뒤에서 다른 함수로 바뀔 수 있다.
+  // (로그 함수인지 가릴 때는 넓게 본다: allowMutable)
+  if (binding.path.isVariableDeclarator() && settled && node.id.type === 'ObjectPattern') {
     const init = node.init;
     const isRequire = init && init.type === 'CallExpression' && init.callee.type === 'Identifier' && init.callee.name === 'require'
       && !binding.path.scope.getBinding('require') && init.arguments.length === 1 && plainString(init.arguments[0]) !== null;
@@ -209,7 +214,11 @@ function findLogCallViolations(code, rel = 'src/services/example.js') {
       }
       const args = p.get('arguments');
       // logError(글, err) · logWarn(글, err)
-      if (callee.type === 'Identifier' && isListed(LOG_FUNCTIONS, importedFrom(p.scope, callee.name, rel), rel)) {
+      // 로그 함수인지는 넓게 본다 — 어느 쪽 파일에서 가져왔든, let 으로 가져왔든 첫 인자는 글이어야 한다.
+      // (정해 둔 함수로 믿는 것은 좁게: const 로, 자기 쪽 파일에서 가져온 것만)
+      const logFn = callee.type === 'Identifier' ? importedFrom(p.scope, callee.name, rel, { allowMutable: true }) : null;
+      if (logFn && Array.isArray(LOG_FUNCTIONS[logFn.module]) && LOG_FUNCTIONS[logFn.module].includes(logFn.imported)) {
+        if (!sameArea(rel, logFn.module)) report(p.node, '다른 쪽의 logError.js 를 가져왔다 — 백엔드는 src/, MCP 서버는 자기 사본을 쓴다');
         if (args.length === 0 || args[0].node.type === 'SpreadElement') { report(p.node, '첫 인자가 글이 아니다'); return; }
         checkText(args[0], p.node);
         return;
