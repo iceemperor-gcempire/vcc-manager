@@ -2,7 +2,7 @@ const express = require('express');
 const { requireAuth, requireAdmin } = require('../middleware/auth');
 const ConversationJob = require('../models/ConversationJob');
 const { excludeSequenceStepJobs } = require('../utils/historyFilters');
-const { toConversationListItem } = require('../utils/conversationView');
+const { toConversationListItem, withoutThoughts } = require('../utils/conversationView');
 
 const { deleteConversationById } = require('../services/historyDeletion');
 const { withConversationListFields } = require('../services/historyItems');
@@ -87,7 +87,7 @@ router.get('/:id', requireAuth, async (req, res) => {
     if (!req.user.isAdmin && String(item.userId) !== String(req.user._id)) {
       return res.status(403).json({ message: '접근 권한이 없습니다.' });
     }
-    res.json({ success: true, data: item });
+    res.json({ success: true, data: withoutThoughts(item) });
   } catch (error) {
     console.error('Conversation get error:', error);
     res.status(500).json({ message: error.message });

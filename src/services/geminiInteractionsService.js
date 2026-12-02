@@ -1,0 +1,313 @@
+// Gemini Interactions API — 채팅의 스트리밍 + 도구 호출 (#1406).
+//
+// 내부 형식(openAIChatService 머리말)을 Interactions API 의 "단계" 목록으로 옮기고, 스트림 응답을 내부 형식으로 읽는다.
+// 기록은 우리가 든다: 매 호출에 대화 기록 전체를 단계로 다시 만들어 보낸다 (`store: false` — 서버에 남기지 않는다).
+//
+// 아래 규칙은 공식 문서와 실호출(2026-12-02, gemini-3.1-flash-lite · gemini-4-hydrogen)로 확인한 것이다. 근거는 #1406.
+// - 모델의 생각은 답과 별개의 단계(`thought`, 암호화된 `signature`)로 온다. 받은 그대로 다음 요청에 돌려보낸다 —
+//   빼면 추론 맥락이 끊기고(모델이 생각을 다시 한다) 캐시의 접두사 일치가 그 자리에서 끊긴다
+// - 서명이 깨졌으면 400 "Corrupted thought signature" — 생각 단계를 빼고 한 번 다시 보낸다 (빼고 보내도 받는다)
+// - 도구 호출 단계는 저장된 호출 목록에서 다시 만든다. 도구 루프가 호출 수를 자르고 긴 인자를 비우므로, 받은 단계를
+//   그대로 돌려보내면 결과 없는 호출이 생긴다 (인자를 바꿔 보내도 받는다)
+// - 도구 호출은 스트림이 `interaction.completed` · `requires_action` 으로 끝난 뒤에만 돌려준다
+// - `generation_config` 의 모르는 칸은 400 이다 — 작업판의 추가 설정은 아는 칸만 옮긴다
+// - 일시 오류 `malformed_response` 는 다시 보내라는 뜻이다 — 아무것도 흘려보내기 전이면 한 번 다시 보낸다
+
+const axios = require('axios');
+const { readErrorMessage } = require('./openAIChatService');
+const { readSSEData } = require('../utils/sseStream');
+
+const DEFAULT_SERVER_URL = 'https://generativelanguage.googleapis.com';
+const INTERACTIONS_PATH = '/v1beta/interactions';
+
+const extractValue = (input) => (input && typeof input === 'object' && input.value !== undefined ? input.value : input);
+
+const parseArgs = (text) => {
+  try {
+    const v = JSON.parse(text || '{}');
+    return v && typeof v === 'object' && !Array.isArray(v) ? v : {};
+  } catch (_) { return {}; }
+};
+
+/** 서버가 준 오류 문구에 키가 그대로 들어 있으면 가린다 — 문구는 로그 · 대화 기록 · 화면으로 간다 */
+const withoutKey = (text, apiKey) => (apiKey ? String(text).split(apiKey).join('[키 가림]') : String(text));
+
+/** 저장해 둔 생각 단계가 돌려보낼 수 있는 꼴인가 — 서명이 있는 thought 단계만 */
+const isThoughtStep = (s) => !!s && typeof s === 'object' && s.type === 'thought' && typeof s.signature === 'string' && s.signature.length > 0;
+
+/**
+ * 내부 형식 메시지 → { systemInstruction, steps }.
+ * - system 메시지는 system_instruction 으로 뺀다 (요청마다 다시 보낸다 — 서버가 기억하지 않는다)
+ * - assistant 메시지: 저장해 둔 생각 단계(thoughts) → 글(model_output) → 도구 호출(function_call) 순서로 낸다.
+ *   모델이 그 순서로 준다 (생각이 글과 호출 사이에 끼어 온 경우에는 자리가 달라질 수 있다 — 받기는 한다)
+ * - 내용이 없는 단계는 보내지 않는다
+ * @param {Array} messages
+ * @param {Object} [opts]
+ * @param {boolean} [opts.withThoughts=true] false 면 생각 단계를 뺀다 (깨진 서명으로 거절된 뒤의 재시도)
+ */
+function toInteractionSteps(messages, { withThoughts = true } = {}) {
+  const system = [];
+  const steps = [];
+  const callNames = new Map(); // 호출 id → 도구 이름 (tool 메시지에 이름이 빠졌을 때)
+  for (const m of Array.isArray(messages) ? messages : []) {
+    if (!m) continue;
+    if (m.role === 'system') {
+      if (m.content) system.push(m.content);
+      continue;
+    }
+    if (m.role === 'tool') {
+      steps.push({
+        type: 'function_result',
+        name: m.name || callNames.get(m.toolCallId) || 'unknown',
+        call_id: String(m.toolCallId || ''),
+        result: [{ type: 'text', text: typeof m.content === 'string' ? m.content : JSON.stringify(m.content ?? '') }],
+      });
+      continue;
+    }
+    if (m.role === 'assistant') {
+      if (withThoughts) for (const t of Array.isArray(m.thoughts) ? m.thoughts : []) if (isThoughtStep(t)) steps.push(t);
+      if (m.content) steps.push({ type: 'model_output', content: [{ type: 'text', text: m.content }] });
+      for (const c of Array.isArray(m.toolCalls) ? m.toolCalls : []) {
+        callNames.set(c.id, c.name);
+        steps.push({ type: 'function_call', id: String(c.id), name: c.name, arguments: parseArgs(c.arguments) });
+      }
+      continue;
+    }
+    const content = [
+      ...(m.content ? [{ type: 'text', text: m.content }] : []),
+      ...(Array.isArray(m.images) ? m.images.map((img) => ({ type: 'image', data: img.base64, mime_type: img.mimeType || 'image/jpeg' })) : []),
+    ];
+    if (content.length > 0) steps.push({ type: 'user_input', content });
+  }
+  return { systemInstruction: system.length > 0 ? system.join('\n\n') : null, steps };
+}
+
+/** 도구 정의 → tools. Interactions 의 도구는 감싸지 않은 평평한 꼴이다 */
+const toInteractionTools = (tools) => (Array.isArray(tools) ? tools : []).map((t) => ({
+  type: 'function',
+  name: t.name,
+  description: t.description || '',
+  parameters: t.parameters || { type: 'object', properties: {} },
+}));
+
+/**
+ * 작업판의 추가 설정(llmExtraParams) → generation_config. 아는 칸만 옮긴다 — 모르는 칸이 하나라도 있으면 요청이 400 으로 거절된다.
+ * 작업판은 generateContent 의 이름(camelCase)으로 적혀 있을 수 있다. 버린 칸은 dropped 로 돌려준다 (호출자가 로그에 남긴다)
+ */
+const GENERATION_CONFIG_KEYS = {
+  temperature: 'temperature',
+  topP: 'top_p', top_p: 'top_p',
+  topK: 'top_k', top_k: 'top_k',
+  maxOutputTokens: 'max_output_tokens', max_output_tokens: 'max_output_tokens',
+  stopSequences: 'stop_sequences', stop_sequences: 'stop_sequences',
+  seed: 'seed',
+  thinking_level: 'thinking_level',
+  thinking_summaries: 'thinking_summaries',
+};
+function toGenerationConfig(extraParams) {
+  const config = {};
+  const dropped = [];
+  for (const [key, value] of Object.entries(extraParams && typeof extraParams === 'object' ? extraParams : {})) {
+    if (value === undefined || value === null) continue;
+    if (key === 'thinkingConfig' && value && typeof value === 'object') {
+      // generateContent 의 thinkingConfig.thinkingLevel ("HIGH" 등) → thinking_level ("high")
+      if (typeof value.thinkingLevel === 'string') config.thinking_level = value.thinkingLevel.toLowerCase();
+      else dropped.push(key);
+      continue;
+    }
+    const mapped = GENERATION_CONFIG_KEYS[key];
+    if (mapped) config[mapped] = value; else dropped.push(key);
+  }
+  return { config, dropped };
+}
+
+/** 응답이 글 없이 끝난 상태를 사용자가 읽을 문구로 */
+const describeStatus = (status) => ({
+  incomplete: '출력 한도에서 끊겼습니다. 작업판의 최대 출력 토큰을 늘리거나 요청을 나눠 보세요.',
+  failed: '응답 생성에 실패했습니다.',
+  cancelled: '응답 생성이 취소됐습니다.',
+}[status] || `응답이 정상으로 끝나지 않았습니다 (상태: ${String(status).slice(0, 40)}).`);
+
+/** 다시 보내면 되는 오류인가 — 서버가 그렇게 말한 것만 */
+const isTransient = (err) => err && err.geminiCode === 'malformed_response';
+/** 저장해 둔 서명이 깨져 거절된 것인가 */
+const isCorruptedSignature = (err) => err && /corrupted thought signature/i.test(String(err.geminiMessage || ''));
+
+/** 오류에 Gemini 의 코드와 문구를 달아 던진다 — 문구의 키는 가린다 */
+function geminiError(message, code, apiKey, { emitted = false } = {}) {
+  const safe = withoutKey(message || '응답 생성에 실패했습니다.', apiKey);
+  const err = new Error(`Gemini: ${safe}`);
+  err.geminiCode = code || null;
+  err.geminiMessage = safe;
+  err.emitted = emitted;
+  return err;
+}
+
+/** 한 번의 요청 — 스트림을 읽어 { content, toolCalls, thoughts, usage } 로 */
+async function requestOnce({ url, apiKey, body, wantsTools, options, onToken }) {
+  let response;
+  try {
+    response = await axios.post(url, body, {
+      params: { alt: 'sse' },
+      headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
+      timeout: options.timeout || 60000,
+      responseType: 'stream',
+      // 다른 곳으로 넘기는 응답을 따라가지 않는다 — 키 헤더가 넘겨받은 곳으로 함께 간다
+      maxRedirects: 0,
+    });
+  } catch (err) {
+    // 스트림 요청이 실패하면 오류 본문도 stream 으로 온다 — 모아서 읽는다
+    const parsed = await readErrorBody(err);
+    if (parsed) throw geminiError(parsed.message, parsed.code, apiKey);
+    throw err;
+  }
+
+  const steps = []; // index → 받는 중인 단계
+  let emitted = false;
+  let failure = null;
+  let completed = null; // interaction.completed 의 interaction ({ status, usage })
+  const ended = await readSSEData(response.data, {
+    idleMs: options.streamIdleTimeout || undefined,
+    totalMs: options.streamTotalTimeout || undefined,
+    idleError: (sec) => `Gemini: ${sec}초 동안 응답이 오지 않아 중단했습니다.`,
+    totalError: (min) => `Gemini: 응답이 ${min}분 넘게 이어져 중단했습니다.`,
+    onData: (data) => {
+      if (data === '[DONE]') return true;
+      let json;
+      try { json = JSON.parse(data); } catch { return false; }
+      if (!json || typeof json !== 'object') return false;
+      // HTTP 는 200 이어도 스트림 안에서 오류가 올 수 있다
+      if (json.event_type === 'error' || json.error) {
+        failure = { message: json.error?.message, code: json.error?.code };
+        return true;
+      }
+      const i = Number.isInteger(json.index) ? json.index : null;
+      if (json.event_type === 'step.start' && i !== null && json.step && typeof json.step === 'object') {
+        steps[i] = { ...json.step, text: '', args: '' };
+      } else if (json.event_type === 'step.delta' && i !== null && steps[i] && json.delta && typeof json.delta === 'object') {
+        const step = steps[i];
+        const d = json.delta;
+        if (d.type === 'text' && typeof d.text === 'string' && d.text && step.type === 'model_output') {
+          step.text += d.text;
+          emitted = true;
+          if (typeof onToken === 'function') onToken(d.text);
+        } else if (d.type === 'thought_signature' && typeof d.signature === 'string') {
+          step.signature = d.signature;
+        } else if (d.type === 'arguments_delta' && typeof d.arguments === 'string') {
+          step.args += d.arguments;
+        }
+        // 그 밖의 델타(생각 요약 · 내장 도구 등)는 쓰지 않는다 — 모르는 것은 건너뛴다
+      } else if (json.event_type === 'interaction.completed' && json.interaction && typeof json.interaction === 'object') {
+        completed = json.interaction;
+      }
+      return false;
+    },
+  });
+
+  if (failure) throw geminiError(failure.message, failure.code, apiKey, { emitted });
+  // 완료 이벤트 없이 끝났다 (연결이 닫혔거나 스트림이 잘렸다) — 받다 만 응답이다. 도구 호출을 실행하거나 잘린 글을 답으로 저장하지 않는다
+  if (!completed || ended === 'close') throw geminiError('응답이 중간에 끊겼습니다.', null, apiKey, { emitted });
+
+  const received = steps.filter(Boolean);
+  const content = received.filter((s) => s.type === 'model_output').map((s) => s.text).join('');
+  // 생각 단계는 받은 그대로 둔다 (우리가 덧붙인 text · args 만 뗀다) — 다음 요청에 그대로 돌려보낸다
+  const thoughts = received.filter((s) => s.type === 'thought' && typeof s.signature === 'string' && s.signature)
+    .map(({ text, args, ...step }) => step);
+  const calls = received.filter((s) => s.type === 'function_call' && s.name)
+    .map((s, n) => ({
+      id: String(s.id || `gemini-call-${Date.now().toString(36)}-${n}`),
+      name: s.name,
+      // 인자는 조각으로 온다. 조각이 없으면 시작 이벤트에 실려 온 것을 쓴다
+      arguments: s.args || JSON.stringify(s.arguments && typeof s.arguments === 'object' ? s.arguments : {}),
+    }));
+
+  const u = completed.usage || {};
+  const usage = {
+    // 도구 정의 등에 쓰인 입력은 입력에, 생각 토큰은 출력에 더한다 (출력 단가로 과금된다)
+    promptTokens: (u.total_input_tokens || 0) + (u.total_tool_use_tokens || 0),
+    completionTokens: (u.total_output_tokens || 0) + (u.total_thought_tokens || 0),
+    totalTokens: u.total_tokens || 0,
+    // 입력 가운데 캐시에서 읽은 것 (할인 대상) — promptTokens 에 포함돼 있다
+    cachedTokens: u.total_cached_tokens || 0,
+  };
+
+  const status = completed.status;
+  // 도구 호출은 서버가 "도구 결과를 기다린다"로 끝냈을 때만 믿는다
+  if (status === 'requires_action') return { content, toolCalls: wantsTools ? calls : [], thoughts, usage };
+  if (status === 'completed') return { content, toolCalls: [], thoughts, usage };
+  // 정상 종료가 아니다 (출력 한도 등) — 도구 호출은 버리고, 글이 있으면 글만 돌려준다
+  if (!content.trim()) throw geminiError(describeStatus(status), status, apiKey, { emitted });
+  return { content, toolCalls: [], thoughts, usage };
+}
+
+/** 스트림 요청의 오류 본문 → { message, code }. 못 읽으면 null */
+async function readErrorBody(err) {
+  const data = err?.response?.data;
+  if (data && typeof data.on !== 'function' && typeof data[Symbol.asyncIterator] !== 'function') {
+    const e = (Array.isArray(data) ? data[0] : data)?.error;
+    return e ? { message: e.message, code: e.code } : null;
+  }
+  const message = await readErrorMessage(err);
+  if (!message) return null;
+  // 코드는 본문에서 못 읽었다 (readErrorMessage 는 문구만 준다) — 문구로 가른다
+  return { message, code: /malformed response/i.test(message) ? 'malformed_response' : null };
+}
+
+/**
+ * 스트리밍 + 도구 호출. 반환은 openAIChatService.completeStream 과 같다: { content, toolCalls, usage }.
+ * 그리고 thoughts — 이 응답에 온 생각 단계. 호출자가 assistant 메시지와 함께 저장했다가 다음 호출의 메시지에 그대로 싣는다.
+ */
+const completeStream = async (serverUrl, apiKey, messages, options = {}, onToken) => {
+  const resolvedServerUrl = (serverUrl || DEFAULT_SERVER_URL).replace(/\/+$/, '');
+  const model = extractValue(options.model);
+  if (!model) throw new Error('Gemini Chat: model is required');
+  if (!apiKey) throw new Error('Gemini Chat: api key is required');
+  if (toInteractionSteps(messages).steps.length === 0) throw new Error('Gemini Chat: messages is empty');
+
+  const log = typeof options.log === 'function' ? options.log : console.log;
+  const tools = toInteractionTools(options.tools);
+  const wantsTools = tools.length > 0;
+  const { config, dropped } = toGenerationConfig(options.extraParams);
+  if (dropped.length > 0) log(`[gemini] generation_config 로 옮기지 못한 작업판 설정을 뺐다: ${dropped.slice(0, 10).join(', ')}`);
+
+  const build = (withThoughts) => {
+    const { systemInstruction, steps } = toInteractionSteps(messages, { withThoughts });
+    return {
+      model,
+      // 기록은 우리가 든다 — 서버에 대화를 남기지 않는다
+      store: false,
+      // 본문의 stream 이 있어야 이벤트 스트림으로 온다 (주소의 alt=sse 만으로는 JSON 한 덩어리가 온다 — 실호출에서 확인)
+      stream: true,
+      input: steps,
+      ...(systemInstruction ? { system_instruction: systemInstruction } : {}),
+      ...(wantsTools ? { tools } : {}),
+      ...(Object.keys(config).length > 0 ? { generation_config: config } : {}),
+    };
+  };
+  const url = `${resolvedServerUrl}${INTERACTIONS_PATH}`;
+  const once = (withThoughts) => requestOnce({ url, apiKey, body: build(withThoughts), wantsTools, options, onToken });
+
+  let withThoughts = true;
+  let retriedTransient = false;
+  for (;;) {
+    try {
+      return await once(withThoughts);
+    } catch (err) {
+      // 흘려보낸 글이 있으면 다시 보내지 않는다 — 화면에 같은 글이 두 번 나온다
+      if (err && err.emitted) throw err;
+      if (withThoughts && isCorruptedSignature(err)) {
+        log('[gemini] 저장된 생각 단계의 서명이 거절됐다 — 생각 단계를 빼고 다시 보낸다');
+        withThoughts = false;
+        continue;
+      }
+      if (!retriedTransient && isTransient(err)) {
+        log('[gemini] 일시 오류(malformed_response) — 한 번 다시 보낸다');
+        retriedTransient = true;
+        continue;
+      }
+      throw err;
+    }
+  }
+};
+
+module.exports = { completeStream, toInteractionSteps, toInteractionTools, toGenerationConfig };

@@ -63,6 +63,38 @@ describe('computeOpenAITextCost', () => {
   });
 });
 
+describe('캐시에서 읽은 입력 (#1406)', () => {
+  test('usage 가 캐시된 토큰 수를 알려 주면 그만큼은 캐시 단가로 계산한다', () => {
+    const c = computeGeminiTextCost('gemini-4-hydrogen', { promptTokens: 1_000_000, completionTokens: 0, cachedTokens: 800_000 });
+    // 20만 × $1.50 + 80만 × $0.075
+    expect(c.breakdown).toEqual({ input: 0.36, output: 0, tier: 'standard', cachedTokens: 800_000 });
+  });
+
+  test('긴 입력 구간에서는 그 구간의 캐시 단가', () => {
+    const c = computeGeminiTextCost('gemini-3.1-pro-preview', { promptTokens: 300_000, completionTokens: 0, cachedTokens: 200_000 });
+    expect(c.breakdown.input).toBeCloseTo(0.48, 6); // 10만 × $4 + 20만 × $0.40
+  });
+
+  test('캐시된 수가 입력보다 크거나 음수여도 입력 범위 안에서만 계산한다', () => {
+    expect(computeGeminiTextCost('gemini-4-hydrogen', { promptTokens: 1000, completionTokens: 0, cachedTokens: 5000 }).breakdown.cachedTokens).toBe(1000);
+    expect(computeGeminiTextCost('gemini-4-hydrogen', { promptTokens: 1000, completionTokens: 0, cachedTokens: -5 }).breakdown).toEqual({ input: 0.0015, output: 0, tier: 'standard' });
+  });
+
+  test('캐시 단가를 모르는 모델은 표준 단가로 둔다 — 낮춰 잡지 않는다', () => {
+    const c = computeGeminiTextCost('gemini-3.1-flash-lite-preview', { promptTokens: 1_000_000, completionTokens: 0, cachedTokens: 900_000 });
+    expect(c.breakdown).toEqual({ input: 0.25, output: 0, tier: 'standard' });
+  });
+
+  test('캐시된 수를 알려 주지 않는 usage 는 전과 같다', () => {
+    expect(computeGeminiTextCost('gemini-4-hydrogen', usage(1_000_000, 0)).breakdown).toEqual({ input: 1.5, output: 0, tier: 'standard' });
+  });
+
+  test('인상 뒤에는 캐시 단가도 그 단계의 것', () => {
+    const c = computeGeminiTextCost('gemini-4-carbon', { promptTokens: 1_000_000, completionTokens: 0, cachedTokens: 1_000_000 }, new Date('2026-12-02T00:00:00Z'));
+    expect(c.amount).toBe(0.2);
+  });
+});
+
 describe('추정하지 않는 경우', () => {
   test('표에 없는 모델 · usage 가 없으면 null — 비슷한 이름의 단가를 빌리지 않는다', () => {
     expect(computeOpenAITextCost('gpt-6.2-sol-2026-11-01', usage(10, 10))).toBeNull();

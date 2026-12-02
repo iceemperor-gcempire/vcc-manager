@@ -1,3 +1,4 @@
+const { withoutThoughts } = require('../utils/conversationView');
 const express = require('express');
 const { requireAuth, requireAdmin, userHasWorkboardAccess,
   buildProjectAccessFilter, buildProjectManageFilter, buildProjectListFilter } = require('../middleware/auth');
@@ -610,7 +611,7 @@ router.get('/:id/conversations', requireAuth, async (req, res) => {
     res.json({
       success: true,
       data: {
-        conversations: items,
+        conversations: items.map(withoutThoughts), // 모델의 생각 단계는 응답에 싣지 않는다 (#1406)
         pagination: {
           current: parseInt(page),
           pages: Math.ceil(total / parseInt(limit)),

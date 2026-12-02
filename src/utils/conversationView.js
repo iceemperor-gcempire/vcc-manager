@@ -18,11 +18,26 @@ function toConversationListItem(conversation) {
   if (!conversation || !Array.isArray(conversation.messages)) return conversation;
   let trimmed = false;
   const messages = conversation.messages.map((m) => {
-    if (!m || m.role !== 'tool' || typeof m.content !== 'string' || m.content.length <= LIST_TOOL_CONTENT_CHARS) return m;
-    trimmed = true;
-    return { ...m, content: `${m.content.slice(0, LIST_TOOL_CONTENT_CHARS)}…`, contentTruncated: true };
+    if (!m) return m;
+    let out = m;
+    // 생각 단계는 응답에 싣지 않는다 (#1406)
+    if (out.thoughts !== undefined) { const { thoughts, ...rest } = out; out = rest; trimmed = true; }
+    if (out.role === 'tool' && typeof out.content === 'string' && out.content.length > LIST_TOOL_CONTENT_CHARS) {
+      out = { ...out, content: `${out.content.slice(0, LIST_TOOL_CONTENT_CHARS)}…`, contentTruncated: true };
+      trimmed = true;
+    }
+    return out;
   });
   return trimmed ? { ...conversation, messages } : conversation;
+}
+
+/**
+ * 응답으로 내보낼 대화에서 생각 단계만 뺀다 (#1406). lean() 으로 읽은 객체용 — mongoose 문서는 스키마의 toJSON 변환이 뺀다.
+ * 본문은 그대로 둔다 (상세 응답은 도구 결과 전문을 준다)
+ */
+function withoutThoughts(conversation) {
+  if (!conversation || !Array.isArray(conversation.messages) || !conversation.messages.some((m) => m && m.thoughts !== undefined)) return conversation;
+  return { ...conversation, messages: conversation.messages.map((m) => { if (!m || m.thoughts === undefined) return m; const { thoughts, ...rest } = m; return rest; }) };
 }
 
 /** 채팅 턴이 processing 에 머문 지 이만큼 지나면 죽은 턴으로 본다 (서버 재시작 등) — 다시 보내기·삭제를 받는다 */
@@ -52,4 +67,4 @@ const idleTurnFilter = (now = Date.now()) => {
   };
 };
 
-module.exports = { isChatConversation, toConversationListItem, isTurnInProgress, idleTurnFilter, LIST_TOOL_CONTENT_CHARS, STALE_TURN_MS };
+module.exports = { isChatConversation, toConversationListItem, withoutThoughts, isTurnInProgress, idleTurnFilter, LIST_TOOL_CONTENT_CHARS, STALE_TURN_MS };
