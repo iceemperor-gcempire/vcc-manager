@@ -29,8 +29,9 @@ router.get('/users', requireAdmin, async (req, res) => {
       filter.approvalStatus = approvalStatus;
     }
     
+    // 비밀번호 해시 · 재설정 토큰 해시는 관리자에게도 내보내지 않는다 (#1402)
     const users = await User.find(filter)
-      .select('-googleId')
+      .select(User.SAFE_SELECT)
       .populate('approvedBy', 'nickname email')
       .sort({ createdAt: -1 })
       .skip(skip)
