@@ -61,6 +61,10 @@ api.interceptors.response.use(
 
     // 같은 문구의 알림은 하나만 둔다 (#1298) — 서버가 내려가 있으면 주기적으로 다시 읽는 화면(채팅 응답 대기 ·
     // 작업 히스토리 등)이 읽을 때마다 같은 알림을 쌓는다. id 가 같으면 새로 쌓지 않고 있던 알림을 갱신한다
+    // skipErrorToast: 화면이 결과를 스스로 알리는 요청은 여기서 알리지 않는다 (요청 설정에 넣는다).
+    // 화면이 사라진 뒤에 온 실패가 다른 화면에 알림으로 뜨거나, 같은 실패가 두 번 알려지지 않게 한다
+    if (error.config?.skipErrorToast) return Promise.reject(error);
+
     const message = deriveErrorMessage(error);
     toast.error(message, { id: errorToastId(message) });
 
@@ -77,8 +81,10 @@ export const authAPI = {
   checkEmail: (email) => api.get(`/auth/check-email/${encodeURIComponent(email)}`),
   checkNickname: (nickname) => api.get(`/auth/check-nickname/${encodeURIComponent(nickname)}`),
   requestPasswordReset: (email) => api.post('/auth/forgot-password', { email }),
-  verifyResetToken: (token) => api.get(`/auth/verify-reset-token/${token}`),
-  resetPassword: (data) => api.post('/auth/reset-password', data)
+  // 토큰은 본문으로 보낸다 — 주소에 실으면 서버 · 프록시의 로그에 남는다 (#1402)
+  // 재설정 화면이 결과를 스스로 알린다 (만료 · 지금 확인할 수 없음 · 제출 실패) — 공용 오류 알림은 띄우지 않는다
+  verifyResetToken: (token) => api.post('/auth/verify-reset-token', { token }, { skipErrorToast: true }),
+  resetPassword: (data) => api.post('/auth/reset-password', data, { skipErrorToast: true })
 };
 
 export const userAPI = {

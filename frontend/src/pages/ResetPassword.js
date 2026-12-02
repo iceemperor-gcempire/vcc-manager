@@ -22,10 +22,11 @@ import {
   Error as ErrorIcon
 } from '@mui/icons-material';
 import { useForm, Controller } from 'react-hook-form';
-import { useNavigate, useParams } from 'react-router-dom';
+import { useLocation, useNavigate, useParams } from 'react-router-dom';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import toast from 'react-hot-toast';
 import { authAPI } from '../services/api';
+import { readResetToken } from '../utils/resetToken';
 import AuthLayout, { AuthTitle } from '../components/auth/AuthLayout';
 
 const validatePassword = (password) => {
@@ -94,33 +95,89 @@ function PasswordStrengthIndicator({ password }) {
   );
 }
 
+/**
+ * 재설정 화면은 **주소만 보고 그린다** (#1402).
+ *
+ * 토큰은 주소의 조각(#token=…)에 있다 — 조각은 서버로 전송되지 않아 서버 · 프록시의 로그와 Referer 에 남지 않는다.
+ * 토큰을 주소에서 지우거나 따로 들고 있지 않는다: 그릴 때마다 주소에서 읽고, 조각이 바뀌면 화면을 통째로 새로 만든다 (key).
+ * 그래서 뒤로 · 앞으로 · 새로 고침 · 같은 탭에서 다른 링크 열기가 브라우저가 하는 대로 맞는다 — 주소가 곧 어느 링크인지다.
+ *
+ * 토큰이 경로에 든 옛 링크(/reset-password/<토큰>)는 쓰지 않는다 — 다시 요청하라고 안내한다.
+ */
 function ResetPassword() {
-  const { token } = useParams();
+  const { pathname, hash } = useLocation();
+  const { token: legacyPathToken } = useParams();
+  const token = legacyPathToken ? null : readResetToken(hash);
+  // 주소(경로 + 조각)가 바뀌면 새 화면이다 — 조각이 같아도 경로가 다르면(옛 형식의 주소) 앞 화면을 이어 쓰지 않는다
+  return <ResetPasswordLink key={`${pathname}${hash}`} token={token} />;
+}
+
+/** 링크 하나의 화면 — 검증 · 입력 · 제출 · 완료. 상태는 전부 여기 있고, 주소의 조각이 바뀌면 새로 만들어진다 */
+function ResetPasswordLink({ token }) {
   const navigate = useNavigate();
   const [showPassword, setShowPassword] = useState(false);
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
   const [resetSuccess, setResetSuccess] = useState(false);
+  // 이 화면만의 번호 — 검증 캐시의 열쇠에 토큰 대신 쓴다 (열쇠는 개발 도구 · 오류 보고에 그대로 나온다)
+  const [screenId] = useState(() => `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`);
+  // 이 화면이 사라진 뒤(다른 링크로 바뀜 · 화면을 떠남)에 온 응답은 반영하지 않는다
+  const alive = React.useRef(true);
+  useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
 
   const { control, handleSubmit, watch, formState: { errors } } = useForm();
   const watchedPassword = watch('password');
 
-  // Verify token on page load
-  const { data: tokenData, isLoading: isVerifying, isError: isTokenError } = useQuery({ queryKey: ['verifyResetToken', token], queryFn: () => authAPI.verifyResetToken(token),
-      retry: false,
-      refetchOnWindowFocus: false });
+  // 검증 — 응답에서 필요한 것만 남긴다 (응답 · 오류 객체에는 요청 본문, 곧 토큰이 들어 있다).
+  // "유효하지 않음"(400)과 "지금 확인할 수 없음"(유지보수 · 연결 실패)을 나눈다 — 뒤의 것을 만료라고 알리지 않는다
+  const { data: tokenData, isLoading: isVerifying, isError: isTokenError, refetch: retryVerify } = useQuery({
+    queryKey: ['verifyResetToken', screenId],
+    queryFn: async () => {
+      try {
+        const res = await authAPI.verifyResetToken(token);
+        return { valid: !!res?.data?.valid };
+      } catch (error) {
+        if (error?.response?.status === 400) return { valid: false };
+        throw new Error('재설정 링크를 확인하지 못했습니다');
+      }
+    },
+    enabled: !!token,
+    // 오프라인이어도 미루지 않고 바로 시도해 실패로 끝낸다 — 미뤄 두면 검증 없이 입력 화면이 열린다
+    networkMode: 'always',
+    gcTime: 0,
+    retry: false,
+    refetchOnWindowFocus: false });
 
-  const resetPasswordMutation = useMutation({ mutationFn: (data) => authAPI.resetPassword({ token, ...data }),
-      onSuccess: () => {
-        setResetSuccess(true);
-        toast.success('비밀번호가 성공적으로 변경되었습니다');
-      },
-      onError: (error) => {
-        const message = error.response?.data?.message || '비밀번호 재설정 중 오류가 발생했습니다';
-        toast.error(message);
-      } });
+  // 토큰은 제출하는 순간의 값을 요청에 실어 보낸다 (변수로 넘긴다).
+  // 결과 · 오류는 필요한 것만 남긴다 — 응답 · 오류 객체에는 요청 본문(토큰 · 새 비밀번호)이 들어 있다
+  const resetPasswordMutation = useMutation({
+    // 오프라인이어도 미루지 않고 바로 시도해 실패로 끝낸다 — 미뤄 둔 제출이 화면을 떠난 뒤 저절로 나가지 않고,
+    // 그동안 토큰과 새 비밀번호가 캐시에 남지 않는다
+    networkMode: 'always',
+    gcTime: 0,
+    mutationFn: async ({ token: submittedToken, password, confirmPassword }) => {
+      try {
+        await authAPI.resetPassword({ token: submittedToken, password, confirmPassword });
+        return true;
+      } catch (error) {
+        throw new Error(error?.response?.data?.message || '비밀번호 재설정 중 오류가 발생했습니다');
+      }
+    },
+    onSuccess: () => {
+      if (!alive.current) return;
+      setResetSuccess(true);
+      toast.success('비밀번호가 성공적으로 변경되었습니다');
+    },
+    onError: (error) => {
+      if (!alive.current) return;
+      toast.error(error.message);
+    } });
 
   const onSubmit = (data) => {
-    resetPasswordMutation.mutate(data);
+    // 변수에는 토큰과 새 비밀번호가 들어간다 — 끝나면 캐시에서 지운다
+    resetPasswordMutation.mutate(
+      { token, password: data.password, confirmPassword: data.confirmPassword },
+      { onSettled: () => { if (alive.current) resetPasswordMutation.reset(); } },
+    );
   };
 
   const togglePasswordVisibility = () => {
@@ -143,8 +200,27 @@ function ResetPassword() {
     );
   }
 
-  // Invalid or expired token
-  if (isTokenError || (tokenData && !tokenData.data?.valid)) {
+  // 지금 확인할 수 없는 경우 (유지보수 · 연결 실패) — 링크가 만료된 것이 아니다
+  if (token && isTokenError) {
+    return (
+      <AuthLayout>
+        <Box textAlign="center" mb={3}>
+          <Typography variant="h4" gutterBottom>잠시 뒤 다시 시도해주세요</Typography>
+        </Box>
+        <Alert severity="warning" sx={{ mb: 3 }}>
+          <Typography variant="body2">
+            지금은 재설정 링크를 확인할 수 없습니다. 링크는 그대로 유효할 수 있습니다 — 잠시 뒤 다시 확인해주세요.
+          </Typography>
+        </Alert>
+        <Button fullWidth variant="contained" onClick={() => retryVerify()} sx={{ mb: 2 }}>
+          다시 확인
+        </Button>
+      </AuthLayout>
+    );
+  }
+
+  // 유효하지 않거나 만료된 링크. 토큰이 없는 주소(직접 들어옴 · 옛 형식의 링크 · 읽을 수 없는 조각)도 같은 안내다
+  if (!token || (tokenData && !tokenData.valid)) {
     return (
       <AuthLayout>
             <Box textAlign="center" mb={3}>
