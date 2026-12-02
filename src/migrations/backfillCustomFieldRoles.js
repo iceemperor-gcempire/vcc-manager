@@ -1,6 +1,6 @@
 const Workboard = require('../models/Workboard');
 const { FIELD_ROLES, LEGACY_BASE_FIELD_TO_ROLE } = require('../constants/fieldRoles');
-const { logError } = require('../utils/logError');
+const { logError, val } = require('../utils/logError');
 
 // #199 Phase B: 기존 baseInputFields well-known 키 → additionalInputFields 의 role-부여 항목으로 마이그레이션.
 //
@@ -135,7 +135,7 @@ async function backfillCustomFieldRoles() {
     }
 
     if (migratedCount > 0) {
-      console.log(`[Migration] Workboard customField role backfill — 작업판 ${migratedCount}건 갱신 (role 부여 ${roleAssignedCount}, 신규 추가 ${appendedCount})`);
+      console.log(`[Migration] Workboard customField role backfill — 작업판 ${val(migratedCount)}건 갱신 (role 부여 ${val(roleAssignedCount)}, 신규 추가 ${val(appendedCount)})`);
     } else {
       console.log('[Migration] Workboard customField role backfill 불필요 (모두 최신)');
     }

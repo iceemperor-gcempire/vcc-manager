@@ -294,7 +294,7 @@ pnpm run test:e2e:headed
 - Express 라우터 패턴 사용
 - 에러는 `errorHandler` 미들웨어로 전달
 - 모든 API 응답은 `{ success, data/error, message }` 형식
-- **로그 호출은 글 하나만 받는다** (#1410). `console.*` 에 오류 객체 · 요청 본문 · 외부 응답을 넘기지 않는다. 오류는 `logError(글, err)` / `logWarn`, 글 안에 오류 한 줄을 넣을 때는 `errorMessage(err)` (`err.message` 를 직접 넣지 않는다), 여러 값은 `logFields({ 이름: 값 })`, 이름 목록은 `logKeys(객체)` (`src/utils/logError.js`). `JSON.stringify` · `inspect` 로 객체를 통째로 글로 바꾸지 않는다. MCP 서버의 `mcp-server/src/utils/logError.js` 는 생성된 사본이다 — 백엔드 파일을 고친 뒤 `node scripts/sync-log-error-mirror.js`. 규칙은 `scripts/log-call-rule.js`, `logCallShape.test.js` 가 소스를 읽어 막는다. 다른 브랜치를 합친 뒤에는 `node scripts/convert-log-calls.js --write`
+- **로그 글에 끼워 넣는 값은 정해 둔 함수를 거친다** (#1410). `console.*` 에는 글 하나만 넘기고, 템플릿의 `${…}` 자리는 전부 `src/utils/logError.js` 의 함수 호출이다: 값 하나는 `val(값)`, 오류 한 줄은 `errorMessage(err)`, 값 여럿은 `logFields({ 이름: 값 })`, 이름 목록은 `logKeys(객체)`. 오류와 호출 위치까지 남길 때는 `logError(글, err)` / `logWarn`. 오류 객체 · 요청 본문 · 외부 응답을 직접 넘기거나 `JSON.stringify` 로 글로 바꾸지 않는다. 규칙은 `scripts/log-call-rule.js`, `logCallShape.test.js` 가 소스를 읽어 막는다 — 어긋난 줄을 알려 주니 그 줄만 고친다. MCP 서버의 `mcp-server/src/utils/logError.js` 는 생성된 사본이다 (백엔드 파일을 고친 뒤 `node scripts/sync-log-error-mirror.js`). 오류 문구에 밖에서 온 글을 넣지 않는 것은 이 규칙이 막지 못한다 — 오류를 만드는 자리에서 지킨다
 
 ### 프론트엔드 (React)
 - 함수형 컴포넌트 + Hooks 사용

@@ -1,5 +1,5 @@
 const express = require('express');
-const { errorMessage, logError } = require('../utils/logError');
+const { errorMessage, logError, val } = require('../utils/logError');
 const router = express.Router();
 const Server = require('../models/Server');
 const ServerLoraCache = require('../models/ServerLoraCache');
@@ -574,10 +574,10 @@ router.post('/:id/models/sync', requireAdmin, async (req, res) => {
 
     modelMetadataService.syncServerModels(server, { forceRefresh })
       .then(() => {
-        console.log(`Model sync completed for server ${server.name} (${server.serverType})`);
+        console.log(`Model sync completed for server ${val(server.name)} (${val(server.serverType)})`);
       })
       .catch((err) => {
-        logError(`Model sync failed for server ${server.name}:`, err);
+        logError(`Model sync failed for server ${val(server.name)}:`, err);
       });
 
     res.json({
@@ -672,10 +672,10 @@ router.post('/:id/loras/sync', requireAdmin, async (req, res) => {
     // 비동기로 동기화 시작 (응답은 즉시 반환)
     loraMetadataService.syncServerLoras(server._id, server.serverUrl, { forceRefresh })
       .then(() => {
-        console.log(`LoRA sync completed for server ${server.name}`);
+        console.log(`LoRA sync completed for server ${val(server.name)}`);
       })
       .catch((err) => {
-        logError(`LoRA sync failed for server ${server.name}:`, err);
+        logError(`LoRA sync failed for server ${val(server.name)}:`, err);
       });
 
     res.json({

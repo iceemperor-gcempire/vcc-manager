@@ -3,7 +3,7 @@
  * body-parser 는 이런 오류에 type 을 붙이고, 읽던 원문을 body 에 실어 두기도 한다.
  * 종류 이름을 하나씩 세지 않는다: **원문이 실려 있으면** 무조건 여기로 오고, 그 밖에는 body-parser 가 쓰는 이름 무리로 가린다
  */
-const { logError } = require('../utils/logError');
+const { logError, val } = require('../utils/logError');
 const { safeUrl } = require('../utils/accessLog');
 const BODY_ERROR_TYPE = /^(entity|parameters|querystring|charset|encoding|request|stream)\./;
 const isBodyParseError = (err) => !!err && typeof err === 'object'
@@ -16,7 +16,7 @@ const errorHandler = (err, req, res, next) => {
   if (isBodyParseError(err)) {
     const status = Number.isInteger(err.status) && err.status >= 400 && err.status < 500 ? err.status : 400;
     const kind = typeof err.type === 'string' && /^[\w.]{1,60}$/.test(err.type) ? err.type : '종류 모름';
-    console.error(`Error: 요청 본문을 읽지 못했다 (${kind}, HTTP ${status}) ${req.method} ${safeUrl(String(req.originalUrl || req.url || ''))}`);
+    console.error(`Error: 요청 본문을 읽지 못했다 (${val(kind)}, HTTP ${val(status)}) ${val(req.method)} ${safeUrl(String(req.originalUrl || req.url || ''))}`);
     return res.status(status).json({
       message: status === 413 ? '요청 본문이 너무 큽니다.' : '요청 본문의 형식이 올바르지 않습니다.'
     });

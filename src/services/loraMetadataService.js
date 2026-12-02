@@ -2,7 +2,7 @@ const axios = require('axios');
 const ServerLoraCache = require('../models/ServerLoraCache');
 const SystemSettings = require('../models/SystemSettings');
 const { isInModelFolders, foldersOfModels } = require('../utils/modelFolders');
-const { errorMessage, logError } = require('../utils/logError');
+const { errorMessage, logError, val } = require('../utils/logError');
 
 // Rate limiting을 위한 딜레이 함수
 const delay = (ms) => new Promise(resolve => setTimeout(resolve, ms));
@@ -67,12 +67,12 @@ const refreshFolderCache = async (serverUrl, folderType) => {
       { timeout: 10000 }
     );
     if (response.data?.success) {
-      console.log(`[LoraSync] folder_paths cache refreshed for ${folderType} (${response.data.count} files)`);
+      console.log(`[LoraSync] folder_paths cache refreshed for ${val(folderType)} (${val(response.data.count)} files)`);
       return true;
     }
   } catch (error) {
     if (error.response?.status !== 404) {
-      console.warn(`[LoraSync] folder refresh failed for ${folderType}: ${errorMessage(error)}`);
+      console.warn(`[LoraSync] folder refresh failed for ${val(folderType)}: ${errorMessage(error)}`);
     }
   }
   return false;
@@ -126,7 +126,7 @@ const getLoraHash = async (serverUrl, filename) => {
     }
     return null;
   } catch (error) {
-    console.error(`Failed to get hash for ${filename}: ${errorMessage(error)}`);
+    console.error(`Failed to get hash for ${val(filename)}: ${errorMessage(error)}`);
     return null;
   }
 };
@@ -195,12 +195,12 @@ const fetchCivitaiMetadataByHash = async (hash, apiKey = null, retryCount = 0) =
 
     // 429: Rate limit - 재시도
     if (error.response?.status === 429 && retryCount < CIVITAI_MAX_RETRIES) {
-      console.warn(`Civitai rate limit hit, waiting ${CIVITAI_RETRY_DELAY_MS}ms before retry ${retryCount + 1}/${CIVITAI_MAX_RETRIES}`);
+      console.warn(`Civitai rate limit hit, waiting ${val(CIVITAI_RETRY_DELAY_MS)}ms before retry ${val(retryCount + 1)}/${val(CIVITAI_MAX_RETRIES)}`);
       await delay(CIVITAI_RETRY_DELAY_MS);
       return fetchCivitaiMetadataByHash(hash, apiKey, retryCount + 1);
     }
 
-    console.error(`Civitai API error for hash ${hash}: ${errorMessage(error)}`);
+    console.error(`Civitai API error for hash ${val(hash)}: ${errorMessage(error)}`);
     return {
       found: false,
       error: error.response?.status === 429 ? 'Rate limit exceeded' : error.message
@@ -222,7 +222,7 @@ const syncServerLoras = async (serverId, serverUrl, { progressCallback = null, f
   // Civitai API 키 조회 (Rate limiting 결정용)
   const apiKey = await getCivitaiApiKey();
   const rateLimit = apiKey ? CIVITAI_RATE_LIMIT_MS_WITH_KEY : CIVITAI_RATE_LIMIT_MS_NO_KEY;
-  console.log(`Using Civitai rate limit: ${rateLimit}ms (API key: ${apiKey ? 'present' : 'absent'})`);
+  console.log(`Using Civitai rate limit: ${val(rateLimit)}ms (API key: ${val(apiKey ? 'present' : 'absent')})`);
   if (forceRefresh) {
     console.log('Force refresh enabled - will re-fetch all Civitai metadata');
   }
@@ -237,7 +237,7 @@ const syncServerLoras = async (serverId, serverUrl, { progressCallback = null, f
 
     const vccNodeAvailable = await checkVccLoraHashNodeAvailable(serverUrl);
     cache.loraInfoNodeAvailable = vccNodeAvailable;
-    console.log(`VCC LoRA Hash node available: ${vccNodeAvailable}`);
+    console.log(`VCC LoRA Hash node available: ${val(vccNodeAvailable)}`);
 
     // 2단계: ComfyUI에서 LoRA 파일명 목록 조회
     if (progressCallback) progressCallback('fetching_list', 0, 0);
@@ -247,7 +247,7 @@ const syncServerLoras = async (serverId, serverUrl, { progressCallback = null, f
     await refreshFolderCache(serverUrl, 'loras');
 
     const filenames = await getLoraFilenames(serverUrl);
-    console.log(`Got ${filenames.length} LoRA files from ComfyUI`);
+    console.log(`Got ${val(filenames.length)} LoRA files from ComfyUI`);
 
     if (filenames.length === 0) {
       cache.loraModels = [];
@@ -335,7 +335,7 @@ const syncServerLoras = async (serverId, serverUrl, { progressCallback = null, f
     cache.lastCivitaiSync = new Date();
     await cache.completeSync();
 
-    console.log(`Sync completed: ${filenames.length} LoRAs, ${civitaiCount} with Civitai metadata`);
+    console.log(`Sync completed: ${val(filenames.length)} LoRAs, ${val(civitaiCount)} with Civitai metadata`);
 
     return cache;
   } catch (error) {

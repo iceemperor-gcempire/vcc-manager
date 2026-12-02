@@ -1,5 +1,5 @@
 const express = require('express');
-const { logError } = require('../utils/logError');
+const { logError, val } = require('../utils/logError');
 const { requireAuth, requireAdmin, userHasWorkboardAccess,
   buildProjectAccessFilter, buildProjectManageFilter, buildProjectListFilter } = require('../middleware/auth');
 const { reverseSignedUrl } = require('../utils/signedUrl');
@@ -372,7 +372,7 @@ router.delete('/:id', requireAuth, async (req, res) => {
     const runIds = await historyService.idsOf(PipelineRun, { projectId: project._id });
     const runs = await PipelineRun.deleteMany({ projectId: project._id, status: { $nin: ACTIVE_RUN_STATUSES } });
     await historyService.forget('PipelineRun', runIds);
-    console.log(`🗑️  프로젝트 삭제 ${project._id}: 파이프라인 ${pipelines.deletedCount ?? 0}개 · 실행 기록 ${runs.deletedCount ?? 0}건`);
+    console.log(`🗑️  프로젝트 삭제 ${val(project._id)}: 파이프라인 ${val(pipelines.deletedCount ?? 0)}개 · 실행 기록 ${val(runs.deletedCount ?? 0)}건`);
 
     // 전용 태그 삭제
     if (tagId) await Tag.findByIdAndDelete(tagId);

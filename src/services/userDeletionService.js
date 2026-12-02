@@ -30,7 +30,7 @@ const HistoryEntry = require('../models/HistoryEntry');
 const { deleteMediaFilesFor } = require('./mediaFileCleanup');
 const { cancelActiveJobsOf } = require('./jobDeletionService');
 const Project = require('../models/Project');
-const { errorMessage } = require('../utils/logError');
+const { errorMessage, val } = require('../utils/logError');
 
 // userId 로 소유자를 참조하는 개인 콘텐츠/작업 모델 — User 삭제 시 함께 제거.
 const USER_CONTENT_MODELS = [
@@ -89,10 +89,10 @@ async function deleteUserAndContent(userId) {
     // 방금 지운 작업의 줄만 거둔다 — 주인의 줄을 통째로 지우면, 그 사이 들어와 남은 다른 원본의 줄까지 사라진다
     await historyService.forget('ImageGenerationJob', lateJobIds);
     if (late.found || swept.deletedCount) {
-      console.log(`🧹 계정 삭제 중에 들어온 작업: 취소 ${late.cancelled} · 기록 삭제 ${swept.deletedCount || 0}`);
+      console.log(`🧹 계정 삭제 중에 들어온 작업: 취소 ${val(late.cancelled)} · 기록 삭제 ${val(swept.deletedCount || 0)}`);
     }
   } catch (error) {
-    console.error(`⚠️ 계정 삭제 뒤 남은 작업 정리 실패 (사용자 ${userId}): ${errorMessage(error)}`);
+    console.error(`⚠️ 계정 삭제 뒤 남은 작업 정리 실패 (사용자 ${val(userId)}): ${errorMessage(error)}`);
   }
 }
 

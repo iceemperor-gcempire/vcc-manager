@@ -24,7 +24,7 @@ const { DEFAULT_IMAGE_SIZE, getFieldValueByRole, getImageSizeValue, getModelValu
 const { FIELD_ROLES, WELL_KNOWN_FIELD_NAME_TO_ROLE } = require('../constants/fieldRoles');
 const { decryptSecret } = require('../utils/secretCrypto');
 const { describeConnectionTarget, parseRedisUrl } = require('../utils/connectionTarget');
-const { errorMessage, logError, logFields } = require('../utils/logError');
+const { errorMessage, logError, logFields, val } = require('../utils/logError');
 
 let imageGenerationQueue;
 let redisClient;
@@ -100,26 +100,26 @@ const initializeQueues = async () => {
     imageGenerationQueue.process('generateImage', 5, processImageGeneration);
 
     imageGenerationQueue.on('waiting', (jobId) => {
-      console.log(`Job ${jobId} is waiting`);
+      console.log(`Job ${val(jobId)} is waiting`);
     });
 
     // 상태는 여기서 쓰지 않는다 — 워커가 생성을 시작하기 전에 직접 processing 으로 바꾼다 (claimStart, #1333).
     // 이 이벤트는 워커 함수와 따로 돌아서, 여기서 쓰면 "기록은 pending 인데 생성은 시작된" 틈이 생긴다
     imageGenerationQueue.on('active', (job) => {
-      console.log(`Job ${job.id} started processing`);
+      console.log(`Job ${val(job.id)} started processing`);
     });
 
     imageGenerationQueue.on('completed', async (job, result) => {
       // 취소된 잡은 체크포인트가 빈 결과를 반환 — 상태를 덮어쓰지 않음 (#521)
       if (result?.cancelled) {
-        console.log(`🚫 Job ${job.id} finished as cancelled — keeping cancelled status`);
+        console.log(`🚫 Job ${val(job.id)} finished as cancelled — keeping cancelled status`);
         return;
       }
-      console.log(`Job ${job.id} completed successfully`);
-      console.log(`ComfyUI result keys: ${Object.keys(result || {}).join(', ')}`);
-      console.log(`Result images count: ${result?.images?.length || 0}`);
-      console.log(`Result videos count: ${result?.videos?.length || 0}`);
-      console.log(`Result audios count: ${result?.audios?.length || 0}`);
+      console.log(`Job ${val(job.id)} completed successfully`);
+      console.log(`ComfyUI result keys: ${val(Object.keys(result || {}).join(', '))}`);
+      console.log(`Result images count: ${val(result?.images?.length || 0)}`);
+      console.log(`Result videos count: ${val(result?.videos?.length || 0)}`);
+      console.log(`Result audios count: ${val(result?.audios?.length || 0)}`);
       await updateJobStatus(job.data.jobId, 'completed', {
         startedAt: bullStartedAt(job),
         resultImages: result.images,
@@ -144,7 +144,7 @@ const initializeQueues = async () => {
     });
 
     imageGenerationQueue.on('failed', async (job, err) => {
-      logError(`Job ${job.id} failed:`, err);
+      logError(`Job ${val(job.id)} failed:`, err);
       await updateJobStatus(job.data.jobId, 'failed', { 
         startedAt: bullStartedAt(job),
         error: { 
@@ -365,7 +365,7 @@ async function handleComfyUIWorkflow({ workboardData, inputData, job, jobId, sig
         resolvedWorkflowData: resolvedString,
       });
     } catch (saveError) {
-      console.error(`⚠️ Failed to save workflow data for job ${jobId}: ${errorMessage(saveError)}`);
+      console.error(`⚠️ Failed to save workflow data for job ${val(jobId)}: ${errorMessage(saveError)}`);
     }
     throw injectError;
   }
@@ -376,12 +376,12 @@ async function handleComfyUIWorkflow({ workboardData, inputData, job, jobId, sig
       resolvedWorkflowData: JSON.stringify(workflowJson),
     });
   } catch (saveError) {
-    console.error(`⚠️ Failed to save resolved workflow data for job ${jobId}: ${errorMessage(saveError)}`);
+    console.error(`⚠️ Failed to save resolved workflow data for job ${val(jobId)}: ${errorMessage(saveError)}`);
   }
 
-  console.log(`🚀 Submitting workflow to ComfyUI for job ${jobId} with seed: ${actualSeed}`);
+  console.log(`🚀 Submitting workflow to ComfyUI for job ${val(jobId)} with seed: ${val(actualSeed)}`);
   console.log(`🔗 ComfyUI Server: ${describeConnectionTarget(workboardData.serverUrl)}`);
-  console.log(`📝 Workflow nodes: ${Object.keys(workflowJson || {}).length}`);
+  console.log(`📝 Workflow nodes: ${val(Object.keys(workflowJson || {}).length)}`);
 
   const result = await comfyUIService.submitWorkflow(
     workboardData.serverUrl,
@@ -392,7 +392,7 @@ async function handleComfyUIWorkflow({ workboardData, inputData, job, jobId, sig
   );
   job.progress(90);
 
-  console.log(`✅ ComfyUI workflow completed for job ${jobId}`);
+  console.log(`✅ ComfyUI workflow completed for job ${val(jobId)}`);
   console.log(`📊 ComfyUI result: ${logFields({
     hasImages: !!result.images,
     imageCount: result.images?.length || 0,
@@ -414,7 +414,7 @@ const abortActiveJob = (jobId) => {
   const aborter = activeJobAborters.get(String(jobId));
   if (aborter) {
     aborter.abort();
-    console.log(`🚫 Job ${jobId} — in-flight HTTP request aborted`);
+    console.log(`🚫 Job ${val(jobId)} — in-flight HTTP request aborted`);
     return true;
   }
   return false;
@@ -444,7 +444,7 @@ const claimStart = async (jobId) => {
 // 취소 · 삭제 여부 확인 — worker 체크포인트용 (#521, #1325). 지워진 작업도 멈춘다
 const isJobCancelled = async (jobId) => {
   const reason = await jobStopReason(jobId);
-  if (reason === 'deleted') console.log(`🗑️  Job ${jobId} 는 지워진 작업 — 생성 · 저장을 하지 않는다`);
+  if (reason === 'deleted') console.log(`🗑️  Job ${val(jobId)} 는 지워진 작업 — 생성 · 저장을 하지 않는다`);
   return !!reason;
 };
 
@@ -455,7 +455,7 @@ const processImageGeneration = async (job) => {
   // 살아 있는 실행이 끝까지 하게 두고, 이 호출은 아무것도 건드리지 않고 끝낸다 — 작업을 실패로 바꾸지도,
   // 살아 있는 실행의 중단 핸들을 덮어쓰지도 않는다 (#1338)
   if (activeJobAborters.has(String(jobId))) {
-    console.warn(`⚠️ Job ${jobId} — 이미 이 프로세스가 실행 중인데 대기열이 다시 넘겼다. 이 호출은 건너뛴다`);
+    console.warn(`⚠️ Job ${val(jobId)} — 이미 이 프로세스가 실행 중인데 대기열이 다시 넘겼다. 이 호출은 건너뛴다`);
     return { cancelled: true };
   }
 
@@ -472,7 +472,7 @@ const processImageGeneration = async (job) => {
     // 멈출 때는 throw 하지 않는다 — 취소 · 삭제는 실패가 아닌 정상 종료다 (#521)
     const start = await claimStart(jobId);
     if (!start.ok) {
-      console.log(`🚫 Job ${jobId} — 시작하지 않는다 (${start.reason})`);
+      console.log(`🚫 Job ${val(jobId)} — 시작하지 않는다 (${val(start.reason)})`);
       return { cancelled: true };
     }
 
@@ -483,13 +483,13 @@ const processImageGeneration = async (job) => {
         `지원하지 않는 서비스 조합입니다: serverType=${serverType ?? '(unknown)'}, outputFormat=${outputFormat}`
       );
     }
-    console.log(`[dispatch] job ${jobId} → ${key}`);
+    console.log(`[dispatch] job ${val(jobId)} → ${val(key)}`);
 
     const generationResult = await handler({ workboardData, inputData, job, jobId, signal: aborter.signal });
 
     // 취소 체크포인트 2 — 결과 저장 전. 생성은 이미 끝났지만 취소된 잡의 결과는 버린다 (#521)
     if (await isJobCancelled(jobId)) {
-      console.log(`🚫 Job ${jobId} cancelled during generation — discarding results`);
+      console.log(`🚫 Job ${val(jobId)} cancelled during generation — discarding results`);
       return { cancelled: true };
     }
 
@@ -503,7 +503,7 @@ const processImageGeneration = async (job) => {
 
     if (!hasImages && !hasVideos && !hasAudios) {
       console.error('❌ No media returned from generation backend!');
-      console.error(`🔍 Generation result keys: ${Object.keys(generationResult || {}).join(', ')}`);
+      console.error(`🔍 Generation result keys: ${val(Object.keys(generationResult || {}).join(', '))}`);
       throw new Error('No media returned from generation backend');
     }
     
@@ -512,21 +512,21 @@ const processImageGeneration = async (job) => {
     let savedAudios = [];
     
     if (hasImages) {
-      console.log(`💾 Starting to save ${generationResult.images.length} images...`);
+      console.log(`💾 Starting to save ${val(generationResult.images.length)} images...`);
       savedImages = await saveGeneratedMedia(jobId, generationResult.images, enhancedInputData, 'image', workboardData);
-      console.log(`✅ Saved ${savedImages.length} images successfully`);
+      console.log(`✅ Saved ${val(savedImages.length)} images successfully`);
     }
 
     if (hasVideos) {
-      console.log(`🎬 Starting to save ${generationResult.videos.length} videos...`);
+      console.log(`🎬 Starting to save ${val(generationResult.videos.length)} videos...`);
       savedVideos = await saveGeneratedMedia(jobId, generationResult.videos, enhancedInputData, 'video', workboardData);
-      console.log(`✅ Saved ${savedVideos.length} videos successfully`);
+      console.log(`✅ Saved ${val(savedVideos.length)} videos successfully`);
     }
 
     if (hasAudios) {
-      console.log(`🔊 Starting to save ${generationResult.audios.length} audios...`);
+      console.log(`🔊 Starting to save ${val(generationResult.audios.length)} audios...`);
       savedAudios = await saveGeneratedMedia(jobId, generationResult.audios, enhancedInputData, 'audio', workboardData);
-      console.log(`✅ Saved ${savedAudios.length} audios successfully`);
+      console.log(`✅ Saved ${val(savedAudios.length)} audios successfully`);
     }
     
     job.progress(100);
@@ -542,14 +542,14 @@ const processImageGeneration = async (job) => {
   } catch (error) {
     // 취소로 인한 HTTP 중단 — 실패가 아니라 취소 종결 (Bull 재시도 방지) (#539)
     if (aborter.signal.aborted || error.code === 'ERR_CANCELED' || error.name === 'CanceledError') {
-      console.log(`🚫 Job ${jobId} — generation aborted by cancel`);
+      console.log(`🚫 Job ${val(jobId)} — generation aborted by cancel`);
       // 취소와 같은 때 난 다른 오류는 취소에 가려진다 — 진단용으로만 남긴다 (#1327)
       if (error.code !== 'ERR_CANCELED' && error.name !== 'CanceledError') {
-        console.warn(`⚠️ Job ${jobId} — 취소 시점에 다른 오류가 있었다: ${errorMessage(error)}`);
+        console.warn(`⚠️ Job ${val(jobId)} — 취소 시점에 다른 오류가 있었다: ${errorMessage(error)}`);
       }
       return { cancelled: true };
     }
-    logError(`Error processing job ${jobId}:`, error);
+    logError(`Error processing job ${val(jobId)}:`, error);
     throw error;
   } finally {
     activeJobAborters.delete(String(jobId));
@@ -726,34 +726,34 @@ const uploadImageFieldsToComfyUI = async (serverUrl, additionalInputFields, inpu
       // 맵에 넣지 않으면 치환 단계가 '' 로 채우고, 고아가 된 그 LoadImage 는 applyOmitDirectives 가
       // 요청에서 지운다 (#1102 — 남겨 두면 ComfyUI 캐시 검사가 input 폴더를 열려다 경고를 낸다).
       if (omitConditionedFields.has(fieldName)) {
-        console.log(`⏭️ 조건부 생략 필드 "${fieldName}" 미첨부 — 흰 PNG 업로드 생략 (#786)`);
+        console.log(`⏭️ 조건부 생략 필드 "${val(fieldName)}" 미첨부 — 흰 PNG 업로드 생략 (#786)`);
         continue;
       }
       try {
         const blankName = await uploadBlankWhitePngToComfyUI(serverUrl, blankCache);
         uploadedImageMap[fieldName] = blankName;
-        console.log(`🔳 Image field "${fieldName}" empty, injected blank white PNG: ${blankName}`);
+        console.log(`🔳 Image field "${val(fieldName)}" empty, injected blank white PNG: ${val(blankName)}`);
       } catch (error) {
-        console.error(`❌ Failed to inject blank PNG for field "${fieldName}": ${errorMessage(error)}`);
+        console.error(`❌ Failed to inject blank PNG for field "${val(fieldName)}": ${errorMessage(error)}`);
       }
       continue;
     }
 
     try {
-      console.log(`🔍 Looking up image for field "${fieldName}": ${imageId}`);
+      console.log(`🔍 Looking up image for field "${val(fieldName)}": ${val(imageId)}`);
 
       // 이미지 정보 조회 (GeneratedImage 또는 UploadedImage)
       const imageDoc = await findImageDocumentById(imageId);
 
       if (!imageDoc) {
-        console.warn(`⚠️ Image not found for field "${fieldName}": ${imageId}`);
+        console.warn(`⚠️ Image not found for field "${val(fieldName)}": ${val(imageId)}`);
         continue;
       }
 
       // 이미지 파일 읽기
       const imagePath = imageDoc.path;
       if (!fs.existsSync(imagePath)) {
-        console.warn(`⚠️ Image file not found: ${imagePath}`);
+        console.warn(`⚠️ Image file not found: ${val(imagePath)}`);
         continue;
       }
 
@@ -765,10 +765,10 @@ const uploadImageFieldsToComfyUI = async (serverUrl, additionalInputFields, inpu
 
       // 업로드된 파일명 저장
       uploadedImageMap[fieldName] = uploadResult.name;
-      console.log(`✅ Uploaded image for field "${fieldName}": ${uploadResult.name}`);
+      console.log(`✅ Uploaded image for field "${val(fieldName)}": ${val(uploadResult.name)}`);
 
     } catch (error) {
-      console.error(`❌ Failed to upload image for field "${fieldName}": ${errorMessage(error)}`);
+      console.error(`❌ Failed to upload image for field "${val(fieldName)}": ${errorMessage(error)}`);
     }
   }
 
@@ -793,14 +793,14 @@ const uploadVideoFieldsToComfyUI = async (serverUrl, additionalInputFields, inpu
 
     const videoId = fieldValue ? (fieldValue.videoId || fieldValue.imageId || fieldValue) : null;
     if (!videoId) {
-      console.warn(`⚠️ Video field "${fieldName}" has no video attached`);
+      console.warn(`⚠️ Video field "${val(fieldName)}" has no video attached`);
       continue;
     }
 
     try {
       const videoDoc = await findVideoDocumentById(videoId);
       if (!videoDoc?.path || !fs.existsSync(videoDoc.path)) {
-        console.warn(`⚠️ Video not found for field "${fieldName}": ${videoId}`);
+        console.warn(`⚠️ Video not found for field "${val(fieldName)}": ${val(videoId)}`);
         continue;
       }
 
@@ -815,9 +815,9 @@ const uploadVideoFieldsToComfyUI = async (serverUrl, additionalInputFields, inpu
       );
 
       uploadedVideoMap[fieldName] = uploadResult.name;
-      console.log(`✅ Uploaded video for field "${fieldName}": ${uploadResult.name}`);
+      console.log(`✅ Uploaded video for field "${val(fieldName)}": ${val(uploadResult.name)}`);
     } catch (error) {
-      console.error(`❌ Failed to upload video for field "${fieldName}": ${errorMessage(error)}`);
+      console.error(`❌ Failed to upload video for field "${val(fieldName)}": ${errorMessage(error)}`);
     }
   }
 
@@ -844,14 +844,14 @@ const uploadAudioFieldsToComfyUI = async (serverUrl, additionalInputFields, inpu
 
     const audioId = fieldValue ? (fieldValue.audioId || fieldValue.imageId || fieldValue) : null;
     if (!audioId) {
-      console.warn(`⚠️ Audio field "${fieldName}" has no audio attached`);
+      console.warn(`⚠️ Audio field "${val(fieldName)}" has no audio attached`);
       continue;
     }
 
     try {
       const audioDoc = await findAudioDocumentById(audioId);
       if (!audioDoc?.path || !fs.existsSync(audioDoc.path)) {
-        console.warn(`⚠️ Audio not found for field "${fieldName}": ${audioId}`);
+        console.warn(`⚠️ Audio not found for field "${val(fieldName)}": ${val(audioId)}`);
         continue;
       }
 
@@ -866,9 +866,9 @@ const uploadAudioFieldsToComfyUI = async (serverUrl, additionalInputFields, inpu
       );
 
       uploadedAudioMap[fieldName] = uploadResult.name;
-      console.log(`✅ Uploaded audio for field "${fieldName}": ${uploadResult.name}`);
+      console.log(`✅ Uploaded audio for field "${val(fieldName)}": ${val(uploadResult.name)}`);
     } catch (error) {
-      console.error(`❌ Failed to upload audio for field "${fieldName}": ${errorMessage(error)}`);
+      console.error(`❌ Failed to upload audio for field "${val(fieldName)}": ${errorMessage(error)}`);
     }
   }
 
@@ -893,8 +893,8 @@ const generateRandomSeed = () => {
 
 const injectInputsIntoWorkflow = async (workflowTemplate, inputData, workboard = null, uploadedImageMap = {}) => {
   console.log('🔄 Injecting inputs into workflow...');
-  console.log(`📝 Input data received: keys=${Object.keys(inputData || {}).join(',')}`);
-  console.log(`🖼️ Uploaded image fields: ${Object.keys(uploadedImageMap || {}).join(', ')}`);
+  console.log(`📝 Input data received: keys=${val(Object.keys(inputData || {}).join(','))}`);
+  console.log(`🖼️ Uploaded image fields: ${val(Object.keys(uploadedImageMap || {}).join(', '))}`);
   
   // 값 추출 헬퍼 함수: 키-값 객체에서 값만 추출하거나 문자열 그대로 반환
   const extractValue = (field) => {
@@ -917,7 +917,7 @@ const injectInputsIntoWorkflow = async (workflowTemplate, inputData, workboard =
       // ComfyUI는 음수 seed를 받지 않으므로 절댓값으로 변환
       if (parsedSeed < 0) {
         seedValue = Math.abs(parsedSeed);
-        console.log(`🔄 Converted negative seed ${parsedSeed} to positive ${seedValue}`);
+        console.log(`🔄 Converted negative seed ${val(parsedSeed)} to positive ${val(seedValue)}`);
       } else {
         seedValue = parsedSeed;
       }
@@ -970,7 +970,7 @@ const injectInputsIntoWorkflow = async (workflowTemplate, inputData, workboard =
     '{{##user_id##}}': { value: hashedUserId, type: 'string' }
   };
   
-  console.log(`🔧 Built replacements: ${Object.keys(replacements || {}).length}개`);
+  console.log(`🔧 Built replacements: ${val(Object.keys(replacements || {}).length)}개`);
 
   // 칸이 비었을 때 요청의 내장 칸 값 (#1174) — REST 의 top-level `aiModel`·`imageSize` 는 판의 모델 칸·크기 칸으로 받는다.
   // 위 {{##base_model##}}·{{##width##}}/{{##height##}} 는 이미 이 값으로 채워졌다. 칸 반복이 같은 자리를 칸 기본값으로
@@ -1016,30 +1016,30 @@ const injectInputsIntoWorkflow = async (workflowTemplate, inputData, workboard =
           // 이미지 필드는 업로드된 파일명 사용
           if (uploadedImageMap[fieldName]) {
             value = uploadedImageMap[fieldName];
-            console.log(`🖼️ Using uploaded image for field "${fieldName}": ${value}`);
+            console.log(`🖼️ Using uploaded image for field "${val(fieldName)}": ${val(value)}`);
           } else {
             value = '';
-            console.log(`⚠️ No uploaded image found for field "${fieldName}"`);
+            console.log(`⚠️ No uploaded image found for field "${val(fieldName)}"`);
           }
           break;
         case 'video':
           // 비디오 필드도 ComfyUI 에 업로드된 파일명 사용 (#753) — VHS LoadVideo 등에서 소비
           if (uploadedImageMap[fieldName]) {
             value = uploadedImageMap[fieldName];
-            console.log(`🎬 Using uploaded video for field "${fieldName}": ${value}`);
+            console.log(`🎬 Using uploaded video for field "${val(fieldName)}": ${val(value)}`);
           } else {
             value = '';
-            console.log(`⚠️ No uploaded video found for field "${fieldName}"`);
+            console.log(`⚠️ No uploaded video found for field "${val(fieldName)}"`);
           }
           break;
         case 'audio':
           // 오디오 필드도 ComfyUI 에 업로드된 파일명 사용 (#772) — LoadAudio 등에서 소비
           if (uploadedImageMap[fieldName]) {
             value = uploadedImageMap[fieldName];
-            console.log(`🔊 Using uploaded audio for field "${fieldName}": ${value}`);
+            console.log(`🔊 Using uploaded audio for field "${val(fieldName)}": ${val(value)}`);
           } else {
             value = '';
-            console.log(`⚠️ No uploaded audio found for field "${fieldName}"`);
+            console.log(`⚠️ No uploaded audio found for field "${val(fieldName)}"`);
           }
           break;
         case 'string':
@@ -1076,13 +1076,13 @@ const injectInputsIntoWorkflow = async (workflowTemplate, inputData, workboard =
     // fallback(문자열 치환) 경로에서는 JSON 구조가 없어 지원하지 않는다.
     const { workflow: prunedObj, omitted, bypassed, pruned } = applyOmitDirectives(replacedObj);
     if (omitted.length > 0) {
-      console.log(`✂️ 조건부 입력 생략 (${omitted.length}개): ${omitted.map((o) => `#${o.node}.${o.input}`).join(', ')}`);
+      console.log(`✂️ 조건부 입력 생략 (${val(omitted.length)}개): ${val(omitted.map((o) => `#${o.node}.${o.input}`).join(', '))}`);
     }
     if (bypassed && bypassed.length > 0) {
-      console.log(`⏭️ 조건부 노드 우회 (${bypassed.length}개): ${bypassed.map((b) => `#${b.node} ${b.classType}`).join(', ')}`);
+      console.log(`⏭️ 조건부 노드 우회 (${val(bypassed.length)}개): ${val(bypassed.map((b) => `#${b.node} ${b.classType}`).join(', '))}`);
     }
     if (pruned && pruned.length > 0) {
-      console.log(`🧹 끊긴 상류 노드 제거 (${pruned.length}개): ${pruned.map((p) => `#${p.node} ${p.classType}`).join(', ')}`);
+      console.log(`🧹 끊긴 상류 노드 제거 (${val(pruned.length)}개): ${val(pruned.map((p) => `#${p.node} ${p.classType}`).join(', '))}`);
     }
 
     return {
@@ -1138,7 +1138,7 @@ const replaceInObject = (obj, replacements, seedValue = null) => {
     Object.keys(obj).forEach(key => {
       // seed 키를 발견하면 자동으로 생성된 seedValue로 치환
       if (key === 'seed' && seedValue !== null && typeof obj[key] === 'number') {
-        console.log(`🎲 Auto-replacing hardcoded seed ${obj[key]} with generated seed ${seedValue}`);
+        console.log(`🎲 Auto-replacing hardcoded seed ${val(obj[key])} with generated seed ${val(seedValue)}`);
         result[key] = seedValue;
       } else {
         result[key] = replaceInObject(obj[key], replacements, seedValue);
@@ -1204,12 +1204,12 @@ const getExtensionFromMimeType = (mimeType) => {
 
 const saveGeneratedMedia = async (jobId, mediaItems, inputData, mediaType, workboard = null) => {
   const typeLabel = { video: 'videos', audio: 'audios' }[mediaType] || 'images';
-  console.log(`🖼️ Starting to save ${mediaItems?.length || 0} generated ${typeLabel} for job ${jobId}`);
-  console.log(`📊 Media items: ${Array.isArray(mediaItems) ? mediaItems.length : 0}`);
-  console.log(`📋 Input data for saving: keys=${Object.keys(inputData || {}).join(',')}`);
+  console.log(`🖼️ Starting to save ${val(mediaItems?.length || 0)} generated ${val(typeLabel)} for job ${val(jobId)}`);
+  console.log(`📊 Media items: ${val(Array.isArray(mediaItems) ? mediaItems.length : 0)}`);
+  console.log(`📋 Input data for saving: keys=${val(Object.keys(inputData || {}).join(','))}`);
   
   if (!mediaItems || mediaItems.length === 0) {
-    console.warn(`⚠️ No ${typeLabel} received from ComfyUI to save!`);
+    console.warn(`⚠️ No ${val(typeLabel)} received from ComfyUI to save!`);
     return [];
   }
   
@@ -1219,7 +1219,7 @@ const saveGeneratedMedia = async (jobId, mediaItems, inputData, mediaType, workb
   for (let i = 0; i < mediaItems.length; i++) {
     try {
       const itemData = mediaItems[i];
-      console.log(`🔍 Processing ${mediaType} ${i+1}: ${logFields({
+      console.log(`🔍 Processing ${val(mediaType)} ${val(i+1)}: ${logFields({
         hasBuffer: !!itemData.buffer,
         bufferSize: itemData.buffer?.length || 0,
         filename: itemData.filename,
@@ -1229,7 +1229,7 @@ const saveGeneratedMedia = async (jobId, mediaItems, inputData, mediaType, workb
       })}`);
       
       if (!itemData.buffer) {
-        console.error(`❌ ${mediaType} ${i+1} has no buffer data!`);
+        console.error(`❌ ${val(mediaType)} ${val(i+1)} has no buffer data!`);
         continue;
       }
       
@@ -1241,13 +1241,13 @@ const saveGeneratedMedia = async (jobId, mediaItems, inputData, mediaType, workb
       const targetDir = path.join(process.env.UPLOAD_PATH || './uploads', subDir);
       
       await fs.promises.mkdir(targetDir, { recursive: true });
-      console.log(`📁 Directory ensured: ${targetDir}`);
+      console.log(`📁 Directory ensured: ${val(targetDir)}`);
       
       const filePath = path.join(targetDir, filename);
       
-      console.log(`💾 Saving ${mediaType} ${i+1}/${mediaItems.length} to ${filePath}`);
+      console.log(`💾 Saving ${val(mediaType)} ${val(i+1)}/${val(mediaItems.length)} to ${val(filePath)}`);
       await fs.promises.writeFile(filePath, itemData.buffer);
-      console.log(`✅ Successfully wrote file to disk: ${filePath}`);
+      console.log(`✅ Successfully wrote file to disk: ${val(filePath)}`);
       
       let metadata = {
         format: ext
@@ -1262,9 +1262,9 @@ const saveGeneratedMedia = async (jobId, mediaItems, inputData, mediaType, workb
             height: sharpMeta.height,
             format: sharpMeta.format || ext
           };
-          console.log(`${mediaType} ${i+1} metadata: ${metadata.width}x${metadata.height} ${metadata.format}`);
+          console.log(`${val(mediaType)} ${val(i+1)} metadata: ${val(metadata.width)}x${val(metadata.height)} ${val(metadata.format)}`);
         } catch (metadataError) {
-          console.warn(`Failed to extract metadata for ${mediaType} ${i+1}: ${errorMessage(metadataError)}`);
+          console.warn(`Failed to extract metadata for ${val(mediaType)} ${val(i+1)}: ${errorMessage(metadataError)}`);
           if (itemData.width && itemData.height) {
             metadata.width = itemData.width;
             metadata.height = itemData.height;
@@ -1283,9 +1283,9 @@ const saveGeneratedMedia = async (jobId, mediaItems, inputData, mediaType, workb
         try {
           const { probeAudioMetadata } = require('../utils/audioUpload');
           metadata = await probeAudioMetadata(filePath);
-          console.log(`audio ${i + 1} metadata: ${logFields(metadata)}`);
+          console.log(`audio ${val(i + 1)} metadata: ${logFields(metadata)}`);
         } catch (audioMetaError) {
-          console.warn(`Failed to extract audio metadata for ${i + 1}: ${errorMessage(audioMetaError)}`);
+          console.warn(`Failed to extract audio metadata for ${val(i + 1)}: ${errorMessage(audioMetaError)}`);
         }
       }
 
@@ -1296,9 +1296,9 @@ const saveGeneratedMedia = async (jobId, mediaItems, inputData, mediaType, workb
           const { probeVideoMetadata } = require('../utils/videoUpload');
           const probed = await probeVideoMetadata(filePath);
           metadata = { ...metadata, ...probed };
-          console.log(`video ${i + 1} metadata: ${logFields(metadata)}`);
+          console.log(`video ${val(i + 1)} metadata: ${logFields(metadata)}`);
         } catch (videoMetaError) {
-          console.warn(`Failed to extract video metadata for ${i + 1}: ${errorMessage(videoMetaError)}`);
+          console.warn(`Failed to extract video metadata for ${val(i + 1)}: ${errorMessage(videoMetaError)}`);
         }
       }
 
@@ -1309,7 +1309,7 @@ const saveGeneratedMedia = async (jobId, mediaItems, inputData, mediaType, workb
           const thumbPath = thumbnailPathFor(filePath);
           await generateVideoThumbnail(filePath, thumbPath);
           thumbnailUrl = `/uploads/${subDir}/${path.basename(thumbPath)}`;
-          console.log(`🖼️ 동영상 썸네일 생성: ${thumbnailUrl}`);
+          console.log(`🖼️ 동영상 썸네일 생성: ${val(thumbnailUrl)}`);
         } catch (thumbErr) {
           console.warn(`동영상 썸네일 생성 실패 (프리뷰는 <video> 첫 프레임으로 fallback): ${errorMessage(thumbErr)}`);
         }
@@ -1343,7 +1343,7 @@ const saveGeneratedMedia = async (jobId, mediaItems, inputData, mediaType, workb
         }
       };
       
-      console.log(`💾 Creating Generated${mediaType === 'video' ? 'Video' : 'Image'}: ${logFields({ filename: generatedData?.filename, size: generatedData?.size, jobId: generatedData?.jobId })}`);
+      console.log(`💾 Creating Generated${val(mediaType === 'video' ? 'Video' : 'Image')}: ${logFields({ filename: generatedData?.filename, size: generatedData?.size, jobId: generatedData?.jobId })}`);
       
       let savedItem;
       if (mediaType === 'video') {
@@ -1358,9 +1358,9 @@ const saveGeneratedMedia = async (jobId, mediaItems, inputData, mediaType, workb
       await savedItem.save();
       
       savedItems.push(savedItem._id);
-      console.log(`✅ Successfully saved ${mediaType} ${savedItem._id} to database`);
+      console.log(`✅ Successfully saved ${val(mediaType)} ${val(savedItem._id)} to database`);
     } catch (error) {
-      logError(`Error saving ${mediaType} ${i+1}:`, error);
+      logError(`Error saving ${val(mediaType)} ${val(i+1)}:`, error);
     }
   }
   
@@ -1373,13 +1373,13 @@ const saveGeneratedMedia = async (jobId, mediaItems, inputData, mediaType, workb
         { _id: { $in: mediaTags } },
         { $inc: { usageCount: savedItems.length } }
       );
-      console.log(`📊 Incremented usageCount by ${savedItems.length} for ${mediaTags.length} tags`);
+      console.log(`📊 Incremented usageCount by ${val(savedItems.length)} for ${val(mediaTags.length)} tags`);
     } catch (tagError) {
       console.error(`Failed to update tag usage counts: ${errorMessage(tagError)}`);
     }
   }
 
-  console.log(`Completed saving ${savedItems.length} ${typeLabel} for job ${jobId}`);
+  console.log(`Completed saving ${val(savedItems.length)} ${val(typeLabel)} for job ${val(jobId)}`);
   return savedItems;
 };
 
@@ -1392,12 +1392,12 @@ const updateJobStatus = async (jobId, status, data = {}, { onRefused } = {}) => 
     const updated = await ImageGenerationJob.transitionStatus(jobId, status, data);
     if (!updated) {
       const current = await ImageGenerationJob.findById(jobId).select('status').lean();
-      console.log(`↩️  Job ${jobId} 상태를 ${status} 로 바꾸지 않았다 — 지금 상태: ${current ? current.status : '기록 없음(지워짐)'}`);
+      console.log(`↩️  Job ${val(jobId)} 상태를 ${val(status)} 로 바꾸지 않았다 — 지금 상태: ${val(current ? current.status : '기록 없음(지워짐)')}`);
       if (onRefused) await onRefused(current ? current.status : null);
     }
     return updated;
   } catch (error) {
-    logError(`Error updating job status for ${jobId}:`, error);
+    logError(`Error updating job status for ${val(jobId)}:`, error);
     return null;
   }
 };
@@ -1411,7 +1411,7 @@ const updateJobProgress = async (jobId, progress) => {
       { $set: { progress } }
     );
   } catch (error) {
-    logError(`Error updating job progress for ${jobId}:`, error);
+    logError(`Error updating job progress for ${val(jobId)}:`, error);
   }
 };
 
@@ -1465,7 +1465,7 @@ const addImageGenerationJob = async (userId, workboardId, inputData, marker = {}
       try {
         await require('./jobReconcileService').markInterrupted(job._id, '작업을 대기열에 넣지 못했습니다. 다시 시도해 주세요');
       } catch (markError) {
-        console.error(`⚠️ 대기열 등록 실패 뒤 작업 ${job._id} 를 실패로 바꾸지 못했다: ${errorMessage(markError)}`);
+        console.error(`⚠️ 대기열 등록 실패 뒤 작업 ${val(job._id)} 를 실패로 바꾸지 못했다: ${errorMessage(markError)}`);
       }
       throw enqueueError;
     }
@@ -1536,18 +1536,18 @@ const cancelQueueJob = async (queueJobId, { expectedJobId } = {}) => {
       return { removed: false, state: null };
     }
     if (expectedJobId && String(queueJob.data?.jobId) !== String(expectedJobId)) {
-      console.warn(`⚠️ Queue job ${queueJobId} 는 다른 작업(${queueJob.data?.jobId})의 것 — 빼지 않는다 (요청 작업 ${expectedJobId})`);
+      console.warn(`⚠️ Queue job ${val(queueJobId)} 는 다른 작업(${val(queueJob.data?.jobId)})의 것 — 빼지 않는다 (요청 작업 ${val(expectedJobId)})`);
       return { removed: false, state: 'mismatch' };
     }
     const state = await queueJob.getState();
     if (['waiting', 'delayed', 'paused'].includes(state)) {
       await queueJob.remove();
-      console.log(`🚫 Queue job ${queueJobId} removed (state: ${state})`);
+      console.log(`🚫 Queue job ${val(queueJobId)} removed (state: ${val(state)})`);
       return { removed: true, state };
     }
     return { removed: false, state };
   } catch (error) {
-    console.error(`Error removing queue job ${queueJobId}: ${errorMessage(error)}`);
+    console.error(`Error removing queue job ${val(queueJobId)}: ${errorMessage(error)}`);
     return { removed: false, state: 'error' };
   }
 };
@@ -1563,7 +1563,7 @@ const inspectQueueJob = async (queueJobId, { expectedJobId } = {}) => {
     if (expectedJobId && String(queueJob.data?.jobId) !== String(expectedJobId)) return null;
     return await queueJob.getState();
   } catch (error) {
-    console.error(`Error inspecting queue job ${queueJobId}: ${errorMessage(error)}`);
+    console.error(`Error inspecting queue job ${val(queueJobId)}: ${errorMessage(error)}`);
     return 'error';
   }
 };
@@ -1579,7 +1579,7 @@ const discardQueueJob = async (queueJobId, { expectedJobId } = {}) => {
     await queueJob.remove();
     return true;
   } catch (error) {
-    console.warn(`⚠️ Queue job ${queueJobId} 를 치우지 못했다: ${errorMessage(error)}`);
+    console.warn(`⚠️ Queue job ${val(queueJobId)} 를 치우지 못했다: ${errorMessage(error)}`);
     return false;
   }
 };

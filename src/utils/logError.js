@@ -4,12 +4,14 @@
 // 요청 설정(주소 · 헤더 · 본문)과 응답이 통째로 붙어 있다. 그래서 오류는 여기를 거쳐서만 찍고,
 // 찍는 항목을 정해 둔다: 종류 · 문구 · HTTP 상태 · 오류 코드 · 스택의 호출 위치.
 //
-// 규칙: console.* 에는 글 하나만 넘긴다.
-//   - 오류와 함께 남길 때: logError(글, err) / logWarn(글, err)
-//   - 글 안에 오류 한 줄만 넣을 때: errorMessage(err) — err.message 를 직접 넣지 않는다
-//   - 값을 여럿 남길 때: logFields({ 이름: 값 }), 이름 목록은 logKeys(객체)
-//   - 객체를 통째로 글로 바꾸지 않는다 (JSON.stringify · inspect)
-// 규칙의 본문은 scripts/log-call-rule.js, 검사는 src/tests/logCallShape.test.js, 일괄 변환은 scripts/convert-log-calls.js.
+// 규칙: console.* 에는 글 하나만 넘기고, **글에 끼워 넣는 값은 모두 여기 함수를 거친다.**
+//   - 값 하나: val(값) — 글 · 수는 한 줄로 잘라 적고, 객체 · 배열은 종류만 적는다
+//   - 오류 한 줄: errorMessage(err), 오류와 호출 위치까지: logError(글, err) / logWarn(글, err)
+//   - 값 여럿: logFields({ 이름: 값 }), 이름 목록: logKeys(객체)
+// 호출하는 쪽이 값을 직접 글로 바꾸지 않으므로, 무엇이 얼마나 찍히는지는 이 파일이 정한다.
+// 규칙의 본문은 scripts/log-call-rule.js, 검사는 src/tests/logCallShape.test.js.
+//
+// 여기서 막지 못하는 것: 오류의 문구(message) 자체에 밖에서 온 글이 들어 있는 경우. 문구는 오류를 만드는 자리에서 정한다.
 //
 // 여기 함수들은 **던지지 않는다.** 로그를 남기다 난 예외가 호출한 쪽의 오류 처리를 끊으면 안 된다 —
 // 무엇이 들어와도(읽을 때 던지는 속성 · Proxy · 글이 아닌 문구) 정해 둔 글을 돌려준다.
@@ -27,10 +29,17 @@ const UNREADABLE = '<읽을 수 없는 값>';
 
 const clip = (text, max) => (text.length > max ? `${text.slice(0, max)}…(${text.length}자)` : text);
 
+/** 한 줄로 — 줄바꿈과 제어 문자를 표시로 바꾼다. 로그 한 줄이 여러 줄처럼 보이게 만들 수 없다 */
+// eslint-disable-next-line no-control-regex
+const oneLine = (text, max) => clip(text, max).replace(/[\u0000-\u001f\u007f\u2028\u2029]+/g, '⏎');
+
 const kindOf = (value) => {
   if (value === null || value === undefined) return '<없음>';
   if (typeof value === 'string') return `<글 ${value.length}자>`;
-  if (Array.isArray(value)) return `<array ${value.length}>`;
+  if (Array.isArray(value)) {
+    const { length } = value;
+    return Number.isInteger(length) ? `<array ${length}>` : '<array>';
+  }
   return `<${typeof value}>`;
 };
 
@@ -38,7 +47,7 @@ const isCode = (value) => (typeof value === 'string' && /^[\w.:-]{1,60}$/.test(v
 const isHttpStatus = (value) => Number.isInteger(value) && value >= 100 && value <= 599;
 
 /** 오류에서 찍을 항목을 한 번씩만 읽는다 — 읽을 때마다 값이 달라지는 속성에 두 번 묻지 않는다 */
-function readError(err) {
+function readError(err, withStack) {
   if (err === null || err === undefined) return { text: '오류 정보 없음' };
   if (typeof err !== 'object' && typeof err !== 'function') return { text: kindOf(err) };
   if (!(err instanceof Error)) return { text: kindOf(err) };
@@ -52,10 +61,10 @@ function readError(err) {
   const ownStatusCode = err.statusCode;
   const cause = err.cause;
   const causeCode = cause && typeof cause === 'object' ? cause.code : undefined;
-  const rawStack = err.stack;
+  const rawStack = withStack ? err.stack : undefined;
 
   const name = typeof rawName === 'string' && /^[\w$]{1,60}$/.test(rawName) ? rawName : 'Error';
-  const message = typeof rawMessage === 'string' ? clip(rawMessage, MAX_TEXT) : kindOf(rawMessage);
+  const message = typeof rawMessage === 'string' ? oneLine(rawMessage, MAX_TEXT) : kindOf(rawMessage);
   const parts = [`${name}: ${message}`];
   const status = [responseStatus, ownStatus, ownStatusCode].find(isHttpStatus);
   if (status !== undefined) parts.push(`status=${status}`);
@@ -67,7 +76,9 @@ function readError(err) {
     // 스택은 "종류: 문구" 뒤에 호출 위치가 이어진다. 문구에 든 줄이 호출 위치처럼 보여도 옮기지 않도록 문구 뒤부터 본다
     const at = typeof rawMessage === 'string' && rawMessage ? rawStack.indexOf(rawMessage) : -1;
     const rest = at >= 0 ? rawStack.slice(at + rawMessage.length) : rawStack;
-    frames = rest.split('\n').filter((line) => /^\s+at \S/.test(line)).slice(0, MAX_FRAMES).map((line) => clip(line, MAX_FRAME));
+    // 호출 위치는 `at 함수 (파일:줄:칸)` 이나 `at 파일:줄:칸` 꼴만 — 위치가 없는 줄은 옮기지 않는다
+    frames = rest.slice(0, 20000).split('\n').filter((line) => /^\s+at .*:\d+:\d+\)?$/.test(line) || /^\s+at .*\((native|<anonymous>)\)$/.test(line))
+      .slice(0, MAX_FRAMES).map((line) => oneLine(line, MAX_FRAME));
   }
   return { text: parts.join(' '), frames };
 }
@@ -79,7 +90,7 @@ function readError(err) {
  * @returns {string}
  */
 function errorMessage(err) {
-  try { return readError(err).text; } catch { return UNREADABLE; }
+  try { return readError(err, false).text; } catch { return UNREADABLE; }
 }
 
 /**
@@ -89,7 +100,7 @@ function errorMessage(err) {
  */
 function describeError(err) {
   try {
-    const { text, frames } = readError(err);
+    const { text, frames } = readError(err, true);
     return frames && frames.length ? `${text}\n${frames.join('\n')}` : text;
   } catch {
     return UNREADABLE;
@@ -98,17 +109,30 @@ function describeError(err) {
 
 function fieldValue(value) {
   if (value === null || value === undefined) return '-';
-  if (typeof value === 'string') return clip(value, MAX_FIELD);
-  if (typeof value === 'number' || typeof value === 'boolean' || typeof value === 'bigint') return String(value);
-  if (value instanceof Date) return Number.isNaN(value.getTime()) ? '<날짜 아님>' : value.toISOString();
+  if (typeof value === 'string') return oneLine(value, MAX_FIELD);
+  if (typeof value === 'number' || typeof value === 'boolean') return String(value);
+  if (typeof value === 'bigint') return clip(String(value), MAX_KEY);
+  if (value instanceof Date) {
+    const time = Date.prototype.getTime.call(value);
+    return Number.isNaN(time) ? '<날짜 아님>' : new Date(time).toISOString();
+  }
   if (typeof value === 'object' && value._bsontype === 'ObjectId') {
     const hex = String(value);
-    return /^[0-9a-f]{24}$/i.test(hex) ? hex : '<object>';
+    return typeof hex === 'string' && /^[0-9a-f]{24}$/i.test(hex) ? hex : '<object>';
   }
   return kindOf(value);
 }
 
-const keyText = (key) => clip(String(key).replace(/[^\w.$-]/g, '?'), MAX_KEY);
+const keyText = (key) => clip(String(key).slice(0, MAX_KEY * 4).replace(/[^\w.$-]/g, '?'), MAX_KEY);
+
+/**
+ * 값 하나를 글에 끼워 넣을 꼴로 — 글 · 수 · 날짜 · ObjectId 는 한 줄로 잘라 적고, 그 밖(객체 · 배열 · 함수)은 종류만 적는다.
+ * @param {unknown} value
+ * @returns {string}
+ */
+function val(value) {
+  try { return fieldValue(value); } catch { return UNREADABLE; }
+}
 
 /**
  * 이름을 댄 값만 `이름=값` 으로 늘어놓는다. 값이 객체 · 배열이면 풀지 않고 종류만 적는다 —
@@ -149,7 +173,7 @@ function logKeys(record) {
 }
 
 const line = (message, err) => {
-  const label = typeof message === 'string' ? clip(message, MAX_LABEL) : (message === undefined || message === null ? '' : kindOf(message));
+  const label = typeof message === 'string' ? oneLine(message, MAX_LABEL) : (message === undefined || message === null ? '' : kindOf(message));
   return `${label} ${describeError(err)}`.trim();
 };
 
@@ -163,4 +187,4 @@ function logWarn(message, err) {
   try { console.warn(line(message, err)); } catch { /* 위와 같다 */ }
 }
 
-module.exports = { logError, logWarn, describeError, errorMessage, logFields, logKeys };
+module.exports = { logError, logWarn, describeError, errorMessage, val, logFields, logKeys };

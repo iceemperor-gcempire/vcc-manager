@@ -1,6 +1,7 @@
 const Tag = require('../models/Tag');
 const { BUILTIN_TAG_NAMES, BUILTIN_TAG_META } = require('../constants/builtinTags');
 const User = require('../models/User');
+const { val } = require('../utils/logError');
 
 // 세계관 (사전 컨텍스트) 역할 태그 자동 시드 (#396).
 // 각 사용자에게 isWorldviewTag=true 인 단일 태그 ("세계관") 가 없으면 생성.
@@ -29,7 +30,7 @@ async function ensureWorldviewTag() {
     created += 1;
   }
   if (created > 0) {
-    console.log(`[Migration] 세계관 태그 시드: ${created}명 처리`);
+    console.log(`[Migration] 세계관 태그 시드: ${val(created)}명 처리`);
   } else {
     console.log('[Migration] 세계관 태그 시드 불필요 (모두 보유)');
   }

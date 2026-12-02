@@ -1,16 +1,18 @@
-// 로그 호출 규칙 (#1410) — 검사와 변환이 함께 쓰는 한 곳.
+// 로그 호출 규칙 (#1410) — 서버로 도는 코드(src/, mcp-server/src/)의 로그 호출을 소스에서 확인한다.
 //
-// 규칙: console.* 에는 글 하나만 넘긴다.
-//   - 인자는 하나, 문자열 · 템플릿 · 그것들을 + 로 이은 것
-//   - 객체를 통째로 글로 바꾸지 않는다 (JSON.stringify · inspect · util.format)
-//   - console.dir · console.table 처럼 값을 펼쳐 찍는 메서드는 쓰지 않는다
-//   - 오류 문구(.message · .stack)를 글에 직접 넣지 않는다
-// 오류는 logError / logWarn / errorMessage, 여러 값은 logFields({ 이름: 값 }) 로 남긴다 (src/utils/logError.js).
+// 규칙은 하나다: **로그 글에 끼워 넣는 값은 정해 둔 함수를 거친다.**
+//   - 로그 호출: console.log/info/warn/error/debug(글), 기본값으로 받은 log(글), logError(글, err) · logWarn(글, err)
+//   - 글: 문자열, 또는 `${…}` 자리가 전부 정해 둔 함수 호출인 템플릿
+//   - 정해 둔 함수: FORMATTERS 의 모듈에서 가져온 이름 (이름이 같은 다른 함수는 안 된다 — 어디서 가져왔는지를 본다)
+// 값을 글로 바꾸는 일을 호출하는 쪽이 하지 않으므로, 무엇이 얼마나 찍히는지는 그 함수들이 정한다.
 //
-// 로그 함수를 밖에서 받는 자리(테스트에서 바꿔 끼우려고)는 기본값으로만 `log = console.log` 를 쓸 수 있고,
-// 그렇게 받은 log(…) 호출도 같은 규칙을 지킨다.
+// 그 밖에 막는 것은 규칙을 통째로 비켜 가는 길뿐이다:
+//   - console 을 다른 이름으로 손에 넣는 것 (별칭 · 구조 분해 · globalThis.console · require('console'))
+//   - process.stdout / process.stderr 에 직접 쓰는 것
+//   - 로그 글 안에서 객체를 통째로 글로 바꾸는 것 (JSON.stringify · inspect · util.format)
 //
-// 검사 대상은 서버로 도는 코드다 (src/, mcp-server/src/). scripts/ 는 운영자가 터미널에서 돌리는 도구라 대상이 아니다.
+// 이 검사는 실수로 값이 새는 것을 막는다. 작정하고 돌아가는 코드(값을 여러 함수에 거쳐 넘기는 것)까지 따라가지는 않는다.
+// scripts/ 는 운영자가 터미널에서 돌리는 도구라 대상이 아니다.
 
 const fs = require('fs');
 const path = require('path');
@@ -19,12 +21,21 @@ const traverse = require('@babel/traverse').default;
 
 const ROOT = path.join(__dirname, '..');
 const CHECKED_DIRS = ['src', 'mcp-server/src'];
-const ALLOWED_METHODS = new Set(['log', 'info', 'warn', 'error', 'debug']);
+const LOG_METHODS = new Set(['log', 'info', 'warn', 'error', 'debug']);
+
+/** 값을 로그 글로 바꿔도 되는 함수 — 모듈(파일 이름) → 내보낸 이름 */
+const FORMATTERS = {
+  logError: ['val', 'errorMessage', 'logFields', 'logKeys'],
+  connectionTarget: ['describeConnectionTarget'],
+  accessLog: ['safeUrl'],
+};
+/** 글을 받는 로그 함수 — 첫 인자가 글이어야 한다 */
+const LOG_FUNCTIONS = { logError: ['logError', 'logWarn'] };
+
 /** 오류를 찍는 한 곳과 그 사본 — 여기만 만들어 둔 글을 변수로 넘긴다 */
 const THE_ONE_PLACE = 'src/utils/logError.js';
 const THE_ONE_PLACE_MIRROR = 'mcp-server/src/utils/logError.js';
 const isTheOnePlace = (rel) => rel === THE_ONE_PLACE || rel === THE_ONE_PLACE_MIRROR;
-const DUMPERS = /\bJSON\s*\.\s*stringify\b|\binspect\s*\(|\butil\s*\.\s*format\b/;
 
 const isTestFile = (rel) => /(^|\/)tests\//.test(rel) || /\.test\.[cm]?js$/.test(rel);
 
@@ -44,21 +55,35 @@ function listSourceFiles(dirs = CHECKED_DIRS, root = ROOT) {
 
 const parse = (code) => parser.parse(code, { sourceType: 'unambiguous', plugins: ['jsx'] });
 
-/** 글 하나로 볼 수 있는 식인가 — 문자열 · 템플릿 · 그 둘을 + 로 이은 것 */
-const isTextExpression = (node) => {
-  if (node.type === 'StringLiteral' || node.type === 'TemplateLiteral') return true;
-  if (node.type === 'BinaryExpression' && node.operator === '+') return isTextExpression(node.left) || isTextExpression(node.right);
-  return false;
-};
+const moduleName = (source) => (typeof source === 'string' && /^\.{1,2}\//.test(source) ? path.basename(source).replace(/\.[cm]?js$/, '') : null);
 
-/** console.<메서드>(…) 호출이면 메서드 이름, 아니면 null. console['log'] 처럼 돌려 쓴 것도 잡는다 */
-const consoleMethod = (callee) => {
-  if (callee.type !== 'MemberExpression' && callee.type !== 'OptionalMemberExpression') return null;
-  if (callee.object.type !== 'Identifier' || callee.object.name !== 'console') return null;
-  if (!callee.computed && callee.property.type === 'Identifier') return callee.property.name;
-  if (callee.property.type === 'StringLiteral') return callee.property.value;
-  return '(계산된 이름)';
-};
+/**
+ * 이 이름이 어느 모듈의 무엇을 가리키는가 — `const { a } = require('./x')` 나 `import { a } from './x.js'` 로 가져온 것만 답한다.
+ * @returns {{ module: string, imported: string } | null}
+ */
+function importedFrom(scope, name) {
+  const binding = scope.getBinding(name);
+  if (!binding) return null;
+  const node = binding.path.node;
+  if (binding.path.isImportSpecifier()) {
+    const mod = moduleName(binding.path.parent.source.value);
+    const imported = node.imported.type === 'Identifier' ? node.imported.name : node.imported.value;
+    return mod ? { module: mod, imported } : null;
+  }
+  if (binding.path.isVariableDeclarator() && binding.kind === 'const' && node.id.type === 'ObjectPattern') {
+    const init = node.init;
+    const isRequire = init && init.type === 'CallExpression' && init.callee.type === 'Identifier' && init.callee.name === 'require'
+      && !binding.path.scope.getBinding('require') && init.arguments.length === 1 && init.arguments[0].type === 'StringLiteral';
+    if (!isRequire) return null;
+    const prop = node.id.properties.find((p) => p.type === 'ObjectProperty' && p.value.type === 'Identifier' && p.value.name === name);
+    const mod = moduleName(init.arguments[0].value);
+    if (!prop || prop.computed || prop.key.type !== 'Identifier' || !mod) return null;
+    return { module: mod, imported: prop.key.name };
+  }
+  return null;
+}
+
+const isListed = (table, from) => !!from && Array.isArray(table[from.module]) && table[from.module].includes(from.imported);
 
 /**
  * 소스 한 벌에서 규칙에 어긋나는 로그 호출을 찾는다.
@@ -69,63 +94,107 @@ function findLogCallViolations(code) {
   const found = [];
   const ast = parse(code);
   const report = (node, reason) => {
-    found.push({
-      line: node.loc.start.line,
-      reason,
-      text: code.slice(node.start, node.end).replace(/\s+/g, ' ').slice(0, 120),
-    });
+    found.push({ line: node.loc.start.line, reason, text: code.slice(node.start, node.end).replace(/\s+/g, ' ').slice(0, 120) });
   };
   const injectedIn = new Set();
+
+  const isFormatterCall = (path_) => {
+    const node = path_.node;
+    return node.type === 'CallExpression' && node.callee.type === 'Identifier' && isListed(FORMATTERS, importedFrom(path_.scope, node.callee.name));
+  };
+
+  /** 글인가 — 문자열, 또는 끼워 넣는 자리가 전부 정해 둔 함수 호출인 템플릿 */
+  const checkText = (argPath, call) => {
+    const arg = argPath.node;
+    if (arg.type === 'StringLiteral') return;
+    if (arg.type !== 'TemplateLiteral') { report(call, '인자가 글이 아니다 — 문자열이나 템플릿 하나를 넘긴다'); return; }
+    argPath.get('expressions').forEach((expr) => {
+      if (!isFormatterCall(expr)) report(expr.node, '값을 글에 직접 끼워 넣는다 — val(값) · errorMessage(err) · logFields({ 이름: 값 }) 를 거친다');
+    });
+    // 정해 둔 함수 안에 넣더라도 객체를 통째로 글로 바꿔 넘기지 않는다
+    argPath.traverse({
+      CallExpression(c) {
+        const callee = c.node.callee;
+        const name = callee.type === 'Identifier' ? callee.name
+          : (callee.type === 'MemberExpression' && (callee.property.type === 'Identifier' || callee.property.type === 'StringLiteral')
+            ? `${callee.object.type === 'Identifier' ? callee.object.name : '?'}.${callee.property.name || callee.property.value}` : '');
+        if (/^(JSON\.stringify|inspect|util\.inspect|util\.format|util\.formatWithOptions|format)$/.test(name)) {
+          report(c.node, '객체를 통째로 글로 바꾼다 (JSON.stringify · inspect · format)');
+        }
+      },
+    });
+  };
+
   traverse(ast, {
-    // console 을 다른 이름에 담거나 통째로 넘기면 호출 검사를 빠져나간다
     Identifier(p) {
-      if (p.node.name !== 'console') return;
+      if (p.node.name !== 'console' || p.scope.getBinding('console')) return;   // 같은 이름의 지역 변수는 대상이 아니다
       const parent = p.parent;
-      const isObjectOfMember = (parent.type === 'MemberExpression' || parent.type === 'OptionalMemberExpression') && parent.object === p.node;
-      if (isObjectOfMember) {
+      const isMember = parent.type === 'MemberExpression' || parent.type === 'OptionalMemberExpression';
+      if (isMember && parent.object === p.node) {
         const grand = p.parentPath.parent;
         const isCallee = (grand.type === 'CallExpression' || grand.type === 'OptionalCallExpression') && grand.callee === parent;
-        // 기본값으로 받는 자리만 허용: ({ log = console.log }) — 호출은 아래에서 같은 규칙으로 본다
+        // 기본값으로 받는 자리만 허용: ({ log = console.log }) — 그 log 의 호출은 아래에서 같은 규칙으로 본다
         const isDefault = grand.type === 'AssignmentPattern' && grand.right === parent && grand.left.type === 'Identifier' && grand.left.name === 'log'
-          && !parent.computed && parent.property.type === 'Identifier' && ALLOWED_METHODS.has(parent.property.name);
+          && !parent.computed && parent.property.type === 'Identifier' && LOG_METHODS.has(parent.property.name);
         if (isDefault) injectedIn.add(p.getFunctionParent()?.node);
         if (!isCallee && !isDefault) report(parent, 'console 의 메서드를 호출하지 않고 값으로 쓴다');
         return;
       }
-      if (parent.type === 'ObjectProperty' && parent.key === p.node && !parent.computed) return;
-      if ((parent.type === 'MemberExpression' || parent.type === 'OptionalMemberExpression') && parent.property === p.node && !parent.computed) return;
+      // globalThis.console · global.console · window.console
+      if (isMember && parent.property === p.node && !parent.computed) {
+        if (parent.object.type === 'Identifier' && /^(globalThis|global|window|self)$/.test(parent.object.name)) report(parent, 'console 을 전역 객체에서 꺼내 쓴다');
+        return;
+      }
+      if (parent.type === 'ObjectProperty' && parent.key === p.node && !parent.computed && parent.value !== p.node) return;
       report(p.node, 'console 을 값으로 쓴다');
     },
+    ImportDeclaration(p) {
+      if (/^(node:)?console$/.test(p.node.source.value)) report(p.node, 'console 모듈을 가져온다');
+    },
+    MemberExpression(p) {
+      // process.stdout · process.stderr — 다른 이름에 담아 쓰는 것까지 막으려고 꺼내는 것 자체를 본다
+      const n = p.node;
+      const name = !n.computed && n.property.type === 'Identifier' ? n.property.name : (n.property.type === 'StringLiteral' ? n.property.value : '');
+      if (n.object.type === 'Identifier' && n.object.name === 'process' && /^(stdout|stderr)$/.test(name) && !p.scope.getBinding('process')) {
+        report(n, 'process.stdout · stderr 에 직접 쓴다');
+      }
+    },
     'CallExpression|OptionalCallExpression'(p) {
-      // console 을 기본값으로 받은 log 만 본다 — 이름만 같은 다른 함수는 대상이 아니다
-      const injected = p.node.callee.type === 'Identifier' && p.node.callee.name === 'log'
-        && injectedIn.has(p.scope.getBinding('log')?.scope.block);
-      const method = injected ? 'log' : consoleMethod(p.node.callee);
+      const callee = p.node.callee;
+      if (callee.type === 'Identifier' && callee.name === 'require' && !p.scope.getBinding('require')
+        && p.node.arguments[0]?.type === 'StringLiteral' && /^(node:)?console$/.test(p.node.arguments[0].value)) {
+        report(p.node, 'console 모듈을 가져온다');
+        return;
+      }
+      const args = p.get('arguments');
+      // logError(글, err) · logWarn(글, err)
+      if (callee.type === 'Identifier' && isListed(LOG_FUNCTIONS, importedFrom(p.scope, callee.name))) {
+        if (args.length === 0 || args[0].node.type === 'SpreadElement') { report(p.node, '첫 인자가 글이 아니다'); return; }
+        checkText(args[0], p.node);
+        return;
+      }
+      // console 을 기본값으로 받은 log(…) — 이름만 같은 다른 함수는 대상이 아니다
+      const injected = callee.type === 'Identifier' && callee.name === 'log' && injectedIn.has(p.scope.getBinding('log')?.scope.block);
+      let method = null;
+      if (injected) method = 'log';
+      else if ((callee.type === 'MemberExpression' || callee.type === 'OptionalMemberExpression')
+        && callee.object.type === 'Identifier' && callee.object.name === 'console' && !p.scope.getBinding('console')) {
+        if (!callee.computed && callee.property.type === 'Identifier') method = callee.property.name;
+        else if (callee.property.type === 'StringLiteral') method = callee.property.value;
+        else method = '(계산된 이름)';
+      }
       if (method === null) return;
-      if (!ALLOWED_METHODS.has(method)) return report(p.node, `console.${method} 은 쓰지 않는다`);
-      const args = p.node.arguments;
+      if (!LOG_METHODS.has(method)) { report(p.node, `console.${method} 은 쓰지 않는다`); return; }
       if (args.length === 0) return;
-      if (args.length > 1) return report(p.node, `인자가 ${args.length}개다 — 글 하나로 합치거나 logError · logFields 를 쓴다`);
-      const [arg] = args;
-      if (arg.type === 'SpreadElement' || !isTextExpression(arg)) return report(p.node, '인자가 글이 아니다');
-      if (DUMPERS.test(code.slice(arg.start, arg.end))) report(p.node, '객체를 통째로 글로 바꾼다 (JSON.stringify · inspect)');
-      // 오류 문구를 직접 넣으면 길이 제한과 "글이 아닌 문구" 처리를 건너뛴다
-      p.get('arguments.0').traverse({
-        'MemberExpression|OptionalMemberExpression'(m) {
-          const prop = m.node.property;
-          // logFields({ 이름: x.message }) 는 된다 — 값의 종류를 보고 길이를 자른다
-          const holder = m.parentPath;
-          const inFields = holder.isObjectProperty() && holder.node.value === m.node
-            && holder.parentPath.parentPath.isCallExpression() && holder.parentPath.parentPath.node.callee.name === 'logFields';
-          if (inFields) return;
-          if (!m.node.computed && prop.type === 'Identifier' && (prop.name === 'message' || prop.name === 'stack')) {
-            report(m.node, `.${prop.name} 을 글에 직접 넣는다 — errorMessage(err) · logError(글, err) 를 쓴다`);
-          }
-        },
-      });
+      if (args.length > 1) { report(p.node, `인자가 ${args.length}개다 — 글 하나로 합치거나 logError(글, err) 를 쓴다`); return; }
+      if (args[0].node.type === 'SpreadElement') { report(p.node, '인자가 글이 아니다 — 문자열이나 템플릿 하나를 넘긴다'); return; }
+      checkText(args[0], p.node);
     },
   });
   return found;
 }
 
-module.exports = { ROOT, CHECKED_DIRS, THE_ONE_PLACE, THE_ONE_PLACE_MIRROR, isTheOnePlace, listSourceFiles, findLogCallViolations, parse };
+module.exports = {
+  ROOT, CHECKED_DIRS, FORMATTERS, LOG_FUNCTIONS, THE_ONE_PLACE, THE_ONE_PLACE_MIRROR, isTheOnePlace,
+  listSourceFiles, findLogCallViolations, parse, importedFrom,
+};

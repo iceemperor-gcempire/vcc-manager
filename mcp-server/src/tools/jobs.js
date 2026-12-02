@@ -3,7 +3,7 @@ import { buildTextInputData } from '../utils/textInput.js';
 import { applyBaseModel, findBaseModelField } from '../utils/baseModel.js';
 import { fillFieldDefaults } from '../utils/fieldDefaults.js';
 import { applyImageSize, findImageSizeField, matchSizeOption } from '../utils/imageSize.js';
-import { errorMessage, logFields } from '../utils/logError.js';
+import { errorMessage, logFields, val } from '../utils/logError.js';
 
 /**
  * Register job-related tools on the MCP server.
@@ -451,7 +451,7 @@ export function registerJobTools(server, apiRequest) {
           }],
         };
       } catch (error) {
-        console.error(`[MCP] continue_job failed (jobId=${params.jobId}): ${errorMessage(error)}`);
+        console.error(`[MCP] continue_job failed (jobId=${val(params.jobId)}): ${errorMessage(error)}`);
         throw error;
       }
     },
@@ -500,7 +500,7 @@ export function registerJobTools(server, apiRequest) {
 
       if (job.status === 'failed') {
         result.error = job.error;
-        console.error(`[MCP] Job ${jobId} failed: ${logFields({ error: job.error?.message, code: job.error?.code })}`);
+        console.error(`[MCP] Job ${val(jobId)} failed: ${logFields({ error: job.error?.message, code: job.error?.code })}`);
       }
 
       return {

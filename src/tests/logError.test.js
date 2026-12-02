@@ -1,4 +1,4 @@
-const { logError, logWarn, describeError, errorMessage, logFields, logKeys } = require('../utils/logError');
+const { logError, logWarn, describeError, errorMessage, val, logFields, logKeys } = require('../utils/logError');
 
 // 오류 출력은 정해 둔 항목만 낸다 (#1410). 여기서 고정하는 것:
 //   1. 오류 객체에 무엇이 딸려 있든 결과 글에는 종류 · 문구 · 상태 · 코드 · 호출 위치만 있다
@@ -47,6 +47,23 @@ describe('describeError · errorMessage', () => {
   test('오류에 붙어 있는 요청 설정 · 응답은 글에 들어가지 않는다', () => {
     expect(describeError(httpError())).not.toContain(MARK);
     expect(errorMessage(httpError())).not.toContain(MARK);
+  });
+
+  test('문구의 줄바꿈은 표시로 바꾼다 — 오류 한 줄은 늘 한 줄이다', () => {
+    expect(errorMessage(new Error('첫 줄\n둘째 줄'))).toBe('Error: 첫 줄⏎둘째 줄');
+    expect(firstLine(describeError(new Error('첫 줄\n둘째 줄')))).toBe('Error: 첫 줄⏎둘째 줄');
+  });
+
+  test('errorMessage 는 stack 을 읽지 않는다 — stack 이 던져도 문구는 남는다', () => {
+    const err = new Error('읽을 수 있는 문구');
+    Object.defineProperty(err, 'stack', { get() { throw new Error(MARK); } });
+    expect(errorMessage(err)).toBe('Error: 읽을 수 있는 문구');
+  });
+
+  test('호출 위치는 파일:줄:칸 이 있는 줄만 옮긴다', () => {
+    const err = new Error('x');
+    err.stack = `Error: x\n    at ${MARK}\n    at fn (/app/src/x.js:1:2)\n    at /app/src/y.js:3:4\n    at new Promise (<anonymous>)`;
+    expect(describeError(err).split('\n')).toEqual(['Error: x', '    at fn (/app/src/x.js:1:2)', '    at /app/src/y.js:3:4', '    at new Promise (<anonymous>)']);
   });
 
   test('errorMessage 는 한 줄이다 (호출 위치 없음)', () => {
@@ -263,6 +280,42 @@ describe('logFields', () => {
     expect(logFields(MARK)).toBe('');
     const revoked = Proxy.revocable({}, {}); revoked.revoke();
     expect(logFields(revoked.proxy)).toBe('<읽을 수 없는 값>');
+  });
+});
+
+describe('val', () => {
+  test('글 · 수 · 참거짓은 그대로, 없는 값은 -', () => {
+    expect([val('abc'), val(12), val(1.5), val(true), val(null), val(undefined)]).toEqual(['abc', '12', '1.5', 'true', '-', '-']);
+  });
+
+  test('객체 · 배열 · 함수는 풀지 않고 종류만 적는다', () => {
+    expect([val({ apiKey: MARK }), val([MARK, MARK]), val(() => MARK), val(new Error(MARK))]).toEqual(['<object>', '<array 2>', '<function>', '<object>']);
+  });
+
+  test('글은 한 줄로, 200자에서 자른다', () => {
+    expect(val('첫 줄\n둘째 줄\r\n셋째\u2028넷째')).toBe('첫 줄⏎둘째 줄⏎셋째⏎넷째');
+    const long = val('c'.repeat(5000));
+    expect(long.length).toBeLessThan(230);
+    expect(long).toContain('(5000자)');
+  });
+
+  test('아주 큰 수 · 고쳐 쓴 날짜 함수로 길이 제한을 돌아가지 못한다', () => {
+    expect(val(10n ** 1000n).length).toBeLessThan(80);
+    const date = new Date('2026-01-02T03:04:05Z');
+    date.toISOString = () => 'd'.repeat(3000);
+    date.getTime = () => { throw new Error(MARK); };
+    expect(val(date)).toBe('2026-01-02T03:04:05.000Z');
+  });
+
+  test('길이를 속이는 배열에도 그 값을 옮기지 않는다', () => {
+    const fake = new Proxy([], { get: (t, k) => (k === 'length' ? 'e'.repeat(3000) : Reflect.get(t, k)) });
+    expect(val(fake)).toBe('<array>');
+  });
+
+  test('읽으려 하면 던지는 값에도 던지지 않는다', () => {
+    const revoked = Proxy.revocable({}, {}); revoked.revoke();
+    expect(val(revoked.proxy)).toBe('<읽을 수 없는 값>');
+    expect(val({ _bsontype: 'ObjectId', toString: null })).toBe('<읽을 수 없는 값>');
   });
 });
 

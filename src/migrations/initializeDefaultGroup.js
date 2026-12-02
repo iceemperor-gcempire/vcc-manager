@@ -1,6 +1,6 @@
 const Group = require('../models/Group');
 const User = require('../models/User');
-const { logError } = require('../utils/logError');
+const { logError, val } = require('../utils/logError');
 
 // #198 Phase A: 기본 그룹 (isDefault: true) 1개 자동 생성 + 모든 비-admin 사용자에게
 // 그룹 자동 추가. 이후 신규 가입은 routes/auth.js 의 signup 핸들러가 자동 가입 처리.
@@ -19,9 +19,9 @@ async function initializeDefaultGroup() {
         isDefault: true,
         createdBy: null
       });
-      console.log(`[Migration] 기본 그룹 생성 (id: ${defaultGroup._id})`);
+      console.log(`[Migration] 기본 그룹 생성 (id: ${val(defaultGroup._id)})`);
     } else {
-      console.log(`[Migration] 기본 그룹 이미 존재 (id: ${defaultGroup._id})`);
+      console.log(`[Migration] 기본 그룹 이미 존재 (id: ${val(defaultGroup._id)})`);
     }
 
     // 2. 비-admin 사용자에게 기본 그룹 자동 추가 (groupIds 에 없으면)
@@ -34,7 +34,7 @@ async function initializeDefaultGroup() {
     );
 
     if (result.modifiedCount > 0) {
-      console.log(`[Migration] 기본 그룹에 사용자 ${result.modifiedCount}명 자동 가입`);
+      console.log(`[Migration] 기본 그룹에 사용자 ${val(result.modifiedCount)}명 자동 가입`);
     } else {
       console.log('[Migration] 기본 그룹 사용자 가입 추가 불필요');
     }

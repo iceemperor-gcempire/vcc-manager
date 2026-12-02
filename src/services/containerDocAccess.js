@@ -2,7 +2,7 @@ const UploadedText = require('../models/UploadedText');
 const SequenceDoc = require('../models/SequenceDoc');
 const { userHasProjectAccess } = require('../middleware/auth');
 const { loadVisionImages } = require('../utils/visionImages');
-const { logFields } = require('../utils/logError');
+const { logFields, val } = require('../utils/logError');
 
 // 컨테이너(프로젝트) 기준 문서·이미지 주입 로더 (#923, Epic #922 1단계).
 //
@@ -52,7 +52,7 @@ async function classifyMissing(missingIds, owners) {
 
 function logResult(label, asked, foundCount, skipped) {
   const tail = skipped.length ? ` skipped=${skipped.slice(0, 20).map((s) => logFields({ id: s.id, reason: s.reason })).join(' | ')}` : '';
-  console.log(`[containerDocAccess] ${label}: asked=${asked} found=${foundCount}${tail}`);
+  console.log(`[containerDocAccess] ${val(label)}: asked=${val(asked)} found=${val(foundCount)}${val(tail)}`);
 }
 
 /**
@@ -93,7 +93,7 @@ async function loadVisionImagesForContainer({ imageIds, viewer, project }) {
   const owners = allowedOwnerIds({ viewer, project });
   const out = await loadVisionImages(ids, owners);
   if (out.length !== ids.length) {
-    console.log(`[containerDocAccess] visionImages: asked=${ids.length} found=${out.length}`);
+    console.log(`[containerDocAccess] visionImages: asked=${val(ids.length)} found=${val(out.length)}`);
   }
   return out;
 }

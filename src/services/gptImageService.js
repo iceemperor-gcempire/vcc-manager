@@ -1,4 +1,5 @@
 const axios = require('axios');
+const { val } = require('../utils/logError');
 
 const DEFAULT_SERVER_URL = 'https://api.openai.com';
 
@@ -89,7 +90,7 @@ const generateImage = async (serverUrl, apiKey, prompt, options = {}) => {
   }
   const quality = rawQuality;
   if (experimental) {
-    console.log(`[gptImage] ${size} 는 2560x1440 초과 — 공식 문서상 experimental 해상도 (model=${model})`);
+    console.log(`[gptImage] ${val(size)} 는 2560x1440 초과 — 공식 문서상 experimental 해상도 (model=${val(model)})`);
   }
   const n = options.n || 1;
   if (isSvg && Number(n) !== 1) {

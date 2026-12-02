@@ -18,7 +18,7 @@ const { decryptSecret } = require('../utils/secretCrypto');
 const { computeOpenAITextCost } = require('../utils/pricing');
 const { getFieldByRole } = require('../utils/customFieldHelpers');
 const { FIELD_ROLES, WELL_KNOWN_FIELD_NAME_TO_ROLE } = require('../constants/fieldRoles');
-const { errorMessage } = require('../utils/logError');
+const { errorMessage, val } = require('../utils/logError');
 
 /**
  * 채팅 상대가 될 수 있는 서버 종류. Gemini 는 응답 형식이 달라 보류.
@@ -162,7 +162,7 @@ async function runChatTurn({ user, conversation, workboard, emit = () => {}, log
     conversation.completedAt = new Date();
     await conversation.save();
     await require('./historyService').refresh('ConversationJob', conversation._id); // 히스토리에서의 자리 = 마지막으로 쓴 시각 (#1348)
-    log(`[chat] turn failed conversation=${conversation._id} savedRounds=${savedRounds} jobs=${state.jobIds.length} error=${message}`);
+    log(`[chat] turn failed conversation=${val(conversation._id)} savedRounds=${val(savedRounds)} jobs=${val(state.jobIds.length)} error=${val(message)}`);
     emit('error', { message, jobIds: state.jobIds });
     return { ok: false, error: message, usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 }, jobIds: state.jobIds, rounds: savedRounds, limitReached: false };
   };
@@ -175,7 +175,7 @@ async function runChatTurn({ user, conversation, workboard, emit = () => {}, log
     // STALE_TURN_MS 뒤에는 예전처럼 삭제·재전송을 받는다
     if (Date.now() - turnStarted > TURN_HEARTBEAT_MAX_MS) return;
     ConversationJob.updateOne({ _id: conversation._id, status: 'processing' }, { $set: { updatedAt: new Date() } })
-      .catch((e) => log(`[chat] heartbeat 실패 conversation=${conversation._id}: ${errorMessage(e)}`));
+      .catch((e) => log(`[chat] heartbeat 실패 conversation=${val(conversation._id)}: ${errorMessage(e)}`));
   }, TURN_HEARTBEAT_MS);
   if (typeof heartbeat.unref === 'function') heartbeat.unref();
 
@@ -240,7 +240,7 @@ async function runChatTurn({ user, conversation, workboard, emit = () => {}, log
   await require('./historyService').refresh('ConversationJob', conversation._id); // 히스토리에서의 자리 = 마지막으로 쓴 시각 (#1348)
   if (typeof workboard.incrementUsage === 'function') await workboard.incrementUsage();
 
-  log(`[chat] turn done conversation=${conversation._id} rounds=${result.rounds} toolCalls=${result.toolCalls} jobs=${state.jobIds.length} limitReached=${result.limitReached}`);
+  log(`[chat] turn done conversation=${val(conversation._id)} rounds=${val(result.rounds)} toolCalls=${val(result.toolCalls)} jobs=${val(state.jobIds.length)} limitReached=${val(result.limitReached)}`);
   emit('done', { conversationId: String(conversation._id), content: result.content, usage: result.usage, jobIds: state.jobIds, limitReached: result.limitReached });
   return { ok: true, content: result.content, usage: result.usage, jobIds: state.jobIds, rounds: result.rounds, limitReached: result.limitReached };
 }

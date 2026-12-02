@@ -15,7 +15,7 @@ const Tag = require('../models/Tag');
 const { readQueryFlag, misplacedFlag } = require('../utils/booleanFlag');
 const { deleteFinishedJobRecords } = require('../services/jobDeletionService');
 const { decrementTagCounts } = require('../utils/tagUsage');
-const { logError } = require('../utils/logError');
+const { logError, val } = require('../utils/logError');
 const {
   buildMediaListFilter, parseTagIds, isObjectIdString, digestOfIds, validateListCondition, MEDIA_TYPES,
 } = require('../utils/mediaSearchFilter');
@@ -51,7 +51,7 @@ async function deleteMediaDocs(type, docs) {
     : [];
   const sharedPaths = new Set(sharers.map(d => d.path));
   await decrementTagCounts(docs);
-  if (sharedPaths.size) console.warn(`⚠️ 일괄 삭제: 다른 문서가 함께 쓰는 파일 ${sharedPaths.size}개는 남깁니다 (${type})`);
+  if (sharedPaths.size) console.warn(`⚠️ 일괄 삭제: 다른 문서가 함께 쓰는 파일 ${val(sharedPaths.size)}개는 남깁니다 (${val(type)})`);
   await Promise.allSettled(paths.filter(p => !sharedPaths.has(p)).map(p => deleteFile(p)));
   const ids = docs.map(d => d._id);
   await MEDIA_MODELS[type].deleteMany({ _id: { $in: ids } });

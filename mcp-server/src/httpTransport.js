@@ -4,6 +4,7 @@ import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/
 import { isInitializeRequest } from '@modelcontextprotocol/sdk/types.js';
 import { createServer } from './server.js';
 import { checkApiKey } from './utils/apiClient.js';
+import { val } from './utils/logError.js';
 
 /**
  * Simple in-memory event store for SSE stream resumability.
@@ -210,12 +211,12 @@ export async function startHttpServer() {
 
   // ── Start listening ──────────────────────────────────────────────────
   const httpServer = app.listen(port, '0.0.0.0', () => {
-    console.log(`MCP HTTP server listening on port ${port}`);
-    console.log(`  Endpoint: http://0.0.0.0:${port}/mcp`);
-    console.log(`  Health:   http://0.0.0.0:${port}/health`);
+    console.log(`MCP HTTP server listening on port ${val(port)}`);
+    console.log(`  Endpoint: http://0.0.0.0:${val(port)}/mcp`);
+    console.log(`  Health:   http://0.0.0.0:${val(port)}/health`);
     console.log('  Auth:     Bearer token (VCC API Key) required');
     const warning = mediaBaseUrlWarning();
-    if (warning) console.warn(`\n⚠️  ${warning}\n`);
+    if (warning) console.warn(`\n⚠️  ${val(warning)}\n`);
   });
 
   // ── Graceful shutdown ────────────────────────────────────────────────

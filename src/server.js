@@ -60,7 +60,7 @@ const ensureWorldviewTag = require('./migrations/ensureWorldviewTag');
 const backfillConversationTags = require('./migrations/backfillConversationTags');
 const alignTagColorsV2 = require('./migrations/alignTagColorsV2');
 const backfillVideoThumbnails = require('./migrations/backfillVideoThumbnails');
-const { errorMessage, logError } = require('./utils/logError');
+const { errorMessage, logError, val } = require('./utils/logError');
 
 dotenv.config();
 
@@ -204,13 +204,13 @@ let shuttingDown = false;
 const shutdown = async (signal) => {
   if (shuttingDown) return;
   shuttingDown = true;
-  console.log(`${signal} received. Shutting down...`);
+  console.log(`${val(signal)} received. Shutting down...`);
 
   // 경고: 진행/대기 중 잡 표시 (재기동 후 Bull stalled 재시도로 이어질 수 있음)
   try {
     const stats = await getQueueStats();
     if (stats.active > 0 || stats.waiting > 0) {
-      console.warn(`⚠️ 종료로 중단되는 잡 — 진행 중 ${stats.active}건 / 대기 ${stats.waiting}건`);
+      console.warn(`⚠️ 종료로 중단되는 잡 — 진행 중 ${val(stats.active)}건 / 대기 ${val(stats.waiting)}건`);
     }
   } catch (e) {
     console.warn(`큐 상태 조회 실패 (무시): ${errorMessage(e)}`);
@@ -218,7 +218,7 @@ const shutdown = async (signal) => {
 
   // 정리가 늦으면 강제 종료 (빠른 종료 우선)
   const forceExit = setTimeout(() => {
-    console.warn(`정리 ${SHUTDOWN_TIMEOUT_MS}ms 초과 — 강제 종료`);
+    console.warn(`정리 ${val(SHUTDOWN_TIMEOUT_MS)}ms 초과 — 강제 종료`);
     process.exit(0);
   }, SHUTDOWN_TIMEOUT_MS);
 
@@ -298,9 +298,9 @@ const startServer = async () => {
     
     // Start HTTP server
     httpServer = app.listen(PORT, () => {
-      console.log(`✅ Server is running on port ${PORT}`);
-      console.log(`🌍 Environment: ${process.env.NODE_ENV || 'development'}`);
-      console.log(`🏥 Health check: http://localhost:${PORT}/health`);
+      console.log(`✅ Server is running on port ${val(PORT)}`);
+      console.log(`🌍 Environment: ${val(process.env.NODE_ENV || 'development')}`);
+      console.log(`🏥 Health check: http://localhost:${val(PORT)}/health`);
       console.log('🚀 VCC Manager Backend started successfully!');
     });
 

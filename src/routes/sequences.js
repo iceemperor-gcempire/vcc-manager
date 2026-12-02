@@ -1,5 +1,5 @@
 const express = require('express');
-const { logError } = require('../utils/logError');
+const { logError, val } = require('../utils/logError');
 const {
   requireAuth, requireAdmin, userHasWorkboardAccess, userHasSequenceAccess, buildSequenceAccessFilter
 } = require('../middleware/auth');
@@ -175,7 +175,7 @@ function handleError(res, error, message) {
   if (error.name === 'ValidationError' || error.name === 'CastError') {
     return res.status(400).json({ success: false, message: error.message });
   }
-  logError(`${message}:`, error);
+  logError(`${val(message)}:`, error);
   return res.status(500).json({ success: false, message });
 }
 

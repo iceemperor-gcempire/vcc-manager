@@ -15,7 +15,7 @@ const geminiService = require('../services/geminiService');
 const { decryptSecret } = require('../utils/secretCrypto');
 const { escapeRegex } = require('../utils/escapeRegex');
 const { validateBody, workboardCreateSchema, workboardUpdateSchema } = require('../utils/validation');
-const { errorMessage, logError, logFields } = require('../utils/logError');
+const { errorMessage, logError, logFields, val } = require('../utils/logError');
 const router = express.Router();
 
 const { WORKBOARD_EXPORT_VERSION: EXPORT_VERSION, APP_VERSION, buildWorkboardExportEntry } = require('../utils/workboardExport');
@@ -132,7 +132,7 @@ router.get('/favorites', requireAuth, async (req, res) => {
     const missing = ids.filter((id) => !byId.has(id));
     if (missing.length > 0) {
       await User.updateOne({ _id: req.user._id }, { $pull: { favoriteWorkboards: { $in: missing } } });
-      console.log(`⭐ 즐겨찾기 작업판 정리 (#1216): 저장 ${ids.length} · 지워진 판 ${missing.length} 뺌`);
+      console.log(`⭐ 즐겨찾기 작업판 정리 (#1216): 저장 ${val(ids.length)} · 지워진 판 ${val(missing.length)} 뺌`);
     }
 
     // 즐겨찾기한 순서를 지킨다. 비활성·권한 없는 판은 감추기만 한다
@@ -480,7 +480,7 @@ async function readinessOf(workboardData, server) {
   try {
     return await checkWorkboardReadiness({ workboard: workboardData, server });
   } catch (e) {
-    console.warn(`⚠️ 작업판 준비 검사 실패 (${workboardData && workboardData.name}): ${errorMessage(e)}`);
+    console.warn(`⚠️ 작업판 준비 검사 실패 (${val(workboardData && workboardData.name)}): ${errorMessage(e)}`);
     return { checked: { nodes: 0, values: 0, defaultModel: false }, issues: [], unavailable: `준비 검사 실패 — ${e.message}`, skipped: null };
   }
 }
@@ -540,7 +540,7 @@ router.post('/import', requireAdmin, async (req, res) => {
         }
         existing.version = (existing.version || 1) + 1;
         await existing.save();
-        console.log(`♻️ 작업판 갱신 (#886): "${existing.name}" v${existing.version} — 변경 ${diff.changes.length}건, 경고 ${diff.warnings.length}건${acknowledge ? ' (승인됨)' : ''}`);
+        console.log(`♻️ 작업판 갱신 (#886): "${val(existing.name)}" v${val(existing.version)} — 변경 ${val(diff.changes.length)}건, 경고 ${val(diff.warnings.length)}건${val(acknowledge ? ' (승인됨)' : '')}`);
         return res.json({ ...base, workboard: { ...base.workboard, version: existing.version }, updated: true, acknowledged: !!acknowledge, message: '작업판을 갱신했습니다.' });
       }
       // 같은 이름이 없으면 생성 경로로 (아래)
@@ -1284,10 +1284,10 @@ router.post('/:id/lora-models/refresh', requireAuth, async (req, res) => {
     // 서버 단위 동기화 시작 (비동기)
     loraMetadataService.syncServerLoras(server._id, server.serverUrl)
       .then(() => {
-        console.log(`LoRA sync completed for server ${server.name}`);
+        console.log(`LoRA sync completed for server ${val(server.name)}`);
       })
       .catch((err) => {
-        logError(`LoRA sync failed for server ${server.name}:`, err);
+        logError(`LoRA sync failed for server ${val(server.name)}:`, err);
       });
 
     res.json({

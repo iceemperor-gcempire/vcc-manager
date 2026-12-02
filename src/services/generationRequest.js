@@ -21,7 +21,7 @@ const { findModelFolderViolation } = require('./modelFolderGuard');
 const { findLoraFolderViolation, findLoraFieldViolation } = require('./loraFolderGuard');
 const { findFieldValueViolation } = require('./fieldValueGuard');
 const { findUnusableAttachments, describeUnusableAttachments } = require('./attachmentOwnership');
-const { logFields } = require('../utils/logError');
+const { logFields, val } = require('../utils/logError');
 
 class GenerationRequestError extends Error {
   constructor(status, message) {
@@ -176,7 +176,7 @@ async function submitGenerationRequest({ user, body }) {
     tags: Array.isArray(tags) ? tags : []
   };
   
-  console.log(`📦 Prepared inputData for job creation: keys=${Object.keys(inputData || {}).join(',')}`);
+  console.log(`📦 Prepared inputData for job creation: keys=${val(Object.keys(inputData || {}).join(','))}`);
   
   // 첨부 주소는 서명을 떼고 /uploads 경로로 저장한다 (#966) — 응답에서 다시 서명하므로 만료가 남지 않는다.
   const job = await addImageGenerationJob(user._id, workboardId, reverseUploadUrls(inputData));

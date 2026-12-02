@@ -16,6 +16,7 @@
 const { GENERATED_MEDIA_MODELS, UPLOADED_MEDIA_MODELS } = require('../constants/mediaTypes');
 const { BY_NAME: MEDIA_MODELS } = require('../models/mediaModels');
 const { deleteFile, uploadUrlToDiskPath } = require('../utils/fileUpload');
+const { val } = require('../utils/logError');
 
 /** 본체 외에 별도 파일로 만들어지는 파생 산출물(썸네일)이 있는 모델 */
 const THUMBNAIL_MODELS = new Set(['GeneratedVideo', 'UploadedVideo']);
@@ -83,8 +84,7 @@ async function deleteMediaFilesFor(filter, { uploadRoot = process.env.UPLOAD_PAT
 
   // 0건이어도 남긴다 — "대상이 없었다" 와 "이 단계가 안 돌았다" 가 로그에서 구분되어야 한다
   console.log(
-    `🧹 미디어 파일 정리: 삭제 ${deleted}건 · 이미 없음 ${absent}건 · 함께 써서 남김 ${kept}건 | ` +
-    byCollection.map((c) => `${c.collection} ${c.deleted}/${c.docs}`).join(', ')
+    `🧹 미디어 파일 정리: 삭제 ${val(deleted)}건 · 이미 없음 ${val(absent)}건 · 함께 써서 남김 ${val(kept)}건 | ${val(byCollection.map((c) => `${c.collection} ${c.deleted}/${c.docs}`).join(', '))}`
   );
 
   return { deleted, absent, kept, byCollection };

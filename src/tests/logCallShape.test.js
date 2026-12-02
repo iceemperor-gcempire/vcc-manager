@@ -1,13 +1,13 @@
 const fs = require('fs');
 const path = require('path');
-const { ROOT, THE_ONE_PLACE, THE_ONE_PLACE_MIRROR, isTheOnePlace, listSourceFiles, findLogCallViolations } = require('../../scripts/log-call-rule');
+const { ROOT, FORMATTERS, THE_ONE_PLACE, THE_ONE_PLACE_MIRROR, isTheOnePlace, listSourceFiles, findLogCallViolations } = require('../../scripts/log-call-rule');
 const mirror = require('../../scripts/sync-log-error-mirror');
 
 // 로그 호출 규칙 (#1410) — 소스를 읽어 확인한다. 규칙의 본문은 scripts/log-call-rule.js.
-// 어긋난 호출이 있으면: 오류는 logError(글, err), 여러 값은 logFields({ 이름: 값 }) 로 옮긴다.
-// 한꺼번에 옮기려면 `node scripts/convert-log-calls.js --write`.
+// 규칙은 하나다: 로그 글에 끼워 넣는 값은 정해 둔 함수를 거친다.
+// 어긋난 호출이 있으면: 값은 val(값), 오류는 errorMessage(err) · logError(글, err), 여러 값은 logFields({ 이름: 값 }).
 
-describe('로그 호출은 글 하나만 받는다', () => {
+describe('로그 글에 끼워 넣는 값은 정해 둔 함수를 거친다', () => {
   const files = listSourceFiles();
 
   test('검사할 파일을 찾았다', () => {
@@ -29,61 +29,90 @@ describe('로그 호출은 글 하나만 받는다', () => {
   });
 
   test('오류를 찍는 한 곳만 만들어 둔 글을 변수로 넘긴다 — 그 밖의 예외는 없다', () => {
-    const code = fs.readFileSync(path.join(ROOT, THE_ONE_PLACE), 'utf8');
-    const own = findLogCallViolations(code).map((v) => v.text);
+    const own = findLogCallViolations(fs.readFileSync(path.join(ROOT, THE_ONE_PLACE), 'utf8')).map((v) => v.text);
     expect(own).toEqual(['console.error(line(message, err))', 'console.warn(line(message, err))']);
     expect(findLogCallViolations(fs.readFileSync(path.join(ROOT, THE_ONE_PLACE_MIRROR), 'utf8')).map((v) => v.text)).toEqual(own);
   });
 
-  test('MCP 서버용 사본이 백엔드 파일과 같다 — 어긋나면 node scripts/sync-log-error-mirror.js', () => {
-    expect(mirror.TARGET.split(path.sep).join('/').endsWith(THE_ONE_PLACE_MIRROR)).toBe(true);
-    expect(fs.readFileSync(mirror.TARGET, 'utf8')).toBe(mirror.render());
+  test('정해 둔 함수는 실제로 그 모듈이 내보낸다', () => {
+    const exported = {
+      logError: require('../utils/logError'),
+      connectionTarget: require('../utils/connectionTarget'),
+      accessLog: require('../utils/accessLog'),
+    };
+    for (const [mod, names] of Object.entries(FORMATTERS)) {
+      for (const name of names) expect(typeof exported[mod][name]).toBe('function');
+    }
   });
-});
 
-describe('일괄 변환 스크립트', () => {
-  test('지금 소스에서는 바꿀 것도 남은 것도 없다 (쓰지 않는 모드)', () => {
-    const { spawnSync } = require('child_process');
-    const run = spawnSync(process.execPath, [path.join(ROOT, 'scripts/convert-log-calls.js')], { encoding: 'utf8' });
-    expect(run.stdout).toContain('바뀐 파일 0개');
-    expect(run.stdout).toContain('사람이 옮길 것 0건');
-    expect(run.status).toBe(0);
+  test('MCP 서버용 사본이 백엔드 파일과 같고, 다른 모듈을 불러오지 않는다 — 어긋나면 node scripts/sync-log-error-mirror.js', () => {
+    expect(mirror.TARGET.split(path.sep).join('/').endsWith(THE_ONE_PLACE_MIRROR)).toBe(true);
+    const copy = fs.readFileSync(mirror.TARGET, 'utf8');
+    expect(copy).toBe(mirror.render());
+    // 사본은 ESM 이다 — require 가 한 군데라도 있으면 MCP 서버가 뜨지 못한다
+    expect(/\brequire\s*\(/.test(copy.replace(/^\s*\/\/.*$/gm, ''))).toBe(false);
+    expect(/^export \{[^}]+\};$/m.test(copy)).toBe(true);
   });
 });
 
 describe('규칙이 잡는 것 · 넘기는 것', () => {
-  const reasons = (code) => findLogCallViolations(code).map((v) => v.reason);
+  const HEAD = "const { val, errorMessage, logFields, logKeys, logError, logWarn } = require('../utils/logError');\nconst { describeConnectionTarget } = require('../utils/connectionTarget');\n";
+  const reasons = (code) => findLogCallViolations(HEAD + code).map((v) => v.reason);
 
   test.each([
     ["console.log('글');"],
-    ['console.error(`작업 ${id} 실패: ${errorMessage(error)}`);'],
-    ["console.log('앞 ' + count + '건');"],
-    ['console.log(`앞 ${a}` + (flag ? ` 뒤 ${b}` : \' 없음\'));'],
     ['console.log();'],
-    ['console.warn(`값: ${logFields({ id, count })}`);'],
+    ['console.log(`작업 ${val(id)} 끝`);'],
+    ['console.error(`작업 ${val(id)} 실패: ${errorMessage(error)}`);'],
+    ['console.warn(`값: ${logFields({ id, count })} 이름: ${logKeys(body)}`);'],
+    ['console.log(`붙는 곳: ${describeConnectionTarget(url)}`);'],
+    ["console.log(`건수 ${val(items.length)} ${val(flag ? `뒤 ${b}` : '없음')}`);"],
     ["logError('작업 실패:', error);"],
-    ['const o = { console: 1 }; o.console;'],
-    ['function run({ log = console.log } = {}) { log(`끝 ${n}`); }'],
-    ['console.error(`실패: ${errorMessage(error)}`);'],
-    ['console.error(`실패: ${logFields({ error: job.error.message, code })}`);'],
+    ['logWarn(`작업 ${val(id)} 넘어감:`, error);'],
+    ['function run({ log = console.log } = {}) { log(`끝 ${val(n)}`); }'],
     ["function other() { const log = (id, r, tail) => id; log(a, b, 'c'); }"],
+    ['const o = { console: 1 }; o.console;'],
+    ['function f(console) { console.log(x, y); }'],
+    ["const text = 'JSON.stringify 는 쓰지 않는다'; console.log('JSON.stringify(x)');"],
   ])('넘긴다: %s', (code) => {
     expect(reasons(code)).toEqual([]);
   });
 
   test.each([
+    // 값을 직접 끼워 넣는다
+    ['console.log(`작업 ${id} 끝`);', '값을 글에 직접 끼워 넣는다'],
+    ['console.error(`실패: ${error.message}`);', '값을 글에 직접 끼워 넣는다'],
+    ['console.error(`실패: ${error}`);', '값을 글에 직접 끼워 넣는다'],
+    ['console.log(`본문: ${req.body}`);', '값을 글에 직접 끼워 넣는다'],
+    ['console.log(`값: ${String(obj)}`);', '값을 글에 직접 끼워 넣는다'],
+    ['console.log(`값: ${obj.toString()}`);', '값을 글에 직접 끼워 넣는다'],
+    ["console.log(`목록: ${items.join(',')}`);", '값을 글에 직접 끼워 넣는다'],
+    ["console.log(`조건: ${flag ? a : b}`);", '값을 글에 직접 끼워 넣는다'],
+    ['logError(`작업 ${id} 실패:`, error);', '값을 글에 직접 끼워 넣는다'],
+    ['function run({ log = console.log } = {}) { log(`실패 ${e.message}`); }', '값을 글에 직접 끼워 넣는다'],
+    // 이름만 같은 다른 함수
+    ['function f() { const val = (x) => JSON.stringify(x); console.log(`값 ${val(body)}`); }', '값을 글에 직접 끼워 넣는다'],
+    ['function f(errorMessage) { console.log(`값 ${errorMessage(e)}`); }', '값을 글에 직접 끼워 넣는다'],
+    ['console.log(`값 ${other.val(x)}`);', '값을 글에 직접 끼워 넣는다'],
+    // 글이 아닌 인자
     ["console.error('실패:', error);", '인자가 2개'],
     ['console.log(error);', '인자가 글이 아니다'],
     ['console.log(req.body);', '인자가 글이 아니다'],
     ['console.log({ a: 1 });', '인자가 글이 아니다'],
-    ['console.log(format(x));', '인자가 글이 아니다'],
-    ['console.log(a + b);', '인자가 글이 아니다'],
+    ['console.log(val(x));', '인자가 글이 아니다'],
+    ["console.log('앞 ' + count);", '인자가 글이 아니다'],
     ['console.log(...parts);', '인자가 글이 아니다'],
-    ['console.log(`본문: ${JSON.stringify(body)}`);', '객체를 통째로'],
-    ["console.log('본문: ' + JSON.stringify(body));", '객체를 통째로'],
-    ['console.log(`값: ${util.inspect(v)}`);', '객체를 통째로'],
-    ['console.log(`값: ${inspect(v)}`);', '객체를 통째로'],
-    ["console.log(`값: ${util.format('%j', v)}`);", '객체를 통째로'],
+    ['const text = `x ${id}`; console.log(text);', '인자가 글이 아니다'],
+    ['logError(label, error);', '인자가 글이 아니다'],
+    ['logError();', '첫 인자가 글이 아니다'],
+    // 객체를 통째로 글로
+    ['console.log(`본문: ${val(JSON.stringify(body))}`);', '객체를 통째로'],
+    ["console.log(`본문: ${val(JSON['stringify'](body))}`);", '객체를 통째로'],
+    ['console.log(`값: ${val(util.inspect(v))}`);', '객체를 통째로'],
+    ['console.log(`값: ${val(inspect(v))}`);', '객체를 통째로'],
+    ["console.log(`값: ${val(util.format('%j', v))}`);", '객체를 통째로'],
+    ['console.log(`값: ${logFields({ body: JSON.stringify(body) })}`);', '객체를 통째로'],
+    // 다른 메서드 · 다른 진입점
     ['console.dir(obj);', 'console.dir 은 쓰지 않는다'],
     ['console.table(rows);', 'console.table 은 쓰지 않는다'],
     ["console.trace('x');", 'console.trace 은 쓰지 않는다'],
@@ -94,22 +123,38 @@ describe('규칙이 잡는 것 · 넘기는 것', () => {
     ['const c = console; c.log(error);', 'console 을 값으로 쓴다'],
     ['items.forEach(console.log);', 'console 의 메서드를 호출하지 않고 값으로 쓴다'],
     ['run({ logger: console });', 'console 을 값으로 쓴다'],
+    ['run({ console });', 'console 을 값으로 쓴다'],
     ['const { log } = console; log(error);', 'console 을 값으로 쓴다'],
     ['console.log.bind(console)(error);', 'console 의 메서드를 호출하지 않고 값으로 쓴다'],
+    ['globalThis.console.log(error);', 'console 을 전역 객체에서 꺼내 쓴다'],
+    ['global.console.log(error);', 'console 을 전역 객체에서 꺼내 쓴다'],
+    ["const c = require('console'); c.log(error);", 'console 모듈을 가져온다'],
+    ["const { log } = require('node:console'); log(error);", 'console 모듈을 가져온다'],
+    ['process.stdout.write(text);', 'process.stdout · stderr 에 직접 쓴다'],
+    ['process.stderr.write(`x ${e.message}\\n`);', 'process.stdout · stderr 에 직접 쓴다'],
+    ['const out = process.stderr; out.write(x);', 'process.stdout · stderr 에 직접 쓴다'],
     ['function run({ log = console.log } = {}) { log("실패", error); }', '인자가 2개'],
     ['function run({ log = console.log } = {}) { log(error); }', '인자가 글이 아니다'],
     ['function run({ out = console.log } = {}) { out(error); }', 'console 의 메서드를 호출하지 않고 값으로 쓴다'],
     ['function run({ log = console.dir } = {}) { log(`x`); }', 'console 의 메서드를 호출하지 않고 값으로 쓴다'],
     ['let log; log = console.log;', 'console 의 메서드를 호출하지 않고 값으로 쓴다'],
-    ['console.error(`실패: ${error.message}`);', '.message 을 글에 직접 넣는다'],
-    ['console.error(`실패: ${e?.message}`);', '.message 을 글에 직접 넣는다'],
-    ["console.error('실패: ' + err.stack);", '.stack 을 글에 직접 넣는다'],
-    ['console.error(`실패: ${other({ error: e.message })}`);', '.message 을 글에 직접 넣는다'],
-    ['function run({ log = console.log } = {}) { log(`실패 ${e.message}`); }', '.message 을 글에 직접 넣는다'],
   ])('잡는다: %s', (code, expected) => {
     const got = reasons(code);
     expect(got.length).toBeGreaterThan(0);
     expect(got.some((r) => r.includes(expected))).toBe(true);
+  });
+
+  test('ESM 가져오기도 어디서 왔는지를 본다', () => {
+    const esm = (from) => findLogCallViolations(`import { val } from '${from}';\nconsole.log(\`값 \${val(x)}\`);\n`).map((v) => v.reason);
+    expect(esm('../utils/logError.js')).toEqual([]);
+    expect(esm('./other.js').some((r) => r.includes('값을 글에 직접 끼워 넣는다'))).toBe(true);
+    expect(esm('logError').some((r) => r.includes('값을 글에 직접 끼워 넣는다'))).toBe(true);   // 패키지 이름처럼 쓴 것은 우리 파일이 아니다
+    expect(findLogCallViolations("import c from 'node:console';\n").map((v) => v.reason)).toEqual(['console 모듈을 가져온다']);
+  });
+
+  test('다른 모듈에서 같은 이름을 가져온 것은 정해 둔 함수가 아니다', () => {
+    const code = "const { val } = require('../utils/other');\nconsole.log(`값 ${val(x)}`);\n";
+    expect(findLogCallViolations(code).some((v) => v.reason.includes('값을 글에 직접 끼워 넣는다'))).toBe(true);
   });
 
   test('어긋난 줄 번호를 알려 준다', () => {

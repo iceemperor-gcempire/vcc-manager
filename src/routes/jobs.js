@@ -48,7 +48,7 @@ const { withJobListFields } = require('../services/historyItems');
 // 프로젝트의 세계관 UploadedText 들 로드 (#396 → #400 일반화).
 // 더 이상 flag (isWorldviewTag) 가 아닌 name 으로 세계관 태그를 조회 — 일반화된 태그 시스템.
 const { BUILTIN_TAG_NAMES } = require('../constants/builtinTags');
-const { logError, logFields, logKeys } = require('../utils/logError');
+const { logError, logFields, logKeys, val } = require('../utils/logError');
 // 세계관 문서는 **프로젝트 소유자**의 문서다 (#923) — 공유 프로젝트의 독자가 실행해도
 // 소유자의 세계관이 주입된다. 접근은 프로젝트가 판정한다 (userHasProjectAccess).
 async function getProjectWorldview(viewer, project) {
@@ -61,7 +61,7 @@ async function getProjectWorldview(viewer, project) {
     userId: ownerId,
     tags: { $all: [project.tagId, worldviewTag._id] },
   }).sort({ createdAt: 1 }).lean();
-  console.log(`[containerDocAccess] worldview(project ${project._id}): found=${texts.length}`);
+  console.log(`[containerDocAccess] worldview(project ${val(project._id)}): found=${val(texts.length)}`);
   return texts;
 }
 const router = express.Router();
@@ -217,7 +217,7 @@ router.post('/bulk-delete', requireAuth, async (req, res) => {
       totals.deletedAudiosCount += counts.deletedAudiosCount;
     }
 
-    console.log(`🗑️  bulk-delete (#902): 요청 ${ids.length} → 삭제 ${totals.deleted} · 건너뜀 ${totals.skipped}` + (deleteContent ? ` · 콘텐츠 ${totals.deletedImagesCount}/${totals.deletedVideosCount}/${totals.deletedAudiosCount}` : ' · 콘텐츠 보존'));
+    console.log(`🗑️  bulk-delete (#902): 요청 ${val(ids.length)} → 삭제 ${val(totals.deleted)} · 건너뜀 ${val(totals.skipped)} · 콘텐츠 ${val(deleteContent ? `${totals.deletedImagesCount}/${totals.deletedVideosCount}/${totals.deletedAudiosCount}` : '보존')}`);
     res.json({ message: `${totals.deleted}개 삭제${totals.skipped ? `, ${totals.skipped}개 건너뜀` : ''}`, ...totals, results });
   } catch (error) {
     logError(`Bulk job deletion error:`, error);
@@ -368,7 +368,7 @@ router.post('/:id/cancel', requireAuth, async (req, res) => {
     // 큐에서 제거 (waiting/delayed 면 실행 자체를 차단). 그 대기열 항목이 이 작업의 것일 때만 뺀다 (#1325).
     // 대기열 번호는 전이 결과에서 읽는다 — 처음 읽은 문서보다 새 값이다
     const { removed, state } = await cancelQueueJob(cancelled.queueJobId || job.queueJobId, { expectedJobId: job._id });
-    console.log(`🚫 Job ${job._id} cancelled (queue: ${removed ? 'removed' : state || 'not found'}, http aborted: ${aborted})`);
+    console.log(`🚫 Job ${val(job._id)} cancelled (queue: ${val(removed ? 'removed' : state || 'not found')}, http aborted: ${val(aborted)})`);
 
     res.json({ message: 'Job cancelled successfully', queueRemoved: removed, httpAborted: aborted });
   } catch (error) {

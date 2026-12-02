@@ -7,7 +7,7 @@ const BackupJob = require('../models/BackupJob');
 
 // 백업 대상 컬렉션 — backup/restore 공유 단일 소스 (#588)
 const { BACKUP_COLLECTIONS, BACKUP_FILE_DIRS } = require('./backupCollections');
-const { errorMessage } = require('../utils/logError');
+const { errorMessage, val } = require('../utils/logError');
 
 // 백업 디렉토리
 const BACKUP_DIR = process.env.BACKUP_PATH || './backups';
@@ -348,7 +348,7 @@ async function executeBackup(jobId) {
 
     await job.complete(fileName, filePath, stats.size, statistics);
 
-    console.log(`✅ 백업 완료: ${fileName} (${stats.size} bytes)`);
+    console.log(`✅ 백업 완료: ${val(fileName)} (${val(stats.size)} bytes)`);
     return job;
   } catch (error) {
     // 실패 시 파일 / 임시 디렉토리 삭제

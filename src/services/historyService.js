@@ -12,7 +12,7 @@
 
 const HistoryEntry = require('../models/HistoryEntry');
 const { KINDS, ROW_VERSION, kindsOfModel, kindOfDoc } = require('./historyKinds');
-const { errorMessage } = require('../utils/logError');
+const { errorMessage, val } = require('../utils/logError');
 
 const BATCH = 500;
 // 맞추기가 "원본 없는 줄"로 보고 지우기까지 두는 여유. 줄을 먼저 쓰고 원본을 저장하는 사이의 줄을 지우지 않는다
@@ -48,7 +48,7 @@ async function lookUp(kind, doc, ctx) {
   try {
     return (await kind.context([doc])).get(String(doc._id)) || {};
   } catch (error) {
-    console.error(`⚠️ 히스토리 줄에 넣을 이름을 읽지 못했다 ${kind.kind}:${doc._id}: ${errorMessage(error)}`);
+    console.error(`⚠️ 히스토리 줄에 넣을 이름을 읽지 못했다 ${val(kind.kind)}:${val(doc._id)}: ${errorMessage(error)}`);
     return {};
   }
 }
@@ -64,7 +64,7 @@ async function record(modelName, doc, ctx) {
     await HistoryEntry.updateOne({ kind: kind.kind, refId: doc._id }, { $setOnInsert: fields }, { upsert: true });
     return true;
   } catch (error) {
-    console.error(`⚠️ 히스토리 줄 쓰기 실패 ${kind.kind}:${doc._id}: ${errorMessage(error)}`);
+    console.error(`⚠️ 히스토리 줄 쓰기 실패 ${val(kind.kind)}:${val(doc._id)}: ${errorMessage(error)}`);
     return false;
   }
 }
@@ -105,7 +105,7 @@ async function idsOf(Model, filter) {
   try {
     return await Model.find(filter).distinct('_id');
   } catch (error) {
-    console.error(`⚠️ 히스토리 줄을 거둘 원본 id 를 읽지 못했다 ${Model.modelName}: ${errorMessage(error)}`);
+    console.error(`⚠️ 히스토리 줄을 거둘 원본 id 를 읽지 못했다 ${val(Model.modelName)}: ${errorMessage(error)}`);
     return [];
   }
 }
@@ -130,7 +130,7 @@ async function forget(modelName, ids) {
     const result = await HistoryEntry.deleteMany({ kind: { $in: kinds.map((k) => k.kind) }, refId: { $in: gone } });
     return result?.deletedCount || 0;
   } catch (error) {
-    console.error(`⚠️ 히스토리 줄 지우기 실패 ${modelName} ${wanted.length}건 — 다음 맞추기가 지운다: ${errorMessage(error)}`);
+    console.error(`⚠️ 히스토리 줄 지우기 실패 ${val(modelName)} ${val(wanted.length)}건 — 다음 맞추기가 지운다: ${errorMessage(error)}`);
     return 0;
   }
 }
@@ -155,7 +155,7 @@ async function forgetEntries(modelName, entries, { userId, before } = {}) {
     const result = await HistoryEntry.deleteMany({ _id: { $in: gone }, userId, kind: { $in: kinds.map((k) => k.kind) }, createdAt: { $lt: before } });
     return result?.deletedCount || 0;
   } catch (error) {
-    console.error(`⚠️ 원본 없는 히스토리 기록 정리 실패 ${modelName} ${list.length}건: ${errorMessage(error)}`);
+    console.error(`⚠️ 원본 없는 히스토리 기록 정리 실패 ${val(modelName)} ${val(list.length)}건: ${errorMessage(error)}`);
     return 0;
   }
 }
@@ -194,7 +194,7 @@ async function refresh(modelName, id) {
     }
     return true;
   } catch (error) {
-    console.error(`⚠️ 히스토리 줄 고치기 실패 ${modelName}:${id}: ${errorMessage(error)}`);
+    console.error(`⚠️ 히스토리 줄 고치기 실패 ${val(modelName)}:${val(id)}: ${errorMessage(error)}`);
     return false;
   }
 }
@@ -222,7 +222,7 @@ async function insertMissing(kind, docs, counts) {
     // 검증에 걸린 줄은 오류 없이 빠진다 — 들어간 수가 모자라면 "넣지 못함"으로 센다 (판을 적지 않게)
     if (done.length < rows.length) {
       counts.failed += rows.length - done.length;
-      console.error(`⚠️ 히스토리 줄 ${kind.kind} ${rows.length - done.length}건이 검증에 걸려 들어가지 않았다`);
+      console.error(`⚠️ 히스토리 줄 ${val(kind.kind)} ${val(rows.length - done.length)}건이 검증에 걸려 들어가지 않았다`);
     }
   } catch (error) {
     const writeErrors = Array.isArray(error?.writeErrors) ? error.writeErrors : null;
@@ -232,7 +232,7 @@ async function insertMissing(kind, docs, counts) {
     const failed = errors.length - raced;
     counts.inserted += Math.max(0, rows.length - errors.length);
     counts.failed += failed;
-    if (failed) console.error(`⚠️ 히스토리 줄 ${kind.kind} ${failed}건을 넣지 못했다: ${errorMessage(error)}`);
+    if (failed) console.error(`⚠️ 히스토리 줄 ${val(kind.kind)} ${val(failed)}건을 넣지 못했다: ${errorMessage(error)}`);
   }
 }
 
@@ -347,14 +347,14 @@ async function reconcile({ now = new Date(), log = console.log, full = false, si
     try {
       results.push(await reconcileKind(kind, { now, full, since, settledBefore }));
     } catch (error) {
-      console.error(`⚠️ 히스토리 맞추기 실패 ${kind.kind}: ${errorMessage(error)}`);
+      console.error(`⚠️ 히스토리 맞추기 실패 ${val(kind.kind)}: ${errorMessage(error)}`);
       results.push({ kind: kind.kind, sources: 0, inserted: 0, rewritten: 0, removed: 0, unclassified: 0, failed: 0, error: error.message });
     }
   }
-  log(`🧾 히스토리 맞추기${full ? ' (전체 다시 쓰기)' : ''}: ${results.map((r) => (r.error
+  log(`🧾 히스토리 맞추기${val(full ? ' (전체 다시 쓰기)' : '')}: ${val(results.map((r) => (r.error
     ? `${r.kind} 실패`
     : `${r.kind} 원본 ${r.sources} · 줄 추가 ${r.inserted} · 줄 삭제 ${r.removed}`
-      + `${r.rewritten ? ` · 다시 씀 ${r.rewritten}` : ''}${r.unclassified ? ` · 종류 추정 ${r.unclassified}` : ''}${r.failed ? ` · 넣지 못함 ${r.failed}` : ''}`)).join(' | ')}`);
+      + `${r.rewritten ? ` · 다시 씀 ${r.rewritten}` : ''}${r.unclassified ? ` · 종류 추정 ${r.unclassified}` : ''}${r.failed ? ` · 넣지 못함 ${r.failed}` : ''}`)).join(' | '))}`);
   return results;
 }
 
@@ -433,7 +433,7 @@ async function ensureBuilt({ log = console.log, now = new Date() } = {}) {
     return { ran: 'full', ...(await rebuild({ full: true, log })) };
   }
   if (built !== ROW_VERSION) {
-    log(`🧾 히스토리를 판 ${built} → ${ROW_VERSION} 로 맞춘다 (기존 기록 이전 · 규칙 변경)`);
+    log(`🧾 히스토리를 판 ${val(built)} → ${val(ROW_VERSION)} 로 맞춘다 (기존 기록 이전 · 규칙 변경)`);
     return { ran: 'build', ...(await rebuild({ log })) };
   }
   // 판이 같다 — 최근 것만 본다. 0건이어도 한 줄 남긴다
@@ -442,7 +442,7 @@ async function ensureBuilt({ log = console.log, now = new Date() } = {}) {
   const added = results.reduce((n, r) => n + (r.inserted || 0), 0);
   const fixed = results.reduce((n, r) => n + (r.rewritten || 0), 0);
   const failed = results.filter((r) => r.error).map((r) => r.kind);
-  log(`🧾 히스토리 확인 (판 ${ROW_VERSION}, 최근 ${RECENT_CHECK_MS / 86400000}일): 원본 ${results.reduce((n, r) => n + (r.sources || 0), 0)} · 빠진 기록 추가 ${added} · 고침 ${fixed}${failed.length ? ` · 실패 ${failed.join(',')}` : ''}`);
+  log(`🧾 히스토리 확인 (판 ${val(ROW_VERSION)}, 최근 ${val(RECENT_CHECK_MS / 86400000)}일): 원본 ${val(results.reduce((n, r) => n + (r.sources || 0), 0))} · 빠진 기록 추가 ${val(added)} · 고침 ${val(fixed)}${val(failed.length ? ` · 실패 ${failed.join(',')}` : '')}`);
   return { ran: 'recent', complete: isComplete(results), results };
 }
 

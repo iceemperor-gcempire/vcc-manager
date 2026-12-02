@@ -5,7 +5,7 @@ const readline = require('readline');
 const unzipper = require('unzipper');
 const RestoreJob = require('../models/RestoreJob');
 const backupService = require('./backupService');
-const { errorMessage, logFields } = require('../utils/logError');
+const { errorMessage, logFields, val } = require('../utils/logError');
 const { ENCRYPTION_KEY } = backupService;
 
 // 복원 대상 컬렉션 — backup/restore 공유 단일 소스 (#588).
@@ -124,7 +124,7 @@ async function restoreOneDoc(doc, config, options, statistics) {
     }
     return true;
   } catch (docError) {
-    console.error(`${config.name} 문서 복구 오류: ${errorMessage(docError)}`);
+    console.error(`${val(config.name)} 문서 복구 오류: ${errorMessage(docError)}`);
     recordError(statistics, { type: 'db', collection: config.name, docId: docId ? String(docId) : undefined, message: docError.message });
     return false;
   }
@@ -165,7 +165,7 @@ async function restoreCollection(config, tempExtractDir, options, statistics) {
       try {
         doc = JSON.parse(trimmed);
       } catch (parseErr) {
-        console.error(`${config.name} NDJSON 파싱 오류: ${errorMessage(parseErr)}`);
+        console.error(`${val(config.name)} NDJSON 파싱 오류: ${errorMessage(parseErr)}`);
         recordError(statistics, { type: 'db', collection: config.name, message: `NDJSON 파싱 오류: ${parseErr.message}` });
         continue;
       }
@@ -330,7 +330,7 @@ async function executeRestore(jobId, zipPath, options = {}) {
       await backupService.executeBackup(snapshot._id);
       job.preRestoreSnapshotId = snapshot._id;
       await job.save();
-      console.log(`📸 복원 전 스냅샷 생성 완료: ${snapshot._id}`);
+      console.log(`📸 복원 전 스냅샷 생성 완료: ${val(snapshot._id)}`);
     } catch (snapErr) {
       job.snapshotWarning = `복원 전 스냅샷 생성 실패: ${snapErr.message} (롤백 스냅샷 없이 복원이 진행됩니다)`;
       await job.save();
@@ -382,7 +382,7 @@ async function executeRestore(jobId, zipPath, options = {}) {
             statistics.collectionsRestored[name] = restoredCount;
           }
         } catch (colError) {
-          console.error(`${name} 컬렉션 복구 오류: ${errorMessage(colError)}`);
+          console.error(`${val(name)} 컬렉션 복구 오류: ${errorMessage(colError)}`);
           recordError(statistics, { type: 'db', collection: name, message: `컬렉션 복구 오류: ${colError.message}` });
         }
       }
@@ -419,7 +419,7 @@ async function executeRestore(jobId, zipPath, options = {}) {
                 statistics.skipped++;
               }
             } catch (fileError) {
-              console.error(`파일 복구 오류 (${file}): ${errorMessage(fileError)}`);
+              console.error(`파일 복구 오류 (${val(file)}): ${errorMessage(fileError)}`);
               recordError(statistics, { type: 'file', dir, file, message: fileError.message });
             }
           }
@@ -436,9 +436,9 @@ async function executeRestore(jobId, zipPath, options = {}) {
       for (const c of CACHE_COLLECTIONS) {
         try {
           await c.model.deleteMany({});
-          console.log(`🧹 캐시 컬렉션 비움(완전 교체): ${c.name}`);
+          console.log(`🧹 캐시 컬렉션 비움(완전 교체): ${val(c.name)}`);
         } catch (cacheErr) {
-          console.error(`캐시 컬렉션 ${c.name} 정리 실패: ${errorMessage(cacheErr)}`);
+          console.error(`캐시 컬렉션 ${val(c.name)} 정리 실패: ${errorMessage(cacheErr)}`);
         }
       }
     }

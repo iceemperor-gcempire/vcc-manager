@@ -1,7 +1,7 @@
 const Group = require('../models/Group');
 const Workboard = require('../models/Workboard');
 const User = require('../models/User');
-const { logError } = require('../utils/logError');
+const { logError, val } = require('../utils/logError');
 
 // #740 / #743: 이미 삭제된 Group 의 ObjectId 를 가리키는 참조를 복구한다.
 //
@@ -77,7 +77,7 @@ async function repairDanglingGroupRefs() {
       await Workboard.updateOne({ _id: wb._id }, { $set: { allowedGroupIds: repair.next } });
       wbRepaired += 1;
       console.log(
-        `[Migration] "${wb.name}" 접근 그룹 복구 — 삭제된 참조 ${repair.dangling.length}개 → 기본 그룹`
+        `[Migration] "${val(wb.name)}" 접근 그룹 복구 — 삭제된 참조 ${val(repair.dangling.length)}개 → 기본 그룹`
       );
     }
 
@@ -98,10 +98,10 @@ async function repairDanglingGroupRefs() {
     }
 
     if (wbRepaired > 0) {
-      console.log(`[Migration] 작업판 dangling 접근 그룹 복구 (${wbRepaired}건)`);
+      console.log(`[Migration] 작업판 dangling 접근 그룹 복구 (${val(wbRepaired)}건)`);
     }
     if (userRepaired > 0) {
-      console.log(`[Migration] 사용자 dangling 그룹 참조 정리 (${userRepaired}명)`);
+      console.log(`[Migration] 사용자 dangling 그룹 참조 정리 (${val(userRepaired)}명)`);
     }
     return { workboards: wbRepaired, users: userRepaired };
   } catch (error) {

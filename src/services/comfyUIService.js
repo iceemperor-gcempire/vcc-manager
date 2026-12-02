@@ -1,27 +1,65 @@
 const axios = require('axios');
 const WebSocket = require('ws');
 const { v4: uuidv4 } = require('uuid');
-const { errorMessage, logError, logFields } = require('../utils/logError');
+const { errorMessage, logError, logFields, val } = require('../utils/logError');
 const { describeConnectionTarget } = require('../utils/connectionTarget');
 
-// ComfyUI 가 돌려준 오류에서 정해 둔 항목만 고른다 — 오류 종류 · 노드 번호와 종류 · 입력 이름.
-// 본문 원문(입력 값 · 선택지 목록 · 예외 문구)은 옮기지 않는다: 로그와 작업 기록, 사용자 화면까지 그대로 가기 때문이다 (#1410)
-const comfyIdent = (value) => (typeof value === 'string' && /^[\w .:-]{1,80}$/.test(value) ? value : null);
-function summarizeComfyError(data) {
+// ComfyUI 가 작업을 거절하며 돌려준 본문에서 진단에 쓸 것만 고른다 (#1410).
+// 본문의 글(입력 값 · 선택지 목록 · 예외 문구)은 옮기지 않는다 — 이 요약은 로그와 작업 기록, 사용자 화면까지 간다.
+// 그래서 응답이 준 글을 그대로 쓰지 않고, **우리가 아는 것과 맞춰 본 것만** 적는다:
+//   - 오류 종류: ComfyUI 가 쓰는 종류 이름 목록에 있는 것만 (그 밖은 other)
+//   - 노드 번호 · 입력 이름: 우리가 보낸 워크플로에 있는 것만. 노드 종류는 응답이 아니라 보낸 워크플로에서 읽는다
+const COMFY_ERROR_TYPES = new Set([
+  'prompt_no_outputs', 'prompt_outputs_failed_validation', 'invalid_prompt', 'missing_node_type',
+  'required_input_missing', 'bad_linked_input', 'return_type_mismatch', 'exception_during_inner_validation',
+  'invalid_input_type', 'value_smaller_than_min', 'value_bigger_than_max', 'value_not_in_list',
+  'custom_validation_failed', 'exception_during_validation', 'dependency_cycle',
+]);
+const MAX_SUMMARY_NODES = 10;
+const MAX_SUMMARY_ERRORS = 5;
+
+function summarizeComfyError(data, workflow) {
   try {
-    if (!data || typeof data !== 'object') return '';
+    if (!data || typeof data !== 'object' || Array.isArray(data)) return '';
+    const sent = workflow && typeof workflow === 'object' ? workflow : {};
+    const has = (obj, key) => typeof key === 'string' && Object.prototype.hasOwnProperty.call(obj, key);
+    const typeOf = (value) => (typeof value === 'string' && COMFY_ERROR_TYPES.has(value) ? value : 'other');
+    /** 보낸 워크플로에 있는 노드만 `번호 종류` 로. 종류는 보낸 워크플로의 값이다 */
+    const nodeText = (id) => {
+      const key = typeof id === 'number' ? String(id) : id;
+      if (!has(sent, key)) return null;
+      const classType = sent[key] && typeof sent[key].class_type === 'string' ? sent[key].class_type : '';
+      return `node ${key}${classType ? ` ${classType}` : ''}`;
+    };
+    const inputText = (id, name) => {
+      const key = typeof id === 'number' ? String(id) : id;
+      return has(sent, key) && sent[key] && sent[key].inputs && has(sent[key].inputs, name) ? name : null;
+    };
+
     const parts = [];
-    const type = comfyIdent(data.error?.type);
-    if (type) parts.push(`type=${type}`);
-    const nodeErrors = data.node_errors && typeof data.node_errors === 'object' ? Object.entries(data.node_errors) : [];
-    for (const [nodeId, info] of nodeErrors.slice(0, 10)) {
-      const items = (Array.isArray(info?.errors) ? info.errors.slice(0, 5) : [])
-        .map((e) => [comfyIdent(e?.type), comfyIdent(e?.extra_info?.input_name)].filter(Boolean).join(':'))
-        .filter(Boolean);
-      const classType = comfyIdent(info?.class_type);
-      parts.push(`node ${comfyIdent(String(nodeId)) || '?'}${classType ? ` ${classType}` : ''}${items.length ? ` [${items.join(', ')}]` : ''}`);
+    const top = data.error && typeof data.error === 'object' ? data.error : null;
+    if (top) {
+      const where = top.extra_info && typeof top.extra_info === 'object' ? nodeText(top.extra_info.node_id) : null;
+      parts.push(`type=${typeOf(top.type)}${where ? ` (${where})` : ''}`);
     }
-    if (nodeErrors.length > 10) parts.push(`…(노드 ${nodeErrors.length}개 중 10개)`);
+    const nodeErrors = data.node_errors && typeof data.node_errors === 'object' && !Array.isArray(data.node_errors) ? Object.keys(data.node_errors) : [];
+    let unknownNodes = 0;
+    for (const nodeId of nodeErrors.slice(0, MAX_SUMMARY_NODES)) {
+      const where = nodeText(nodeId);
+      if (!where) { unknownNodes += 1; continue; }
+      const info = data.node_errors[nodeId];
+      const errors = info && Array.isArray(info.errors) ? info.errors : [];
+      const items = errors.slice(0, MAX_SUMMARY_ERRORS).map((e) => {
+        const extra = e && e.extra_info && typeof e.extra_info === 'object' ? e.extra_info : {};
+        const input = inputText(nodeId, extra.input_name);
+        const linked = Array.isArray(extra.linked_node) ? nodeText(extra.linked_node[0]) : null;
+        return `${typeOf(e && e.type)}${input ? `:${input}` : ''}${linked ? ` ← ${linked}` : ''}`;
+      });
+      if (errors.length > MAX_SUMMARY_ERRORS) items.push(`…(${errors.length}건 중 ${MAX_SUMMARY_ERRORS}건)`);
+      parts.push(`${where}${items.length ? ` [${items.join(', ')}]` : ''}`);
+    }
+    if (unknownNodes) parts.push(`보낸 워크플로에 없는 노드 ${unknownNodes}개`);
+    if (nodeErrors.length > MAX_SUMMARY_NODES) parts.push(`…(노드 ${nodeErrors.length}개 중 ${MAX_SUMMARY_NODES}개)`);
     return parts.join(' · ');
   } catch {
     return '';
@@ -120,18 +158,18 @@ const processHistoryResult = async (serverUrl, history) => {
           orderedNodeIds.push(id);
         }
       }
-      console.log(`📋 Found ${outputNodeIds.length} output nodes (execution order preserved)`);
+      console.log(`📋 Found ${val(outputNodeIds.length)} output nodes (execution order preserved)`);
     } else {
       orderedNodeIds = outputNodeIds;
-      console.log(`📋 Found ${outputNodeIds.length} output nodes (default key order)`);
+      console.log(`📋 Found ${val(outputNodeIds.length)} output nodes (default key order)`);
     }
 
     for (const nodeId of orderedNodeIds) {
       const nodeOutput = history.outputs[nodeId];
-      console.log(`🔍 Node ${nodeId} output keys: ${Object.keys(nodeOutput || {}).join(', ')}`);
+      console.log(`🔍 Node ${val(nodeId)} output keys: ${val(Object.keys(nodeOutput || {}).join(', '))}`);
       
       if (nodeOutput.images) {
-        console.log(`🖼️ Node ${nodeId} has ${nodeOutput.images.length} images`);
+        console.log(`🖼️ Node ${val(nodeId)} has ${val(nodeOutput.images.length)} images`);
         
         for (const imageInfo of nodeOutput.images) {
           console.log(`⬇️ Downloading media: ${logFields({ filename: imageInfo?.filename, subfolder: imageInfo?.subfolder, type: imageInfo?.type })}`);
@@ -142,7 +180,7 @@ const processHistoryResult = async (serverUrl, history) => {
           const mediaType = getMediaTypeFromFilename(imageInfo.filename);
           const mimeType = getMimeType(imageInfo.filename);
           
-          console.log(`✅ Downloaded ${mediaType}: ${imageInfo.filename}, size: ${mediaResponse.data.byteLength} bytes, mime: ${mimeType}`);
+          console.log(`✅ Downloaded ${val(mediaType)}: ${val(imageInfo.filename)}, size: ${val(mediaResponse.data.byteLength)} bytes, mime: ${val(mimeType)}`);
           
           const mediaData = {
             buffer: Buffer.from(mediaResponse.data),
@@ -162,7 +200,7 @@ const processHistoryResult = async (serverUrl, history) => {
       }
       
       if (nodeOutput.gifs) {
-        console.log(`🎬 Node ${nodeId} has ${nodeOutput.gifs.length} gifs/videos`);
+        console.log(`🎬 Node ${val(nodeId)} has ${val(nodeOutput.gifs.length)} gifs/videos`);
         
         for (const gifInfo of nodeOutput.gifs) {
           console.log(`⬇️ Downloading gif/video: ${logFields({ filename: gifInfo?.filename, subfolder: gifInfo?.subfolder, type: gifInfo?.type })}`);
@@ -173,7 +211,7 @@ const processHistoryResult = async (serverUrl, history) => {
           const mediaType = getMediaTypeFromFilename(gifInfo.filename);
           const mimeType = getMimeType(gifInfo.filename);
           
-          console.log(`✅ Downloaded ${mediaType}: ${gifInfo.filename}, size: ${mediaResponse.data.byteLength} bytes, mime: ${mimeType}`);
+          console.log(`✅ Downloaded ${val(mediaType)}: ${val(gifInfo.filename)}, size: ${val(mediaResponse.data.byteLength)} bytes, mime: ${val(mimeType)}`);
           
           const mediaData = {
             buffer: Buffer.from(mediaResponse.data),
@@ -195,14 +233,14 @@ const processHistoryResult = async (serverUrl, history) => {
       // 오디오 출력 (#805) — SaveAudio / SaveAudioMP3 / SaveAudioOpus 는
       // `audio` 키로 [{filename, subfolder, type}] 을 돌려준다 (width/height 없음).
       if (nodeOutput.audio) {
-        console.log(`🔊 Node ${nodeId} has ${nodeOutput.audio.length} audio outputs`);
+        console.log(`🔊 Node ${val(nodeId)} has ${val(nodeOutput.audio.length)} audio outputs`);
 
         for (const audioInfo of nodeOutput.audio) {
           const mediaUrl = `${serverUrl}/view?filename=${encodeURIComponent(audioInfo.filename)}&subfolder=${encodeURIComponent(audioInfo.subfolder || '')}&type=${audioInfo.type || 'output'}`;
           const mediaResponse = await axios.get(mediaUrl, { responseType: 'arraybuffer' });
           const mimeType = getMimeType(audioInfo.filename);
 
-          console.log(`✅ Downloaded audio: ${audioInfo.filename}, size: ${mediaResponse.data.byteLength} bytes, mime: ${mimeType}`);
+          console.log(`✅ Downloaded audio: ${val(audioInfo.filename)}, size: ${val(mediaResponse.data.byteLength)} bytes, mime: ${val(mimeType)}`);
 
           audios.push({
             buffer: Buffer.from(mediaResponse.data),
@@ -214,14 +252,14 @@ const processHistoryResult = async (serverUrl, history) => {
       }
 
       if (!nodeOutput.images && !nodeOutput.gifs && !nodeOutput.audio) {
-        console.log(`ℹ️ Node ${nodeId} has no images, gifs or audio`);
+        console.log(`ℹ️ Node ${val(nodeId)} has no images, gifs or audio`);
       }
     }
   } else {
     console.warn('⚠️ No outputs in history');
   }
   
-  console.log(`🎉 Successfully processed ${images.length} images, ${videos.length} videos, ${audios.length} audios`);
+  console.log(`🎉 Successfully processed ${val(images.length)} images, ${val(videos.length)} videos, ${val(audios.length)} audios`);
   return { images, videos, audios };
 };
 
@@ -255,7 +293,7 @@ const cancelPrompt = async (serverUrl, promptId) => {
   } catch (error) {
     const status = error.response?.status;
     if (status !== 404 && status !== 405) {
-      console.error(`⚠️ ComfyUI 취소 요청 실패 (prompt ${promptId}): ${errorMessage(error)}`);
+      console.error(`⚠️ ComfyUI 취소 요청 실패 (prompt ${val(promptId)}): ${errorMessage(error)}`);
       return { action: 'none', reason: 'unreachable' };
     }
   }
@@ -264,7 +302,7 @@ const cancelPrompt = async (serverUrl, promptId) => {
     await axios.post(`${serverUrl}/queue`, { delete: [promptId] }, opts);
     return { action: 'dequeue-requested', reason: 'no-job-cancel-api' };
   } catch (error) {
-    console.error(`⚠️ ComfyUI 대기열 삭제 실패 (prompt ${promptId}): ${errorMessage(error)}`);
+    console.error(`⚠️ ComfyUI 대기열 삭제 실패 (prompt ${val(promptId)}): ${errorMessage(error)}`);
     return { action: 'none', reason: 'unreachable' };
   }
 };
@@ -282,7 +320,7 @@ const CANCEL_RETRY_AFTER_LOST_SUBMIT_MS = 5000;
  */
 const cancelAfterSubmitSettles = (serverUrl, submitting, requestedPromptId) => {
   const log = (id, outcome, note) => console.log(
-    `🚫 Prompt ${id} cancelled while submitting${note} — ComfyUI: ${outcome.action}${outcome.reason ? ` (${outcome.reason})` : ''}`
+    `🚫 Prompt ${val(id)} cancelled while submitting${val(note)} — ComfyUI: ${val(outcome.action)}${val(outcome.reason ? ` (${outcome.reason})` : '')}`
   );
   return submitting.then(
     async (response) => {
@@ -308,7 +346,7 @@ const submitWorkflow = async (serverUrl, workflowJson, progressCallback, executi
   if (signal?.aborted) throw cancelledError();
 
   console.log(`🔗 ComfyUI Service: Connecting to ${describeConnectionTarget(serverUrl)}`);
-  console.log(`🆔 Client ID: ${clientId}`);
+  console.log(`🆔 Client ID: ${val(clientId)}`);
 
   let ws = null;
   let handedOff = false;   // 대기 단계로 넘어가면 소켓 정리는 그쪽이 맡는다
@@ -382,7 +420,7 @@ const submitWorkflow = async (serverUrl, workflowJson, progressCallback, executi
     }
 
     const promptId = promptResponse.data.prompt_id;
-    console.log(`✅ Workflow submitted successfully, Prompt ID: ${promptId}`);
+    console.log(`✅ Workflow submitted successfully, Prompt ID: ${val(promptId)}`);
     console.log(`📊 Prompt response: ${logFields({ prompt_id: promptResponse.data?.prompt_id, number: promptResponse.data?.number })}`);
     handedOff = true;
 
@@ -461,7 +499,7 @@ const submitWorkflow = async (serverUrl, workflowJson, progressCallback, executi
           // 먼저 취소로 끝낸다 — ComfyUI 응답을 기다리는 사이 다른 신호(오류 · 완료)가 결말을 바꾸지 못하게
           safeReject(cancelledError());
           cancelPrompt(serverUrl, promptId).then((outcome) => {
-            console.log(`🚫 Prompt ${promptId} cancelled by user — ComfyUI: ${outcome.action}${outcome.reason ? ` (${outcome.reason})` : ''}`);
+            console.log(`🚫 Prompt ${val(promptId)} cancelled by user — ComfyUI: ${val(outcome.action)}${val(outcome.reason ? ` (${outcome.reason})` : '')}`);
           });
         };
         if (signal.aborted) onAbort();
@@ -479,7 +517,7 @@ const submitWorkflow = async (serverUrl, workflowJson, progressCallback, executi
             if (await tryCompleteFromHistory()) return;
             if (await isInComfyQueue()) {
               livenessFailures = 0;
-              console.log(`⏳ Prompt ${promptId} still in ComfyUI queue after ${timeoutSec}s — extending wait (#755)`);
+              console.log(`⏳ Prompt ${val(promptId)} still in ComfyUI queue after ${val(timeoutSec)}s — extending wait (#755)`);
               armLivenessTimer();
               return;
             }
@@ -490,7 +528,7 @@ const submitWorkflow = async (serverUrl, workflowJson, progressCallback, executi
               safeReject(new Error(`Workflow execution timeout (${timeoutSec}s) — ComfyUI unreachable during liveness check: ${checkError.message}`));
               return;
             }
-            console.warn(`⚠️ Liveness check failed (${livenessFailures}/3): ${errorMessage(checkError)} — retrying`);
+            console.warn(`⚠️ Liveness check failed (${val(livenessFailures)}/3): ${errorMessage(checkError)} — retrying`);
             armLivenessTimer();
           }
         }, executionTimeout);
@@ -500,7 +538,7 @@ const submitWorkflow = async (serverUrl, workflowJson, progressCallback, executi
       // WS 가 끊겨도 실패시키지 않고 history/queue 폴링으로 재매칭 (#755)
       const startPolling = (reason) => {
         if (settled || pollTimer) return;
-        console.log(`🔁 ${reason} — switching to history polling for prompt ${promptId} (#755)`);
+        console.log(`🔁 ${val(reason)} — switching to history polling for prompt ${val(promptId)} (#755)`);
         pollTimer = setInterval(async () => {
           if (settled) return;
           try {
@@ -533,7 +571,7 @@ const submitWorkflow = async (serverUrl, workflowJson, progressCallback, executi
 
           if (message.type === 'executing' && message.data.prompt_id === promptId && message.data.node === null) {
             try {
-              console.log(`📚 Fetching history for prompt ${promptId}...`);
+              console.log(`📚 Fetching history for prompt ${val(promptId)}...`);
               if (!(await tryCompleteFromHistory())) {
                 // 히스토리 반영 직전 race — 폴링으로 마저 수거
                 startPolling('History not ready at completion signal');
@@ -569,9 +607,9 @@ const submitWorkflow = async (serverUrl, workflowJson, progressCallback, executi
     if (!handedOff && ws) { try { ws.close(); } catch (_) { /* already closed */ } }
     if (error.code === 'ERR_CANCELED' && signal?.aborted) throw error;   // 취소는 제출 실패가 아니다 (#1327)
     // 400 등의 원인(검증 종류 · 어느 노드의 어느 입력인지)은 남기되, 응답 본문을 통째로 옮기지 않는다 (#1410)
-    const cause = summarizeComfyError(error.response?.data);
+    const cause = summarizeComfyError(error.response?.data, workflowJson);
     if (cause) {
-      console.error(`❌ ComfyUI 거절 사유: ${cause}`);
+      console.error(`❌ ComfyUI 거절 사유: ${val(cause)}`);
     }
     throw new Error(`Failed to submit workflow: ${errorMessage(error)}${cause ? ` | ${cause}` : ''}`);
   }
@@ -762,7 +800,7 @@ const uploadImage = async (serverUrl, imageBuffer, filename, contentType = 'imag
     });
     form.append('overwrite', 'true');
 
-    console.log(`📤 Uploading file to ComfyUI: ${filename} (${contentType})`);
+    console.log(`📤 Uploading file to ComfyUI: ${val(filename)} (${val(contentType)})`);
 
     const response = await axios.post(`${serverUrl}/upload/image`, form, {
       headers: {
