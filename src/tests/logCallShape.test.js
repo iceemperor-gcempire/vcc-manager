@@ -145,7 +145,10 @@ describe('규칙이 잡는 것 · 넘기는 것', () => {
     ['function report() { log(body); } const { log = console.log } = opts; report();', '인자가 글이 아니다'],
     ["function other() { const log = (id, r, tail) => id; log(a, b, 'c'); }", '인자가 3개'],
     ['({ log = console.log } = opts); log(body);', '인자가 글이 아니다'],
-    ["let { logError: le } = require('../utils/logError'); le(`본문 ${body}`, err);", '값을 글에 직접 끼워 넣는다'],
+    ["let { val: v } = require('../utils/logError'); v = JSON.stringify; console.log(`본문 ${v(body)}`);", '값을 글에 직접 끼워 넣는다'],
+    ["var { val: w } = require('../utils/logError'); console.log(`본문 ${w(body)}`);", '값을 글에 직접 끼워 넣는다'],
+    ["const le3 = require(`../utils/logError`).logError; le3(body, err);", '인자가 글이 아니다'],
+    ['const c2 = require(`node:console`); c2.error(body);', 'console 모듈을 가져온다'],
     ['const { logError: le2 } = require(`../utils/logError`); le2(`본문 ${body}`, err);', '값을 글에 직접 끼워 넣는다'],
     ['function f(console) { globalThis.console.log(body); }', 'console 을 전역 객체에서 꺼내 쓴다'],
     ['function run(opts) { if (opts) { const { log = console.log } = opts; log(`id=${id}`); } }', '값을 글에 직접 끼워 넣는다'],
@@ -178,7 +181,8 @@ describe('규칙이 잡는 것 · 넘기는 것', () => {
     expect(from('../utils/logError', 'src/a.js')).toBe(1);                      // src/a.js 에서 ../utils 는 저장소 밖 utils 다
     expect(from('../utils/logError', 'mcp-server/src/tools/a.js')).toBe(1);       // ESM 에서 확장자 없는 경로는 불러오지 못한다
     expect(from('../utils/logError.js', 'mcp-server/src/tools/a.js')).toBe(0);    // MCP 서버는 자기 사본을, 확장자까지 적어 쓴다
-    expect(from('../../../src/utils/logError.js', 'mcp-server/src/tools/a.js')).toBe(0);
+    expect(from('../../../src/utils/logError.js', 'mcp-server/src/tools/a.js')).toBe(1);   // 백엔드 파일은 MCP 이미지에 없다
+    expect(from('../../mcp-server/src/utils/logError', 'src/services/a.js')).toBe(1);
   });
 
   test('다른 이름으로 가져온 logFields 에도 같은 규칙을 적용한다', () => {

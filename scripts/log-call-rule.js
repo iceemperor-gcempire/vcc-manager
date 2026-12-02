@@ -92,11 +92,12 @@ function importedFrom(scope, name, fromRel) {
   if (binding.path.isVariableDeclarator() && binding.kind === 'const' && node.id.type === 'Identifier' && node.init
     && node.init.type === 'MemberExpression' && !node.init.computed && node.init.property.type === 'Identifier'
     && node.init.object.type === 'CallExpression' && node.init.object.callee.type === 'Identifier' && node.init.object.callee.name === 'require'
-    && !binding.path.scope.getBinding('require') && node.init.object.arguments.length === 1 && node.init.object.arguments[0].type === 'StringLiteral') {
-    const mod = moduleName(node.init.object.arguments[0].value, fromRel);
+    && !binding.path.scope.getBinding('require') && node.init.object.arguments.length === 1 && plainString(node.init.object.arguments[0]) !== null) {
+    const mod = moduleName(plainString(node.init.object.arguments[0]), fromRel);
     return mod ? { module: mod, imported: node.init.property.name } : null;
   }
-  if (binding.path.isVariableDeclarator() && node.id.type === 'ObjectPattern') {
+  // const 로 가져온 것만 믿는다 — let · var 는 뒤에서 다른 함수로 바뀔 수 있다
+  if (binding.path.isVariableDeclarator() && binding.kind === 'const' && node.id.type === 'ObjectPattern') {
     const init = node.init;
     const isRequire = init && init.type === 'CallExpression' && init.callee.type === 'Identifier' && init.callee.name === 'require'
       && !binding.path.scope.getBinding('require') && init.arguments.length === 1 && plainString(init.arguments[0]) !== null;
@@ -109,7 +110,9 @@ function importedFrom(scope, name, fromRel) {
   return null;
 }
 
-const isListed = (table, from) => !!from && Array.isArray(table[from.module]) && table[from.module].includes(from.imported);
+/** 이 파일이 그 모듈의 함수를 쓸 수 있는가 — MCP 서버는 자기 사본만 쓴다 (백엔드 파일은 MCP 이미지에 없다) */
+const sameArea = (fromRel, mod) => fromRel.startsWith('mcp-server/') === mod.startsWith('mcp-server/');
+const isListed = (table, from, fromRel) => !!from && sameArea(fromRel, from.module) && Array.isArray(table[from.module]) && table[from.module].includes(from.imported);
 
 /**
  * 소스 한 벌에서 규칙에 어긋나는 로그 호출을 찾는다.
@@ -126,7 +129,7 @@ function findLogCallViolations(code, rel = 'src/services/example.js') {
   const isFormatterCall = (path_) => {
     const node = path_.node;
     return (node.type === 'CallExpression' || node.type === 'OptionalCallExpression') && node.callee.type === 'Identifier'
-      && isListed(FORMATTERS, importedFrom(path_.scope, node.callee.name, rel));
+      && isListed(FORMATTERS, importedFrom(path_.scope, node.callee.name, rel), rel);
   };
 
   /** 글인가 — 문자열, 또는 끼워 넣는 자리가 전부 정해 둔 함수 호출인 템플릿 */
@@ -144,7 +147,7 @@ function findLogCallViolations(code, rel = 'src/services/example.js') {
         // 이름이 아니라 무엇을 가리키는지를 본다 — 다른 이름으로 가져온 logFields 도, 철자만 같은 객체 키도 가린다
         if (!i.isReferencedIdentifier()) return;
         const from = importedFrom(i.scope, i.node.name, rel);
-        if (!isListed(FORMATTERS, from) || from.imported !== 'logFields') return;
+        if (!isListed(FORMATTERS, from, rel) || from.imported !== 'logFields') return;
         const call = i.parent;
         const isCall = call.type === 'CallExpression' || call.type === 'OptionalCallExpression';
         const named = isCall && call.callee === i.node && call.arguments.length === 1
@@ -200,13 +203,13 @@ function findLogCallViolations(code, rel = 'src/services/example.js') {
     'CallExpression|OptionalCallExpression'(p) {
       const callee = p.node.callee;
       if (callee.type === 'Identifier' && callee.name === 'require' && !p.scope.getBinding('require')
-        && p.node.arguments[0]?.type === 'StringLiteral' && /^(node:)?console$/.test(p.node.arguments[0].value)) {
+        && p.node.arguments[0] && p.node.arguments[0].type !== 'SpreadElement' && /^(node:)?console$/.test(plainString(p.node.arguments[0]) ?? '')) {
         report(p.node, 'console 모듈을 가져온다');
         return;
       }
       const args = p.get('arguments');
       // logError(글, err) · logWarn(글, err)
-      if (callee.type === 'Identifier' && isListed(LOG_FUNCTIONS, importedFrom(p.scope, callee.name, rel))) {
+      if (callee.type === 'Identifier' && isListed(LOG_FUNCTIONS, importedFrom(p.scope, callee.name, rel), rel)) {
         if (args.length === 0 || args[0].node.type === 'SpreadElement') { report(p.node, '첫 인자가 글이 아니다'); return; }
         checkText(args[0], p.node);
         return;
