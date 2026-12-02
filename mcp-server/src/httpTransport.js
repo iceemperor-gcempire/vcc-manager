@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import { createMcpExpressApp } from '@modelcontextprotocol/sdk/server/express.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { isInitializeRequest } from '@modelcontextprotocol/sdk/types.js';
@@ -67,6 +67,26 @@ export function mediaBaseUrlWarning(env = process.env) {
   ].join('\n');
 }
 
+/** 키의 지문 — 세션에 키 자체를 하나 더 들고 있지 않고 지문만 견준다 */
+const keyDigest = (apiKey) => createHash('sha256').update(String(apiKey)).digest();
+
+const SESSION_KEY_MESSAGE = 'Authorization header with the Bearer token (VCC API Key) that opened this session is required';
+
+/**
+ * 이미 열린 세션으로 온 요청이 세션을 연 쪽의 것인지 확인한다 (#1414).
+ * 세션 번호는 열쇠가 아니다 — 번호만 알아서는 그 세션(과 세션을 연 키의 권한)을 쓸 수 없어야 한다.
+ * 요청마다 세션을 연 키와 같은 키를 실어 와야 받는다. 어긋나면 401 이고 세션은 그대로 둔다
+ * (남이 번호를 맞혀 보는 것으로 주인의 세션이 닫히지 않게).
+ * @returns {boolean} 401 로 응답했으면 true
+ */
+function rejectIfNotOwner(req, session, res) {
+  const apiKey = extractBearerToken(req);
+  const owner = session.keyDigest;
+  if (apiKey && owner && timingSafeEqual(keyDigest(apiKey), owner)) return false;
+  res.status(401).json({ error: SESSION_KEY_MESSAGE });
+  return true;
+}
+
 const REJECTED_KEY_MESSAGE = 'VCC API Key 가 거부됐습니다 (폐기·교체됐거나 잘못된 키). 새 키로 다시 연결하세요.';
 
 /**
@@ -104,6 +124,7 @@ export function createHttpApp({ checkKey = checkApiKey } = {}) {
         res.status(404).json({ error: 'Session not found' });
         return;
       }
+      if (rejectIfNotOwner(req, session, res)) return;
       if (await rejectIfKeyRevoked(sessions, sessionId, session, res)) return;
       await session.transport.handleRequest(req, res, req.body);
       return;
@@ -135,7 +156,7 @@ export function createHttpApp({ checkKey = checkApiKey } = {}) {
       eventStore,
       onsessioninitialized: (sessionId) => {
         // Store session when initialized (avoids race condition with transport.sessionId)
-        sessions.set(sessionId, { transport, server: mcpServer, state });
+        sessions.set(sessionId, { transport, server: mcpServer, state, keyDigest: keyDigest(apiKey) });
       },
     });
 
@@ -164,6 +185,7 @@ export function createHttpApp({ checkKey = checkApiKey } = {}) {
       res.status(404).json({ error: 'Session not found' });
       return;
     }
+    if (rejectIfNotOwner(req, session, res)) return;
     if (await rejectIfKeyRevoked(sessions, sessionId, session, res)) return;
 
     await session.transport.handleRequest(req, res);
@@ -182,6 +204,8 @@ export function createHttpApp({ checkKey = checkApiKey } = {}) {
       res.status(404).json({ error: 'Session not found' });
       return;
     }
+    // 세션을 닫는 것도 연 쪽만 할 수 있다
+    if (rejectIfNotOwner(req, session, res)) return;
 
     await session.transport.handleRequest(req, res);
   });

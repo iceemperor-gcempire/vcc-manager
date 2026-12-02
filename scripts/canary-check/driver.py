@@ -178,11 +178,16 @@ def mcp(body, sid=None, label='mcp'):
     if sid: h['mcp-session-id'] = sid
     return raw('POST', MCP, body, h, label)
 mcp_seen = []
+MCP_OWNER = (None, None)
 c, r, rh = mcp({'jsonrpc': '2.0', 'id': 1, 'method': 'initialize', 'params': {'protocolVersion': '2025-03-26', 'capabilities': {}, 'clientInfo': {'name': 'canary', 'version': '0'}}}, label='mcp-init')
 sid = rh.get('mcp-session-id') or rh.get('Mcp-Session-Id')
 if sid:
     mcp({'jsonrpc': '2.0', 'method': 'notifications/initialized'}, sid, 'mcp-inited')
     mcp({'jsonrpc': '2.0', 'id': 2, 'method': 'tools/call', 'params': {'name': 'list_workboards', 'arguments': {}}}, sid, 'mcp-list')
+    # 세션 번호만으로는 그 세션을 쓸 수 없다 — 키 없이, 다른 키(범용 키)로 불러 본다
+    no_key = raw('POST', MCP, {'jsonrpc': '2.0', 'id': 20, 'method': 'tools/call', 'params': {'name': 'list_workboards', 'arguments': {}}}, {'mcp-session-id': sid, 'Accept': 'application/json, text/event-stream'}, 'mcp-nokey')[0]
+    other_key = raw('POST', MCP, {'jsonrpc': '2.0', 'id': 21, 'method': 'tools/call', 'params': {'name': 'list_workboards', 'arguments': {}}}, {'mcp-session-id': sid, 'Authorization': 'Bearer ' + DYN['API_KEY'], 'Accept': 'application/json, text/event-stream'}, 'mcp-otherkey')[0]
+    MCP_OWNER = (no_key, other_key)
     b = boards['OpenAI Compatible-text'][0]
     for m in ('e500', 'e401', 'garbage', 'ok'):
         mode(m)
@@ -227,6 +232,7 @@ if done_image != 2: problems.append('정상 이미지 작업 %d/2' % done_image)
 if failed_image != 6: problems.append('실패 이미지 작업 %d/6' % failed_image)
 if not sid or mcp_calls != 4: problems.append('MCP 도구 호출(정상 1 · 실패 3) %d/4' % mcp_calls)
 if bst != 'completed': problems.append('백업이 끝나지 않았다')
+if not sid or MCP_OWNER != (401, 401): problems.append('MCP 세션 주인 확인 실패 (키 없이 %s · 다른 키로 %s — 기대 401 · 401)' % (MCP_OWNER if sid else ('?', '?')))
 if LOGOUT_SCOPE != (204, 401, 200): problems.append('로그아웃 범위 확인 실패 (로그아웃 %s · 로그아웃한 토큰 %s · 같은 계정의 다른 토큰 %s — 기대 204 · 401 · 200)' % LOGOUT_SCOPE)
 if ADMIN_GATE != (403, 0, 200, 2, 401): problems.append('관리자 문 확인 실패 (가입만 한 계정 %s · 명령 %s · 명령 뒤 %s · 표시 없이 실행 %s · 로그아웃 뒤 %s — 기대 403 · 0 · 200 · 2 · 401)' % ADMIN_GATE)
 if not any(l == 'forgot-ok' and c == 200 for l, c in steps): problems.append('재설정 메일을 보내지 못했다')
