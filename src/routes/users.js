@@ -113,9 +113,21 @@ router.put('/password', requireAuth, async (req, res) => {
 
     user.password = newPassword; // pre-save 미들웨어가 bcrypt 해시
     // 지금까지 발급한 로그인 토큰을 전부 끊고(다른 기기), 이 화면이 계속 쓸 새 토큰을 돌려준다 (#1413).
-    // 비밀번호 저장과 같은 쓰기다: 하나만 되고 하나는 안 되는 일이 없다
+    // 비밀번호 저장과 같은 쓰기다: 하나만 되고 하나는 안 되는 일이 없다.
+    // 읽은 뒤에 세대가 바뀌었으면(다른 요청이 먼저 끊었다) 저장하지 않는다 — 그대로 저장하면 돌려주는 새 토큰의
+    // 번호가 저장된 번호와 어긋나고, 그 사이의 끊기를 새 토큰이 덮게 된다
+    const readVersion = Number.isInteger(user.tokenVersion) ? user.tokenVersion : 0;
+    user.$where = { tokenVersion: readVersion };
     user.revokeAllSessionsOnSave();
-    await user.save();
+    try {
+      await user.save();
+    } catch (saveError) {
+      // 조건에 맞는 문서가 없었다 = 읽은 뒤에 세대가 바뀌었다 (Mongoose 는 이것을 두 가지 이름으로 알린다)
+      if (saveError?.name === 'VersionError' || saveError?.name === 'DocumentNotFoundError') {
+        return res.status(409).json({ message: '로그인 상태가 바뀌었습니다. 다시 로그인한 뒤 시도해 주세요.' });
+      }
+      throw saveError;
+    }
 
     res.json({ message: '비밀번호가 변경되었습니다', token: generateJWT(user) });
   } catch (error) {

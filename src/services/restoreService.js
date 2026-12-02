@@ -486,7 +486,7 @@ async function executeRestore(jobId, zipPath, options = {}) {
 
     // 들어온 사용자 문서의 관리자 상태를 지금 설정에 맞추고, 복원 전의 로그인 토큰을 끊는다 (#1413)
     // 실패하면 복원을 끝난 것으로 적지 않는다 — 백업의 관리자 표시와 옛 로그인이 그대로 남은 채 쓰이면 안 된다
-    if (!options.skipDatabase) await require('../migrations/verifyExistingAdmins').reconcileAdminsAfterRestore();
+    if (!options.skipDatabase) await require('../migrations/verifyExistingAdmins').reconcileAdminsAfterRestore(options.sessionEpoch);
 
     await job.complete(statistics);
 

@@ -196,6 +196,26 @@ describe('세대를 올리는 자리', () => {
     expect(user.tokenVersion).toBe(4);
   });
 
+  test('비밀번호 변경: 읽은 번호가 저장 조건에 들어간다 — 그 사이 다른 요청이 번호를 올렸으면 저장되지 않는다', async () => {
+    const user = stored({ password: 'stored-hash-placeholder' });   // 번호 3 을 읽었다
+    let seen = null;
+    const original = RealUser.collection.updateOne;
+    RealUser.collection.updateOne = async (filter, update) => { seen = { filter, update }; return { acknowledged: true, matchedCount: 0, modifiedCount: 0 }; };
+    try {
+      user.$where = { tokenVersion: 3 };
+      user.revokeAllSessionsOnSave();
+      user.nickname = 'changed';
+      await expect(user.save()).rejects.toMatchObject({ name: expect.stringMatching(/^(VersionError|DocumentNotFoundError)$/) });
+    } finally {
+      RealUser.collection.updateOne = original;
+    }
+    expect(String(seen.filter._id)).toBe('5f00000000000000000000aa');
+    expect(seen.filter.tokenVersion).toBe(3);
+    expect(seen.update.$inc.tokenVersion).toBe(1);
+    // 저장이 됐다면 새 토큰의 번호는 저장된 번호(읽은 번호 + 1)와 같다
+    expect(jwt.decode(generateJWT(user)).tv).toBe(4);
+  });
+
   test('승인 거절은 거절과 같은 쓰기에서 그 계정의 토큰을 끊는다', () => {
     const user = stored({});
     user.save = jest.fn(async () => user);
@@ -209,9 +229,12 @@ describe('세대를 올리는 자리', () => {
     const reset = read('routes/auth.js').split("router.post('/reset-password'")[1];
     expect(reset).toMatch(/user\.revokeAllSessionsOnSave\(\);\s*\n\s*await user\.save\(\);/);
     const password = read('routes/users.js').split("router.put('/password'")[1];
-    expect(password).toMatch(/user\.revokeAllSessionsOnSave\(\);\s*\n\s*await user\.save\(\);/);
+    expect(password).toMatch(/user\.revokeAllSessionsOnSave\(\);\s*\n\s*try \{\s*\n\s*await user\.save\(\);/);
     // 비밀번호를 바꾼 화면은 새 토큰을 받아 이어 간다
     expect(password).toMatch(/token: generateJWT\(user\)/);
+    // 읽은 뒤에 세대가 바뀌었으면 저장하지 않는다 — 저장 조건에 읽은 번호를 넣는다
+    expect(password).toMatch(/user\.\$where = \{ tokenVersion: readVersion \};/);
+    expect(password).toMatch(/VersionError[\s\S]{0,120}status\(409\)/);
     // 따로 한 번 더 쓰는 방식은 쓰지 않는다
     expect(read('routes/auth.js') + read('routes/users.js') + read('routes/admin.js') + read('models/User.js')).not.toMatch(/revokeAllSessions\(/);
   });
@@ -225,7 +248,8 @@ describe('세대를 올리는 자리', () => {
     const user = stored({ sessionEpoch: 'e1' });
     user.lastLogin = new Date();
     const [, update] = user.$__delta();
-    expect(Object.keys(update.$set)).not.toEqual(expect.arrayContaining(['tokenVersion', 'sessionEpoch']));
+    expect(Object.keys(update.$set)).not.toContain('tokenVersion');
+    expect(Object.keys(update.$set)).not.toContain('sessionEpoch');
     expect(update.$inc && 'tokenVersion' in update.$inc).toBeFalsy();
   });
 
@@ -246,7 +270,7 @@ describe('세대를 올리는 자리', () => {
 
   test('복원 뒤 관리자 상태 맞추기는 끝난 것으로 적기 전에 하고, 실패를 삼키지 않는다', () => {
     const restore = read('services/restoreService.js');
-    const reconcile = restore.indexOf('reconcileAdminsAfterRestore()');
+    const reconcile = restore.indexOf('reconcileAdminsAfterRestore(options.sessionEpoch)');
     expect(reconcile).toBeGreaterThan(0);
     expect(restore.indexOf('await job.complete(statistics);')).toBeGreaterThan(reconcile);
     expect(restore.slice(reconcile - 200, reconcile)).not.toMatch(/try \{\s*$/);
@@ -266,12 +290,20 @@ describe('reconcileAdminsAfterRestore — 복원 뒤 관리자 상태를 지금 
 
   test('백업의 관리자는 확인으로 넘기고, 지금 목록에 없는 관리자 표시는 끈다 — 그 밖의 것은 건드리지 않는다', async () => {
     const { User: Model, reconcileAdminsAfterRestore } = load();
-    await expect(reconcileAdminsAfterRestore()).resolves.toEqual({ verified: 1, demoted: 1 });
+    await expect(reconcileAdminsAfterRestore('epoch-now')).resolves.toEqual({ verified: 1, demoted: 1, stamped: 1 });
     expect(Model.updateMany.mock.calls).toEqual([
       [{ isAdmin: true, isEmailVerified: { $ne: true } }, { $set: { isEmailVerified: true } }],
       // 목록은 소문자로 맞춰 견준다. 끄는 것은 관리자 표시뿐이다 — 계정을 지우거나 승인을 바꾸지 않는다
       [{ isAdmin: true, email: { $nin: ['owner@example.com', 'second@example.com'] } }, { $set: { isAdmin: false } }],
+      // 복원이 넣지 않은 계정(백업에 없던 계정 · 건너뛴 계정)의 로그인도 끊는다
+      [{ sessionEpoch: { $ne: 'epoch-now' } }, { $set: { sessionEpoch: 'epoch-now' } }],
     ]);
+  });
+
+  test('복원 세대를 받지 못했으면 계정의 세대를 건드리지 않는다 (빈 값으로 덮지 않는다)', async () => {
+    const { User: Model, reconcileAdminsAfterRestore } = load();
+    await expect(reconcileAdminsAfterRestore()).resolves.toEqual({ verified: 1, demoted: 1, stamped: 0 });
+    expect(Model.updateMany).toHaveBeenCalledTimes(2);
   });
 
   test('중간에 실패하면 던진다 — 조용히 넘어가지 않는다', async () => {
