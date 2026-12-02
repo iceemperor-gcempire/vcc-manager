@@ -13,7 +13,8 @@ const api = axios.create({
 
 api.interceptors.request.use(
   (config) => {
-    const token = Cookies.get('token');
+    // noLogin: 지금의 로그인과 무관한 요청 — 토큰을 싣지 않고, 401 이 와도 지금의 로그인을 지우지 않는다 (#1415)
+    const token = config.noLogin ? null : Cookies.get('token');
     if (token) {
       config.headers.Authorization = `Bearer ${token}`;
     }
@@ -59,7 +60,7 @@ api.interceptors.response.use(
       // 옛 토큰으로 보냈던 요청의 401 이 늦게 도착해도 새 로그인을 지우지 않는다 (#1413)
       const sent = String(error.config?.headers?.Authorization || '').replace('Bearer ', '');
       const current = Cookies.get('token') || '';
-      if (!sent || sent === current) {
+      if (!error.config?.noLogin && (!sent || sent === current)) {
         Cookies.remove('token');
         window.location.href = '/login';
       }
@@ -83,7 +84,7 @@ export const authAPI = {
   // 실패는 AuthContext 가 알린다 (로그인 상태를 지우지 않고)
   logout: () => api.post('/auth/logout', undefined, { skipErrorToast: true }),
   // Google 로그인을 마친 브라우저가 로그인 토큰을 한 번 꺼내 간다 (#1415) — 결과는 콜백 화면이 알린다
-  completeGoogleLogin: () => api.post('/auth/google/complete', undefined, { skipErrorToast: true }),
+  completeGoogleLogin: () => api.post('/auth/google/complete', undefined, { skipErrorToast: true, noLogin: true }),
   getStatus: () => api.get('/auth/status'),
   signup: (data) => api.post('/auth/signup', data),
   signin: (data) => api.post('/auth/signin', data),

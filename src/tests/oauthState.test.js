@@ -179,7 +179,9 @@ describe('로그인 토큰 전달 — 주소가 아니라 그 브라우저에 �
     const ok = await request(app).post('/take').set('Cookie', `${HANDOFF_COOKIE}=aaa.bbb.ccc`);
     expect(ok.body).toEqual({ token: 'aaa.bbb.ccc' });
     expect(ok.headers['set-cookie'].some((item) => item.startsWith(`${HANDOFF_COOKIE}=;`))).toBe(true);
-    expect((await request(app).post('/take')).body).toEqual({ token: null });
+    const empty = await request(app).post('/take');
+    expect(empty.body).toEqual({ token: null });
+    expect(empty.headers['set-cookie']).toBeUndefined(); // 빈 요청은 쿠키를 건드리지 않는다
     expect((await request(app).post('/take').set('Cookie', `${HANDOFF_COOKIE}=aaa.bbb.ccc; ${HANDOFF_COOKIE}=ddd.eee.fff`)).body).toEqual({ token: null });
     expect((await request(app).post('/take').set('Cookie', `${HANDOFF_COOKIE}=not-a-token`)).body).toEqual({ token: null });
   });
@@ -261,6 +263,11 @@ describe('소스 검사 — Google 로그인 경로는 state 확인 뒤에만 �
     const screen = fs.readFileSync(path.join(ROOT, 'frontend/src/pages/AuthCallback.js'), 'utf8');
     expect(screen).not.toMatch(/location\.(hash|search|href)|get\('token'\)|URLSearchParams\(/);
     expect(screen).toMatch(/authAPI\.completeGoogleLogin\(\)/);
+    // 꺼내는 요청은 지금의 로그인과 무관하다 — 401 이 와도 이미 해 둔 로그인을 지우지 않는다
+    const client = fs.readFileSync(path.join(ROOT, 'frontend/src/services/api.js'), 'utf8');
+    expect(client).toMatch(/completeGoogleLogin: \(\) => api\.post\('\/auth\/google\/complete', undefined, \{ skipErrorToast: true, noLogin: true \}\)/);
+    expect(client).toMatch(/if \(!error\.config\?\.noLogin && \(!sent \|\| sent === current\)\)/);
+    expect(fs.readFileSync(path.join(ROOT, 'src/middleware/backupLock.js'), 'utf8')).toMatch(/req\.path === '\/auth\/google\/complete'/);
     // login(…) 에 토큰을 넘기는 화면은 로그인 · 가입 · 이 콜백뿐이다 — 주소에서 읽은 값을 넘기는 화면이 생기면 여기서 걸린다
     const callers = listSourceFiles(['frontend/src']).filter((file) => !/\.test\.js$/.test(file) && /\blogin\(/.test(fs.readFileSync(file, 'utf8'))).map(rel).sort();
     expect(callers).toEqual(expect.arrayContaining(['frontend/src/pages/AuthCallback.js']));

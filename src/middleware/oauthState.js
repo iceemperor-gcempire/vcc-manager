@@ -98,7 +98,8 @@ function takeLoginHandoff(req, res) {
   const secure = isSecure(req);
   const name = cookieName(HANDOFF_COOKIE, secure);
   const token = readCookie(req, name);
-  res.clearCookie(name, cookieOptions(secure, 'strict'));
+  // 맡긴 것이 실려 온 요청에서만 지운다 — 다른 사이트가 보낸 빈 요청이 진행 중인 로그인을 끊지 못하게
+  if (token !== null) res.clearCookie(name, cookieOptions(secure, 'strict'));
   return typeof token === 'string' && token.length <= 4096 && TOKEN_SHAPE.test(token) ? token : null;
 }
 
