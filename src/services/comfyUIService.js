@@ -334,20 +334,20 @@ const CANCEL_RETRY_AFTER_LOST_SUBMIT_MS = 5000;
  * - 응답이 끊기면 접수됐는지 알 수 없다. 우리가 보낸 id 로 취소하고, 취소할 것이 없었다면 잠시 뒤 한 번 더 본다
  */
 const cancelAfterSubmitSettles = (serverUrl, submitting, requestedPromptId) => {
-  const log = (id, outcome, note) => console.log(
+  const reportCancel = (id, outcome, note) => console.log(
     `🚫 Prompt ${val(id)} cancelled while submitting${val(note)} — ComfyUI: ${val(outcome.action)}${val(outcome.reason ? ` (${outcome.reason})` : '')}`
   );
   return submitting.then(
     async (response) => {
       const id = response?.data?.prompt_id;
-      log(id, await cancelPrompt(serverUrl, id), '');
+      reportCancel(id, await cancelPrompt(serverUrl, id), '');
     },
     async () => {
       const first = await cancelPrompt(serverUrl, requestedPromptId);
-      log(requestedPromptId, first, ' (submit response lost)');
+      reportCancel(requestedPromptId, first, ' (submit response lost)');
       if (first.reason !== 'not-in-queue') return;
       await new Promise((resolve) => { const t = setTimeout(resolve, CANCEL_RETRY_AFTER_LOST_SUBMIT_MS); t.unref?.(); });
-      log(requestedPromptId, await cancelPrompt(serverUrl, requestedPromptId), ' (retry)');
+      reportCancel(requestedPromptId, await cancelPrompt(serverUrl, requestedPromptId), ' (retry)');
     }
   );
 };

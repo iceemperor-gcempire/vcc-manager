@@ -1,7 +1,7 @@
 // 로그 호출 규칙 (#1410) — 서버로 도는 코드(src/, mcp-server/src/)의 로그 호출을 소스에서 확인한다.
 //
 // 규칙은 하나다: **로그 글에 끼워 넣는 값은 정해 둔 함수를 거친다.**
-//   - 로그 호출: console.log/info/warn/error/debug(글), 기본값으로 받은 log(글), logError(글, err) · logWarn(글, err)
+//   - 로그 호출: console.log/info/warn/error/debug(글), log(글) — 이름이 log 인 함수는 모두 로그 함수로 본다, logError(글, err) · logWarn(글, err)
 //   - 글: 문자열, 또는 `${…}` 자리가 전부 정해 둔 함수 호출인 템플릿
 //   - 정해 둔 함수: FORMATTERS 의 모듈에서 가져온 이름 (이름이 같은 다른 함수는 안 된다 — 어디서 가져왔는지를 본다)
 // 값을 글로 바꾸는 일을 호출하는 쪽이 하지 않으므로, 무엇이 얼마나 찍히는지는 그 함수들이 정한다.
@@ -68,6 +68,13 @@ const moduleName = (source, fromRel) => {
   return fromRel.startsWith('mcp-server/') ? null : `${target}.js`;
 };
 
+/** 문자열 또는 끼워 넣는 자리가 없는 템플릿의 글. 아니면 null */
+const plainString = (node) => {
+  if (node.type === 'StringLiteral') return node.value;
+  if (node.type === 'TemplateLiteral' && node.expressions.length === 0) return node.quasis[0].value.cooked;
+  return null;
+};
+
 /**
  * 이 이름이 어느 모듈의 무엇을 가리키는가 — `const { a } = require('./x')` 나 `import { a } from './x.js'` 로 가져온 것만 답한다.
  * @returns {{ module: string, imported: string } | null}
@@ -89,13 +96,13 @@ function importedFrom(scope, name, fromRel) {
     const mod = moduleName(node.init.object.arguments[0].value, fromRel);
     return mod ? { module: mod, imported: node.init.property.name } : null;
   }
-  if (binding.path.isVariableDeclarator() && binding.kind === 'const' && node.id.type === 'ObjectPattern') {
+  if (binding.path.isVariableDeclarator() && node.id.type === 'ObjectPattern') {
     const init = node.init;
     const isRequire = init && init.type === 'CallExpression' && init.callee.type === 'Identifier' && init.callee.name === 'require'
-      && !binding.path.scope.getBinding('require') && init.arguments.length === 1 && init.arguments[0].type === 'StringLiteral';
+      && !binding.path.scope.getBinding('require') && init.arguments.length === 1 && plainString(init.arguments[0]) !== null;
     if (!isRequire) return null;
     const prop = node.id.properties.find((p) => p.type === 'ObjectProperty' && p.value.type === 'Identifier' && p.value.name === name);
-    const mod = moduleName(init.arguments[0].value, fromRel);
+    const mod = moduleName(plainString(init.arguments[0]), fromRel);
     if (!prop || prop.computed || prop.key.type !== 'Identifier' || !mod) return null;
     return { module: mod, imported: prop.key.name };
   }
@@ -116,19 +123,6 @@ function findLogCallViolations(code, rel = 'src/services/example.js') {
   const report = (node, reason) => {
     found.push({ line: node.loc.start.line, reason, text: code.slice(node.start, node.end).replace(/\s+/g, ' ').slice(0, 120) });
   };
-  // 먼저 한 번 훑어, console 을 기본값으로 받은 log 변수를 모은다 — 호출이 선언보다 앞에 적혀 있어도 놓치지 않게
-  const injectedIn = new Set();
-  traverse(ast, {
-    AssignmentPattern(p) {
-      const { left, right } = p.node;
-      if (left.type !== 'Identifier' || left.name !== 'log') return;
-      const isConsoleMethod = (right.type === 'MemberExpression' || right.type === 'OptionalMemberExpression') && !right.computed
-        && right.object.type === 'Identifier' && right.object.name === 'console' && right.property.type === 'Identifier'
-        && LOG_METHODS.has(right.property.name) && !p.scope.getBinding('console');
-      if (isConsoleMethod) injectedIn.add(p.scope.getBinding('log'));
-    },
-  });
-
   const isFormatterCall = (path_) => {
     const node = path_.node;
     return (node.type === 'CallExpression' || node.type === 'OptionalCallExpression') && node.callee.type === 'Identifier'
@@ -176,14 +170,14 @@ function findLogCallViolations(code, rel = 'src/services/example.js') {
       const isMember = parent.type === 'MemberExpression' || parent.type === 'OptionalMemberExpression';
       // globalThis.console · global.console · window.console — 같은 이름의 지역 변수가 있어도 전역의 것이다
       if (isMember && parent.property === p.node && !parent.computed) {
-        if (parent.object.type === 'Identifier' && /^(globalThis|global|window|self)$/.test(parent.object.name)) report(parent, 'console 을 전역 객체에서 꺼내 쓴다');
+        if (parent.object.type === 'Identifier' && /^(globalThis|global|window|self)$/.test(parent.object.name) && !p.scope.getBinding(parent.object.name)) report(parent, 'console 을 전역 객체에서 꺼내 쓴다');
         return;
       }
       if (p.scope.getBinding('console')) return;   // 같은 이름의 지역 변수는 대상이 아니다
       if (isMember && parent.object === p.node) {
         const grand = p.parentPath.parent;
         const isCallee = (grand.type === 'CallExpression' || grand.type === 'OptionalCallExpression') && grand.callee === parent;
-        // 기본값으로 받는 자리만 허용: ({ log = console.log }) — 그 log 의 호출은 아래에서 같은 규칙으로 본다
+        // 기본값으로 받는 자리만 허용: ({ log = console.log }) — log(…) 호출은 아래에서 모두 로그 호출로 본다
         const isDefault = grand.type === 'AssignmentPattern' && grand.right === parent && grand.left.type === 'Identifier' && grand.left.name === 'log'
           && !parent.computed && parent.property.type === 'Identifier' && LOG_METHODS.has(parent.property.name);
         if (!isCallee && !isDefault) report(parent, 'console 의 메서드를 호출하지 않고 값으로 쓴다');
@@ -217,8 +211,8 @@ function findLogCallViolations(code, rel = 'src/services/example.js') {
         checkText(args[0], p.node);
         return;
       }
-      // console 을 기본값으로 받은 log(…) — 이름만 같은 다른 함수는 대상이 아니다
-      const injected = callee.type === 'Identifier' && callee.name === 'log' && !!p.scope.getBinding('log') && injectedIn.has(p.scope.getBinding('log'));
+      // log(…) 는 무엇을 가리키든 로그 호출로 본다 — 밖에서 받은 것인지 따라가지 않는다 (다른 용도의 함수에는 이 이름을 쓰지 않는다)
+      const injected = callee.type === 'Identifier' && callee.name === 'log';
       let method = null;
       if (injected) method = 'log';
       else if ((callee.type === 'MemberExpression' || callee.type === 'OptionalMemberExpression')

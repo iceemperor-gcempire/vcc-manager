@@ -158,7 +158,7 @@ async function filterReady(workboards, log) {
   }));
   const order = new Map(workboards.map((wb, i) => [wb, i]));
   kept.sort((a, b) => order.get(a) - order.get(b));
-  log(`[chatTools] readiness asked=${workboards.length} kept=${kept.length} unchecked=${unchecked.length}${unchecked.length ? ` (${String(unchecked[0]).slice(0, 120)})` : ''} dropped=${dropped.length}${dropped.length ? ` (${dropped.slice(0, 5).join('; ')})` : ''}`);
+  log(`[chatTools] readiness asked=${val(workboards.length)} kept=${val(kept.length)} unchecked=${val(unchecked.length)}${val(unchecked.length ? ` (${String(unchecked[0]).slice(0, 120)})` : '')} dropped=${val(dropped.length)}${val(dropped.length ? ` (${dropped.slice(0, 5).join('; ')})` : '')}`);
   return kept;
 }
 

@@ -22,16 +22,16 @@ KEEP=0
 [ "${1:-}" = "--keep" ] && KEEP=1
 PROJECT=vcc-canary
 
+# 이 셸에 있는 값이 표식이나 구성을 덮어쓰지 못하게 지우고 시작한다 — compose 는 --env-file 보다 셸의 값을 먼저 쓴다.
+# (docker 가 어느 데몬에 붙는지 정하는 값은 그대로 둔다 — 빌드 · compose · cp 가 같은 데몬을 봐야 한다)
+unset COMPOSE_PROJECT_NAME COMPOSE_FILE COMPOSE_PROFILES COMPOSE_ENV_FILES \
+  JWT_SECRET MONGO_ROOT_PASSWORD REDIS_PASSWORD SMTP_PASSWORD GOOGLE_CLIENT_SECRET E2E_ADMIN_SECRET BACKUP_ENCRYPTION_KEY CONFIG_ENCRYPTION_KEY
+
 # --down: --keep 으로 남긴 구성을 내린다 (점검 구성의 파일을 지정해 내린다 — 다른 구성의 파일을 집지 않게)
 if [ "${1:-}" = "--down" ]; then
   docker compose -p "$PROJECT" -f "$HERE/docker-compose.yml" down -v
   exit 0
 fi
-
-# 이 셸에 있는 값이 표식이나 구성을 덮어쓰지 못하게 지우고 시작한다 — compose 는 --env-file 보다 셸의 값을 먼저 쓴다.
-# (docker 가 어느 데몬에 붙는지 정하는 값은 그대로 둔다 — 빌드 · compose · cp 가 같은 데몬을 봐야 한다)
-unset COMPOSE_PROJECT_NAME COMPOSE_FILE COMPOSE_PROFILES COMPOSE_ENV_FILES \
-  JWT_SECRET MONGO_ROOT_PASSWORD REDIS_PASSWORD SMTP_PASSWORD GOOGLE_CLIENT_SECRET E2E_ADMIN_SECRET BACKUP_ENCRYPTION_KEY CONFIG_ENCRYPTION_KEY
 
 # 1. 이미 떠 있는 점검 구성이 있으면 아무것도 건드리지 않고 끝낸다 (확인을 못 해도 끝낸다)
 if ! running="$(docker ps -aq --filter "label=com.docker.compose.project=$PROJECT")"; then
@@ -76,7 +76,7 @@ echo "[canary] 수집"
 for s in backend mcp-server mongodb redis; do dc logs --no-log-prefix "$s" > "$CANARY_WORK/out/logs/$s.txt" 2>&1; done
 dc exec -T stub cat /tmp/mail.txt > "$CANARY_WORK/out/mail/mail.txt"
 ( set -a; . "$CANARY_WORK/canary.env"; set +a
-  dc exec -T -e REDISCLI_AUTH="$REDIS_PASSWORD" redis sh -c 'set -e; keys=$(redis-cli --no-auth-warning --scan); printf "%s\n" "$keys" | while read -r k; do [ -n "$k" ] || continue; t=$(redis-cli --no-auth-warning type "$k"); echo "### $k ($t)"; case $t in string) redis-cli --no-auth-warning get "$k";; hash) redis-cli --no-auth-warning hgetall "$k";; list) redis-cli --no-auth-warning lrange "$k" 0 -1;; set) redis-cli --no-auth-warning smembers "$k";; zset) redis-cli --no-auth-warning zrange "$k" 0 -1 withscores;; esac; done' ) > "$CANARY_WORK/out/redis/all.txt"
+  dc exec -T -e REDISCLI_AUTH="$REDIS_PASSWORD" redis sh -c 'set -e; keys=$(redis-cli -e --no-auth-warning --scan); printf "%s\n" "$keys" | while read -r k; do [ -n "$k" ] || continue; t=$(redis-cli -e --no-auth-warning type "$k"); echo "### $k ($t)"; case $t in string) redis-cli -e --no-auth-warning get "$k";; hash) redis-cli -e --no-auth-warning hgetall "$k";; list) redis-cli -e --no-auth-warning lrange "$k" 0 -1;; set) redis-cli -e --no-auth-warning smembers "$k";; zset) redis-cli -e --no-auth-warning zrange "$k" 0 -1 withscores;; esac; done' ) > "$CANARY_WORK/out/redis/all.txt"
 dc exec -T mongodb sh -c 'mongodump --quiet -u admin -p "$MONGO_INITDB_ROOT_PASSWORD" --authenticationDatabase admin --archive' > "$CANARY_WORK/out/mongo/dump.archive"
 docker cp "$(dc ps -q backend)":/app/backups "$CANARY_WORK/out/backup/raw" >/dev/null
 for z in "$CANARY_WORK"/out/backup/raw/*.zip; do
