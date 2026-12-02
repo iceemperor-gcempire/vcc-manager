@@ -87,7 +87,7 @@ describe('describeError · errorMessage', () => {
   });
 
   test('종류 이름이 식별자 꼴이 아니어도 호출 위치를 남긴다', () => {
-    for (const name of ['Validation-Error', 'My Error', '오류']) {
+    for (const name of ['Validation-Error', 'My Error', '오류', 'Validation: boom to read']) {
       class Custom extends Error {}
       Custom.prototype.name = name;
       expect(describeError(new Custom('boom')).split('\n').length).toBeGreaterThan(1);

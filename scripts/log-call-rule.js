@@ -140,9 +140,10 @@ function findLogCallViolations(code, rel = 'src/services/example.js') {
         const from = importedFrom(i.scope, i.node.name, rel);
         if (!isListed(FORMATTERS, from) || from.imported !== 'logFields') return;
         const call = i.parent;
-        const named = call.type === 'CallExpression' && call.callee === i.node && call.arguments.length === 1
+        const isCall = call.type === 'CallExpression' || call.type === 'OptionalCallExpression';
+        const named = isCall && call.callee === i.node && call.arguments.length === 1
           && call.arguments[0].type === 'ObjectExpression' && call.arguments[0].properties.every((prop) => prop.type === 'ObjectProperty' && !prop.computed);
-        if (!named) report(call.type === 'CallExpression' ? call : i.node, 'logFields 에 객체를 통째로 넘긴다 — logFields({ 이름: 값 }) 로 이름을 댄다');
+        if (!named) report(isCall ? call : i.node, 'logFields 에 객체를 통째로 넘긴다 — logFields({ 이름: 값 }) 로 이름을 댄다');
       },
       CallExpression(c) {
         const callee = c.node.callee;
@@ -167,7 +168,8 @@ function findLogCallViolations(code, rel = 'src/services/example.js') {
         // 기본값으로 받는 자리만 허용: ({ log = console.log }) — 그 log 의 호출은 아래에서 같은 규칙으로 본다
         const isDefault = grand.type === 'AssignmentPattern' && grand.right === parent && grand.left.type === 'Identifier' && grand.left.name === 'log'
           && !parent.computed && parent.property.type === 'Identifier' && LOG_METHODS.has(parent.property.name);
-        if (isDefault) injectedIn.add(p.getFunctionParent()?.node);
+        // 그 log 가 어느 변수인지를 적어 둔다 (함수 인자든, 블록 안의 구조 분해든)
+        if (isDefault) injectedIn.add(p.parentPath.parentPath.scope.getBinding('log'));
         if (!isCallee && !isDefault) report(parent, 'console 의 메서드를 호출하지 않고 값으로 쓴다');
         return;
       }
@@ -205,7 +207,7 @@ function findLogCallViolations(code, rel = 'src/services/example.js') {
         return;
       }
       // console 을 기본값으로 받은 log(…) — 이름만 같은 다른 함수는 대상이 아니다
-      const injected = callee.type === 'Identifier' && callee.name === 'log' && injectedIn.has(p.scope.getBinding('log')?.scope.block);
+      const injected = callee.type === 'Identifier' && callee.name === 'log' && !!p.scope.getBinding('log') && injectedIn.has(p.scope.getBinding('log'));
       let method = null;
       if (injected) method = 'log';
       else if ((callee.type === 'MemberExpression' || callee.type === 'OptionalMemberExpression')

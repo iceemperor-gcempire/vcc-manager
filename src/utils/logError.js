@@ -82,7 +82,7 @@ function readError(err, withStack) {
     if (typeof rawMessage === 'string' && rawMessage !== '') {
       // 머리는 "종류: 문구" — 첫 줄이 `: 문구` 로 끝날 때만 인정한다 (종류 이름은 무엇이든 될 수 있어 줄바꿈이 없는 짧은 글이면 된다)
       const mark = `: ${rawMessage}`;
-      const at = rawStack.indexOf(mark);
+      const at = rawStack.lastIndexOf(mark, 80);
       const tail = at >= 0 ? rawStack.charAt(at + mark.length) : 'x';
       if (at >= 1 && at <= 80 && !rawStack.slice(0, at).includes('\n') && (tail === '\n' || tail === '')) rest = rawStack.slice(at + mark.length);
     } else {

@@ -141,6 +141,8 @@ describe('규칙이 잡는 것 · 넘기는 것', () => {
     ['process?.stderr.write(x);', 'process.stdout · stderr 에 직접 쓴다'],
     ['function run({ log = console.log } = {}) { log("실패", error); }', '인자가 2개'],
     ['function run({ log = console.log } = {}) { log(error); }', '인자가 글이 아니다'],
+    ['const { log = console.log } = opts; log(`id=${id}`);', '값을 글에 직접 끼워 넣는다'],
+    ['function run(opts) { if (opts) { const { log = console.log } = opts; log(`id=${id}`); } }', '값을 글에 직접 끼워 넣는다'],
     ['function run({ out = console.log } = {}) { out(error); }', 'console 의 메서드를 호출하지 않고 값으로 쓴다'],
     ['function run({ log = console.dir } = {}) { log(`x`); }', 'console 의 메서드를 호출하지 않고 값으로 쓴다'],
     ['let log; log = console.log;', 'console 의 메서드를 호출하지 않고 값으로 쓴다'],
@@ -180,6 +182,8 @@ describe('규칙이 잡는 것 · 넘기는 것', () => {
     expect(findLogCallViolations(cjs).map((v) => v.reason.split(' — ')[0])).toEqual(['logFields 에 객체를 통째로 넘긴다']);
     expect(findLogCallViolations(esm).map((v) => v.reason.split(' — ')[0])).toEqual(['logFields 에 객체를 통째로 넘긴다']);
     expect(findLogCallViolations(named)).toEqual([]);
+    const optional = "const { logFields: fields, val } = require('../utils/logError');\nconsole.log(`값 ${val(fields?.({ id }))}`);\n";
+    expect(findLogCallViolations(optional)).toEqual([]);
   });
 
   test('어긋난 줄 번호를 알려 준다', () => {
