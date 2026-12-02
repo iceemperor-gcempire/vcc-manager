@@ -1,0 +1,156 @@
+# 흐름 구동: 성공·실패를 섞어 돌리고 모든 응답을 out/resp/ 에 남긴다. 표식 값은 출력하지 않는다.
+import json, os, sys, time, urllib.request, urllib.error, secrets
+D = os.environ['CANARY_WORK']; OUT = os.path.join(D, 'out', 'resp'); os.makedirs(OUT, exist_ok=True)
+REPO = sys.argv[1]
+M = json.load(open(os.path.join(D, 'markers.json')))
+DYN = {}
+API = 'http://127.0.0.1:3936/api'; STUB = 'http://127.0.0.1:9936'; MCP = 'http://127.0.0.1:4936/mcp'
+n = [0]; steps = []
+def raw(method, url, body=None, headers=None, label='', timeout=90, data=None):
+    h = dict(headers or {})
+    if body is not None: data = json.dumps(body).encode(); h.setdefault('Content-Type', 'application/json')
+    req = urllib.request.Request(url, data=data, method=method, headers=h)
+    try:
+        r = urllib.request.urlopen(req, timeout=timeout); code = r.status; txt = r.read(); rh = dict(r.headers)
+    except urllib.error.HTTPError as e:
+        code = e.code; txt = e.read(); rh = dict(e.headers)
+    except Exception as e:
+        code = -1; txt = ('EXC ' + type(e).__name__).encode(); rh = {}
+    n[0] += 1
+    open(os.path.join(OUT, '%03d-%s.txt' % (n[0], label or 'x')), 'wb').write(json.dumps(rh).encode() + b'\n' + txt)
+    steps.append((label, code))
+    try: return code, json.loads(txt), rh
+    except Exception: return code, txt.decode('utf-8', 'replace'), rh
+def api(method, path, body=None, auth='jwt', label='', **kw):
+    h = {}
+    if auth == 'jwt' and 'JWT_TOKEN' in DYN: h['Authorization'] = 'Bearer ' + DYN['JWT_TOKEN']
+    if auth == 'key': h['X-API-Key'] = DYN['API_KEY']
+    return raw(method, API + path, body, h, label, **kw)
+def mode(m): raw('POST', STUB + '/__mode', {'mode': m}, label='stubmode')
+def dig(o, *ks):
+    for k in ks:
+        if isinstance(o, dict): o = o.get(k)
+        else: return None
+    return o
+
+# A. 계정
+c, r, _ = api('POST', '/auth/signup', {'email': 'canary-admin@example.com', 'password': M['ADMIN_PASSWORD'], 'confirmPassword': M['ADMIN_PASSWORD'], 'nickname': 'canaryadmin'}, auth=None, label='signup-admin')
+tok = dig(r, 'token') or dig(r, 'data', 'token')
+if not tok:
+    c, r, _ = api('POST', '/auth/signin', {'email': 'canary-admin@example.com', 'password': M['ADMIN_PASSWORD']}, auth=None, label='signin-admin')
+    tok = dig(r, 'token') or dig(r, 'data', 'token')
+assert tok, ('no token', c)
+DYN['JWT_TOKEN'] = tok
+api('POST', '/auth/signup', {'email': 'canary-user@example.com', 'password': M['USER_PASSWORD'], 'confirmPassword': M['USER_PASSWORD'], 'nickname': 'canaryuser'}, auth=None, label='signup-user')
+DYN['WRONG_PASSWORD'] = 'CNRYWRONG' + secrets.token_hex(10) + 'a1!'
+api('POST', '/auth/signin', {'email': 'canary-admin@example.com', 'password': DYN['WRONG_PASSWORD']}, auth=None, label='signin-wrong')
+api('POST', '/auth/signin', {'email': 'canary-user@example.com', 'password': M['USER_PASSWORD']}, auth=None, label='signin-user-pending')
+DYN['BAD_BODY'] = 'CNRYBADBODY' + secrets.token_hex(10)
+raw('POST', API + '/auth/signin', None, {'Content-Type': 'application/json'}, 'signin-badjson', data=('{"email":"a@example.com","password":"' + DYN['BAD_BODY'] + '"').encode())
+# B. 키
+for scope, name in (('api', 'API_KEY'), ('mcp', 'MCP_KEY')):
+    c, r, _ = api('POST', '/apikeys', {'name': 'canary-' + scope, 'scope': scope}, label='apikey-' + scope)
+    def find(o):
+        if isinstance(o, str) and o.startswith('vcc') and len(o) > 30: return o
+        if isinstance(o, dict):
+            for v in o.values():
+                f = find(v)
+                if f: return f
+        return None
+    k = find(r); assert k, ('no key', scope, c); DYN[name] = k
+api('GET', '/users/profile', auth='key', label='profile-by-key')
+raw('GET', API + '/users/profile', None, {'X-API-Key': 'vcc_' + '0' * 40}, 'profile-badkey')
+# C. 서버
+mode('ok'); servers = {}
+for st, kn in (('OpenAI', 'KEY_OPENAI'), ('OpenAI Compatible', 'KEY_COMPAT'), ('Gemini', 'KEY_GEMINI')):
+    c, r, _ = api('POST', '/servers', {'name': 'canary-' + st, 'serverType': st, 'serverUrl': 'http://stub:9000', 'configuration': {'apiKey': M[kn]}}, label='server-create')
+    sid = dig(r, 'data', 'server', '_id') or dig(r, 'data', '_id'); assert sid, ('no server', st, c); servers[st] = sid
+# E. 작업판
+boards = {}
+for st, fmt, tpl in (('OpenAI Compatible', 'text', 'OpenAI Compatible-text'), ('Gemini', 'text', 'Gemini-text'), ('OpenAI', 'image', 'OpenAI-image'), ('Gemini', 'image', 'Gemini-image')):
+    t = json.load(open(os.path.join(REPO, 'frontend/src/templates', tpl + '.json'))); t.pop('_template', None)
+    for f in t['additionalInputFields']:
+        if f['name'] == 'base_model' and tpl != 'OpenAI-image': f['defaultValue'] = 'canary-model'
+    t.update({'name': 'canary ' + tpl, 'serverId': servers[st], 'outputFormat': fmt})
+    c, r, _ = api('POST', '/workboards', t, label='board-create')
+    bid = dig(r, 'data', 'workboard', '_id') or dig(r, 'data', '_id') or dig(r, 'workboard', '_id')
+    boards[tpl] = (bid, t)
+    if not bid: print('board create failed', tpl, c, str(r)[:300])
+def defaults(t):
+    d = {}
+    for f in t['additionalInputFields']:
+        if f.get('defaultValue') not in (None, '') and f['type'] != 'image': d[f['name']] = f['defaultValue']
+    return d
+def wait_job(jid, label):
+    for _ in range(40):
+        c, r, _ = api('GET', '/jobs/' + jid, label=label)
+        st = dig(r, 'status') or dig(r, 'data', 'job', 'status') or dig(r, 'job', 'status') or dig(r, 'data', 'status')
+        if st in ('completed', 'failed', 'cancelled'): return st
+        time.sleep(1.5)
+    return 'timeout'
+results = []
+for m in ('ok', 'e401', 'e500', 'garbage'):
+    mode(m)
+    for st, sid in servers.items():
+        c, r, _ = api('POST', '/servers/%s/health-check' % sid, {}, label='health-' + m)
+        api('POST', '/servers/%s/models/sync' % sid, {}, label='sync-' + m)
+    time.sleep(3)
+    for st, sid in servers.items():
+        api('GET', '/servers/%s/models/status' % sid, label='syncstatus-' + m)
+    for tpl in ('OpenAI Compatible-text', 'Gemini-text'):
+        bid, t = boards[tpl]
+        if not bid: continue
+        inp = defaults(t); inp['userPrompt'] = 'say hi ' + M['PROMPT_TEXT']
+        c, r, _ = api('POST', '/jobs/generate-prompt', {'workboardId': bid, 'inputData': inp}, label='text-%s' % m)
+        results.append(('text', tpl, m, c))
+    for tpl in ('OpenAI-image', 'Gemini-image'):
+        bid, t = boards[tpl]
+        if not bid: continue
+        body = {'workboardId': bid, 'prompt': 'a red cube ' + M['PROMPT_TEXT'], 'additionalParams': defaults(t)}
+        body.update(defaults(t))
+        c, r, _ = api('POST', '/jobs/generate', body, auth='key', label='image-%s' % m)
+        jid = dig(r, 'job', 'id') or dig(r, 'data', 'job', '_id') or dig(r, 'job', '_id') or dig(r, 'data', '_id') or dig(r, 'jobId') or dig(r, 'data', 'jobId')
+        st = wait_job(jid, 'jobstatus-' + m) if jid else 'nojob'
+        results.append(('image', tpl, m, c, st))
+        if not jid and m == 'ok': print('image submit', tpl, c, str(r)[:300])
+# G. 비밀번호 재설정 (메일 성공·실패)
+mode('ok'); api('POST', '/auth/forgot-password', {'email': 'canary-admin@example.com'}, auth=None, label='forgot-ok')
+mode('smtpfail'); api('POST', '/auth/forgot-password', {'email': 'canary-user@example.com'}, auth=None, label='forgot-smtpfail')
+# K. 조회 응답
+mode('e500')
+for p in ('/servers', '/servers/' + servers['OpenAI'], '/workboards?limit=50', '/jobs?limit=50', '/history?limit=50', '/users/profile', '/admin/users', '/conversations?limit=50', '/apikeys', '/dashboard', '/auth/me'):
+    api('GET', p, label='get')
+for tpl, (bid, t) in boards.items():
+    if bid: api('GET', '/workboards/' + bid, label='board-get')
+api('PUT', '/servers/' + servers['Gemini'], {'serverUrl': 'http://stub:9000/'}, label='server-update')
+# J. MCP
+def mcp(body, sid=None, label='mcp'):
+    h = {'Authorization': 'Bearer ' + DYN['MCP_KEY'], 'Accept': 'application/json, text/event-stream'}
+    if sid: h['mcp-session-id'] = sid
+    return raw('POST', MCP, body, h, label)
+c, r, rh = mcp({'jsonrpc': '2.0', 'id': 1, 'method': 'initialize', 'params': {'protocolVersion': '2025-03-26', 'capabilities': {}, 'clientInfo': {'name': 'canary', 'version': '0'}}}, label='mcp-init')
+sid = rh.get('mcp-session-id') or rh.get('Mcp-Session-Id')
+if sid:
+    mcp({'jsonrpc': '2.0', 'method': 'notifications/initialized'}, sid, 'mcp-inited')
+    mcp({'jsonrpc': '2.0', 'id': 2, 'method': 'tools/call', 'params': {'name': 'list_workboards', 'arguments': {}}}, sid, 'mcp-list')
+    b = boards['OpenAI Compatible-text'][0]
+    for m in ('e500', 'e401', 'garbage', 'ok'):
+        mode(m)
+        mcp({'jsonrpc': '2.0', 'id': 3, 'method': 'tools/call', 'params': {'name': 'generate_text', 'arguments': {'workboard_id': b, 'workboardId': b, 'prompt': 'hi ' + M['PROMPT_TEXT'], 'user_prompt': 'hi ' + M['PROMPT_TEXT']}}}, sid, 'mcp-text-' + m)
+        mcp({'jsonrpc': '2.0', 'id': 4, 'method': 'tools/call', 'params': {'name': 'list_jobs', 'arguments': {}}}, sid, 'mcp-jobs-' + m)
+else: print('mcp init failed', c)
+# I. 백업
+mode('ok'); c, r, _ = api('POST', '/admin/backup', {}, label='backup-start')
+bj = dig(r, 'data', 'backupJobId') or dig(r, 'backupJobId') or dig(r, 'data', 'jobId') or dig(r, 'data', '_id') or dig(r, 'data', 'job', '_id')
+bst = 'nojob'
+if bj:
+    for _ in range(60):
+        c, r, _ = api('GET', '/admin/backup/status/' + bj, label='backup-status')
+        bst = dig(r, 'data', 'status') or dig(r, 'status') or dig(r, 'data', 'job', 'status')
+        if bst in ('completed', 'failed'): break
+        time.sleep(2)
+else: print('backup start', c, str(r)[:200])
+json.dump(DYN, open(os.path.join(D, 'dynamic.json'), 'w'))
+from collections import Counter
+print('steps', len(steps)); print('codes', sorted(Counter('%s:%s' % (l.split('-')[0], c) for l, c in steps).items()))
+print('results', results); print('backup', bst)

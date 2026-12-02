@@ -1,0 +1,54 @@
+name: vcc-canary
+services:
+  mongodb:
+    image: mongo:7.0
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: admin
+      MONGO_INITDB_ROOT_PASSWORD: ${MONGO_ROOT_PASSWORD}
+      MONGO_INITDB_DATABASE: vcc-manager
+    volumes: [mongo:/data/db]
+  redis:
+    image: redis:7.2-alpine
+    command: redis-server --requirepass ${REDIS_PASSWORD}
+  stub:
+    image: vcc-canary-backend:local
+    command: ["node", "/stub/stub.js"]
+    volumes: ["./stub:/stub:ro", "stubdata:/data"]
+    ports: ["127.0.0.1:9936:9000"]
+  backend:
+    image: vcc-canary-backend:local
+    environment:
+      NODE_ENV: production
+      PORT: 3000
+      MONGODB_URI: mongodb://admin:${MONGO_ROOT_PASSWORD}@mongodb:27017/vcc-manager?authSource=admin
+      REDIS_URL: redis://:${REDIS_PASSWORD}@redis:6379
+      GOOGLE_CLIENT_ID: canary-client-id
+      GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET}
+      GOOGLE_CALLBACK_URL: http://localhost:8936/auth/google/callback
+      ADMIN_EMAILS: canary-admin@example.com
+      UPLOAD_PATH: /app/uploads
+      BACKUP_PATH: /app/backups
+      BACKUP_ENCRYPTION_KEY: ${BACKUP_ENCRYPTION_KEY}
+      CONFIG_ENCRYPTION_KEY: ${CONFIG_ENCRYPTION_KEY}
+      JWT_SECRET: ${JWT_SECRET}
+      FRONTEND_URL: http://localhost:8936
+      SMTP_HOST: stub
+      SMTP_PORT: 2525
+      SMTP_SECURE: "false"
+      SMTP_USER: canary-smtp-user
+      SMTP_PASSWORD: ${SMTP_PASSWORD}
+      SMTP_FROM_EMAIL: canary@example.com
+      SIGNUP_RATE_LIMIT_MAX: 100
+      E2E_ADMIN_SECRET: ${E2E_ADMIN_SECRET}
+    ports: ["127.0.0.1:3936:3000"]
+    volumes: [uploads:/app/uploads, backups:/app/backups]
+    depends_on: [mongodb, redis, stub]
+  mcp-server:
+    image: vcc-canary-mcp:local
+    environment:
+      MCP_TRANSPORT: http
+      MCP_PORT: 3100
+      VCC_API_URL: http://backend:3000
+    ports: ["127.0.0.1:4936:3100"]
+    depends_on: [backend]
+volumes: {mongo: {}, stubdata: {}, uploads: {}, backups: {}}
