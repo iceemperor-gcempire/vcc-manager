@@ -107,6 +107,12 @@ async function restoreOneDoc(doc, config, options, statistics) {
 
     docId = processedDoc._id;
 
+    // 사용자 문서는 넣는 그 쓰기에서 이번 복원의 세대를 적는다 (#1413) — 복원 전에 발급한 로그인 토큰이
+    // 들어온 문서에 한순간도 통하지 않게. 백업에는 이 값이 없다 (복원할 때마다 새로 만든다)
+    if (config.name === 'User' && options.sessionEpoch) {
+      processedDoc = { ...processedDoc, sessionEpoch: options.sessionEpoch };
+    }
+
     // 캐스팅(string→ObjectId/Date)은 mongoose 로, 저장은 native driver 로.
     // pre('save') 훅(User 비밀번호 bcrypt 재해싱 등)을 우회해 백업 원본을 그대로 보존 (#655).
     // native insert 라 timestamps 자동설정도 없음 → 원본 createdAt/updatedAt 유지 (#646).
@@ -314,6 +320,8 @@ async function validateBackup(zipPath, userId) {
  */
 async function executeRestore(jobId, zipPath, options = {}) {
   const restoreStartedAt = new Date();   // 이 시각 뒤에 만들어진 작업은 복원이 건드리지 않는다 (#1338)
+  // 이번 복원의 세대 — 들어오는 사용자 문서마다 적는다. 호출한 쪽의 옵션 객체를 고치지 않는다
+  options = { ...options, sessionEpoch: require('crypto').randomUUID() };
   const job = await RestoreJob.findById(jobId);
 
   if (!job) {

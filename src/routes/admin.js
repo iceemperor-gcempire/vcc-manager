@@ -100,9 +100,7 @@ router.post('/users/:id/reject', requireAdmin, async (req, res) => {
       return res.status(400).json({ message: 'User is already rejected' });
     }
     
-    await user.reject(req.user._id);
-    // 거절했다가 다시 승인해도 그 전에 발급한 로그인 토큰이 살아나지 않게 끊는다 (#1413)
-    await User.revokeAllSessions(user._id);
+    await user.reject(req.user._id);   // 거절과 같은 쓰기에서 그 계정의 로그인 토큰을 끊는다 (#1413)
     await user.populate('approvedBy', 'nickname email');
     
     res.json({ 

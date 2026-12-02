@@ -318,7 +318,7 @@ function SecuritySettings() {
   const [createdKey, setCreatedKey] = useState(null);
   const [revokeTarget, setRevokeTarget] = useState(null);
   const keyInputRef = useRef(null);
-  const { user, logout } = useAuth();
+  const { user, clearLocalSession } = useAuth();
   const queryClient = useQueryClient();
 
   // API Key 목록 조회
@@ -329,7 +329,8 @@ function SecuritySettings() {
   const deleteMutation = useMutation({ mutationFn: userAPI.deleteAccount,
       onSuccess: () => {
         toast.success('계정이 삭제되었습니다');
-        logout();
+        // 계정이 없어졌으니 서버에 끊을 것이 없다 — 이 브라우저의 로그인만 정리한다
+        clearLocalSession();
       },
       onError: (error) => {
         toast.error('계정 삭제 실패: ' + error.message);

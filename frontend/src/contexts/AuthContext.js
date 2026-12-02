@@ -31,7 +31,8 @@ export function AuthProvider({ children }) {
       }
     } catch (error) {
       console.error('Auth check failed:', error);
-      Cookies.remove('token');
+      // 토큰이 틀렸다고 서버가 답했을 때만 지운다 — 서버에 닿지 못했거나 서버가 확인하지 못한 것(5xx)으로 로그인을 지우지 않는다
+      if (error.response?.status === 401) Cookies.remove('token');
     } finally {
       setLoading(false);
     }
@@ -47,7 +48,7 @@ export function AuthProvider({ children }) {
       setUser(response.data.user);
     } catch (error) {
       console.error('❌ Failed to fetch profile after login:', error);
-      Cookies.remove('token');
+      if (error.response?.status === 401) Cookies.remove('token');
       throw error;
     }
   };
@@ -65,10 +66,15 @@ export function AuthProvider({ children }) {
         return false;
       }
     }
+    clearLocalSession();
+    return true;
+  };
+
+  /** 서버에 묻지 않고 이 브라우저의 로그인만 정리한다 — 계정을 지운 뒤처럼 서버 쪽에 끊을 것이 없을 때 */
+  const clearLocalSession = () => {
     setUser(null);
     Cookies.remove('token');
     queryClient.clear();
-    return true;
   };
 
   const updateProfile = (updatedUser) => {
@@ -80,6 +86,7 @@ export function AuthProvider({ children }) {
     loading,
     login,
     logout,
+    clearLocalSession,
     updateProfile,
     isAuthenticated: !!user,
     isAdmin: user?.isAdmin || false

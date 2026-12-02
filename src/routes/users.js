@@ -112,9 +112,10 @@ router.put('/password', requireAuth, async (req, res) => {
     }
 
     user.password = newPassword; // pre-save 미들웨어가 bcrypt 해시
+    // 지금까지 발급한 로그인 토큰을 전부 끊고(다른 기기), 이 화면이 계속 쓸 새 토큰을 돌려준다 (#1413).
+    // 비밀번호 저장과 같은 쓰기다: 하나만 되고 하나는 안 되는 일이 없다
+    user.revokeAllSessionsOnSave();
     await user.save();
-    // 지금까지 발급한 로그인 토큰을 전부 끊고(다른 기기), 이 화면이 계속 쓸 새 토큰을 돌려준다 (#1413)
-    user.tokenVersion = await User.revokeAllSessions(user._id);
 
     res.json({ message: '비밀번호가 변경되었습니다', token: generateJWT(user) });
   } catch (error) {

@@ -1,4 +1,3 @@
-const crypto = require('crypto');
 const User = require('../models/User');
 const { val } = require('../utils/logError');
 
@@ -21,18 +20,16 @@ async function verifyExistingAdmins() {
  * 백업을 복원한 뒤, 들어온 사용자 문서의 관리자 상태를 지금 설정에 맞춘다 (#1413).
  * - 백업의 관리자는 확인된 것으로 넘긴다 (서버를 올릴 때와 같다 — 넘기지 않으면 다음 로그인에서 권한을 잃는다)
  * - 지금의 ADMIN_EMAILS 에 없는 계정의 관리자 표시는 끈다 (백업 때의 목록이 지금과 다를 수 있다)
- * - 복원 전에 발급한 로그인 토큰은 전부 끊는다 — 같은 id 의 계정이 다른 사람의 것으로 바뀌었을 수 있다.
- *   세대 번호는 백업 시점의 값으로 돌아가므로 번호를 올려서는 끊기지 않는다(올린 값이 옛 토큰의 번호와 같아질 수 있다).
- *   복원할 때마다 새로 만든 무작위 값(복원 세대)을 모든 계정에 적는다
- * 하나라도 실패하면 던진다 — 복원이 끝난 것으로 보이면 안 된다
+ * 복원 전에 발급한 로그인 토큰은 여기가 아니라 사용자 문서를 넣는 쓰기에서 끊는다 (restoreService 의 복원 세대).
+ * 실패하면 던진다 — 복원이 끝난 것으로 보이면 안 된다. 다음 서버 시작 때 verifyExistingAdmins 가 다시 돌고,
+ * 목록에 없는 관리자 표시는 그 계정이 로그인할 때도 꺼진다
  */
 async function reconcileAdminsAfterRestore() {
   const verified = await verifyExistingAdmins();
   const adminEmails = (process.env.ADMIN_EMAILS || '').split(',').map((email) => email.trim().toLowerCase()).filter(Boolean);
   const demoted = await User.updateMany({ isAdmin: true, email: { $nin: adminEmails } }, { $set: { isAdmin: false } });
-  const revoked = await User.updateMany({}, { $set: { sessionEpoch: crypto.randomUUID() } });
-  console.log(`[복원] 관리자 상태 맞추기: 확인으로 넘김 ${val(verified.updated)} · 목록에 없어 끔 ${val(demoted.modifiedCount)} · 로그인 토큰 끊음 ${val(revoked.modifiedCount)}`);
-  return { verified: verified.updated, demoted: demoted.modifiedCount, revoked: revoked.modifiedCount };
+  console.log(`[복원] 관리자 상태 맞추기: 확인으로 넘김 ${val(verified.updated)} · 목록에 없어 끔 ${val(demoted.modifiedCount)}`);
+  return { verified: verified.updated, demoted: demoted.modifiedCount };
 }
 
 /**
@@ -40,9 +37,11 @@ async function reconcileAdminsAfterRestore() {
  * 기본값 0 을 함께 써서, 그 사이에 올린 번호를 되돌릴 수 있다.
  */
 async function ensureTokenVersion() {
-  const result = await User.updateMany({ tokenVersion: { $exists: false } }, { $set: { tokenVersion: 0 } });
-  console.log(`[Migration] 로그인 토큰 세대 채우기: 고친 수 ${val(result.modifiedCount)}`);
-  return result.modifiedCount;
+  const version = await User.updateMany({ tokenVersion: { $exists: false } }, { $set: { tokenVersion: 0 } });
+  // 복원 세대도 같다 — 값이 없는 문서를 읽어 둔 저장이 뒤늦게 빈 값을 써서, 복원이 적은 세대를 지우지 않게
+  const epoch = await User.updateMany({ sessionEpoch: { $exists: false } }, { $set: { sessionEpoch: '' } });
+  console.log(`[Migration] 로그인 토큰 세대 채우기: 번호 ${val(version.modifiedCount)} · 복원 세대 ${val(epoch.modifiedCount)}`);
+  return version.modifiedCount + epoch.modifiedCount;
 }
 
 module.exports = verifyExistingAdmins;

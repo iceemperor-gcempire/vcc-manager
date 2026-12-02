@@ -413,9 +413,10 @@ router.post('/reset-password', async (req, res) => {
     user.clearPasswordResetToken();
     // 재설정 링크는 그 메일함으로만 간다 — 여기까지 왔으면 메일의 주인이다 (#1413)
     user.isEmailVerified = true;
+    // 재설정 전에 발급된 토큰을 전부 끊는다 — 남이 그 주소로 먼저 가입해 받아 둔 토큰이 살아남지 않게.
+    // 비밀번호 저장과 같은 쓰기다: 하나만 되고 하나는 안 되는 일이 없다
+    user.revokeAllSessionsOnSave();
     await user.save();
-    // 재설정 전에 발급된 토큰을 전부 끊는다 — 남이 그 주소로 먼저 가입해 받아 둔 토큰이 살아남지 않게
-    await User.revokeAllSessions(user._id);
 
     res.json({
       message: '비밀번호가 성공적으로 변경되었습니다. 새 비밀번호로 로그인해주세요.'

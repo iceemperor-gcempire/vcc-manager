@@ -23,7 +23,7 @@ beforeEach(() => { jest.clearAllMocks(); });
 
 describe('재설정 메일의 링크', () => {
   test('토큰을 조각(#token=)에 싣는다 — 경로 · 쿼리에는 없다', async () => {
-    const user = { email: 'someone@example.com', createPasswordResetToken: jest.fn(() => TOKEN), clearPasswordResetToken: jest.fn(), revokeSessions: jest.fn(), save: jest.fn().mockResolvedValue() };
+    const user = { email: 'someone@example.com', createPasswordResetToken: jest.fn(() => TOKEN), clearPasswordResetToken: jest.fn(), revokeAllSessionsOnSave: jest.fn(), save: jest.fn().mockResolvedValue() };
     User.findOne.mockResolvedValue(user);
     const res = await request(app).post('/api/auth/forgot-password').send({ email: 'someone@example.com' });
     expect(res.status).toBe(200);
@@ -90,13 +90,16 @@ describe('POST /auth/reset-password — 같은 토큰 읽기를 쓴다', () => {
   const GOOD = { password: 'Abcdef1!', confirmPassword: 'Abcdef1!' };
 
   test('유효한 토큰이면 비밀번호를 바꾸고 토큰을 지운다', async () => {
-    const user = { clearPasswordResetToken: jest.fn(), revokeSessions: jest.fn(), save: jest.fn().mockResolvedValue() };
+    const user = { clearPasswordResetToken: jest.fn(), revokeAllSessionsOnSave: jest.fn(), save: jest.fn().mockResolvedValue() };
     User.findOne.mockResolvedValue(user);
     const res = await request(app).post('/api/auth/reset-password').send({ token: TOKEN, ...GOOD });
     expect(res.status).toBe(200);
     expect(User.findOne).toHaveBeenCalledWith({ passwordResetToken: HASH, passwordResetExpires: { $gt: expect.any(Number) } });
     expect(user.password).toBe(GOOD.password);
     expect(user.clearPasswordResetToken).toHaveBeenCalledTimes(1);
+    // 그 계정에 이미 발급된 로그인 토큰도 같은 저장에서 끊는다 (#1413)
+    expect(user.revokeAllSessionsOnSave).toHaveBeenCalledTimes(1);
+    expect(user.revokeAllSessionsOnSave.mock.invocationCallOrder[0]).toBeLessThan(user.save.mock.invocationCallOrder[0]);
     expect(user.save).toHaveBeenCalledTimes(1);
   });
 
@@ -143,7 +146,7 @@ describe('백업 · 복원 중 (유지보수 잠금)', () => {
 
   test('비밀번호 저장은 계속 막는다 — 사용자 문서를 쓰는 일이다', async () => {
     lock.startBackupLock('job-1');
-    const user = { clearPasswordResetToken: jest.fn(), revokeSessions: jest.fn(), save: jest.fn().mockResolvedValue() };
+    const user = { clearPasswordResetToken: jest.fn(), revokeAllSessionsOnSave: jest.fn(), save: jest.fn().mockResolvedValue() };
     User.findOne.mockResolvedValue(user);
     const res = await request(locked).post('/api/auth/reset-password').send({ token: TOKEN, password: 'Abcdef1!', confirmPassword: 'Abcdef1!' });
     expect(res.status).toBe(503);

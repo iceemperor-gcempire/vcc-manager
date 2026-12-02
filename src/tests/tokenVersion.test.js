@@ -176,49 +176,84 @@ describe('POST /auth/logout — 이 토큰 하나만 끊는다', () => {
   });
 });
 
-describe('세대를 올리는 자리 (소스 확인)', () => {
+describe('세대를 올리는 자리', () => {
   const fs = require('fs');
   const path = require('path');
   const read = (rel) => fs.readFileSync(path.join(__dirname, '..', rel), 'utf8');
+  const RealUser = jest.requireActual('../models/User');
+  const stored = (fields) => RealUser.hydrate({ _id: '5f00000000000000000000aa', email: 'a@example.com', nickname: 'n', authProvider: 'local', approvalStatus: 'approved', tokenVersion: 3, sessionEpoch: '', ...fields });
 
-  test('세대는 DB 에서 바로 올린다 — 읽어 둔 값에 더해 저장하지 않는다', () => {
-    const model = read('models/User.js');
-    expect(model).toMatch(/findByIdAndUpdate\(userId, \{ \$inc: \{ tokenVersion: 1 \} \}/);
-    expect(model).not.toMatch(/this\.tokenVersion\s*=/);
-    // 번호가 없는 옛 문서에 0 을 적어 둔다 — 뒤늦게 도착한 저장이 기본값으로 번호를 되돌리지 않게
-    expect(read('migrations/verifyExistingAdmins.js')).toMatch(/updateMany\(\{ tokenVersion: \{ \$exists: false \} \}, \{ \$set: \{ tokenVersion: 0 \} \}\)/);
-    expect(read('server.js')).toMatch(/await verifyExistingAdmins\.ensureTokenVersion\(\);/);
+  test('계정 변경과 세대 올리기가 한 번의 쓰기다 — 하나만 되고 하나는 안 되는 일이 없다', () => {
+    const user = stored({});
+    user.revokeAllSessionsOnSave();
+    user.approvalStatus = 'rejected';
+    const [, update] = user.$__delta();
+    // 같은 갱신 안에 상태 변경($set)과 번호 올리기($inc)가 함께 있다. 번호는 읽어 둔 값을 다시 쓰지 않고 DB 에서 더한다
+    expect(update.$inc.tokenVersion).toBe(1);
+    expect(update.$set.approvalStatus).toBe('rejected');
+    expect(update.$set && 'tokenVersion' in update.$set).toBe(false);
+    // 새 토큰을 만들 때 쓸 값도 올라가 있다
+    expect(user.tokenVersion).toBe(4);
   });
 
-  test('비밀번호 재설정 · 비밀번호 변경 · 승인 거절이 계정의 토큰을 전부 끊는다', () => {
-    expect(read('routes/auth.js').split("router.post('/reset-password'")[1]).toMatch(/await user\.save\(\);\s*\n[^\n]*\n\s*await User\.revokeAllSessions\(user\._id\);/);
+  test('승인 거절은 거절과 같은 쓰기에서 그 계정의 토큰을 끊는다', () => {
+    const user = stored({});
+    user.save = jest.fn(async () => user);
+    user.reject('5f00000000000000000000bb');
+    const [, update] = user.$__delta();
+    expect(update.$inc.tokenVersion).toBe(1);
+    expect(update.$set.approvalStatus).toBe('rejected');
+  });
+
+  test('비밀번호 재설정 · 비밀번호 변경은 저장하기 전에 세대 올리기를 걸어 둔다 (저장 한 번)', () => {
+    const reset = read('routes/auth.js').split("router.post('/reset-password'")[1];
+    expect(reset).toMatch(/user\.revokeAllSessionsOnSave\(\);\s*\n\s*await user\.save\(\);/);
     const password = read('routes/users.js').split("router.put('/password'")[1];
-    expect(password).toMatch(/user\.tokenVersion = await User\.revokeAllSessions\(user\._id\);/);
+    expect(password).toMatch(/user\.revokeAllSessionsOnSave\(\);\s*\n\s*await user\.save\(\);/);
     // 비밀번호를 바꾼 화면은 새 토큰을 받아 이어 간다
     expect(password).toMatch(/token: generateJWT\(user\)/);
-    expect(read('routes/admin.js').split("router.post('/users/:id/reject'")[1].split('router.')[0]).toMatch(/await User\.revokeAllSessions\(user\._id\);/);
+    // 따로 한 번 더 쓰는 방식은 쓰지 않는다
+    expect(read('routes/auth.js') + read('routes/users.js') + read('routes/admin.js') + read('models/User.js')).not.toMatch(/revokeAllSessions\(/);
+  });
+
+  test('번호 · 복원 세대가 없는 옛 문서에 값을 적어 둔다 — 뒤늦게 도착한 저장이 기본값으로 되돌리지 않게', () => {
+    const migration = read('migrations/verifyExistingAdmins.js');
+    expect(migration).toMatch(/updateMany\(\{ tokenVersion: \{ \$exists: false \} \}, \{ \$set: \{ tokenVersion: 0 \} \}\)/);
+    expect(migration).toMatch(/updateMany\(\{ sessionEpoch: \{ \$exists: false \} \}, \{ \$set: \{ sessionEpoch: '' \} \}\)/);
+    expect(read('server.js')).toMatch(/await verifyExistingAdmins\.ensureTokenVersion\(\);/);
+    // 값이 이미 있는 문서는 다른 것을 저장할 때 번호 · 세대를 다시 쓰지 않는다
+    const user = stored({ sessionEpoch: 'e1' });
+    user.lastLogin = new Date();
+    const [, update] = user.$__delta();
+    expect(Object.keys(update.$set)).not.toEqual(expect.arrayContaining(['tokenVersion', 'sessionEpoch']));
+    expect(update.$inc && 'tokenVersion' in update.$inc).toBeFalsy();
   });
 
   test('로그아웃은 계정의 세대를 올리지 않는다', () => {
     const logout = read('routes/auth.js').split("router.post('/logout'")[1].split("router.post('/signup'")[0];
-    expect(logout).not.toMatch(/revokeAllSessions|tokenVersion/);
+    expect(logout).not.toMatch(/revokeAllSessionsOnSave|tokenVersion/);
     expect(logout).toMatch(/RevokedToken\.updateOne/);
   });
 
-  test('복원 세대는 백업하지 않고, 복원이 끝나면 모든 계정에 새 값을 적는다. 실패하면 복원이 끝난 것으로 적지 않는다', () => {
+  test('복원 세대는 백업하지 않고, 사용자 문서를 넣는 그 쓰기에서 이번 복원의 값을 적는다', () => {
     expect(read('services/backupCollections.js')).toMatch(/name: 'User', model: User, sensitiveFields: \['googleId', 'sessionEpoch'\]/);
-    expect(read('migrations/verifyExistingAdmins.js')).toMatch(/updateMany\(\{\}, \{ \$set: \{ sessionEpoch: crypto\.randomUUID\(\) \} \}\)/);
+    const restore = read('services/restoreService.js');
+    expect(restore).toMatch(/options = \{ \.\.\.options, sessionEpoch: require\('crypto'\)\.randomUUID\(\) \};/);
+    expect(restore).toMatch(/if \(config\.name === 'User' && options\.sessionEpoch\) \{\s*\n\s*processedDoc = \{ \.\.\.processedDoc, sessionEpoch: options\.sessionEpoch \};/);
+    // 넣기 전에 적는다 (넣은 뒤에 따로 고치지 않는다)
+    expect(restore.indexOf('sessionEpoch: options.sessionEpoch')).toBeLessThan(restore.indexOf('config.model.findByIdAndUpdate(docId, rest'));
+  });
+
+  test('복원 뒤 관리자 상태 맞추기는 끝난 것으로 적기 전에 하고, 실패를 삼키지 않는다', () => {
     const restore = read('services/restoreService.js');
     const reconcile = restore.indexOf('reconcileAdminsAfterRestore()');
-    const complete = restore.indexOf('await job.complete(statistics);');
     expect(reconcile).toBeGreaterThan(0);
-    expect(complete).toBeGreaterThan(reconcile);
-    // try 로 감싸 삼키지 않는다
+    expect(restore.indexOf('await job.complete(statistics);')).toBeGreaterThan(reconcile);
     expect(restore.slice(reconcile - 200, reconcile)).not.toMatch(/try \{\s*$/);
   });
 });
 
-describe('reconcileAdminsAfterRestore — 복원 뒤 관리자 상태와 로그인을 지금 설정에 맞춘다', () => {
+describe('reconcileAdminsAfterRestore — 복원 뒤 관리자 상태를 지금 설정에 맞춘다', () => {
   let previousAdmins;
   beforeEach(() => { previousAdmins = process.env.ADMIN_EMAILS; process.env.ADMIN_EMAILS = 'Owner@Example.com, second@example.com'; jest.spyOn(console, 'log').mockImplementation(() => {}); });
   afterEach(() => { if (previousAdmins === undefined) delete process.env.ADMIN_EMAILS; else process.env.ADMIN_EMAILS = previousAdmins; });
@@ -229,23 +264,14 @@ describe('reconcileAdminsAfterRestore — 복원 뒤 관리자 상태와 로그�
     return { User, ...require('../migrations/verifyExistingAdmins') };
   };
 
-  test('백업의 관리자는 확인으로 넘기고, 지금 목록에 없는 관리자 표시는 끄고, 모든 계정에 새 복원 세대를 적는다', async () => {
+  test('백업의 관리자는 확인으로 넘기고, 지금 목록에 없는 관리자 표시는 끈다 — 그 밖의 것은 건드리지 않는다', async () => {
     const { User: Model, reconcileAdminsAfterRestore } = load();
-    await expect(reconcileAdminsAfterRestore()).resolves.toEqual({ verified: 1, demoted: 1, revoked: 1 });
-    const calls = Model.updateMany.mock.calls;
-    expect(calls[0]).toEqual([{ isAdmin: true, isEmailVerified: { $ne: true } }, { $set: { isEmailVerified: true } }]);
-    // 목록은 소문자로 맞춰 견준다. 끄는 것은 관리자 표시뿐이다 — 계정을 지우거나 승인을 바꾸지 않는다
-    expect(calls[1]).toEqual([{ isAdmin: true, email: { $nin: ['owner@example.com', 'second@example.com'] } }, { $set: { isAdmin: false } }]);
-    expect(calls[2][0]).toEqual({});
-    expect(Object.keys(calls[2][1])).toEqual(['$set']);
-    expect(calls[2][1].$set.sessionEpoch).toMatch(/^[0-9a-f-]{36}$/);
-  });
-
-  test('복원할 때마다 복원 세대가 다르다', async () => {
-    const a = load(); await a.reconcileAdminsAfterRestore();
-    const first = a.User.updateMany.mock.calls[2][1].$set.sessionEpoch;
-    const b = load(); await b.reconcileAdminsAfterRestore();
-    expect(b.User.updateMany.mock.calls[2][1].$set.sessionEpoch).not.toBe(first);
+    await expect(reconcileAdminsAfterRestore()).resolves.toEqual({ verified: 1, demoted: 1 });
+    expect(Model.updateMany.mock.calls).toEqual([
+      [{ isAdmin: true, isEmailVerified: { $ne: true } }, { $set: { isEmailVerified: true } }],
+      // 목록은 소문자로 맞춰 견준다. 끄는 것은 관리자 표시뿐이다 — 계정을 지우거나 승인을 바꾸지 않는다
+      [{ isAdmin: true, email: { $nin: ['owner@example.com', 'second@example.com'] } }, { $set: { isAdmin: false } }],
+    ]);
   });
 
   test('중간에 실패하면 던진다 — 조용히 넘어가지 않는다', async () => {

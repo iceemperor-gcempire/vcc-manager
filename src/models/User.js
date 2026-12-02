@@ -207,13 +207,13 @@ userSchema.methods.updateAdminStatus = function() {
 };
 
 /**
- * 이 계정에 지금까지 발급한 로그인 토큰을 전부 못 쓰게 한다. 읽어 둔 값에 더해 저장하지 않고 DB 에서 바로 올린다 —
- * 동시에 두 요청이 올리거나, 같은 문서를 먼저 읽어 둔 다른 저장이 뒤늦게 도착해도 번호가 뒤로 가지 않는다.
- * @returns {Promise<number|null>} 올린 뒤의 번호. 계정이 없으면 null
+ * 이 계정에 지금까지 발급한 로그인 토큰을 전부 못 쓰게 한다 — **이 문서를 저장할 때 같은 쓰기에서** 번호를 올린다.
+ * 비밀번호나 승인 상태를 바꾸는 저장과 번호 올리기가 따로면, 앞의 것만 되고 뒤의 것이 실패했을 때 옛 토큰이 살아남는다.
+ * 읽어 둔 값을 다시 쓰는 것이 아니라 DB 에서 더하므로($inc) 동시에 두 번 올려도 둘 다 반영된다.
+ * 저장은 호출하는 쪽이 한다.
  */
-userSchema.statics.revokeAllSessions = async function(userId) {
-  const updated = await this.findByIdAndUpdate(userId, { $inc: { tokenVersion: 1 } }, { new: true, select: 'tokenVersion' });
-  return updated ? updated.tokenVersion : null;
+userSchema.methods.revokeAllSessionsOnSave = function() {
+  this.$inc('tokenVersion', 1);
 };
 
 userSchema.methods.approve = function(approvedByUserId) {
@@ -224,6 +224,8 @@ userSchema.methods.approve = function(approvedByUserId) {
 };
 
 userSchema.methods.reject = function(rejectedByUserId) {
+  // 거절했다가 다시 승인해도 그 전에 발급한 로그인 토큰이 살아나지 않게, 거절과 같은 쓰기에서 끊는다 (#1413)
+  this.revokeAllSessionsOnSave();
   this.approvalStatus = 'rejected';
   this.approvedBy = rejectedByUserId;
   this.approvedAt = new Date();
