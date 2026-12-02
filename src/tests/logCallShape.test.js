@@ -179,7 +179,7 @@ describe('규칙이 잡는 것 · 넘기는 것', () => {
     expect(from('../legacy/logError', 'src/services/a.js')).toBe(1);
     expect(from('./barrel/logError', 'src/services/a.js')).toBe(1);
     expect(from('../utils/logError.cjs', 'src/services/a.js')).toBe(1);
-    expect(from('../utils/logError', 'src/a.js')).toBe(1);                      // src/a.js 에서 ../utils 는 저장소 밖 utils 다
+    expect(from('../utils/logError', 'src/a.js')).toBe(1);                      // src/a.js 에서 ../utils 는 저장소 맨 위의 utils 다 (src/utils 가 아니다)
     expect(from('../utils/logError', 'mcp-server/src/tools/a.js')).toBe(1);       // ESM 에서 확장자 없는 경로는 불러오지 못한다
     expect(from('../utils/logError.js', 'mcp-server/src/tools/a.js')).toBe(0);    // MCP 서버는 자기 사본을, 확장자까지 적어 쓴다
     expect(from('../../../src/utils/logError.js', 'mcp-server/src/tools/a.js')).toBe(1);   // 백엔드 파일은 MCP 이미지에 없다

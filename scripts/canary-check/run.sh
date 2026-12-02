@@ -56,7 +56,7 @@ mkdir -p "$CANARY_WORK/out/logs" "$CANARY_WORK/out/redis" "$CANARY_WORK/out/mong
 python3 "$HERE/gen.py"
 
 # 4. 띄운다 — 이 뒤로는 어떻게 끝나든 우리가 띄운 것을 내린다
-down() { [ "$KEEP" = 1 ] || dc down -v >/dev/null 2>&1 || echo "[canary] 구성을 내리지 못했다 — scripts/canary-check/run.sh --down 으로 내린다"; }
+down() { [ "$KEEP" = 1 ] || dc down -v >/dev/null 2>&1 || echo "[canary] 구성을 내리지 못했다 — scripts/canary-check/run.sh --down 으로 내린다" >&2 || true; }
 trap down EXIT
 dc up -d >/dev/null 2>&1
 
