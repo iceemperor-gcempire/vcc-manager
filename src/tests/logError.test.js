@@ -94,6 +94,12 @@ describe('describeError · errorMessage', () => {
     }
   });
 
+  test('짧은 문구가 호출 위치의 경로에도 나와도 머리를 제대로 찾는다', () => {
+    const err = new Error('x');
+    err.stack = 'Error: x\n    at run (/app/src/task: x.js:3:4)\n    at /app/src/y.js:5:6';
+    expect(describeError(err).split('\n')).toEqual(['Error: x', '    at run (/app/src/task: x.js:3:4)', '    at /app/src/y.js:5:6']);
+  });
+
   test('문구가 종류 이름과 같은 글이어도 호출 위치를 남긴다', () => {
     expect(describeError(new Error('Error')).split('\n').length).toBeGreaterThan(1);
     expect(describeError(new TypeError('TypeError: x')).split('\n').length).toBeGreaterThan(1);
