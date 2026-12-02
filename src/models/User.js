@@ -176,9 +176,12 @@ userSchema.pre('save', async function(next) {
   }
 });
 
+// 관리자 지정 (#1413): ADMIN_EMAILS 에 적힌 주소이고 **그 메일의 주인임이 확인된 계정**에만 준다.
+// 주소가 같다는 것만으로는 주지 않는다 — 가입은 누구나 아무 주소로나 할 수 있다.
+// 메일 소유는 Google 로그인, 비밀번호 재설정 완료, 서버에서 실행하는 확인 명령(src/scripts/verifyEmail.js)으로 확인된다.
 userSchema.methods.updateAdminStatus = function() {
-  const adminEmails = (process.env.ADMIN_EMAILS || '').split(',').map(email => email.trim());
-  this.isAdmin = adminEmails.includes(this.email);
+  const adminEmails = (process.env.ADMIN_EMAILS || '').split(',').map(email => email.trim()).filter(Boolean);
+  this.isAdmin = this.isEmailVerified === true && adminEmails.includes(this.email);
   // TEST_AUTO_ADMIN_DOMAIN 백도어 제거됨 (#379). dev 환경도 alpha 도메인으로 외부 노출되는 구조라
   // 도메인 기반 자동 admin 승격은 공격 표면이 됨. E2E 테스트는 후속 작업에서 별도 안전 경로로 재설계 필요.
   // 관리자는 자동으로 승인됨

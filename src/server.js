@@ -60,6 +60,7 @@ const ensureWorldviewTag = require('./migrations/ensureWorldviewTag');
 const backfillConversationTags = require('./migrations/backfillConversationTags');
 const alignTagColorsV2 = require('./migrations/alignTagColorsV2');
 const backfillVideoThumbnails = require('./migrations/backfillVideoThumbnails');
+const verifyExistingAdmins = require('./migrations/verifyExistingAdmins');
 const { errorMessage, logError, val } = require('./utils/logError');
 
 dotenv.config();
@@ -272,6 +273,7 @@ const startServer = async () => {
     await cleanupStuckSyncs();
     await cleanupStuckBackupRestoreJobs();
     await cleanupOrphanBackupFiles();
+    await verifyExistingAdmins(); // #1413 — 로그인을 받기 전에 끝나야 한다
     await initializeDefaultGroup();
     await assignDefaultGroupToWorkboards();
     await repairDanglingGroupRefs();

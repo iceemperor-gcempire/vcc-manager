@@ -64,11 +64,16 @@ def dig(o, *ks):
 
 # A. 계정
 c, r, _ = api('POST', '/auth/signup', {'email': 'canary-admin@example.com', 'password': M['ADMIN_PASSWORD'], 'confirmPassword': M['ADMIN_PASSWORD'], 'nickname': 'canaryadmin'}, auth=None, label='signup-admin')
+# 관리자 권한은 메일 소유가 확인된 계정에만 붙는다 — 설치자가 하듯 서버에서 확인 처리한 뒤 다시 로그인한다
+import subprocess
+verify = subprocess.run(['docker', 'compose', '-p', 'vcc-canary', '-f', os.path.join(os.path.dirname(os.path.abspath(__file__)), 'docker-compose.yml'), '--env-file', os.path.join(D, 'canary.env'),
+                         'exec', '-T', 'backend', 'node', 'src/scripts/verifyEmail.js', 'canary-admin@example.com', '--apply'], capture_output=True, text=True)
+if verify.returncode != 0:
+    print('[canary] 관리자 메일 확인 처리에 실패했다 — 점검이 성립하지 않는다'); sys.exit(2)
+c, r, _ = api('POST', '/auth/signin', {'email': 'canary-admin@example.com', 'password': M['ADMIN_PASSWORD']}, auth=None, label='signin-admin')
 tok = dig(r, 'token') or dig(r, 'data', 'token')
 if not tok:
-    c, r, _ = api('POST', '/auth/signin', {'email': 'canary-admin@example.com', 'password': M['ADMIN_PASSWORD']}, auth=None, label='signin-admin')
-    tok = dig(r, 'token') or dig(r, 'data', 'token')
-assert tok, ('no token', c)
+    print('[canary] 관리자로 로그인하지 못했다 (%s) — 점검이 성립하지 않는다' % c); sys.exit(2)
 DYN['JWT_TOKEN'] = tok
 api('POST', '/auth/signup', {'email': 'canary-user@example.com', 'password': M['USER_PASSWORD'], 'confirmPassword': M['USER_PASSWORD'], 'nickname': 'canaryuser'}, auth=None, label='signup-user')
 DYN['WRONG_PASSWORD'] = 'CNRYWRONG' + secrets.token_hex(10) + 'a1!'

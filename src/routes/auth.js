@@ -417,6 +417,8 @@ router.post('/reset-password', async (req, res) => {
     // Update password and clear reset token
     user.password = password;
     user.clearPasswordResetToken();
+    // 재설정 링크는 그 메일함으로만 간다 — 여기까지 왔으면 메일의 주인이다 (#1413)
+    user.isEmailVerified = true;
     await user.save();
 
     res.json({
