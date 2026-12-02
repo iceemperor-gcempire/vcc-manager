@@ -36,7 +36,7 @@ test('저장한 생각 단계가 스키마를 지나 다음 턴의 요청에 그
   expect(reloaded.messages[2].thoughts).toEqual([thought]);
 
   const messages = await toModelMessages(reloaded, { vision: false });
-  axios.post.mockResolvedValue(sse({ index: 0, step: { type: 'model_output' }, event_type: 'step.start' }, { index: 0, delta: { type: 'text', text: '수채화 판' }, event_type: 'step.delta' }, done));
+  axios.post.mockResolvedValue(sse({ index: 0, step: { type: 'model_output' }, event_type: 'step.start' }, { index: 0, delta: { type: 'text', text: '수채화 판' }, event_type: 'step.delta' }, { index: 0, event_type: 'step.stop' }, done));
   await completeStream(null, 'k', messages, { model: 'gemini-4-hydrogen', log: () => {} });
 
   const body = axios.post.mock.calls[0][1];

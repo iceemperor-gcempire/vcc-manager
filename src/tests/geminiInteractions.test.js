@@ -195,6 +195,9 @@ describe('completeStream — 요청', () => {
   test('요청이 거절되면 서버가 말한 이유를 전한다 — 본문이 스트림으로 와도, 키가 들어 있으면 가린다', async () => {
     axios.post.mockRejectedValue({ response: { data: Readable.from([Buffer.from(JSON.stringify({ error: { message: 'bad key secret-key', code: 'invalid_request' } }))]) } });
     await expect(run(USER)).rejects.toThrow('Gemini: bad key [키 가림]');
+    // 배열로 감싸 오는 경우
+    axios.post.mockRejectedValue({ response: { data: Readable.from([Buffer.from(JSON.stringify([{ error: { message: 'wrapped', code: 'invalid_request' } }]))]) } });
+    await expect(run(USER)).rejects.toThrow('Gemini: wrapped');
     axios.post.mockRejectedValue({ response: { data: { error: { message: "Model 'x' not found.", code: 'not_found' } } } });
     await expect(run(USER)).rejects.toThrow("Gemini: Model 'x' not found.");
     // 본문을 못 읽으면 원래 오류 그대로
@@ -271,6 +274,7 @@ describe('completeStream — 응답', () => {
       { index: 0, delta: { type: 'thought_summary', content: { type: 'text', text: '요약' } }, event_type: 'step.delta' },
       { index: 0, delta: { type: 'thought_signature', signature: 'S' }, event_type: 'step.delta' },
       { index: 5, delta: { type: 'text', text: '시작 없는 단계' }, event_type: 'step.delta' },
+      { index: 0, event_type: 'step.stop' },
       ...textStep(1, '네'), completedEvent()));
     const r = await run(USER);
     expect(r.content).toBe('네');
@@ -300,6 +304,39 @@ describe('completeStream — 끝나지 못한 응답', () => {
   ])('글 없이 %s 로 끝나면 사유를 알린다', async (status, text) => {
     axios.post.mockResolvedValue(sse(created, ...calls, completedEvent(status)));
     await expect(run(USER, { tools: TOOLS })).rejects.toThrow(text);
+  });
+
+  test.each(['failed', 'cancelled', 'something_new'])('글이 일부 왔어도 %s 로 끝난 응답은 답으로 치지 않는다 — 출력 한도(incomplete)만 글을 살린다', async (status) => {
+    axios.post.mockResolvedValue(sse(created, ...textStep(0, '절반만 온 답'), completedEvent(status)));
+    await expect(run(USER)).rejects.toThrow(/^Gemini: /);
+  });
+
+  test('끝 이벤트(step.stop)를 못 받은 도구 호출은 실행 대상으로 돌려주지 않는다 — 인자가 덜 왔을 수 있다', async () => {
+    axios.post.mockResolvedValue(sse(created, ...thoughtStep(0),
+      { index: 1, step: { id: 'c1', type: 'function_call', name: 'generate', arguments: {} }, event_type: 'step.start' },
+      completedEvent('requires_action')));
+    await expect(run(USER, { tools: TOOLS })).rejects.toThrow('Gemini: 응답이 중간에 끊겼습니다.');
+    // 인자 조각이 오다 만 경우도 같다
+    axios.post.mockResolvedValue(sse(created,
+      { index: 0, step: { id: 'c1', type: 'function_call', name: 'generate', arguments: {} }, event_type: 'step.start' },
+      { index: 0, delta: { arguments: '{"workboardId":', type: 'arguments_delta' }, event_type: 'step.delta' },
+      completedEvent('requires_action')));
+    await expect(run(USER, { tools: TOOLS })).rejects.toThrow('Gemini: 응답이 중간에 끊겼습니다.');
+  });
+
+  test('완료 이벤트를 받으면 끝 표시나 연결이 닫히기를 기다리지 않는다', async () => {
+    const stream = new PassThrough();
+    axios.post.mockResolvedValue({ data: stream });
+    const pending = run(USER, { streamIdleTimeout: 5000 });
+    for (const e of [created, ...textStep(0, '네'), completedEvent()]) stream.write(`data: ${JSON.stringify(e)}\n\n`);
+    // [DONE] 도 보내지 않고 연결도 닫지 않는다
+    await expect(pending).resolves.toMatchObject({ content: '네' });
+    stream.destroy();
+  });
+
+  test('지나치게 큰 생각 단계는 돌려주지 않는다 — 대화 문서가 한도 없이 불어나지 않게', async () => {
+    axios.post.mockResolvedValue(sse(created, ...thoughtStep(0, 'S'.repeat(70 * 1024)), ...thoughtStep(1, 'ok-signature'), ...textStep(2, '네'), completedEvent()));
+    expect((await run(USER)).thoughts).toEqual([{ type: 'thought', signature: 'ok-signature' }]);
   });
 
   test('정상 종료(completed)인데 도구 호출 단계가 있어도 실행 대상으로 돌려주지 않는다', async () => {
@@ -372,6 +409,14 @@ describe('completeStream — 다시 보내기', () => {
 
     axios.post.mockReset();
     axios.post.mockResolvedValueOnce(sse(created, { error: { message: 'malformed', code: 'malformed_response' }, event_type: 'error' })).mockResolvedValueOnce(answer());
+    expect((await run(USER)).content).toBe('네');
+    expect(axios.post).toHaveBeenCalledTimes(2);
+  });
+
+  test('오류 본문이 스트림으로 와도 코드를 읽는다 — 문구에 "malformed" 가 없어도 다시 보낸다', async () => {
+    axios.post
+      .mockRejectedValueOnce({ response: { data: Readable.from([Buffer.from(JSON.stringify({ error: { message: 'Please retry the request.', code: 'malformed_response' } }))]) } })
+      .mockResolvedValueOnce(answer());
     expect((await run(USER)).content).toBe('네');
     expect(axios.post).toHaveBeenCalledTimes(2);
   });

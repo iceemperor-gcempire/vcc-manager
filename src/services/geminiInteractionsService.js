@@ -14,11 +14,16 @@
 // - 일시 오류 `malformed_response` 는 다시 보내라는 뜻이다 — 아무것도 흘려보내기 전이면 한 번 다시 보낸다
 
 const axios = require('axios');
-const { readErrorMessage } = require('./openAIChatService');
 const { readSSEData } = require('../utils/sseStream');
 
 const DEFAULT_SERVER_URL = 'https://generativelanguage.googleapis.com';
 const INTERACTIONS_PATH = '/v1beta/interactions';
+/** 오류 본문을 읽는 상한 — 크기와 시간. 오류를 알리려다 호출이 멎지 않게 */
+const MAX_ERROR_BODY_BYTES = 64 * 1024;
+const ERROR_BODY_TIMEOUT_MS = 5000;
+/** 저장해 둘 생각 단계 하나의 크기 상한 (JSON 글자 수). 이보다 큰 것은 저장하지 않는다 — 대화 문서가 한도 없이 불어나지 않게.
+ *  실호출에서 본 서명은 수백~수천 자다 */
+const MAX_THOUGHT_STEP_CHARS = 64 * 1024;
 
 const extractValue = (input) => (input && typeof input === 'object' && input.value !== undefined ? input.value : input);
 
@@ -184,6 +189,8 @@ async function requestOnce({ url, apiKey, body, wantsTools, options, onToken }) 
       const i = Number.isInteger(json.index) ? json.index : null;
       if (json.event_type === 'step.start' && i !== null && json.step && typeof json.step === 'object') {
         steps[i] = { ...json.step, text: '', args: '' };
+      } else if (json.event_type === 'step.stop' && i !== null && steps[i]) {
+        steps[i].stopped = true;
       } else if (json.event_type === 'step.delta' && i !== null && steps[i] && json.delta && typeof json.delta === 'object') {
         const step = steps[i];
         const d = json.delta;
@@ -199,6 +206,8 @@ async function requestOnce({ url, apiKey, body, wantsTools, options, onToken }) 
         // 그 밖의 델타(생각 요약 · 내장 도구 등)는 쓰지 않는다 — 모르는 것은 건너뛴다
       } else if (json.event_type === 'interaction.completed' && json.interaction && typeof json.interaction === 'object') {
         completed = json.interaction;
+        // 완료 이벤트가 마지막이다 — 그 뒤의 끝 표시나 연결이 닫히기를 기다리지 않는다 (연결을 열어 둔 채 멎는 경우)
+        return true;
       }
       return false;
     },
@@ -209,10 +218,13 @@ async function requestOnce({ url, apiKey, body, wantsTools, options, onToken }) 
   if (!completed || ended === 'close') throw geminiError('응답이 중간에 끊겼습니다.', null, apiKey, { emitted });
 
   const received = steps.filter(Boolean);
+  // 끝 이벤트(step.stop)를 못 받은 단계가 있으면 그 단계는 받다 만 것이다 — 인자가 덜 온 도구 호출을 실행하지 않는다
+  if (received.some((s) => !s.stopped)) throw geminiError('응답이 중간에 끊겼습니다.', null, apiKey, { emitted });
   const content = received.filter((s) => s.type === 'model_output').map((s) => s.text).join('');
   // 생각 단계는 받은 그대로 둔다 (우리가 덧붙인 text · args 만 뗀다) — 다음 요청에 그대로 돌려보낸다
   const thoughts = received.filter((s) => s.type === 'thought' && typeof s.signature === 'string' && s.signature)
-    .map(({ text, args, ...step }) => step);
+    .map(({ text, args, stopped, ...step }) => step)
+    .filter((step) => JSON.stringify(step).length <= MAX_THOUGHT_STEP_CHARS);
   const calls = received.filter((s) => s.type === 'function_call' && s.name)
     .map((s, n) => ({
       id: String(s.id || `gemini-call-${Date.now().toString(36)}-${n}`),
@@ -235,9 +247,10 @@ async function requestOnce({ url, apiKey, body, wantsTools, options, onToken }) 
   // 도구 호출은 서버가 "도구 결과를 기다린다"로 끝냈을 때만 믿는다
   if (status === 'requires_action') return { content, toolCalls: wantsTools ? calls : [], thoughts, usage };
   if (status === 'completed') return { content, toolCalls: [], thoughts, usage };
-  // 정상 종료가 아니다 (출력 한도 등) — 도구 호출은 버리고, 글이 있으면 글만 돌려준다
-  if (!content.trim()) throw geminiError(describeStatus(status), status, apiKey, { emitted });
-  return { content, toolCalls: [], thoughts, usage };
+  // 출력 한도에서 끊긴 응답 — 도구 호출은 버리고, 글이 있으면 글만 돌려준다 (OpenAI 경로와 같다)
+  if (status === 'incomplete' && content.trim()) return { content, toolCalls: [], thoughts, usage };
+  // 그 밖의 종료(실패 · 취소 · 모르는 상태)는 글이 일부 왔어도 답으로 치지 않는다
+  throw geminiError(describeStatus(status), status, apiKey, { emitted });
 }
 
 /** 스트림 요청의 오류 본문 → { message, code }. 못 읽으면 null */
@@ -247,10 +260,27 @@ async function readErrorBody(err) {
     const e = (Array.isArray(data) ? data[0] : data)?.error;
     return e ? { message: e.message, code: e.code } : null;
   }
-  const message = await readErrorMessage(err);
-  if (!message) return null;
-  // 코드는 본문에서 못 읽었다 (readErrorMessage 는 문구만 준다) — 문구로 가른다
-  return { message, code: /malformed response/i.test(message) ? 'malformed_response' : null };
+  if (!data) return null;
+  // 기한이 지나면 스트림을 닫는다 — 읽기 루프가 끝나고, 못 읽은 것으로 돌아간다 (호출자는 원래 오류를 던진다)
+  const timer = setTimeout(() => { if (typeof data.destroy === 'function') data.destroy(); }, ERROR_BODY_TIMEOUT_MS);
+  try {
+    const chunks = [];
+    let size = 0;
+    for await (const chunk of data) {
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      size += buf.length;
+      if (size > MAX_ERROR_BODY_BYTES) break;
+      chunks.push(buf);
+    }
+    const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    const e = (Array.isArray(body) ? body[0] : body)?.error;
+    if (!e) return null;
+    return typeof e === 'string' ? { message: e, code: null } : { message: e.message, code: e.code || null };
+  } catch (_) {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /**
