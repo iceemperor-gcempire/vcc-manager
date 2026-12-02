@@ -82,6 +82,8 @@ export const authAPI = {
   getProfile: () => api.get('/auth/me'),
   // 실패는 AuthContext 가 알린다 (로그인 상태를 지우지 않고)
   logout: () => api.post('/auth/logout', undefined, { skipErrorToast: true }),
+  // Google 로그인을 마친 브라우저가 로그인 토큰을 한 번 꺼내 간다 (#1415) — 결과는 콜백 화면이 알린다
+  completeGoogleLogin: () => api.post('/auth/google/complete', undefined, { skipErrorToast: true }),
   getStatus: () => api.get('/auth/status'),
   signup: (data) => api.post('/auth/signup', data),
   signin: (data) => api.post('/auth/signin', data),

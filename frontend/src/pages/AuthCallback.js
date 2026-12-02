@@ -1,7 +1,8 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { Container, Box, CircularProgress, Typography, Alert } from '@mui/material';
 import { useAuth } from '../contexts/AuthContext';
+import { authAPI } from '../services/api';
 
 function AuthCallback() {
   const navigate = useNavigate();
@@ -9,44 +10,36 @@ function AuthCallback() {
   const { login } = useAuth();
   const [error, setError] = useState(null);
 
+  // 토큰은 주소로 받지 않는다 (#1415) — 주소로 받은 토큰을 쓰면 남이 만든 주소를 여는 것만으로 남의 계정에 로그인된다.
+  // 서버가 이 브라우저에 맡겨 둔 것을 한 번 꺼내 온다. 꺼내는 요청은 한 번만 보낸다 (두 번째는 이미 비어 있다)
+  const started = useRef(false);
+
   useEffect(() => {
-    const handleCallback = async () => {
-      // Error is still passed via query parameter (not sensitive)
-      const queryError = searchParams.get('error');
-      if (queryError) {
-        setError(queryError);
-        setTimeout(() => navigate('/login'), 3000);
-        return;
-      }
-
-      // Token is now passed via URL fragment (#token=...) for security
-      const hash = window.location.hash;
-      let token = null;
-      if (hash) {
-        const hashParams = new URLSearchParams(hash.substring(1));
-        token = hashParams.get('token');
-      }
-
-      if (token) {
-        // Remove token from URL immediately to prevent exposure via history/referrer
-        window.history.replaceState(null, '', window.location.pathname);
-
-        try {
-          login(token);
-          navigate('/dashboard');
-        } catch (err) {
-          console.error('Login failed:', err);
-          setError('login_failed');
-          setTimeout(() => navigate('/login'), 3000);
-        }
-      } else {
-        console.error('No token received');
-        setError('no_token');
-        setTimeout(() => navigate('/login'), 3000);
-      }
+    const fail = (code) => {
+      setError(code);
+      setTimeout(() => navigate('/login'), 3000);
     };
+    const queryError = searchParams.get('error');
+    if (queryError) { fail(queryError); return; }
+    if (started.current) return;
+    started.current = true;
 
-    handleCallback();
+    (async () => {
+      let token = null;
+      try {
+        const response = await authAPI.completeGoogleLogin();
+        token = response.data?.token || null;
+      } catch (err) {
+        token = null;
+      }
+      if (!token) { fail('no_token'); return; }
+      try {
+        await login(token);
+        navigate('/dashboard');
+      } catch (err) {
+        fail('login_failed');
+      }
+    })();
   }, [searchParams, login, navigate]);
 
   return (

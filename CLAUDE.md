@@ -370,7 +370,7 @@ pnpm run test:e2e:headed
 - 새 파괴적 라우트를 만들면 둘 중 어디에 속하는지 정해 `src/tests/apiKeyDestructiveGuard.test.js` 의 `LOGIN_ONLY` 또는 `ADMIN_KEY_OPEN` 에 넣는다
 - 반대로 **구성 작업(서버 등록·수정, 작업판 등 수정, 동기화)은 키로 연다** (#1017) — AI 가 이 저장소를 읽고 서버·작업판을 스스로 등록하는 게 기본 목적이다. 절차는 `docs/AGENT_WORKBOARD_SETUP.md`. 구성용 라우트를 새로 만들면 같은 테스트의 `MUST_STAY_OPEN` 에 넣는다
 - API 키에는 용도가 있다 (#995): `api`(범용, `vcc_`) / `mcp`(MCP 전용, `vccm_`). MCP 키는 `src/constants/apiKeyScopes.js` 의 허용 목록만 통과 (`enforceApiKeyScope`, 전역 인증 직후). **MCP 도구가 새 백엔드 경로를 쓰면 허용 목록에도 넣는다** — `apiKeyScope.test.js` 가 도구 소스와 목록을 양방향으로 대조해 어긋나면 실패한다. 화면 문구는 `frontend/src/utils/apiKeyScope.js`(용도 값은 같은 테스트가 대조)
-- OAuth 콜백은 토큰을 URL fragment (`#token=`) 로 전달. 서버 로그 / Referer 노출 차단 목적
+- OAuth 콜백은 토큰을 주소에 싣지 않는다 — 그 브라우저의 쿠키에 잠깐 두고 화면이 `POST /api/auth/google/complete` 로 한 번 꺼내 간다. 시작 · 돌아옴 · 전달의 묶음은 `src/middleware/oauthState.js` 한 곳 (#1415)
 
 ### 7. Signed URL 정책
 - `/uploads/*` 직접 접근 차단. 미디어는 `/api/files/*` 라우트의 HMAC-SHA256 서명 + 만료시간 검증 후 서빙

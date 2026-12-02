@@ -10,7 +10,7 @@ const Group = require('../models/Group');
 const { sendPasswordResetEmail } = require('../services/emailService');
 const { isValidPassword, PASSWORD_POLICY_MESSAGE } = require('../utils/passwordPolicy');
 const { errorMessage, logError } = require('../utils/logError');
-const { startOAuthState, checkOAuthState } = require('../middleware/oauthState');
+const { startOAuthState, checkOAuthState, leaveLoginHandoff, takeLoginHandoff } = require('../middleware/oauthState');
 const router = express.Router();
 
 // Rate limit for forgot password - 3 requests per hour per IP
@@ -31,13 +31,19 @@ const rejectGoogleReturn = (req, res) => {
 };
 
 router.get('/google',
-  startOAuthState,
+  startOAuthState(rejectGoogleReturn),
   (req, res, next) => passport.authenticate('google', { session: false, scope: ['profile', 'email'], state: res.locals.oauthState })(req, res, next)
 );
 
 router.get('/google/callback',
   checkOAuthState(rejectGoogleReturn),
-  passport.authenticate('google', { session: false, failureRedirect: '/login' }),
+  // 실패(취소 · 제공자 오류 · 처리 중 오류)는 모두 로그인 화면으로 — 제공자가 준 글은 옮기지 않는다
+  (req, res, next) => passport.authenticate('google', { session: false }, (err, user) => {
+    if (err) logError(`Google auth callback error:`, err);
+    if (err || !user) return rejectGoogleReturn(req, res);
+    req.user = user;
+    return next();
+  })(req, res, next),
   async (req, res) => {
     try {
       const user = req.user;
@@ -57,8 +63,10 @@ router.get('/google/callback',
       
       const token = generateJWT(user);
       
+      // 토큰은 주소에 싣지 않는다 — 이 브라우저의 쿠키에 잠깐 두고, 화면이 /google/complete 로 한 번 꺼내 간다 (#1415)
+      leaveLoginHandoff(req, res, token);
       const frontendUrl = process.env.FRONTEND_URL || 'http://localhost:3001';
-      res.redirect(`${frontendUrl}/auth/callback#token=${token}`);
+      res.redirect(`${frontendUrl}/auth/callback`);
     } catch (error) {
       logError(`Google auth callback error:`, error);
       const frontendUrl = process.env.FRONTEND_URL || 'http://localhost:3001';
@@ -66,6 +74,14 @@ router.get('/google/callback',
     }
   }
 );
+
+// Google 로그인을 마친 브라우저가 로그인 토큰을 꺼내 간다 — 한 번만 (#1415)
+router.post('/google/complete', (req, res) => {
+  const token = takeLoginHandoff(req, res);
+  res.set('Cache-Control', 'no-store');
+  if (!token) return res.status(401).json({ message: '로그인을 다시 시도해 주세요.' });
+  return res.json({ token });
+});
 
 router.get('/me', verifyJWT, (req, res) => {
   res.json({

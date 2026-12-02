@@ -14,7 +14,8 @@ VCC Manager 의 REST API 엔드포인트 목록. 모든 요청의 기본 URL 은
 | Method | Endpoint | Description | Auth |
 |:---:|---|---|:---:|
 | `GET` | `/auth/google` | Google OAuth 시작 | - |
-| `GET` | `/auth/google/callback` | Google OAuth 콜백 (토큰 fragment 반환) | - |
+| `GET` | `/auth/google/callback` | Google OAuth 콜백 (토큰은 주소에 싣지 않고 그 브라우저에 잠깐 맡긴다) | - |
+| `POST` | `/auth/google/complete` | Google 로그인을 마친 브라우저가 토큰을 한 번 꺼내 간다 | - |
 | `GET` | `/auth/me` | 현재 사용자 정보 | Yes |
 | `POST` | `/auth/logout` | 로그아웃 | - |
 | `POST` | `/auth/signup` | 이메일/비밀번호 회원가입 | - |

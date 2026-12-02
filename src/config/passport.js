@@ -28,11 +28,15 @@ passport.use(new GoogleStrategy({
     const defaultGroup = await Group.findDefault();
     const initialGroupIds = defaultGroup ? [defaultGroup._id] : [];
 
+    // 주소를 알려 주지 않은 프로필로는 계정을 만들지 않는다
+    const profileEmail = profile.emails?.[0]?.value;
+    if (typeof profileEmail !== 'string' || profileEmail === '') return done(null, false);
+
     const newUser = new User({
       googleId: profile.id,
-      email: profile.emails[0].value,
+      email: profileEmail,
       nickname: profile.displayName,
-      avatar: profile.photos[0]?.value,
+      avatar: profile.photos?.[0]?.value,
       authProvider: 'google',
       isEmailVerified: emailVerified,
       groupIds: initialGroupIds
