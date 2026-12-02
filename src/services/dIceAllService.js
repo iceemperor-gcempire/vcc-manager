@@ -1,5 +1,5 @@
 const axios = require('axios');
-const { dropKeysOnOtherHost, outsideText, sentSecrets } = require('../utils/outsideText');
+const { NO_REDIRECT, outsideText, sentSecrets } = require('../utils/outsideText');
 
 // d-ice-all 게이트웨이 이미지 생성 (#747).
 //
@@ -42,7 +42,7 @@ const generateImage = async (serverUrl, apiKey, prompt, options = {}) => {
       requestBody,
       {
         headers,
-        ...dropKeysOnOtherHost(resolvedServerUrl, ['x-api-key']),
+        ...NO_REDIRECT,
         // codex exec 에이전트 세션은 건당 수십 초~수 분 — 서버 timeout 설정을 그대로 쓰되 기본은 넉넉히
         timeout: options.timeout || 600000,
         signal: options.signal,

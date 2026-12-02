@@ -20,7 +20,7 @@ async function main() {
   const args = process.argv.slice(2);
   const apply = args.includes('--apply');
   const email = (args.find((a) => !a.startsWith('--')) || '').trim().toLowerCase();
-  if (!email || !email.includes('@')) {
+  if (!/^[^\s@]{1,64}@[^\s@]{1,255}$/.test(email)) {
     console.log('사용법: node src/scripts/verifyEmail.js <메일 주소> [--apply]');
     process.exitCode = 2;
     return;
@@ -36,7 +36,7 @@ async function main() {
   }
   const [user] = users;
   console.log(`계정: ${logFields({ nickname: user.nickname, authProvider: user.authProvider, createdAt: user.createdAt, isEmailVerified: user.isEmailVerified, approvalStatus: user.approvalStatus })}`);
-  const inList = (process.env.ADMIN_EMAILS || '').split(',').map((e) => e.trim()).includes(user.email);
+  const inList = (process.env.ADMIN_EMAILS || '').split(',').map((e) => e.trim().toLowerCase()).includes(String(user.email).toLowerCase());
   if (inList) console.log('ADMIN_EMAILS 에 있는 주소다 — 확인 처리하면 다음 로그인부터 관리자다');
   else console.log('ADMIN_EMAILS 에 없는 주소다 — 확인 처리해도 관리자가 되지는 않는다');
   if (user.isEmailVerified === true) { console.log('이미 확인된 계정이다 — 바꿀 것이 없다'); return; }

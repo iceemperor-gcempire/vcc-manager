@@ -1,6 +1,6 @@
 const axios = require('axios');
 const { val } = require('../utils/logError');
-const { outsideText, sentSecrets } = require('../utils/outsideText');
+const { NO_REDIRECT, outsideText, sentSecrets } = require('../utils/outsideText');
 
 const DEFAULT_SERVER_URL = 'https://api.openai.com';
 
@@ -156,7 +156,8 @@ const generateImage = async (serverUrl, apiKey, prompt, options = {}) => {
           'Content-Type': 'application/json'
         },
         timeout: options.timeout || 300000,
-        signal: options.signal
+        signal: options.signal,
+        ...NO_REDIRECT
       }
     );
   } catch (err) {

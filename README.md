@@ -58,7 +58,7 @@ curl http://localhost:8136/api/auth/status
 - **프론트엔드**: http://localhost:8136
 - **백엔드 API**: http://localhost:3136/api
 - **MCP 서버**: http://localhost:4136
-- **관리자**: 첫 번째 가입 사용자가 자동으로 관리자 권한 획득
+- **관리자**: `.env` 의 `ADMIN_EMAILS` 에 적은 주소로 가입한 뒤 메일 소유를 확인한다 — [첫 관리자 만들기](./docs/INSTALLATION.md#첫-관리자-만들기)
 
 > 포트는 `.env` 의 `FRONTEND_PORT` / `BACKEND_PORT` / `MCP_PORT` 로 변경 가능합니다.
 

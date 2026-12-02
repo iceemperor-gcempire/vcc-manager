@@ -20,10 +20,10 @@ const path = require('path');
 /**
  * 백엔드 컨테이너에서 테스트 관리자 지정 명령을 실행한다 (src/scripts/grantTestAdmin.js).
  * 다른 방식으로 띄운 백엔드라면 E2E_BACKEND_EXEC 에 "컨테이너 안에서 명령을 실행하는 앞부분"을 적는다
- * (기본: docker compose exec -T backend).
+ * (기본: docker compose exec -T -e ALLOW_TEST_ADMIN=1 backend). 원격 서버를 대상으로 돌릴 때는 그 서버의 백엔드를 가리켜야 한다.
  */
 function grantTestAdmin(email) {
-  const prefix = (process.env.E2E_BACKEND_EXEC || 'docker compose exec -T backend').split(/\s+/).filter(Boolean);
+  const prefix = (process.env.E2E_BACKEND_EXEC || 'docker compose exec -T -e ALLOW_TEST_ADMIN=1 backend').split(/\s+/).filter(Boolean);
   execFileSync(prefix[0], [...prefix.slice(1), 'node', 'src/scripts/grantTestAdmin.js', email, '--apply'], {
     cwd: path.join(__dirname, '..', '..'),
     stdio: 'pipe',

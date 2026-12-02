@@ -1,4 +1,5 @@
 const express = require('express');
+const jwt = require('jsonwebtoken');
 const passport = require('passport');
 const crypto = require('crypto');
 const rateLimit = require('express-rate-limit');
@@ -71,7 +72,23 @@ router.get('/me', verifyJWT, (req, res) => {
   });
 });
 
-router.post('/logout', (req, res) => {
+// 로그아웃 — 이 계정에 발급한 로그인 토큰을 전부 끊는다 (#1413). 브라우저가 쿠키를 지우는 것만으로는
+// 이미 밖으로 나간 토큰이 만료까지 살아 있다. 토큰이 없거나 못 쓰는 토큰이면 그냥 끝낸다
+router.post('/logout', async (req, res) => {
+  try {
+    const token = req.header('Authorization')?.replace('Bearer ', '');
+    if (token && process.env.JWT_SECRET) {
+      const decoded = jwt.verify(token, process.env.JWT_SECRET, { issuer: 'vcc-manager', audience: 'vcc-users' });
+      const user = await User.findById(decoded.id);
+      const tokenVersion = Number.isInteger(decoded.tv) ? decoded.tv : 0;
+      if (user && tokenVersion === (Number.isInteger(user.tokenVersion) ? user.tokenVersion : 0)) {
+        user.revokeSessions();
+        await user.save();
+      }
+    }
+  } catch (error) {
+    // 만료됐거나 틀린 토큰 — 끊을 것이 없다
+  }
   res.json({ message: 'Logged out successfully' });
 });
 
@@ -395,6 +412,8 @@ router.post('/reset-password', async (req, res) => {
     user.clearPasswordResetToken();
     // 재설정 링크는 그 메일함으로만 간다 — 여기까지 왔으면 메일의 주인이다 (#1413)
     user.isEmailVerified = true;
+    // 재설정 전에 발급된 토큰을 전부 끊는다 — 남이 그 주소로 먼저 가입해 받아 둔 토큰이 살아남지 않게
+    user.revokeSessions();
     await user.save();
 
     res.json({

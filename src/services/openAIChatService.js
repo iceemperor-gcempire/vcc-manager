@@ -1,6 +1,6 @@
 const axios = require('axios');
 const { StringDecoder } = require('string_decoder');
-const { outsideText, sentSecrets } = require('../utils/outsideText');
+const { NO_REDIRECT, outsideText, sentSecrets } = require('../utils/outsideText');
 
 const extractValue = (input) => {
   if (input && typeof input === 'object' && input.value !== undefined) {
@@ -110,7 +110,7 @@ const complete = async (serverUrl, apiKey, messages, options = {}) => {
     response = await axios.post(
       `${resolvedServerUrl}/v1/chat/completions`,
       requestBody,
-      { headers, timeout: options.timeout || 60000 }
+      { headers, timeout: options.timeout || 60000, ...NO_REDIRECT }
     );
   } catch (err) {
     const apiMessage = err.response?.data?.error?.message;
@@ -220,7 +220,7 @@ const completeStream = async (serverUrl, apiKey, messages, options = {}, onToken
     response = await axios.post(
       `${resolvedServerUrl}/v1/chat/completions`,
       requestBody,
-      { headers, timeout: options.timeout || 60000, responseType: 'stream' }
+      { headers, timeout: options.timeout || 60000, responseType: 'stream', ...NO_REDIRECT }
     );
   } catch (err) {
     // 스트림 요청이 실패하면 오류 본문도 stream 으로 온다 — 모아서 읽는다. 읽지 않으면 사용자에게는

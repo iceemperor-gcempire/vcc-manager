@@ -40,14 +40,15 @@ function formsOf(secret) {
  */
 function sentSecrets(serverUrl, ...keys) {
   const out = keys.filter((key) => typeof key === 'string' && key);
-  try {
-    const u = new URL(String(serverUrl || ''));
-    const user = decodeURIComponent(u.username);
-    const pass = decodeURIComponent(u.password);
-    if (pass) out.push(pass, u.password);
-    if (user && pass) out.push(`${user}:${pass}`);   // Basic 인증에 실리는 꼴 (base64 는 outsideText 가 함께 본다)
-    if (user && pass) out.push(`${u.username}:${u.password}@`);
-  } catch { /* 주소로 읽히지 않으면 주소에서 보낸 값도 없다 */ }
+  let u = null;
+  try { u = new URL(String(serverUrl || '')); } catch { return out; }   // 주소로 읽히지 않으면 주소에서 보낸 값도 없다
+  const decode = (text) => { try { return decodeURIComponent(text); } catch { return text; } };
+  const user = decode(u.username);
+  const pass = decode(u.password);
+  if (!user && !pass) return out;
+  // 주소에 적힌 그대로와 풀어 읽은 것, Basic 인증에 실리는 `사용자:비밀번호`(한쪽이 비어도 그 꼴로 나간다)
+  out.push(`${user}:${pass}`, `${u.username}:${u.password}@`);
+  for (const part of [user, pass, u.username, u.password]) if (part) out.push(part);
   return out;
 }
 
@@ -67,7 +68,8 @@ function outsideText(text, options) {
       if (typeof secret !== 'string' || secret.length < MIN_SECRET) continue;
       formsOf(secret).forEach((form) => forms.add(form));
     }
-    for (const form of [...forms].sort((a, b) => b.length - a.length)) out = out.replace(new RegExp(escapeRegExp(form), 'g'), MASK);
+    // %xx 가 든 꼴은 대소문자를 섞어 적어도 같은 값이다 — 그런 꼴만 대소문자를 가리지 않고 찾는다
+    for (const form of [...forms].sort((a, b) => b.length - a.length)) out = out.replace(new RegExp(escapeRegExp(form), /%[0-9a-f]{2}/i.test(form) ? 'gi' : 'g'), MASK);
     // eslint-disable-next-line no-control-regex
     out = out.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, ' ').trim();
     const limit = Number.isInteger(max) && max > 0 ? max : DEFAULT_MAX;
@@ -95,24 +97,11 @@ function jsonErrorPlace(err) {
 }
 
 /**
- * 인증 값을 실은 요청이 다른 호스트로 넘어갈 때(리다이렉트) 그 값을 떼어 낸다.
- * HTTP 클라이언트는 Authorization 은 스스로 떼지만, 서비스마다 쓰는 다른 인증 헤더는 그대로 넘긴다.
- * axios 요청 옵션에 펼쳐 넣는다: `{ ...dropKeysOnOtherHost(url, ['x-goog-api-key']) }`
- * @param {string} originalUrl
- * @param {string[]} headerNames
+ * 인증 값을 실은 요청에 펼쳐 넣는 옵션 — 리다이렉트를 따르지 않는다.
+ * 따라가면 우리가 보낸 인증 값이 처음 정한 주소가 아닌 곳으로 갈 수 있다. 어느 헤더가 어느 조건에서 넘어가는지는
+ * HTTP 클라이언트와 프록시 설정에 따라 달라서, 넘어가는 것 자체를 막는다. 서버가 다른 주소로 넘기려 하면
+ * 요청은 3xx 로 실패한다 — 서버 주소를 최종 주소로 적으면 된다.
  */
-function dropKeysOnOtherHost(originalUrl, headerNames) {
-  let host = null;
-  try { host = new URL(originalUrl).host; } catch { host = null; }
-  const names = headerNames.map((name) => name.toLowerCase());
-  return {
-    beforeRedirect(options) {
-      if (host && options && options.host === host) return;
-      for (const key of Object.keys((options && options.headers) || {})) {
-        if (names.includes(key.toLowerCase())) delete options.headers[key];
-      }
-    },
-  };
-}
+const NO_REDIRECT = Object.freeze({ maxRedirects: 0 });
 
-module.exports = { outsideText, jsonErrorPlace, sentSecrets, dropKeysOnOtherHost, MASK };
+module.exports = { outsideText, jsonErrorPlace, sentSecrets, NO_REDIRECT, MASK };

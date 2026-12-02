@@ -53,6 +53,12 @@ const userSchema = new mongoose.Schema({
     type: Boolean,
     default: false
   },
+  // 로그인 토큰의 세대 (#1413). 토큰에 이 번호를 싣고, 번호가 다르면 받지 않는다 —
+  // 올리면 그 전에 발급한 토큰이 전부 죽는다 (로그아웃 · 비밀번호 변경 · 재설정)
+  tokenVersion: {
+    type: Number,
+    default: 0
+  },
   approvalStatus: {
     type: String,
     enum: ['pending', 'approved', 'rejected'],
@@ -180,8 +186,9 @@ userSchema.pre('save', async function(next) {
 // 주소가 같다는 것만으로는 주지 않는다 — 가입은 누구나 아무 주소로나 할 수 있다.
 // 메일 소유는 Google 로그인, 비밀번호 재설정 완료, 서버에서 실행하는 확인 명령(src/scripts/verifyEmail.js)으로 확인된다.
 userSchema.methods.updateAdminStatus = function() {
-  const adminEmails = (process.env.ADMIN_EMAILS || '').split(',').map(email => email.trim()).filter(Boolean);
-  this.isAdmin = this.isEmailVerified === true && adminEmails.includes(this.email);
+  // 주소는 소문자로 저장한다 — 목록도 소문자로 맞춰 견준다
+  const adminEmails = (process.env.ADMIN_EMAILS || '').split(',').map(email => email.trim().toLowerCase()).filter(Boolean);
+  this.isAdmin = this.isEmailVerified === true && adminEmails.includes(String(this.email || '').toLowerCase());
   // TEST_AUTO_ADMIN_DOMAIN 백도어 제거됨 (#379). dev 환경도 alpha 도메인으로 외부 노출되는 구조라
   // 도메인 기반 자동 admin 승격은 공격 표면이 됨. E2E 테스트는 후속 작업에서 별도 안전 경로로 재설계 필요.
   // 관리자는 자동으로 승인됨
@@ -190,6 +197,11 @@ userSchema.methods.updateAdminStatus = function() {
     this.approvedAt = new Date();
   }
   return this.save();
+};
+
+/** 지금까지 발급한 로그인 토큰을 전부 못 쓰게 한다. 저장은 호출하는 쪽이 한다 */
+userSchema.methods.revokeSessions = function() {
+  this.tokenVersion = (Number.isInteger(this.tokenVersion) ? this.tokenVersion : 0) + 1;
 };
 
 userSchema.methods.approve = function(approvedByUserId) {

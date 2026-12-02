@@ -476,6 +476,13 @@ async function executeRestore(jobId, zipPath, options = {}) {
       console.error(`복원 후 히스토리 맞추기 실패: ${errorMessage(historyErr)}`);
     }
 
+    // 들어온 사용자 문서의 관리자 상태를 지금 설정에 맞추고, 복원 전의 로그인 토큰을 끊는다 (#1413)
+    try {
+      if (!options.skipDatabase) await require('../migrations/verifyExistingAdmins').reconcileAdminsAfterRestore();
+    } catch (adminErr) {
+      console.error(`복원 후 관리자 상태 맞추기 실패: ${errorMessage(adminErr)}`);
+    }
+
     await job.complete(statistics);
 
     return job;

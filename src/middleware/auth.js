@@ -172,7 +172,9 @@ const generateJWT = (user) => {
       id: user._id, 
       email: user.email,
       isAdmin: user.isAdmin,
-      authProvider: user.authProvider
+      authProvider: user.authProvider,
+      // 토큰의 세대 — 계정의 번호와 다르면 검증에서 거절한다 (로그아웃 · 비밀번호 변경 뒤의 옛 토큰)
+      tv: Number.isInteger(user.tokenVersion) ? user.tokenVersion : 0
     },
     process.env.JWT_SECRET,
     { 
@@ -203,6 +205,12 @@ const verifyJWT = async (req, res, next) => {
     const user = await User.findById(decoded.id);
     
     if (!user || !user.isActive) {
+      return res.status(401).json({ message: 'Invalid or expired token' });
+    }
+
+    // 세대가 다른 토큰은 받지 않는다. 번호가 없는 토큰(이 기능 전에 발급한 것)은 0 으로 본다
+    const tokenVersion = Number.isInteger(decoded.tv) ? decoded.tv : 0;
+    if (tokenVersion !== (Number.isInteger(user.tokenVersion) ? user.tokenVersion : 0)) {
       return res.status(401).json({ message: 'Invalid or expired token' });
     }
     

@@ -1,4 +1,6 @@
 const mongoose = require('mongoose');
+const { outsideText, sentSecrets } = require('../utils/outsideText');
+const { serverApiKey } = require('../utils/serverSecrets');
 const { SERVER_TYPES_WITH_DEPRECATED, getServerTypeSpec } = require('../constants/serverTypes');
 
 const serverSchema = new mongoose.Schema({
@@ -86,7 +88,6 @@ serverSchema.methods.checkHealth = async function() {
       : this.serverUrl;
 
     // at-rest 암호화된 apiKey 복호화 (#594)
-    const { serverApiKey } = require('../utils/serverSecrets');
     const apiKey = serverApiKey(this);
 
     const requestConfig = {
@@ -98,10 +99,10 @@ serverSchema.methods.checkHealth = async function() {
 
     if (spec?.healthCheck?.auth === 'goog-api-key' && apiKey) {
       requestConfig.headers = { 'x-goog-api-key': apiKey };
-      // 다른 호스트로 넘어가면 키를 떼어 낸다
-      Object.assign(requestConfig, require('../utils/outsideText').dropKeysOnOtherHost(healthEndpoint, ['x-goog-api-key']));
     }
 
+    // 키를 실어 보낼 때는 다른 주소로 넘어가지 않는다
+    if (apiKey) requestConfig.maxRedirects = 0;
     const response = await axios.get(healthEndpoint, requestConfig);
     
     const responseTime = Date.now() - startTime;
@@ -121,7 +122,8 @@ serverSchema.methods.checkHealth = async function() {
       lastChecked: new Date(),
       status: 'unhealthy',
       responseTime,
-      errorMessage: error.message
+      // 문구에 우리가 보낸 값(키 · 주소의 사용자 정보)이 실려 있으면 가린다 — 이 값은 서버 목록으로 화면에 나간다
+      errorMessage: outsideText(error?.message, { secrets: sentSecrets(this.serverUrl, serverApiKey(this)) })
     };
     
     return await this.save();

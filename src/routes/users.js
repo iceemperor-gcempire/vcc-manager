@@ -1,5 +1,5 @@
 const express = require('express');
-const { requireAuth, requireNonApiKeyAuth } = require('../middleware/auth');
+const { generateJWT, requireAuth, requireNonApiKeyAuth } = require('../middleware/auth');
 const User = require('../models/User');
 const ApiKey = require('../models/ApiKey');
 const { deleteUserAndContent } = require('../services/userDeletionService');
@@ -112,9 +112,11 @@ router.put('/password', requireAuth, async (req, res) => {
     }
 
     user.password = newPassword; // pre-save 미들웨어가 bcrypt 해시
+    // 지금까지 발급한 로그인 토큰을 전부 끊고, 이 화면이 계속 쓸 새 토큰을 돌려준다 (#1413)
+    user.revokeSessions();
     await user.save();
 
-    res.json({ message: '비밀번호가 변경되었습니다' });
+    res.json({ message: '비밀번호가 변경되었습니다', token: generateJWT(user) });
   } catch (error) {
     res.status(500).json({ message: error.message });
   }

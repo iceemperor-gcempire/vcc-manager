@@ -6,7 +6,7 @@ const { getServerTypeSpec } = require('../constants/serverTypes');
 const { foldersOfModels } = require('../utils/modelFolders');
 const { workboardFilterReason } = require('../utils/workboardModelFilters');
 const { errorMessage, logError, val } = require('../utils/logError');
-const { dropKeysOnOtherHost, outsideText } = require('../utils/outsideText');
+const { NO_REDIRECT, outsideText, sentSecrets } = require('../utils/outsideText');
 
 // LoRA service 와 동일한 Civitai rate limit / 재시도 정책.
 // 단순 재구현 (Phase B 에서는 두 서비스가 독립으로 진화할 여지를 두기 위해
@@ -192,7 +192,8 @@ const fetchCivitaiMetadataByHash = async (hash, apiKey = null, retryCount = 0) =
       `https://civitai.com/api/v1/model-versions/by-hash/${hash}`,
       {
         timeout: 15000,
-        headers
+        headers,
+        ...NO_REDIRECT
       }
     );
 
@@ -318,7 +319,8 @@ const getOpenAIProviderModels = async (serverUrl, apiKey) => {
   try {
     const response = await axios.get(`${serverUrl}/v1/models`, {
       timeout: 30000,
-      headers
+      headers,
+      ...NO_REDIRECT
     });
     const list = response.data?.data || [];
     return list.map(m => ({
@@ -331,7 +333,7 @@ const getOpenAIProviderModels = async (serverUrl, apiKey) => {
       ownedBy: m.owned_by || null
     }));
   } catch (error) {
-    throw new Error(`Failed to fetch OpenAI models: ${outsideText(error.message)}`);
+    throw new Error(`Failed to fetch OpenAI models: ${outsideText(error.message, { secrets: sentSecrets(serverUrl, apiKey) })}`);
   }
 };
 
@@ -343,9 +345,9 @@ const getGeminiProviderModels = async (serverUrl, apiKey) => {
   try {
     const response = await axios.get(`${serverUrl}/v1beta/models`, {
       timeout: 30000,
-      // 키는 주소가 아니라 헤더로 (#1412). 다른 호스트로 넘어가면 떼어 낸다
+      // 키는 주소가 아니라 헤더로 (#1412). 다른 주소로 넘어가지 않는다
       headers: apiKey ? { 'x-goog-api-key': apiKey } : undefined,
-      ...dropKeysOnOtherHost(serverUrl, ['x-goog-api-key'])
+      ...NO_REDIRECT
     });
     const list = response.data?.models || [];
     return list.map(m => ({
@@ -358,7 +360,7 @@ const getGeminiProviderModels = async (serverUrl, apiKey) => {
       contextWindow: m.inputTokenLimit || null
     }));
   } catch (error) {
-    throw new Error(`Failed to fetch Gemini models: ${outsideText(error.message)}`);
+    throw new Error(`Failed to fetch Gemini models: ${outsideText(error.message, { secrets: sentSecrets(serverUrl, apiKey) })}`);
   }
 };
 

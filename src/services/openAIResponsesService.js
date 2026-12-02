@@ -10,7 +10,7 @@
 const axios = require('axios');
 const { StringDecoder } = require('string_decoder');
 const { readErrorMessage } = require('./openAIChatService');
-const { outsideText, sentSecrets } = require('../utils/outsideText');
+const { NO_REDIRECT, outsideText, sentSecrets } = require('../utils/outsideText');
 
 // 스트림 조각 사이에 허용하는 침묵. 추론 모델은 첫 글이 나오기까지 오래 조용할 수 있어 넉넉히 둔다
 const STREAM_IDLE_TIMEOUT_MS = 5 * 60 * 1000;
@@ -174,7 +174,7 @@ const completeStream = async (serverUrl, apiKey, messages, options = {}, onToken
     response = await axios.post(
       `${resolvedServerUrl}/v1/responses`,
       requestBody,
-      { headers, timeout: options.timeout || 60000, responseType: 'stream' },
+      { headers, timeout: options.timeout || 60000, responseType: 'stream', ...NO_REDIRECT },
     );
   } catch (err) {
     const apiMessage = await readErrorMessage(err);

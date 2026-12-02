@@ -2,7 +2,7 @@ const fs = require('fs');
 const path = require('path');
 const traverse = require('@babel/traverse').default;
 const { ROOT, listSourceFiles, parse } = require('../../scripts/log-call-rule');
-const { outsideText, jsonErrorPlace, sentSecrets, dropKeysOnOtherHost, MASK } = require('../utils/outsideText');
+const { outsideText, jsonErrorPlace, sentSecrets, NO_REDIRECT, MASK } = require('../utils/outsideText');
 
 // 밖에서 온 글을 오류 문구 · 기록에 넣기 전에 거치는 곳 (#1412).
 // 외부 서버가 돌려준 문구에 우리가 보낸 인증 값이 그대로 적혀 와도, 그 문구로 만든 오류에는 남지 않아야 한다.
@@ -105,11 +105,25 @@ describe('sentSecrets — 이 호출에 보낸 인증 값', () => {
     expect(secrets).toContain(SECRET);
     expect(secrets).toContain('p@ss-word');
     expect(secrets).toContain('us@er:p@ss-word');
+    expect(secrets).toContain('us@er');
     const basic = Buffer.from('us@er:p@ss-word').toString('base64');
     const out = outsideText(`denied Basic ${basic} for http://us%40er:p%40ss-word@llm.example.com:8080/v1 with p@ss-word`, { secrets });
     expect(out).not.toContain(basic);
     expect(out).not.toContain('p@ss-word');
     expect(out).not.toContain('p%40ss-word');
+  });
+
+  test('사용자 이름이나 비밀번호 한쪽만 있어도, 풀어 읽을 수 없는 꼴이어도 모은다', () => {
+    expect(sentSecrets('http://onlyuser@h.example.com')).toEqual(expect.arrayContaining(['onlyuser:', 'onlyuser']));
+    expect(sentSecrets('http://:onlypass123@h.example.com')).toEqual(expect.arrayContaining([':onlypass123', 'onlypass123']));
+    expect(sentSecrets('http://u%ZZser:p%ZZass@h.example.com')).toEqual(expect.arrayContaining(['u%ZZser:p%ZZass', 'p%ZZass']));
+  });
+
+  test('주소 인코딩은 대소문자를 섞어 적어도 가린다', () => {
+    const secret = 'p@ss/word#1';
+    const mixed = '%40'.toLowerCase() === '%40' ? 'p%40ss%2fword%231' : '';
+    expect(outsideText(`x ${mixed} y`, { secrets: [secret] })).toBe(`x ${MASK} y`);
+    expect(outsideText('x p%40ss%2Fword%231 y', { secrets: [secret] })).toBe(`x ${MASK} y`);
   });
 
   test('주소가 없거나 읽히지 않으면 키만', () => {
@@ -119,25 +133,51 @@ describe('sentSecrets — 이 호출에 보낸 인증 값', () => {
   });
 });
 
-describe('dropKeysOnOtherHost — 다른 호스트로 넘어가면 인증 헤더를 뗀다', () => {
-  const hook = dropKeysOnOtherHost('https://api.example.com/v1beta/models', ['x-goog-api-key', 'X-Api-Key']).beforeRedirect;
+describe('인증 값을 실은 요청은 다른 주소로 넘어가지 않는다', () => {
+  const fsx = require('fs');
+  const pathx = require('path');
 
-  test('다른 호스트면 뗀다 (헤더 이름의 대소문자와 무관)', () => {
-    const options = { host: 'elsewhere.example.net', headers: { 'X-Goog-Api-Key': SECRET, 'x-api-key': SECRET, accept: 'a' } };
-    hook(options);
-    expect(options.headers).toEqual({ accept: 'a' });
+  test('NO_REDIRECT 는 리다이렉트를 따르지 않게 한다', () => {
+    expect(NO_REDIRECT).toEqual({ maxRedirects: 0 });
+    expect(Object.isFrozen(NO_REDIRECT)).toBe(true);
   });
 
-  test('같은 호스트면 그대로 둔다 (http → https 처럼)', () => {
-    const options = { host: 'api.example.com', headers: { 'x-goog-api-key': SECRET } };
-    hook(options);
-    expect(options.headers['x-goog-api-key']).toBe(SECRET);
+  test('키를 헤더에 싣는 외부 호출은 모두 NO_REDIRECT 를 쓴다 (소스 확인)', () => {
+    // 인증 헤더를 만드는 파일마다, 외부 호출의 수만큼 NO_REDIRECT(또는 maxRedirects = 0)가 있어야 한다
+    const expected = {
+      'services/openAIChatService.js': 2,
+      'services/openAIResponsesService.js': 1,
+      'services/gptImageService.js': 1,
+      'services/dIceAllService.js': 1,
+      'services/geminiService.js': 2,
+      'services/modelMetadataService.js': 3,
+      'services/loraMetadataService.js': 1,
+      'models/Server.js': 1,
+    };
+    const counted = {};
+    for (const rel of Object.keys(expected)) {
+      const code = fsx.readFileSync(pathx.join(__dirname, '..', rel), 'utf8');
+      counted[rel] = (code.match(/\.\.\.NO_REDIRECT|maxRedirects = 0/g) || []).length;
+    }
+    expect(counted).toEqual(expected);
   });
 
-  test('처음 주소를 읽지 못했으면 어디로 넘어가든 뗀다', () => {
-    const options = { host: 'api.example.com', headers: { 'x-goog-api-key': SECRET } };
-    dropKeysOnOtherHost('not a url', ['x-goog-api-key']).beforeRedirect(options);
-    expect(options.headers).toEqual({});
+  test('인증 헤더를 만드는 파일이 위 목록 밖에 생기지 않았다', () => {
+    const { listSourceFiles, ROOT } = require('../../scripts/log-call-rule');
+    const where = listSourceFiles(['src'])
+      .filter((file) => /['"`]?(Authorization|x-goog-api-key|x-api-key)['"`]?\]?\s*[:=]/i.test(fsx.readFileSync(file, 'utf8')))
+      .map((file) => pathx.relative(ROOT, file).split(pathx.sep).join('/'))
+      .sort();
+    expect(where).toEqual([
+      'src/models/Server.js',
+      'src/services/dIceAllService.js',
+      'src/services/geminiService.js',
+      'src/services/gptImageService.js',
+      'src/services/loraMetadataService.js',
+      'src/services/modelMetadataService.js',
+      'src/services/openAIChatService.js',
+      'src/services/openAIResponsesService.js',
+    ]);
   });
 });
 
@@ -188,7 +228,7 @@ describe('provider 서비스가 만드는 오류', () => {
     expect(url).not.toContain(SECRET);
     expect(config.params).toBeUndefined();
     expect(config.headers['x-goog-api-key']).toBe(SECRET);
-    expect(typeof config.beforeRedirect).toBe('function');
+    expect(config.maxRedirects).toBe(0);
   });
 
   test('Gemini: 키를 주소가 아니라 헤더로 보낸다', async () => {
@@ -199,7 +239,7 @@ describe('provider 서비스가 만드는 오류', () => {
     expect(url).not.toContain(SECRET);
     expect(config.params).toBeUndefined();
     expect(config.headers['x-goog-api-key']).toBe(SECRET);
-    expect(typeof config.beforeRedirect).toBe('function');
+    expect(config.maxRedirects).toBe(0);
   });
 });
 

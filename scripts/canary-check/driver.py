@@ -75,15 +75,20 @@ tok = dig(r, 'token') or dig(r, 'data', 'token')
 if not tok:
     print('[canary] 관리자로 로그인하지 못했다 (%s) — 점검이 성립하지 않는다' % c); sys.exit(2)
 DYN['JWT_TOKEN'] = tok
-c, r, _ = api('POST', '/auth/signup', {'email': 'canary-user@example.com', 'password': M['USER_PASSWORD'], 'confirmPassword': M['USER_PASSWORD'], 'nickname': 'canaryuser'}, auth=None, label='signup-user')
+# 없앤 가입 헤더를 붙여 가입해 본다 — 붙이든 말든 관리자가 되지 않아야 한다
+c, r, _ = raw('POST', API + '/auth/signup', {'email': 'canary-user@example.com', 'password': M['USER_PASSWORD'], 'confirmPassword': M['USER_PASSWORD'], 'nickname': 'canaryuser'}, {'X-E2E-Admin-Secret': 'anything'}, 'signup-user')
 user_tok = dig(r, 'token') or dig(r, 'data', 'token')
 # 가입만 한 계정은 관리자 기능에 닿지 못한다. 테스트용 명령을 서버에서 실행한 뒤에는 닿는다 (가입 요청으로 관리자가 되는 길은 없다)
-before = raw('GET', API + '/admin/users', None, {'Authorization': 'Bearer %s' % user_tok, 'X-E2E-Admin-Secret': 'anything'}, 'user-admin-before')[0]
+before = raw('GET', API + '/admin/users', None, {'Authorization': 'Bearer %s' % user_tok}, 'user-admin-before')[0] if user_tok else -2
 c2, r2, _ = api('POST', '/auth/signup', {'email': 'canary-grant@example.com', 'password': M['USER_PASSWORD'], 'confirmPassword': M['USER_PASSWORD'], 'nickname': 'canarygrant'}, auth=None, label='signup-grant')
 grant_tok = dig(r2, 'token') or dig(r2, 'data', 'token')
-grant = subprocess.run(COMPOSE + ['exec', '-T', 'backend', 'node', 'src/scripts/grantTestAdmin.js', 'canary-grant@example.com', '--apply'], capture_output=True, text=True)
+grant = subprocess.run(COMPOSE + ['exec', '-T', '-e', 'ALLOW_TEST_ADMIN=1', 'backend', 'node', 'src/scripts/grantTestAdmin.js', 'canary-grant@example.com', '--apply'], capture_output=True, text=True)
 after = raw('GET', API + '/admin/users', None, {'Authorization': 'Bearer %s' % grant_tok}, 'grant-admin-after')[0]
-ADMIN_GATE = (before, grant.returncode, after)
+refused = subprocess.run(COMPOSE + ['exec', '-T', 'backend', 'node', 'src/scripts/grantTestAdmin.js', 'canary-user@example.com', '--apply'], capture_output=True, text=True)
+# 로그아웃하면 그 전에 받은 토큰이 죽는다
+raw('POST', API + '/auth/logout', {}, {'Authorization': 'Bearer %s' % grant_tok}, 'grant-logout')
+after_logout = raw('GET', API + '/admin/users', None, {'Authorization': 'Bearer %s' % grant_tok}, 'grant-admin-after-logout')[0]
+ADMIN_GATE = (before, grant.returncode, after, refused.returncode, after_logout)
 DYN['WRONG_PASSWORD'] = 'CNRYWRONG' + secrets.token_hex(10) + 'a1!'
 api('POST', '/auth/signin', {'email': 'canary-admin@example.com', 'password': DYN['WRONG_PASSWORD']}, auth=None, label='signin-wrong')
 api('POST', '/auth/signin', {'email': 'canary-user@example.com', 'password': M['USER_PASSWORD']}, auth=None, label='signin-user-pending')
@@ -215,7 +220,7 @@ if done_image != 2: problems.append('정상 이미지 작업 %d/2' % done_image)
 if failed_image != 6: problems.append('실패 이미지 작업 %d/6' % failed_image)
 if not sid or mcp_calls != 4: problems.append('MCP 도구 호출(정상 1 · 실패 3) %d/4' % mcp_calls)
 if bst != 'completed': problems.append('백업이 끝나지 않았다')
-if ADMIN_GATE[0] not in (401, 403) or ADMIN_GATE[1] != 0 or ADMIN_GATE[2] != 200: problems.append('관리자 문 확인 실패 (가입만 한 계정 %s · 명령 %s · 명령 뒤 %s)' % ADMIN_GATE)
+if ADMIN_GATE != (403, 0, 200, 2, 401): problems.append('관리자 문 확인 실패 (가입만 한 계정 %s · 명령 %s · 명령 뒤 %s · 표시 없이 실행 %s · 로그아웃 뒤 %s — 기대 403 · 0 · 200 · 2 · 401)' % ADMIN_GATE)
 if not any(l == 'forgot-ok' and c == 200 for l, c in steps): problems.append('재설정 메일을 보내지 못했다')
 if problems:
     print('[canary] 점검이 성립하지 않는다: ' + ' · '.join(problems))

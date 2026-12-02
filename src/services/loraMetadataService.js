@@ -3,7 +3,7 @@ const ServerLoraCache = require('../models/ServerLoraCache');
 const SystemSettings = require('../models/SystemSettings');
 const { isInModelFolders, foldersOfModels } = require('../utils/modelFolders');
 const { errorMessage, logError, val } = require('../utils/logError');
-const { outsideText } = require('../utils/outsideText');
+const { NO_REDIRECT, outsideText } = require('../utils/outsideText');
 
 // Rate limiting을 위한 딜레이 함수
 const delay = (ms) => new Promise(resolve => setTimeout(resolve, ms));
@@ -153,7 +153,8 @@ const fetchCivitaiMetadataByHash = async (hash, apiKey = null, retryCount = 0) =
       `https://civitai.com/api/v1/model-versions/by-hash/${hash}`,
       {
         timeout: 15000,
-        headers
+        headers,
+        ...NO_REDIRECT
       }
     );
 

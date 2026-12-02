@@ -2,13 +2,14 @@
 /**
  * 테스트 계정을 승인된 관리자로 만든다 — 개발 · e2e 테스트용 (#1413).
  *
- *   docker compose exec -T backend node src/scripts/grantTestAdmin.js <메일 주소> --apply
+ *   docker compose exec -T -e ALLOW_TEST_ADMIN=1 backend node src/scripts/grantTestAdmin.js <메일 주소> --apply
  *
  * 가입 요청에 딸린 헤더로 관리자를 만들던 방식을 없애고 이 명령으로 바꿨다. 네트워크로는 부를 수 없고,
  * 서버에서 명령을 실행할 수 있는 사람만 쓸 수 있다.
  *
  * - 주소가 @example.com 으로 끝나는 계정만 받는다. 이 도메인은 문서 · 테스트용으로 예약돼 있어 실제 사람의 계정일 수 없다.
  * - 관리자 권한은 다음 로그인 때 ADMIN_EMAILS 기준으로 다시 정해진다. e2e 는 가입 때 받은 토큰을 그대로 쓴다.
+ * - ALLOW_TEST_ADMIN=1 을 명령에 붙여야 돈다 — 운영 중인 서버에서 실수로 돌리지 않게.
  * - 운영 중인 서버에서 쓰지 않는다. 실제 관리자는 docs/INSTALLATION.md 의 "첫 관리자 만들기"를 따른다.
  */
 require('dotenv').config();
@@ -22,7 +23,13 @@ async function main() {
   const args = process.argv.slice(2);
   const apply = args.includes('--apply');
   const email = (args.find((a) => !a.startsWith('--')) || '').trim().toLowerCase();
-  if (!email.endsWith(TEST_DOMAIN) || email.length <= TEST_DOMAIN.length) {
+  if (process.env.ALLOW_TEST_ADMIN !== '1') {
+    console.log('테스트용 명령이다 — ALLOW_TEST_ADMIN=1 을 붙여야 돈다 (운영 중인 서버에서는 쓰지 않는다)');
+    process.exitCode = 2;
+    return;
+  }
+  // 주소의 꼴도 본다: 평범한 이름@example.com
+  if (!/^[a-z0-9._+-]{1,64}@example\.com$/.test(email)) {
     console.log('테스트 계정(@example.com)만 받는다');
     process.exitCode = 2;
     return;

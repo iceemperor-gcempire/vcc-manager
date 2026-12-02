@@ -12,8 +12,12 @@ passport.use(new GoogleStrategy({
   try {
     let user = await User.findOne({ googleId: profile.id });
 
+    // Google 이 그 주소를 확인했다고 알려 줄 때만 메일 소유가 확인된 것으로 본다 (#1413)
+    const emailVerified = profile.emails?.[0]?.verified === true;
+
     if (user) {
       await user.updateLastLogin();
+      if (emailVerified && user.isEmailVerified !== true) user.isEmailVerified = true;
       await user.updateAdminStatus();
       return done(null, user);
     }
@@ -28,7 +32,7 @@ passport.use(new GoogleStrategy({
       nickname: profile.displayName,
       avatar: profile.photos[0]?.value,
       authProvider: 'google',
-      isEmailVerified: true, // Google users are pre-verified
+      isEmailVerified: emailVerified,
       groupIds: initialGroupIds
     });
 
