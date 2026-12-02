@@ -14,6 +14,12 @@ const MIN_SECRET = 6;   // 이보다 짧은 값은 가리지 않는다 — 평�
 
 const escapeRegExp = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
+/** 글자 그대로 찾는 정규식. 다만 %xx 의 16진수 두 글자는 대소문자를 가리지 않는다 (같은 값을 두 가지로 적을 수 있다) */
+const patternOf = (form) => escapeRegExp(form).replace(/%([0-9A-Fa-f])([0-9A-Fa-f])/g, (_m, a, b) => {
+  const either = (ch) => (/[a-f]/i.test(ch) ? `[${ch.toLowerCase()}${ch.toUpperCase()}]` : ch);
+  return `%${either(a)}${either(b)}`;
+});
+
 /** 비밀 값이 글에 나타날 수 있는 꼴들 */
 function formsOf(secret) {
   const forms = new Set([secret]);
@@ -48,7 +54,8 @@ function sentSecrets(serverUrl, ...keys) {
   if (!user && !pass) return out;
   // 주소에 적힌 그대로와 풀어 읽은 것, Basic 인증에 실리는 `사용자:비밀번호`(한쪽이 비어도 그 꼴로 나간다)
   out.push(`${user}:${pass}`, `${u.username}:${u.password}@`);
-  for (const part of [user, pass, u.username, u.password]) if (part) out.push(part);
+  // 비밀번호는 따로도 가린다. 사용자 이름만은 가리지 않는다 — 평범한 낱말일 수 있어 문구를 망가뜨린다
+  for (const part of [pass, u.password]) if (part) out.push(part);
   return out;
 }
 
@@ -68,8 +75,7 @@ function outsideText(text, options) {
       if (typeof secret !== 'string' || secret.length < MIN_SECRET) continue;
       formsOf(secret).forEach((form) => forms.add(form));
     }
-    // %xx 가 든 꼴은 대소문자를 섞어 적어도 같은 값이다 — 그런 꼴만 대소문자를 가리지 않고 찾는다
-    for (const form of [...forms].sort((a, b) => b.length - a.length)) out = out.replace(new RegExp(escapeRegExp(form), /%[0-9a-f]{2}/i.test(form) ? 'gi' : 'g'), MASK);
+    for (const form of [...forms].sort((a, b) => b.length - a.length)) out = out.replace(new RegExp(patternOf(form), 'g'), MASK);
     // eslint-disable-next-line no-control-regex
     out = out.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, ' ').trim();
     const limit = Number.isInteger(max) && max > 0 ? max : DEFAULT_MAX;

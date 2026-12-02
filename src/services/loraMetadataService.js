@@ -1,4 +1,5 @@
 const axios = require('axios');
+require('../utils/outboundGuard');
 const ServerLoraCache = require('../models/ServerLoraCache');
 const SystemSettings = require('../models/SystemSettings');
 const { isInModelFolders, foldersOfModels } = require('../utils/modelFolders');

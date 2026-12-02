@@ -1,4 +1,5 @@
 const axios = require('axios');
+require('../utils/outboundGuard');
 const WebSocket = require('ws');
 const { v4: uuidv4 } = require('uuid');
 const { errorMessage, logError, logFields, val } = require('../utils/logError');

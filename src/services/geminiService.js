@@ -1,4 +1,5 @@
 const axios = require('axios');
+require('../utils/outboundGuard');
 const { NO_REDIRECT } = require('../utils/outsideText');
 
 const DEFAULT_SERVER_URL = 'https://generativelanguage.googleapis.com';

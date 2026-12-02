@@ -1,4 +1,5 @@
 const axios = require('axios');
+require('../utils/outboundGuard');
 const { NO_REDIRECT, outsideText, sentSecrets } = require('../utils/outsideText');
 
 // d-ice-all 게이트웨이 이미지 생성 (#747).

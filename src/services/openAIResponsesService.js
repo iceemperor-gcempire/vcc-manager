@@ -8,6 +8,7 @@
 // (`store: false`) — 기록은 우리 DB 가 갖고, 매번 전체를 다시 보낸다.
 
 const axios = require('axios');
+require('../utils/outboundGuard');
 const { StringDecoder } = require('string_decoder');
 const { readErrorMessage } = require('./openAIChatService');
 const { NO_REDIRECT, outsideText, sentSecrets } = require('../utils/outsideText');

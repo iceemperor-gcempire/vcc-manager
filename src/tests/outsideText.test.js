@@ -105,7 +105,7 @@ describe('sentSecrets — 이 호출에 보낸 인증 값', () => {
     expect(secrets).toContain(SECRET);
     expect(secrets).toContain('p@ss-word');
     expect(secrets).toContain('us@er:p@ss-word');
-    expect(secrets).toContain('us@er');
+    expect(secrets).not.toContain('us@er');   // 사용자 이름만은 가리지 않는다 — 평범한 낱말일 수 있다
     const basic = Buffer.from('us@er:p@ss-word').toString('base64');
     const out = outsideText(`denied Basic ${basic} for http://us%40er:p%40ss-word@llm.example.com:8080/v1 with p@ss-word`, { secrets });
     expect(out).not.toContain(basic);
@@ -114,9 +114,15 @@ describe('sentSecrets — 이 호출에 보낸 인증 값', () => {
   });
 
   test('사용자 이름이나 비밀번호 한쪽만 있어도, 풀어 읽을 수 없는 꼴이어도 모은다', () => {
-    expect(sentSecrets('http://onlyuser@h.example.com')).toEqual(expect.arrayContaining(['onlyuser:', 'onlyuser']));
+    expect(sentSecrets('http://onlyuser@h.example.com')).toEqual(expect.arrayContaining(['onlyuser:']));
+    expect(outsideText('onlyuser-job failed', { secrets: sentSecrets('http://onlyuser:longpassword1@h.example.com') })).toBe('onlyuser-job failed');
     expect(sentSecrets('http://:onlypass123@h.example.com')).toEqual(expect.arrayContaining([':onlypass123', 'onlypass123']));
     expect(sentSecrets('http://u%ZZser:p%ZZass@h.example.com')).toEqual(expect.arrayContaining(['u%ZZser:p%ZZass', 'p%ZZass']));
+  });
+
+  test('대소문자를 가리지 않는 것은 %xx 의 16진수 글자뿐이다 — 값 자체의 글자는 그대로 견준다', () => {
+    expect(outsideText('x ABC%2FDEF y', { secrets: ['AbC/DeF'] })).toBe('x ABC%2FDEF y');
+    expect(outsideText('x AbC%2fDeF y', { secrets: ['AbC/DeF'] })).toBe(`x ${MASK} y`);
   });
 
   test('주소 인코딩은 대소문자를 섞어 적어도 가린다', () => {
@@ -178,6 +184,52 @@ describe('인증 값을 실은 요청은 다른 주소로 넘어가지 않는다
       'src/services/openAIChatService.js',
       'src/services/openAIResponsesService.js',
     ]);
+  });
+});
+
+describe('outboundGuard — 인증 값을 실은 요청은 어디서 보내든 리다이렉트를 따르지 않는다', () => {
+  const axiosLib = require('axios');
+  const { carriesCredentials } = require('../utils/outboundGuard');
+
+  /** 실제 axios 를 거치되 전송만 가로채, 보내려던 요청 설정을 돌려받는다 */
+  const sent = async (config) => {
+    let seen = null;
+    await axiosLib.request({ ...config, adapter: async (cfg) => { seen = cfg; return { data: {}, status: 200, statusText: 'OK', headers: {}, config: cfg }; } });
+    return seen;
+  };
+
+  test.each([
+    ['Authorization 헤더', { url: 'http://h.example.com/x', headers: { Authorization: 'Bearer abc' } }],
+    ['x-goog-api-key 헤더', { url: 'http://h.example.com/x', headers: { 'X-Goog-Api-Key': 'abc' } }],
+    ['x-api-key 헤더', { url: 'http://h.example.com/x', headers: { 'x-api-key': 'abc' } }],
+    ['주소의 사용자 정보', { url: 'http://user:pass@h.example.com/x' }],
+    ['주소의 사용자 이름만', { url: 'http://user@h.example.com/x' }],
+    ['auth 옵션', { url: 'http://h.example.com/x', auth: { username: 'u', password: 'p' } }],
+  ])('%s 가 있으면 리다이렉트를 끈다 — 호출하는 쪽이 따로 적지 않아도', async (_label, config) => {
+    expect(carriesCredentials(config)).toBe(true);
+    expect((await sent({ method: 'get', ...config })).maxRedirects).toBe(0);
+  });
+
+  test('인증 값이 없는 요청은 건드리지 않는다', async () => {
+    expect(carriesCredentials({ url: 'http://h.example.com/x', headers: { Accept: 'a', Authorization: '' } })).toBe(false);
+    expect((await sent({ method: 'get', url: 'http://h.example.com/x' })).maxRedirects).not.toBe(0);
+  });
+
+  test('호출하는 쪽이 리다이렉트를 켜 두어도 인증 값이 있으면 끈다', async () => {
+    expect((await sent({ method: 'get', url: 'http://h.example.com/x', headers: { Authorization: 'Bearer abc' }, maxRedirects: 5 })).maxRedirects).toBe(0);
+  });
+
+  test('읽을 수 없는 주소에도 던지지 않는다', () => {
+    expect(carriesCredentials({ url: 'not a url' })).toBe(false);
+    expect(carriesCredentials(undefined)).toBe(false);
+  });
+
+  test('서버가 시작할 때와, 인증 값을 보내는 모듈이 스스로 불러 둔다 (소스 확인)', () => {
+    const fsg = require('fs'); const pathg = require('path');
+    const has = (rel) => /require\('(\.\.?\/)+utils\/outboundGuard'\)/.test(fsg.readFileSync(pathg.join(__dirname, '..', rel), 'utf8'));
+    for (const rel of ['server.js', 'models/Server.js', 'services/comfyUIService.js', 'services/openAIChatService.js', 'services/openAIResponsesService.js', 'services/gptImageService.js', 'services/geminiService.js', 'services/dIceAllService.js', 'services/modelMetadataService.js', 'services/loraMetadataService.js']) {
+      expect([rel, has(rel)]).toEqual([rel, true]);
+    }
   });
 });
 

@@ -1,4 +1,5 @@
 const axios = require('axios');
+require('../utils/outboundGuard');
 const { StringDecoder } = require('string_decoder');
 const { NO_REDIRECT, outsideText, sentSecrets } = require('../utils/outsideText');
 

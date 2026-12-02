@@ -1,4 +1,5 @@
 const axios = require('axios');
+require('../utils/outboundGuard');
 const { val } = require('../utils/logError');
 const { NO_REDIRECT, outsideText, sentSecrets } = require('../utils/outsideText');
 

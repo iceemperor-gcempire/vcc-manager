@@ -17,7 +17,9 @@ passport.use(new GoogleStrategy({
 
     if (user) {
       await user.updateLastLogin();
-      if (emailVerified && user.isEmailVerified !== true) user.isEmailVerified = true;
+      // 확인된 주소가 이 계정에 저장된 주소와 같을 때만이다 — Google 쪽 주소가 바뀌었으면 저장된 주소의 주인임은 확인되지 않았다
+      const sameEmail = String(profile.emails?.[0]?.value || '').trim().toLowerCase() === String(user.email || '').toLowerCase();
+      if (emailVerified && sameEmail && user.isEmailVerified !== true) user.isEmailVerified = true;
       await user.updateAdminStatus();
       return done(null, user);
     }

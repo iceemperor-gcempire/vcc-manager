@@ -1,4 +1,5 @@
 const mongoose = require('mongoose');
+require('../utils/outboundGuard');
 const { outsideText, sentSecrets } = require('../utils/outsideText');
 const { serverApiKey } = require('../utils/serverSecrets');
 const { SERVER_TYPES_WITH_DEPRECATED, getServerTypeSpec } = require('../constants/serverTypes');

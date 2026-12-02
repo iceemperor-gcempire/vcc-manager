@@ -64,6 +64,7 @@ const verifyExistingAdmins = require('./migrations/verifyExistingAdmins');
 const { errorMessage, logError, val } = require('./utils/logError');
 
 dotenv.config();
+require('./utils/outboundGuard'); // 인증 값을 실은 외부 요청은 리다이렉트를 따르지 않는다 (#1412)
 
 const app = express();
 const PORT = process.env.PORT || 3000;
