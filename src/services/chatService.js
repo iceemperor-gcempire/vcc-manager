@@ -14,7 +14,7 @@ const openAIResponsesService = require('./openAIResponsesService');
 const { runToolLoop } = require('./llmToolLoop');
 const { createChatTools } = require('./chatTools');
 const { loadVisionImages } = require('../utils/visionImages');
-const { decryptSecret } = require('../utils/secretCrypto');
+const { serverApiKey } = require('../utils/serverSecrets');
 const { computeOpenAITextCost } = require('../utils/pricing');
 const { getFieldByRole } = require('../utils/customFieldHelpers');
 const { FIELD_ROLES, WELL_KNOWN_FIELD_NAME_TO_ROLE } = require('../constants/fieldRoles');
@@ -182,7 +182,7 @@ async function runChatTurn({ user, conversation, workboard, emit = () => {}, log
   let result;
   try {
     const messages = await toModelMessages(conversation, { vision: sendsVision(workboard) });
-    const apiKey = decryptSecret(server.configuration?.apiKey);
+    const apiKey = serverApiKey(server);
     result = await runToolLoop({
       messages,
       tools,

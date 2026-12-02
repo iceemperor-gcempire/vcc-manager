@@ -22,7 +22,7 @@ const UploadedVideo = require('../models/UploadedVideo');
 const UploadedAudio = require('../models/UploadedAudio');
 const { DEFAULT_IMAGE_SIZE, getFieldValueByRole, getImageSizeValue, getModelValue, getNegativePromptValue } = require('../utils/customFieldHelpers');
 const { FIELD_ROLES, WELL_KNOWN_FIELD_NAME_TO_ROLE } = require('../constants/fieldRoles');
-const { decryptSecret } = require('../utils/secretCrypto');
+const { resolveJobConnection } = require('./jobConnection');
 const { describeConnectionTarget, parseRedisUrl } = require('../utils/connectionTarget');
 const { errorMessage, logError, logFields, val } = require('../utils/logError');
 
@@ -449,7 +449,7 @@ const isJobCancelled = async (jobId) => {
 };
 
 const processImageGeneration = async (job) => {
-  const { jobId, workboardData, inputData } = job.data;
+  const { jobId, workboardData: queued, inputData } = job.data;
 
   // 같은 작업을 이 프로세스가 지금 돌리고 있는데 대기열이 한 번 더 넘겼다 (잠금만 풀린 경우).
   // 살아 있는 실행이 끝까지 하게 두고, 이 호출은 아무것도 건드리지 않고 끝낸다 — 작업을 실패로 바꾸지도,
@@ -476,7 +476,7 @@ const processImageGeneration = async (job) => {
       return { cancelled: true };
     }
 
-    const { key, serverType, outputFormat } = resolveServiceKey(workboardData);
+    const { key, serverType, outputFormat } = resolveServiceKey(queued);
     const handler = SERVICE_MAP[key];
     if (!handler) {
       throw new Error(
@@ -484,6 +484,11 @@ const processImageGeneration = async (job) => {
       );
     }
     console.log(`[dispatch] job ${val(jobId)} → ${val(key)}`);
+
+    // 서버 주소 · 키는 대기열에 싣지 않는다 — 지금 서버 문서에서 읽어 이 실행 동안만 들고 있는다 (#1411).
+    // (이 변경 전에 대기열에 들어간 작업은 데이터에 주소가 실려 있다 — 그런 작업은 실린 대로 끝낸다)
+    const isOlderShape = !queued.serverId && !queued.workboardId && !!queued.serverUrl;
+    const workboardData = isOlderShape ? queued : { ...queued, ...(await resolveJobConnection(queued)) };
 
     const generationResult = await handler({ workboardData, inputData, job, jobId, signal: aborter.signal });
 
@@ -1445,9 +1450,9 @@ const addImageGenerationJob = async (userId, workboardId, inputData, marker = {}
       workboardData: {
         serverType: workboard.serverId?.serverType,
         outputFormat: workboard.outputFormat,
-        serverUrl: workboard.serverUrl,
-        apiKey: decryptSecret(workboard.serverId?.configuration?.apiKey), // at-rest 복호화 (#594)
-        timeout: workboard.serverId?.configuration?.timeout,
+        // 서버 주소 · 키 · 제한 시간은 넣지 않는다 — 실행하는 쪽이 식별자로 그 자리에서 읽는다 (#1411, jobConnection)
+        serverId: workboard.serverId?._id ? String(workboard.serverId._id) : undefined,
+        workboardId: workboard._id ? String(workboard._id) : String(workboardId),
         workflowData: workboard.workflowData,
         additionalInputFields: workboard.additionalInputFields
       },

@@ -86,8 +86,8 @@ serverSchema.methods.checkHealth = async function() {
       : this.serverUrl;
 
     // at-rest 암호화된 apiKey 복호화 (#594)
-    const { decryptSecret } = require('../utils/secretCrypto');
-    const apiKey = decryptSecret(this.configuration?.apiKey);
+    const { serverApiKey } = require('../utils/serverSecrets');
+    const apiKey = serverApiKey(this);
 
     const requestConfig = {
       timeout: Math.min(timeout, 10000), // 최대 10초

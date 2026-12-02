@@ -21,7 +21,7 @@ const Project = require('../models/Project');
 const Tag = require('../models/Tag');
 const UploadedText = require('../models/UploadedText');
 const { loadVisionImages } = require('../utils/visionImages');
-const { decryptSecret } = require('../utils/secretCrypto');
+const { serverApiKey } = require('../utils/serverSecrets');
 const { findSilentVideoViolation } = require('../services/videoAudioGuard');
 const { findOrientationViolation } = require('../services/imageOrientationGuard');
 const { findModelFolderViolation } = require('../services/modelFolderGuard');
@@ -596,14 +596,14 @@ router.post('/generate-prompt', requireAuth, async (req, res) => {
     }, 15000);
 
     let result, usage;
-    const serverApiKey = decryptSecret(server.configuration?.apiKey); // at-rest 복호화 (#594)
+    const apiKeyOfServer = serverApiKey(server); // 쓰는 자리에서만 평문 (#594, #1411)
     try {
       if (server.serverType === 'Gemini') {
         // Gemini 는 스트리밍 미구현 — 헤더는 이미 flush 됐으니 TTFB 는 확보됨.
         // 결과를 단일 token 이벤트로 전송해 프론트 SSE 처리 경로를 통일.
         ({ content: result, usage } = await geminiService.complete(
           server.serverUrl,
-          serverApiKey,
+          apiKeyOfServer,
           messages,
           { model, temperature, timeout: server.configuration?.timeout || 60000, extraParams: workboard.llmExtraParams }
         ));
@@ -611,7 +611,7 @@ router.post('/generate-prompt', requireAuth, async (req, res) => {
       } else {
         ({ content: result, usage } = await openAIChatService.completeStream(
           server.serverUrl,
-          serverApiKey,
+          apiKeyOfServer,
           messages,
           { model, temperature, timeout: server.configuration?.timeout || 60000, extraParams: workboard.llmExtraParams },
           (delta) => sse('token', { delta })

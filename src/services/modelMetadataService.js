@@ -1,7 +1,7 @@
 const axios = require('axios');
 const ServerModelCache = require('../models/ServerModelCache');
 const SystemSettings = require('../models/SystemSettings');
-const { decryptSecret } = require('../utils/secretCrypto');
+const { serverApiKey } = require('../utils/serverSecrets');
 const { getServerTypeSpec } = require('../constants/serverTypes');
 const { foldersOfModels } = require('../utils/modelFolders');
 const { workboardFilterReason } = require('../utils/workboardModelFilters');
@@ -371,7 +371,7 @@ const syncServerProviderModels = async (server, { progressCallback = null } = {}
     throw new Error('Sync already in progress');
   }
 
-  const apiKey = decryptSecret(server.configuration?.apiKey); // at-rest 복호화 (#594)
+  const apiKey = serverApiKey(server); // at-rest 복호화 (#594)
 
   try {
     await cache.startSync();

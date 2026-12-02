@@ -12,7 +12,7 @@ const comfyUIService = require('../services/comfyUIService');
 const workflowConverter = require('../services/workflowConverterService');
 const openAIChatService = require('../services/openAIChatService');
 const geminiService = require('../services/geminiService');
-const { decryptSecret } = require('../utils/secretCrypto');
+const { serverApiKey } = require('../utils/serverSecrets');
 const { escapeRegex } = require('../utils/escapeRegex');
 const { validateBody, workboardCreateSchema, workboardUpdateSchema } = require('../utils/validation');
 const { errorMessage, logError, logFields, val } = require('../utils/logError');
@@ -325,7 +325,7 @@ router.post('/draft-from-workflow', requireAdmin, async (req, res) => {
       const llmServer = await Server.findById(llmServerId);
       if (llmServer) {
         const svc = llmServer.serverType === 'Gemini' ? geminiService : openAIChatService;
-        const apiKey = decryptSecret(llmServer.configuration?.apiKey);
+        const apiKey = serverApiKey(llmServer);
         const llmComplete = async (messages) => {
           const { content } = await svc.complete(llmServer.serverUrl, apiKey, messages, { model: llmModel, temperature: 0.2 });
           return content;

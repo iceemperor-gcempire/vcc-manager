@@ -13,7 +13,7 @@ const openAIChatService = require('./openAIChatService');
 const geminiService = require('./geminiService');
 const { getFieldValueByRole } = require('../utils/customFieldHelpers');
 const { userHasWorkboardAccess, userHasSequenceAccess } = require('../middleware/auth');
-const { decryptSecret } = require('../utils/secretCrypto');
+const { serverApiKey } = require('../utils/serverSecrets');
 const { parseRedisUrl } = require('../utils/connectionTarget');
 const { FIELD_ROLES } = require('../constants/fieldRoles');
 const { computeOpenAITextCost, computeGeminiTextCost } = require('../utils/pricing');
@@ -231,7 +231,7 @@ async function callTextWorkboard({ userId, run, textWorkboard, inputData, defini
   try {
     ({ content: result, usage } = await chatService.complete(
       server.serverUrl,
-      decryptSecret(server.configuration?.apiKey), // at-rest 복호화 (#594)
+      serverApiKey(server), // at-rest 복호화 (#594)
       messages,
       { model: resolvedModel, temperature, timeout: server.configuration?.timeout || 60000, extraParams: workboard.llmExtraParams }
     ));
