@@ -52,6 +52,14 @@ describe('이어 하기 데이터의 주인', () => {
     expect(storeContinueJobData(circular)).toBe(false);
   });
 
+  test('저장에 실패하면 앞서 둔 입력도 남기지 않는다 — 옛 입력이 대신 채워지지 않게', () => {
+    setContinueJobOwner('A');
+    storeContinueJobData({ inputData: { prompt: 'earlier' } });
+    const circular = {}; circular.self = circular;
+    expect(storeContinueJobData(circular)).toBe(false);
+    expect(readContinueJobData()).toBeNull();
+  });
+
   test('지우기', () => {
     setContinueJobOwner('A');
     storeContinueJobData({ inputData: {} });

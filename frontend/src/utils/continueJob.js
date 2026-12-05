@@ -66,10 +66,17 @@ try { window.localStorage.removeItem(KEY); } catch { /* 저장소를 못 쓰는 
 let owner = null;
 /** 지금 화면의 계정 — AuthContext 가 넣는다. 없으면(로그인 전) 읽지도 쓰지도 않는다 */
 export function setContinueJobOwner(id) { owner = id ? String(id) : null; }
+/**
+ * 지금 화면의 계정. 저장하기 전에 기다리는 일(작업판 조회 등)이 있는 흐름은 시작할 때 이 값을 잡아 두고,
+ * 기다린 뒤에 같은지 본다 — 그 사이 계정이 바뀌었으면 앞 계정의 입력을 새 계정의 것으로 저장하게 된다
+ */
+export function continueJobOwner() { return owner; }
 
 /** 저장하지 못해도(용량 · 저장소를 못 쓰는 환경) 던지지 않는다 — 화면 이동을 막지 않는다. 이어 하기 입력만 빠진다 */
 export function storeContinueJobData(payload) {
   if (!owner) return false;
+  // 먼저 지운다 — 저장에 실패했을 때 앞서 둔 다른 입력이 남아 대신 채워지지 않게
+  clearContinueJobData();
   try { store().setItem(KEY, JSON.stringify({ ...payload, owner })); return true; } catch { return false; }
 }
 
