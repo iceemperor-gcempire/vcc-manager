@@ -9,9 +9,14 @@
 // 그래서 키 없이 온 쓰기 요청(GET · HEAD · OPTIONS 가 아닌 것)은 화면이 붙이는 헤더 `X-VCC-Request: 1` 이 있어야 받는다.
 // 다른 출처의 페이지는 이 헤더를 붙여 보낼 수 없다 (폼은 못 붙이고, 스크립트는 CORS 사전 요청에서 막힌다).
 // 로그인 · 가입 · 재설정처럼 쿠키가 아직 없는 요청에도 똑같이 건다 — 남의 계정으로 로그인시키는 요청도 막아야 한다.
-// 이 방어의 전제: 상태를 바꾸는 일을 GET 으로 하지 않는다.
+//
+// 읽기 요청(GET · HEAD)에는 그 헤더를 요구할 수 없다 — 주소창 · 링크 · 이미지로도 나가기 때문이다. 대신 브라우저가 알려 주는
+// 요청의 출처(`Sec-Fetch-Site`)를 본다: 다른 사이트 · 다른 하위 도메인에서 시작된 요청은 받지 않는다.
+// 읽기 경로 가운데에는 처음 읽을 때 기본값을 만들거나 캐시를 채우는 것이 있어, 남이 사용자의 브라우저를 시켜 부르게 두지 않는다.
+// 이 헤더를 보내지 않는 것(프로그램 · 아주 옛 브라우저)은 그대로 받는다 — 그래서 **상태를 바꾸는 일을 GET 으로 만들지 않는다**는 규칙은 그대로다.
 
 const { verifyApiKey, verifyJWT } = require('./auth');
+const { isSecureSite } = require('../utils/browserCookie');
 
 const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
 const BROWSER_HEADER = 'X-VCC-Request';
@@ -28,12 +33,42 @@ function rejectAuthorizationHeader(req, res, next) {
   return next();
 }
 
-/** 키 없이 온 쓰기 요청은 화면이 붙이는 헤더가 있어야 한다 */
+const REFUSED = { message: '요청을 받을 수 없습니다. 화면을 새로 고친 뒤 다시 시도해 주세요.' };
+// 같은 출처의 화면이 보냈거나(same-origin), 사용자가 주소창에 직접 넣었다(none)
+const OWN_SITE = new Set(['same-origin', 'none']);
+
+/**
+ * 키로 오지 않은 요청이 우리 화면에서 온 것인지 본다.
+ * - 쓰기: 화면이 붙이는 헤더가 있어야 한다
+ * - 읽기: 브라우저가 다른 사이트에서 시작됐다고 알려 준 요청은 받지 않는다
+ * 키로 온 요청은 여기서 보지 않는다 — 단, 키를 확인하지 않는 경로(/auth/* 등)에서는 키 헤더가 있다고 넘기지 않는다.
+ */
 function requireBrowserHeader(req, res, next) {
-  if (SAFE_METHODS.has(req.method)) return next();
-  if (req.headers['x-api-key'] !== undefined) return next();
+  const open = isOpenPath(req.path);
+  if (!open && req.headers['x-api-key'] !== undefined) return next();
+  if (SAFE_METHODS.has(req.method)) {
+    // 인증 없이 지나가는 경로는 밖에서 들어오는 것이 정상이다 (Google 에서 돌아오는 이동, 서명된 파일 주소)
+    if (open) return next();
+    const site = req.headers['sec-fetch-site'];
+    if (site === undefined || OWN_SITE.has(site)) return next();
+    return res.status(403).json(REFUSED);
+  }
   if (req.headers[BROWSER_HEADER.toLowerCase()] === '1') return next();
-  return res.status(403).json({ message: '요청을 받을 수 없습니다. 화면을 새로 고친 뒤 다시 시도해 주세요.' });
+  return res.status(403).json(REFUSED);
+}
+
+let warnedScheme = false;
+/**
+ * https 로 들어온 요청인데 공개 주소(FRONTEND_URL)가 https 로 적혀 있지 않으면 한 번 알린다 —
+ * 그 설치본의 로그인 쿠키는 https 전용 · 보호된 이름으로 나가지 않는다 (utils/browserCookie).
+ * 프록시가 스킴을 전하지 않는 구성에서는 알아채지 못한다. 설정 문서에 적어 둔다.
+ */
+function warnSchemeMismatch(req, res, next) {
+  if (!warnedScheme && req.secure === true && !isSecureSite()) {
+    warnedScheme = true;
+    console.warn('[보안] https 로 접속하고 있는데 FRONTEND_URL 이 https:// 로 적혀 있지 않습니다 — 로그인 쿠키가 https 전용으로 나가지 않습니다. FRONTEND_URL 을 실제 공개 주소로 고치세요.');
+  }
+  return next();
 }
 
 /** 키가 실려 왔으면 키로만, 아니면 로그인 쿠키로 */
@@ -43,4 +78,4 @@ function authenticateApi(req, res, next) {
   return verifyJWT(req, res, next);
 }
 
-module.exports = { rejectAuthorizationHeader, requireBrowserHeader, authenticateApi, isOpenPath, BROWSER_HEADER };
+module.exports = { rejectAuthorizationHeader, requireBrowserHeader, authenticateApi, warnSchemeMismatch, isOpenPath, BROWSER_HEADER };

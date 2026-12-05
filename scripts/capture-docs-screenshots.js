@@ -65,8 +65,9 @@ async function main() {
   const browser = await chromium.launch();
   const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 });
   const url = new URL(BASE);
-  // `__Host-` 이름은 url 로 지정해야 받는다 (Domain 을 줄 수 없다)
-  await context.addCookies([{ ...session, url: url.origin, httpOnly: true, secure: url.protocol === 'https:', sameSite: 'Lax' }]);
+  // 서버가 심은 것과 같은 경로로 넣는다 (https 는 /, http 는 /api)
+  const secure = url.protocol === 'https:';
+  await context.addCookies([{ ...session, domain: url.hostname, path: secure ? '/' : '/api', httpOnly: true, secure, sameSite: 'Lax' }]);
 
   const page = await context.newPage();
   const done = [];

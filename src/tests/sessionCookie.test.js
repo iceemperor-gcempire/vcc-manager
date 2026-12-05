@@ -38,7 +38,7 @@ beforeEach(() => {
 afterEach(() => jest.restoreAllMocks());
 
 const { generateJWT } = require('../middleware/auth');
-const { rejectAuthorizationHeader, requireBrowserHeader, authenticateApi, isOpenPath } = require('../middleware/apiAuth');
+const { rejectAuthorizationHeader, requireBrowserHeader, authenticateApi, warnSchemeMismatch, isOpenPath } = require('../middleware/apiAuth');
 const { setSessionCookie, clearSessionCookie, readSessionCookie, SESSION_COOKIE } = require('../middleware/sessionCookie');
 
 const account = (over = {}) => ({
@@ -51,7 +51,7 @@ const account = (over = {}) => ({
 /** server.js 와 같은 순서로 건다 — 판정 모듈과 인증 경로는 실제 것이다 */
 const app = () => {
   const a = express();
-  a.use('/api', rejectAuthorizationHeader, requireBrowserHeader);
+  a.use('/api', warnSchemeMismatch, rejectAuthorizationHeader, requireBrowserHeader);
   a.use(express.json());
   a.use('/api', authenticateApi);
   a.use('/api/auth', require('../routes/auth'));
@@ -65,7 +65,7 @@ const BROWSER = ['X-VCC-Request', '1'];
 describe('서버 구성이 판정 모듈을 그 순서로 쓴다', () => {
   test('server.js — 본문을 읽기 전에 헤더 확인, 그 뒤에 인증', () => {
     const server = fs.readFileSync(path.join(ROOT, 'src/server.js'), 'utf8');
-    const gate = server.indexOf("app.use('/api', rejectAuthorizationHeader, requireBrowserHeader);");
+    const gate = server.indexOf("app.use('/api', warnSchemeMismatch, rejectAuthorizationHeader, requireBrowserHeader);");
     const body = server.indexOf('app.use(express.json(');
     const auth = server.indexOf("app.use('/api', authenticateApi);");
     const routes = server.indexOf("app.use('/api/auth', authRoutes);");
@@ -224,6 +224,54 @@ describe('쓰기 요청 — 키 없이 왔으면 화면이 붙이는 헤더가 �
   });
 });
 
+describe('읽기 요청 — 다른 사이트에서 시작된 것은 받지 않는다', () => {
+  const session = () => `${SESSION_COOKIE}=${generateJWT(account())}`;
+  const get = (site) => { const r = request(app()).get('/api/things').set('Cookie', session()); return site === undefined ? r : r.set('Sec-Fetch-Site', site); };
+
+  test.each([['같은 출처의 화면', 'same-origin'], ['주소창에 직접', 'none'], ['알려 주지 않음 (프로그램)', undefined]])('%s → 받는다', async (name, site) => {
+    User.findById.mockResolvedValue(account());
+    expect((await get(site)).status).toBe(200);
+  });
+
+  test.each([['다른 사이트', 'cross-site'], ['같은 사이트의 다른 하위 도메인', 'same-site'], ['모르는 값', 'elsewhere']])('%s → 403, 계정을 찾아보지도 않는다', async (name, site) => {
+    User.findById.mockResolvedValue(account());
+    expect((await get(site)).status).toBe(403);
+    expect(User.findById).not.toHaveBeenCalled();
+  });
+
+  test('HEAD 도 같다', async () => {
+    User.findById.mockResolvedValue(account());
+    expect((await request(app()).head('/api/things').set('Cookie', session()).set('Sec-Fetch-Site', 'cross-site')).status).toBe(403);
+  });
+
+  test('키로 온 읽기는 어디서 왔든 받는다', async () => {
+    User.findById.mockResolvedValue(account());
+    ApiKey.findOne.mockResolvedValue({ _id: 'k', userId: '5f00000000000000000000aa', scope: 'api' });
+    expect((await request(app()).get('/api/things').set('X-API-Key', 'good-key').set('Sec-Fetch-Site', 'cross-site')).status).toBe(200);
+  });
+
+  test('인증 없이 지나가는 경로는 밖에서 들어와도 받는다 — Google 에서 돌아오는 이동이 그렇다', async () => {
+    const res = await request(app()).get('/api/auth/status').set('Sec-Fetch-Site', 'cross-site');
+    expect(res.status).toBe(200);
+  });
+});
+
+describe('키를 확인하지 않는 경로에서는 키 헤더가 있다고 넘기지 않는다', () => {
+  test.each(['', 'anything'])('/auth/logout 에 X-API-Key "%s" 만 붙여 보내면 403 — 로그인을 끊지 못한다', async (key) => {
+    User.findById.mockResolvedValue(account());
+    const res = await request(app()).post('/api/auth/logout').set('X-API-Key', key).set('Cookie', `${SESSION_COOKIE}=${generateJWT(account())}`);
+    expect(res.status).toBe(403);
+    expect(RevokedToken.updateOne).not.toHaveBeenCalled();
+    expect(res.headers['set-cookie']).toBeUndefined();
+  });
+
+  test('/auth/signin 도 같다', async () => {
+    const res = await request(app()).post('/api/auth/signin').set('X-API-Key', 'anything').send({ email: 'a@example.com', password: 'Passw0rd!x' });
+    expect(res.status).toBe(403);
+    expect(User.findOne).not.toHaveBeenCalled();
+  });
+});
+
 describe('로그아웃 · 로그인 확인', () => {
   test('로그아웃 — 거절 목록에 적은 뒤 쿠키를 지운다', async () => {
     const user = account();
@@ -233,6 +281,7 @@ describe('로그아웃 · 로그인 확인', () => {
     expect(res.status).toBe(204);
     expect(RevokedToken.updateOne).toHaveBeenCalledTimes(1);
     expect(cookieOf(res)).toMatch(new RegExp(`^${SESSION_COOKIE}=;`));
+    expect(res.headers['cache-control']).toMatch(/no-store/);
   });
 
   test('로그아웃 — 적지 못하면 503 이고 쿠키는 그대로 둔다', async () => {
@@ -256,6 +305,19 @@ describe('로그아웃 · 로그인 확인', () => {
   test('/auth/status 는 로그인 여부를 답하지 않는다', async () => {
     const res = await request(app()).get('/api/auth/status');
     expect(Object.keys(res.body)).toEqual(['googleLogin']);
+  });
+});
+
+describe('공개 주소 설정이 실제 접속과 어긋날 때', () => {
+  test('https 로 들어왔는데 FRONTEND_URL 이 https 가 아니면 한 번 알린다', () => {
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    const next = jest.fn();
+    warnSchemeMismatch({ secure: false }, {}, next);
+    expect(warn).not.toHaveBeenCalled();
+    warnSchemeMismatch({ secure: true }, {}, next);
+    warnSchemeMismatch({ secure: true }, {}, next);
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(next).toHaveBeenCalledTimes(3);
   });
 });
 

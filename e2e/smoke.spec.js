@@ -89,7 +89,8 @@ test.describe('Authenticated user', () => {
 
 test.describe('Signup flow', () => {
   test('beforeAll 의 회원가입 API 가 사용자를 돌려주고, 로그인 토큰은 본문에 없다', async () => {
-    expect(sharedSession.token).toBeUndefined();
+    expect(sharedSession.signupBody.token).toBeUndefined();
+    expect(JSON.stringify(sharedSession.signupBody)).not.toMatch(/eyJ[\w-]+\.[\w-]+\./);
     expect(sharedSession.user?.email).toBeTruthy();
     expect(typeof sharedSession.user?.isAdmin).toBe('boolean');
   });

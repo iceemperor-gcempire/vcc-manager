@@ -200,7 +200,8 @@ const MEASURE = `(() => {
 const HIDE_DIALOGS = `(() => { const d = document.querySelectorAll('.MuiDialog-root'); d.forEach((x) => x.remove());
   document.body.style.overflow = ''; document.body.style.paddingRight = ''; return d.length; })()`;
 
-const LOGGED_IN = '/(?:^|; )vcc_session=/.test(document.cookie)';
+// 로그인 쿠키는 스크립트가 읽지 못한다 (#1417) — 로그인돼 있는지는 서버에 묻는다 (evaluateAsync 로 실행)
+const LOGGED_IN = `async () => (await fetch('/api/auth/me', { credentials: 'same-origin' })).status === 200`;
 
 // 견본 ID — 로그인 쿠키가 같은 출처의 요청에 실린다 (evaluateAsync 로 실행하는 async 함수 소스)
 const SAMPLES = `async () => {
@@ -248,7 +249,7 @@ async function main() {
   fs.mkdirSync(outDir, { recursive: true });
 
   const first = await waitVisible(cdp, opt.app, 15000);
-  const loggedIn = await first.evaluate(LOGGED_IN);
+  const loggedIn = await first.evaluateAsync(LOGGED_IN);
   if (!opt.public && !loggedIn) throw new Error('로그인 상태가 아닙니다 — 시뮬레이터에서 로그인하거나 dev-login-cookie.js 로 쿠키를 심은 뒤 돌리세요');
   if (opt.public && loggedIn) throw new Error('로그인 상태입니다 — --public 은 로그아웃한 뒤 돌리세요');
   const samples = opt.public ? {} : await first.evaluateAsync(SAMPLES);

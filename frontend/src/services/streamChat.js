@@ -70,7 +70,9 @@ function postSse(path, payload, { onEvent, onError, onClose, signal } = {}) {
     if (!res.ok || !res.body) {
       // 로그인이 풀렸다 — 공용 axios 인터셉터와 같게 다룬다 (fetch 는 그 인터셉터를 타지 않는다)
       if (res.status === 401) {
+        // 로그인이 풀렸는지는 공용 길이 다시 확인한다. 이 요청은 끝났다고 알린다 — 화면이 남아 있으면 입력이 풀려야 한다
         reportUnauthorized();
+        onError?.(new Error('로그인 상태를 확인하지 못했습니다. 다시 시도해 주세요.'));
         return;
       }
       let message = `요청 실패 (HTTP ${res.status})`;

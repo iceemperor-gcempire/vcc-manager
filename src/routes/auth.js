@@ -66,6 +66,9 @@ router.get('/google/callback',
         }
       }
       
+      // 쓸 수 없는 계정으로 이 브라우저의 로그인을 덮지 않는다
+      if (!user.isActive) return rejectGoogleReturn(req, res);
+
       // 로그인 결과는 주소에 싣지 않는다 — 이 응답이 로그인 쿠키를 심고, 화면은 /auth/me 로 확인한다 (#1417)
       setSessionCookie(res, generateJWT(user));
       const frontendUrl = process.env.FRONTEND_URL || 'http://localhost:3001';
@@ -238,7 +241,6 @@ router.post('/signin', authRateLimit, validate(signinSchema), async (req, res) =
     
     // 로그인 토큰은 본문으로 내보내지 않는다 — 이 응답이 쿠키를 심는다 (#1417)
     setSessionCookie(res, generateJWT(user));
-    res.set('Cache-Control', 'no-store');
 
     res.json({
       message: '로그인되었습니다',

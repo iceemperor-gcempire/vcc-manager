@@ -38,7 +38,7 @@ const sequenceDocRoutes = require('./routes/sequenceDocs');
 const sequenceRunRoutes = require('./routes/sequenceRuns');
 const errorHandler = require('./middleware/errorHandler');
 const { enforceApiKeyScope } = require('./middleware/auth');
-const { rejectAuthorizationHeader, requireBrowserHeader, authenticateApi } = require('./middleware/apiAuth');
+const { rejectAuthorizationHeader, requireBrowserHeader, authenticateApi, warnSchemeMismatch } = require('./middleware/apiAuth');
 const { blockDuringBackup } = require('./middleware/backupLock');
 const { transformUploadUrls } = require('./utils/signedUrl');
 const { initializeQueues, closeQueues, getQueueStats } = require('./services/queueService');
@@ -91,7 +91,7 @@ app.use(cors({
 
 // 로그인 토큰을 헤더로 받지 않고, 키 없이 온 쓰기 요청은 화면이 붙이는 헤더가 있어야 한다 (#1417).
 // 본문을 읽기 전에 건다 — 받지 않을 요청의 본문을 풀지 않는다
-app.use('/api', rejectAuthorizationHeader, requireBrowserHeader);
+app.use('/api', warnSchemeMismatch, rejectAuthorizationHeader, requireBrowserHeader);
 
 // Body parsing middleware
 app.use(express.json({ limit: '50mb' }));

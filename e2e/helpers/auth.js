@@ -54,7 +54,7 @@ async function signupViaAPI(request, overrides = {}) {
   const json = await response.json();
   // 가입한 계정을 승인된 관리자로 만든다 (#1413) — 백엔드 컨테이너에서 테스트용 명령을 실행한다.
   if (overrides.admin !== false) grantTestAdmin(email);
-  return { email, password, nickname, user: json.user };
+  return { email, password, nickname, user: json.user, signupBody: json };
 }
 
 /** 백엔드 컨테이너에서 명령을 실행하는 앞부분 (grantTestAdmin 과 같은 설정을 쓴다) */
@@ -79,8 +79,12 @@ async function loginViaAPI(context, { email }, baseURL) {
   if (token.split('.').length !== 3) throw new Error('로그인을 발급하지 못했다');
   const url = new URL(baseURL || process.env.E2E_BASE_URL || 'http://localhost:8136');
   const secure = url.protocol === 'https:';
-  // 서버가 심는 쿠키와 같은 이름 · 속성 (src/middleware/sessionCookie.js). `__Host-` 이름은 url 로 지정해야 받는다
-  await context.addCookies([{ name: secure ? '__Host-vcc_session' : 'vcc_session', value: token, url: url.origin, httpOnly: true, secure, sameSite: 'Lax' }]);
+  // 서버가 심는 쿠키와 같은 이름 · 경로 · 속성 (src/middleware/sessionCookie.js) — 경로가 다르면 서버의 로그아웃이 지우지 못하고,
+  // 서버가 새로 심은 쿠키와 겹쳐 인증이 거절된다
+  await context.addCookies([{
+    name: secure ? '__Host-vcc_session' : 'vcc_session', value: token, domain: url.hostname, path: secure ? '/' : '/api',
+    httpOnly: true, secure, sameSite: 'Lax',
+  }]);
 }
 
 /**

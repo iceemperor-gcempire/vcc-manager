@@ -69,10 +69,10 @@ function main() {
     let js;
     if (u.pathname === '/set') {
       const to = (u.searchParams.get('to') || opt.to).replace(/[^\w\-/?=&.]/g, '');
-      // 개발용(http)이라 스크립트로 심는다 — 서버가 심는 쿠키와 이름이 같아 서버가 그대로 읽는다. 검사가 쿠키 유무를 볼 수 있게 path 는 /
-      js = `document.cookie = "vcc_session=${token}; path=/; max-age=3600"; location.replace(${JSON.stringify(opt.app + to)});`;
+      // 개발용(http)이라 스크립트로 심는다 — 서버가 심는 것과 같은 이름 · 경로라 서버가 그대로 읽고, 로그아웃하면 서버가 지운다
+      js = `document.cookie = "vcc_session=${token}; path=/api; max-age=3600"; location.replace(${JSON.stringify(opt.app + to)});`;
     } else if (u.pathname === '/clear') {
-      js = `document.cookie = "vcc_session=; path=/; max-age=0"; document.body.textContent = document.cookie.includes("vcc_session=") ? "쿠키가 남아 있습니다" : "개발용 로그인 쿠키를 지웠습니다";`;
+      js = `document.cookie = "vcc_session=; path=/api; max-age=0"; document.body.textContent = "개발용 로그인 쿠키를 지웠습니다";`;
     } else { res.writeHead(404); res.end(); return; }
     res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
     res.end(`<!doctype html><meta charset="utf-8"><body><script>${js}</script></body>`);

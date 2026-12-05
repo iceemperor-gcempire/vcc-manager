@@ -24,17 +24,30 @@ export function AuthProvider({ children }) {
   const generation = useRef(0);
   const recheck = useRef(null);
 
-  /** 서버에 물어 사용자를 채운다. 401 이면 로그인돼 있지 않은 것이다. 그 밖의 실패는 던진다 */
+  // 지금 화면이 보여 주는 계정 — 다른 탭에서 계정이 바뀐 것을 알아채는 데 쓴다
+  const shownId = useRef(null);
+
+  /**
+   * 서버에 물어 사용자를 채운다. 그 밖의 실패(연결 · 5xx)는 던진다.
+   * @returns {Promise<'in'|'out'|'stale'>} 로그인돼 있다 / 아니다(401) / 묻는 사이에 로그인 상태가 바뀌어 이 답은 버렸다
+   */
   const ask = async () => {
     const mine = generation.current;
     try {
       const response = await authAPI.getProfile();
-      if (generation.current === mine) setUser(response.data.user);
-      return true;
+      if (generation.current !== mine) return 'stale';
+      const next = response.data.user;
+      // 다른 계정이 됐다(다른 탭에서 로그인) — 앞 계정의 화면 데이터를 그대로 두지 않는다
+      if (shownId.current && next?.id && shownId.current !== next.id) queryClient.clear();
+      shownId.current = next?.id || null;
+      setUser(next);
+      return 'in';
     } catch (error) {
       if (error.response?.status !== 401) throw error;
-      if (generation.current === mine) setUser(null);
-      return false;
+      if (generation.current !== mine) return 'stale';
+      shownId.current = null;
+      setUser(null);
+      return 'out';
     }
   };
 
@@ -46,23 +59,31 @@ export function AuthProvider({ children }) {
     setUnauthorizedHandler(() => {
       if (recheck.current) return;
       recheck.current = ask()
-        .then((loggedIn) => {
-          if (loggedIn) return;
+        .then((answer) => {
+          // 'stale' — 묻는 사이에 새로 로그인했다. 옛 로그인에 대한 답으로 새 로그인을 내보내지 않는다
+          if (answer !== 'out') return;
           queryClient.clear();
           if (window.location.pathname !== '/login') window.location.href = '/login';
         })
         .catch(() => { /* 확인하지 못했다 — 로그인을 지우지 않는다 */ })
         .finally(() => { recheck.current = null; });
     });
-    return () => setUnauthorizedHandler(null);
+    // 이 탭으로 돌아왔을 때 다시 묻는다 — 다른 탭에서 로그아웃했거나 다른 계정으로 로그인했을 수 있다.
+    // 쿠키는 탭이 함께 쓰므로, 화면에 보이는 계정과 요청이 나가는 계정이 어긋난 채로 두지 않는다
+    const onVisible = () => {
+      if (document.visibilityState !== 'visible' || recheck.current) return;
+      recheck.current = ask().catch(() => {}).finally(() => { recheck.current = null; });
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => { setUnauthorizedHandler(null); document.removeEventListener('visibilitychange', onVisible); };
   }, []);
 
   /** 로그인 요청이 성공한 뒤(서버가 쿠키를 심었다) 사용자를 채운다. 채우지 못하면 던진다 */
   const login = async () => {
     generation.current += 1;
     queryClient.clear();
-    const loggedIn = await ask();
-    if (!loggedIn) throw new Error('로그인 상태를 확인하지 못했습니다');
+    const answer = await ask();
+    if (answer === 'out') throw new Error('로그인 상태를 확인하지 못했습니다');
   };
 
   // 로그아웃은 이 브라우저의 로그인만 끊는다 (#1413) — 서버가 이 로그인을 못 쓰게 하고 쿠키를 지운 뒤에 화면을 정리한다.
@@ -82,12 +103,14 @@ export function AuthProvider({ children }) {
   /** 서버가 이미 로그인을 끝낸 뒤(로그아웃 · 계정 삭제) 화면을 정리한다 */
   const clearLocalSession = () => {
     generation.current += 1;
+    shownId.current = null;
     setUser(null);
     queryClient.clear();
   };
 
   const updateProfile = (updatedUser) => {
-    setUser(prev => ({ ...prev, ...updatedUser }));
+    // 로그아웃한 뒤에 늦게 온 저장 응답이 사용자를 다시 만들지 않게
+    setUser(prev => (prev ? { ...prev, ...updatedUser } : prev));
   };
 
   const value = {
