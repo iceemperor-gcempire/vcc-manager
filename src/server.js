@@ -38,7 +38,7 @@ const sequenceDocRoutes = require('./routes/sequenceDocs');
 const sequenceRunRoutes = require('./routes/sequenceRuns');
 const errorHandler = require('./middleware/errorHandler');
 const { enforceApiKeyScope } = require('./middleware/auth');
-const { rejectAuthorizationHeader, requireBrowserHeader, authenticateApi, warnSchemeMismatch } = require('./middleware/apiAuth');
+const { rejectAuthorizationHeader, requireBrowserHeader, requireSameSession, authenticateApi, warnSchemeMismatch } = require('./middleware/apiAuth');
 const { blockDuringBackup } = require('./middleware/backupLock');
 const { transformUploadUrls } = require('./utils/signedUrl');
 const { initializeQueues, closeQueues, getQueueStats } = require('./services/queueService');
@@ -112,6 +112,8 @@ app.use(passport.initialize());
 
 // 누구의 요청인지 — API 키 또는 브라우저의 로그인 쿠키 (middleware/apiAuth)
 app.use('/api', authenticateApi);
+// 쿠키로 온 요청은 화면이 아는 그 로그인으로 온 것이어야 한다 — 다른 탭에서 로그인이 바뀌었으면 받지 않는다
+app.use('/api', requireSameSession);
 
 // MCP 키는 MCP 도구가 쓰는 요청만 (#995) — 인증 뒤, 라우트 앞
 app.use('/api', enforceApiKeyScope);

@@ -25,14 +25,19 @@ def raw(method, url, body=None, headers=None, label='', timeout=90, data=None):
     except Exception: return code, txt.decode('utf-8', 'replace'), rh
 def api(method, path, body=None, auth='jwt', label='', **kw):
     h = {}
-    if auth == 'jwt' and 'JWT_TOKEN' in DYN: h['Cookie'] = 'vcc_session=' + DYN['JWT_TOKEN']
+    if auth == 'jwt' and 'JWT_TOKEN' in DYN: h.update(as_session(DYN['JWT_TOKEN']))
     if auth == 'key': h['X-API-Key'] = DYN['API_KEY']
     return raw(method, API + path, body, h, label, **kw)
 def session_of(rh):
     # 로그인 응답이 심은 쿠키에서 토큰을 꺼낸다 (본문에는 없다)
     line = next((v for k, v in rh.items() if k.lower() == 'set-cookie' and v.startswith('vcc_session=')), '')
     return line.split(';')[0].split('=', 1)[1] if line else None
-def as_session(tok): return {'Cookie': 'vcc_session=%s' % tok}
+SIDS = {}
+def as_session(tok):
+    # 화면이 하는 대로: 쿠키와 함께 그 로그인의 번호를 싣는다 (번호는 /auth/me 가 준다)
+    if tok not in SIDS:
+        SIDS[tok] = dig(raw('GET', API + '/auth/me', None, {'Cookie': 'vcc_session=%s' % tok}, 'whoami')[1], 'session') or ''
+    return {'Cookie': 'vcc_session=%s' % tok, 'X-VCC-Session': SIDS[tok]}
 def mode(m):
     c, _, _ = raw('POST', STUB + '/__mode', {'mode': m}, label='stubmode')
     if c != 200:
@@ -230,12 +235,14 @@ by_header = raw('GET', API + '/users/profile', None, {'Authorization': 'Bearer %
 bare_write = raw('PUT', API + '/users/profile', {}, {'Cookie': 'vcc_session=' + DYN['JWT_TOKEN'], '__bare__': 1}, 'gate-bare-write')[0]
 bare_signin = raw('POST', API + '/auth/signin', {'email': 'canary-admin@example.com', 'password': M['ADMIN_PASSWORD']}, {'__bare__': 1}, 'gate-bare-signin')[0]
 key_write = raw('PUT', API + '/users/profile', {}, {'X-API-Key': DYN['API_KEY'], '__bare__': 1}, 'gate-key-write')[0]
-# 읽기 요청도 다른 사이트에서 시작된 것은 받지 않는다. 키 헤더만 붙여 로그아웃시키는 것도 안 된다
-cross_read = raw('GET', API + '/users/profile', None, {'Cookie': 'vcc_session=' + DYN['JWT_TOKEN'], 'Sec-Fetch-Site': 'cross-site'}, 'gate-cross-read')[0]
-own_read = raw('GET', API + '/users/profile', None, {'Cookie': 'vcc_session=' + DYN['JWT_TOKEN'], 'Sec-Fetch-Site': 'same-origin'}, 'gate-own-read')[0]
+# 읽기 요청도 화면 헤더가 없으면 받지 않는다 (링크 · 주소 이동으로는 못 붙인다). 키 헤더만 붙여 로그아웃시키는 것도 안 된다
+bare_read = raw('GET', API + '/users/profile', None, {'Cookie': 'vcc_session=' + DYN['JWT_TOKEN'], '__bare__': 1}, 'gate-bare-read')[0]
 fake_key_logout = raw('POST', API + '/auth/logout', {}, {'Cookie': 'vcc_session=' + DYN['JWT_TOKEN'], 'X-API-Key': 'x', '__bare__': 1}, 'gate-fakekey-logout')[0]
+# 다른 탭에서 로그인이 바뀐 화면의 쓰기 — 번호가 없거나 다른 로그인의 번호면 받지 않는다
+no_sid_write = raw('PUT', API + '/users/profile', {}, {'Cookie': 'vcc_session=' + DYN['JWT_TOKEN']}, 'gate-nosid-write')[0]
+old_sid_write = raw('PUT', API + '/users/profile', {}, {'Cookie': 'vcc_session=' + DYN['JWT_TOKEN'], 'X-VCC-Session': SIDS.get(second, 'x') or 'x'}, 'gate-oldsid-write')[0]
 still_in = api('GET', '/users/profile', label='gate-still-in')[0]
-BROWSER_GATE = (by_header, bare_write, bare_signin, key_write, cross_read, own_read, fake_key_logout, still_in)
+BROWSER_GATE = (by_header, bare_write, bare_signin, key_write, bare_read, fake_key_logout, no_sid_write, old_sid_write, still_in)
 # Google 로그인 — 시작한 브라우저와 돌아온 브라우저가 같은지 (제공자에게 가기 전에 우리 쪽에서 끝나는 확인만 본다)
 import http.client, urllib.parse
 def hop(path, cookie=None):
@@ -276,7 +283,7 @@ if LOGOUT_SCOPE != (204, 401, 200): problems.append('로그아웃 범위 확인 
 if ADMIN_GATE != (403, 0, 200, 2, 401): problems.append('관리자 문 확인 실패 (가입만 한 계정 %s · 명령 %s · 명령 뒤 %s · 표시 없이 실행 %s · 로그아웃 뒤 %s — 기대 403 · 0 · 200 · 2 · 401)' % ADMIN_GATE)
 if GOOGLE_STATE != (302, True, True, True, True): problems.append('Google 로그인 확인 실패 (시작 %s · 쿠키와 같은 값 %s · 쿠키 없이 거절 %s · 다른 값 거절 %s · 시작 주소의 code 거절 %s — 기대 302 · True · True · True · True)' % GOOGLE_STATE)
 if SESSION_SHAPE != (True, True, True): problems.append('로그인 응답 확인 실패 (본문에 토큰 없음 %s · HttpOnly %s · SameSite=Lax %s)' % SESSION_SHAPE)
-if BROWSER_GATE != (401, 403, 403, 200, 403, 200, 403, 200): problems.append('브라우저 로그인의 문 확인 실패 (헤더로 보낸 토큰 %s · 화면 헤더 없는 쓰기 %s · 화면 헤더 없는 로그인 %s · 키로 온 쓰기 %s · 다른 사이트의 읽기 %s · 우리 화면의 읽기 %s · 가짜 키 헤더로 로그아웃 %s · 그 뒤 로그인 상태 %s — 기대 401 · 403 · 403 · 200 · 403 · 200 · 403 · 200)' % BROWSER_GATE)
+if BROWSER_GATE != (401, 403, 403, 200, 403, 403, 409, 409, 200): problems.append('브라우저 로그인의 문 확인 실패 (헤더로 보낸 토큰 %s · 화면 헤더 없는 쓰기 %s · 화면 헤더 없는 로그인 %s · 키로 온 쓰기 %s · 화면 헤더 없는 읽기 %s · 가짜 키 헤더로 로그아웃 %s · 번호 없는 쓰기 %s · 다른 로그인의 번호로 쓰기 %s · 그 뒤 로그인 상태 %s — 기대 401 · 403 · 403 · 200 · 403 · 403 · 409 · 409 · 200)' % BROWSER_GATE)
 if not any(l == 'forgot-ok' and c == 200 for l, c in steps): problems.append('재설정 메일을 보내지 못했다')
 if problems:
     print('[canary] 점검이 성립하지 않는다: ' + ' · '.join(problems))

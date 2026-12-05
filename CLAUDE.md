@@ -370,7 +370,7 @@ pnpm run test:e2e:headed
 - 새 파괴적 라우트를 만들면 둘 중 어디에 속하는지 정해 `src/tests/apiKeyDestructiveGuard.test.js` 의 `LOGIN_ONLY` 또는 `ADMIN_KEY_OPEN` 에 넣는다
 - 반대로 **구성 작업(서버 등록·수정, 작업판 등 수정, 동기화)은 키로 연다** (#1017) — AI 가 이 저장소를 읽고 서버·작업판을 스스로 등록하는 게 기본 목적이다. 절차는 `docs/AGENT_WORKBOARD_SETUP.md`. 구성용 라우트를 새로 만들면 같은 테스트의 `MUST_STAY_OPEN` 에 넣는다
 - API 키에는 용도가 있다 (#995): `api`(범용, `vcc_`) / `mcp`(MCP 전용, `vccm_`). MCP 키는 `src/constants/apiKeyScopes.js` 의 허용 목록만 통과 (`enforceApiKeyScope`, 전역 인증 직후). **MCP 도구가 새 백엔드 경로를 쓰면 허용 목록에도 넣는다** — `apiKeyScope.test.js` 가 도구 소스와 목록을 양방향으로 대조해 어긋나면 실패한다. 화면 문구는 `frontend/src/utils/apiKeyScope.js`(용도 값은 같은 테스트가 대조)
-- **브라우저 로그인은 서버가 심는 쿠키로 한다** (#1417) — 로그인 토큰을 응답 본문 · 주소로 내보내지 않고, 백엔드는 `Authorization` 헤더를 받지 않는다. 화면의 스크립트는 토큰을 읽지도 싣지도 않고, 로그인 여부는 `GET /api/auth/me` 로 안다. 키 없이 온 쓰기 요청은 화면이 붙이는 `X-VCC-Request: 1` 헤더가 있어야 받는다 — 그래서 **상태를 바꾸는 일을 GET 으로 만들지 않는다**. 요청 판정은 `src/middleware/apiAuth.js`, 쿠키는 `src/middleware/sessionCookie.js` · `src/utils/browserCookie.js`, 검사는 `src/tests/sessionCookie.test.js`
+- **브라우저 로그인은 서버가 심는 쿠키로 한다** (#1417) — 로그인 토큰을 응답 본문 · 주소로 내보내지 않고, 백엔드는 `Authorization` 헤더를 받지 않는다. 화면의 스크립트는 토큰을 읽지도 싣지도 않고, 로그인 여부는 `GET /api/auth/me` 로 안다. 키 없이 온 요청은(읽기 · 쓰기 모두) 화면이 붙이는 `X-VCC-Request: 1` 헤더가 있어야 받고, 쿠키로 온 쓰기 요청은 화면이 아는 로그인의 번호 `X-VCC-Session` 이 지금 쿠키의 로그인과 같아야 받는다(다르면 409). **화면에서 `fetch` 를 직접 쓸 때는 `services/api.js` 의 `browserHeaders()` 를 싣는다** — 안 실으면 403 · 409 다. 상태를 바꾸는 일을 GET 으로 만들지 않는다. 요청 판정은 `src/middleware/apiAuth.js`, 쿠키는 `src/middleware/sessionCookie.js` · `src/utils/browserCookie.js`, 검사는 `src/tests/sessionCookie.test.js`
 - Google 로그인의 시작 · 돌아옴 묶음은 `src/middleware/oauthState.js` 한 곳 (#1415). 돌아온 응답이 바로 로그인 쿠키를 심는다
 
 ### 7. Signed URL 정책

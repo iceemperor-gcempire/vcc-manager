@@ -201,11 +201,11 @@ const HIDE_DIALOGS = `(() => { const d = document.querySelectorAll('.MuiDialog-r
   document.body.style.overflow = ''; document.body.style.paddingRight = ''; return d.length; })()`;
 
 // 로그인 쿠키는 스크립트가 읽지 못한다 (#1417) — 로그인돼 있는지는 서버에 묻는다 (evaluateAsync 로 실행)
-const LOGGED_IN = `async () => (await fetch('/api/auth/me', { credentials: 'same-origin' })).status === 200`;
+const LOGGED_IN = `async () => (await fetch('/api/auth/me', { credentials: 'same-origin', headers: { 'X-VCC-Request': '1' } })).status === 200`;
 
 // 견본 ID — 로그인 쿠키가 같은 출처의 요청에 실린다 (evaluateAsync 로 실행하는 async 함수 소스)
 const SAMPLES = `async () => {
-  const get = async (p) => { const r = await fetch('/api' + p, { credentials: 'same-origin' }); return r.ok ? r.json() : null; };
+  const get = async (p) => { const r = await fetch('/api' + p, { credentials: 'same-origin', headers: { 'X-VCC-Request': '1' } }); return r.ok ? r.json() : null; };
   const wb = await get('/workboards?limit=50'), pj = await get('/projects?limit=1');
   const boards = (wb && ((wb.data && wb.data.workboards) || wb.workboards)) || [];
   const projects = (pj && ((pj.data && pj.data.projects) || pj.projects)) || [];

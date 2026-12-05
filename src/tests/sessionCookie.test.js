@@ -37,8 +37,8 @@ beforeEach(() => {
 });
 afterEach(() => jest.restoreAllMocks());
 
-const { generateJWT } = require('../middleware/auth');
-const { rejectAuthorizationHeader, requireBrowserHeader, authenticateApi, warnSchemeMismatch, isOpenPath } = require('../middleware/apiAuth');
+const { generateJWT, sessionIdOf } = require('../middleware/auth');
+const { rejectAuthorizationHeader, requireBrowserHeader, requireSameSession, authenticateApi, warnSchemeMismatch, isOpenPath } = require('../middleware/apiAuth');
 const { setSessionCookie, clearSessionCookie, readSessionCookie, SESSION_COOKIE } = require('../middleware/sessionCookie');
 
 const account = (over = {}) => ({
@@ -54,6 +54,7 @@ const app = () => {
   a.use('/api', warnSchemeMismatch, rejectAuthorizationHeader, requireBrowserHeader);
   a.use(express.json());
   a.use('/api', authenticateApi);
+  a.use('/api', requireSameSession);
   a.use('/api/auth', require('../routes/auth'));
   a.get('/api/things', (req, res) => res.json({ who: String(req.user._id), by: req.authMethod }));
   a.post('/api/things', (req, res) => res.json({ who: String(req.user._id), by: req.authMethod }));
@@ -61,6 +62,8 @@ const app = () => {
 };
 const cookieOf = (res) => (res.headers['set-cookie'] || []).find((line) => line.includes(`${SESSION_COOKIE}=`));
 const BROWSER = ['X-VCC-Request', '1'];
+/** 한 로그인 — 쿠키와, 화면이 요청에 싣는 그 로그인의 번호 */
+const signedIn = (user = account()) => { const token = generateJWT(user); return { cookie: `${SESSION_COOKIE}=${token}`, sid: sessionIdOf(jwt.decode(token).jti) }; };
 
 describe('서버 구성이 판정 모듈을 그 순서로 쓴다', () => {
   test('server.js — 본문을 읽기 전에 헤더 확인, 그 뒤에 인증', () => {
@@ -68,11 +71,13 @@ describe('서버 구성이 판정 모듈을 그 순서로 쓴다', () => {
     const gate = server.indexOf("app.use('/api', warnSchemeMismatch, rejectAuthorizationHeader, requireBrowserHeader);");
     const body = server.indexOf('app.use(express.json(');
     const auth = server.indexOf("app.use('/api', authenticateApi);");
+    const same = server.indexOf("app.use('/api', requireSameSession);");
     const routes = server.indexOf("app.use('/api/auth', authRoutes);");
     expect(gate).toBeGreaterThan(0);
     expect(gate).toBeLessThan(body);
     expect(body).toBeLessThan(auth);
-    expect(auth).toBeLessThan(routes);
+    expect(auth).toBeLessThan(same);
+    expect(same).toBeLessThan(routes);
     // 다른 출처에 쿠키를 실은 요청을 허용하지 않는다
     expect(server).not.toMatch(/credentials:\s*true/);
     // 인증 판정을 server.js 에 따로 적지 않는다
@@ -110,8 +115,8 @@ describe('로그인', () => {
     // 보호되지 않는 이름으로 온 쿠키는 읽지 않는다
     User.findById.mockResolvedValue(account());
     const token = line.split(';')[0].split('=')[1];
-    expect((await request(app()).get('/api/auth/me').set('Cookie', `${SESSION_COOKIE}=${token}`)).status).toBe(401);
-    expect((await request(app()).get('/api/auth/me').set('Cookie', `__Host-${SESSION_COOKIE}=${token}`)).status).toBe(200);
+    expect((await request(app()).get('/api/auth/me').set(...BROWSER).set('Cookie', `${SESSION_COOKIE}=${token}`)).status).toBe(401);
+    expect((await request(app()).get('/api/auth/me').set(...BROWSER).set('Cookie', `__Host-${SESSION_COOKIE}=${token}`)).status).toBe(200);
   });
 
   test('쿠키의 수명은 토큰의 만료를 따른다', async () => {
@@ -143,19 +148,19 @@ describe('요청의 주인 — 쿠키 또는 키, 하나만', () => {
 
   test('쿠키로 읽기', async () => {
     User.findById.mockResolvedValue(account());
-    const res = await request(app()).get('/api/things').set('Cookie', session());
+    const res = await request(app()).get('/api/things').set(...BROWSER).set('Cookie', session());
     expect(res.body).toEqual({ who: '5f00000000000000000000aa', by: 'cookie' });
   });
 
   test('쿠키도 키도 없으면 401', async () => {
-    expect((await request(app()).get('/api/things')).status).toBe(401);
+    expect((await request(app()).get('/api/things').set(...BROWSER)).status).toBe(401);
   });
 
   test('로그인 토큰을 Authorization 헤더로 보내면 받지 않는다 — 쿠키가 같이 있어도', async () => {
     User.findById.mockResolvedValue(account());
     const token = generateJWT(account());
-    expect((await request(app()).get('/api/things').set('Authorization', `Bearer ${token}`)).status).toBe(401);
-    expect((await request(app()).get('/api/things').set('Authorization', `Bearer ${token}`).set('Cookie', session())).status).toBe(401);
+    expect((await request(app()).get('/api/things').set(...BROWSER).set('Authorization', `Bearer ${token}`)).status).toBe(401);
+    expect((await request(app()).get('/api/things').set(...BROWSER).set('Authorization', `Bearer ${token}`).set('Cookie', session())).status).toBe(401);
     expect((await request(app()).get('/api/auth/me').set('Authorization', `Bearer ${token}`)).status).toBe(401);
     expect(User.findById).not.toHaveBeenCalled();
   });
@@ -164,19 +169,19 @@ describe('요청의 주인 — 쿠키 또는 키, 하나만', () => {
     User.findById.mockResolvedValue(account());
     const old = jwt.sign({ id: '5f00000000000000000000aa', tv: 0, se: '', jti: '11111111-1111-4111-8111-111111111111' }, process.env.JWT_SECRET,
       { issuer: 'vcc-manager', audience: 'vcc-users', expiresIn: '1h' });
-    expect((await request(app()).get('/api/things').set('Cookie', `${SESSION_COOKIE}=${old}`)).status).toBe(401);
+    expect((await request(app()).get('/api/things').set(...BROWSER).set('Cookie', `${SESSION_COOKIE}=${old}`)).status).toBe(401);
   });
 
   test('같은 이름의 쿠키가 둘이면 받지 않는다', async () => {
     User.findById.mockResolvedValue(account());
     const one = session();
-    expect((await request(app()).get('/api/things').set('Cookie', `${one}; ${one}`)).status).toBe(401);
+    expect((await request(app()).get('/api/things').set(...BROWSER).set('Cookie', `${one}; ${one}`)).status).toBe(401);
   });
 
   test('키가 실려 왔으면 키로만 — 키가 틀리면 쿠키가 맞아도 401', async () => {
     User.findById.mockResolvedValue(account());
     ApiKey.findOne.mockResolvedValue(null);
-    const res = await request(app()).get('/api/things').set('X-API-Key', 'wrong-key').set('Cookie', session());
+    const res = await request(app()).get('/api/things').set('X-API-Key', 'wrong-key').set(...BROWSER).set('Cookie', session());
     expect(res.status).toBe(401);
     ApiKey.findOne.mockResolvedValue({ _id: 'k', userId: '5f00000000000000000000aa', scope: 'api' });
     const ok = await request(app()).get('/api/things').set('X-API-Key', 'good-key').set('Cookie', session());
@@ -184,25 +189,33 @@ describe('요청의 주인 — 쿠키 또는 키, 하나만', () => {
   });
 });
 
-describe('쓰기 요청 — 키 없이 왔으면 화면이 붙이는 헤더가 있어야 한다', () => {
-  const session = () => `${SESSION_COOKIE}=${generateJWT(account())}`;
-
-  test('쿠키만 실린 쓰기 요청은 403 — 계정을 찾아보지도 않는다', async () => {
+describe('키 없이 온 요청은 화면이 붙이는 헤더가 있어야 한다 — 읽기 · 쓰기 모두', () => {
+  test.each(['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE'])('%s — 쿠키만 실린 요청은 403, 계정을 찾아보지도 않는다', async (method) => {
     User.findById.mockResolvedValue(account());
-    const res = await request(app()).post('/api/things').set('Cookie', session()).send({});
+    const { cookie } = signedIn();
+    const res = await request(app())[method.toLowerCase()]('/api/things').set('Cookie', cookie);
     expect(res.status).toBe(403);
     expect(User.findById).not.toHaveBeenCalled();
   });
 
   test('헤더가 있으면 받는다. 값이 다르면 받지 않는다', async () => {
     User.findById.mockResolvedValue(account());
-    expect((await request(app()).post('/api/things').set('Cookie', session()).set(...BROWSER).send({})).body.by).toBe('cookie');
-    expect((await request(app()).post('/api/things').set('Cookie', session()).set('X-VCC-Request', 'true').send({})).status).toBe(403);
+    const { cookie } = signedIn();
+    expect((await request(app()).get('/api/things').set('Cookie', cookie).set(...BROWSER)).body.by).toBe('cookie');
+    expect((await request(app()).get('/api/things').set('Cookie', cookie).set('X-VCC-Request', 'true')).status).toBe(403);
+    expect((await request(app()).get('/api/things').set('Cookie', cookie).set('X-VCC-Request', '1, 1')).status).toBe(403);
   });
 
-  test('키로 온 쓰기 요청은 헤더가 없어도 된다', async () => {
+  test('다른 사이트가 사용자의 브라우저를 보낼 수 있는 꼴(링크 · 주소 이동)은 헤더가 없어 읽기도 거절된다', async () => {
+    User.findById.mockResolvedValue(account());
+    const res = await request(app()).get('/api/things?refresh=true').set('Cookie', signedIn().cookie).set('Sec-Fetch-Site', 'none');
+    expect(res.status).toBe(403);
+  });
+
+  test('키로 온 요청은 헤더가 없어도 된다', async () => {
     User.findById.mockResolvedValue(account());
     ApiKey.findOne.mockResolvedValue({ _id: 'k', userId: '5f00000000000000000000aa', scope: 'api' });
+    expect((await request(app()).get('/api/things').set('X-API-Key', 'good-key')).body.by).toBe('apikey');
     expect((await request(app()).post('/api/things').set('X-API-Key', 'good-key').send({})).body.by).toBe('apikey');
   });
 
@@ -213,46 +226,54 @@ describe('쓰기 요청 — 키 없이 왔으면 화면이 붙이는 헤더가 �
       expect(User.findOne).not.toHaveBeenCalled();
     });
 
-  test.each(['PUT', 'PATCH', 'DELETE'])('%s 도 쓰기다', async (method) => {
-    const res = await request(app())[method.toLowerCase()]('/api/things').set('Cookie', session());
+  test('본문을 읽기 전에 거절한다 — 틀린 JSON 이어도 403 이다', async () => {
+    const res = await request(app()).post('/api/things').set('Cookie', signedIn().cookie).set('Content-Type', 'application/json').send('{"broken');
     expect(res.status).toBe(403);
   });
 
-  test('본문을 읽기 전에 거절한다 — 틀린 JSON 이어도 403 이다', async () => {
-    const res = await request(app()).post('/api/things').set('Cookie', session()).set('Content-Type', 'application/json').send('{"broken');
-    expect(res.status).toBe(403);
+  test('인증 없이 지나가는 경로의 읽기는 헤더 없이 받는다 — Google 에서 돌아오는 이동 · 서명된 파일 주소가 그렇다', async () => {
+    expect((await request(app()).get('/api/auth/status')).status).toBe(200);
   });
 });
 
-describe('읽기 요청 — 다른 사이트에서 시작된 것은 받지 않는다', () => {
-  const session = () => `${SESSION_COOKIE}=${generateJWT(account())}`;
-  const get = (site) => { const r = request(app()).get('/api/things').set('Cookie', session()); return site === undefined ? r : r.set('Sec-Fetch-Site', site); };
-
-  test.each([['같은 출처의 화면', 'same-origin'], ['주소창에 직접', 'none'], ['알려 주지 않음 (프로그램)', undefined]])('%s → 받는다', async (name, site) => {
+describe('쿠키로 온 요청은 화면이 아는 그 로그인으로 온 것이어야 한다', () => {
+  test('/auth/me 가 로그인의 번호를 준다 — 토큰이나 그 고유 번호가 아니다', async () => {
     User.findById.mockResolvedValue(account());
-    expect((await get(site)).status).toBe(200);
+    const token = generateJWT(account());
+    const res = await request(app()).get('/api/auth/me').set('Cookie', `${SESSION_COOKIE}=${token}`);
+    expect(res.body.session).toMatch(/^[0-9a-f]{32}$/);
+    expect(res.body.session).toBe(sessionIdOf(jwt.decode(token).jti));
+    expect(JSON.stringify(res.body)).not.toContain(jwt.decode(token).jti);
   });
 
-  test.each([['다른 사이트', 'cross-site'], ['같은 사이트의 다른 하위 도메인', 'same-site'], ['모르는 값', 'elsewhere']])('%s → 403, 계정을 찾아보지도 않는다', async (name, site) => {
+  test('쓰기 — 번호가 맞으면 받는다', async () => {
     User.findById.mockResolvedValue(account());
-    expect((await get(site)).status).toBe(403);
-    expect(User.findById).not.toHaveBeenCalled();
+    const { cookie, sid } = signedIn();
+    expect((await request(app()).post('/api/things').set('Cookie', cookie).set(...BROWSER).set('X-VCC-Session', sid).send({})).body.by).toBe('cookie');
   });
 
-  test('HEAD 도 같다', async () => {
+  test('쓰기 — 번호가 없거나 다른 로그인의 번호면 409 (다른 탭에서 로그인이 바뀌었다)', async () => {
     User.findById.mockResolvedValue(account());
-    expect((await request(app()).head('/api/things').set('Cookie', session()).set('Sec-Fetch-Site', 'cross-site')).status).toBe(403);
+    const now = signedIn();
+    const before = signedIn();
+    for (const build of [(r) => r, (r) => r.set('X-VCC-Session', before.sid), (r) => r.set('X-VCC-Session', '')]) {
+      const res = await build(request(app()).delete('/api/things').set('Cookie', now.cookie).set(...BROWSER));
+      expect(res.status).toBe(409);
+      expect(res.body.code).toBe('session_changed');
+    }
   });
 
-  test('키로 온 읽기는 어디서 왔든 받는다', async () => {
+  test('읽기 — 번호가 없으면 받고, 다른 번호면 409', async () => {
+    User.findById.mockResolvedValue(account());
+    const now = signedIn();
+    expect((await request(app()).get('/api/things').set('Cookie', now.cookie).set(...BROWSER)).status).toBe(200);
+    expect((await request(app()).get('/api/things').set('Cookie', now.cookie).set(...BROWSER).set('X-VCC-Session', signedIn().sid)).status).toBe(409);
+  });
+
+  test('키로 온 요청은 번호를 보지 않는다', async () => {
     User.findById.mockResolvedValue(account());
     ApiKey.findOne.mockResolvedValue({ _id: 'k', userId: '5f00000000000000000000aa', scope: 'api' });
-    expect((await request(app()).get('/api/things').set('X-API-Key', 'good-key').set('Sec-Fetch-Site', 'cross-site')).status).toBe(200);
-  });
-
-  test('인증 없이 지나가는 경로는 밖에서 들어와도 받는다 — Google 에서 돌아오는 이동이 그렇다', async () => {
-    const res = await request(app()).get('/api/auth/status').set('Sec-Fetch-Site', 'cross-site');
-    expect(res.status).toBe(200);
+    expect((await request(app()).post('/api/things').set('X-API-Key', 'good-key').set('X-VCC-Session', 'whatever').send({})).status).toBe(200);
   });
 });
 
@@ -295,7 +316,7 @@ describe('로그아웃 · 로그인 확인', () => {
 
   test('/auth/me — 쿠키가 맞으면 사용자, 없으면 401. 401 이라고 쿠키를 지우지 않는다', async () => {
     User.findById.mockResolvedValue(account());
-    const ok = await request(app()).get('/api/auth/me').set('Cookie', `${SESSION_COOKIE}=${generateJWT(account())}`);
+    const ok = await request(app()).get('/api/auth/me').set(...BROWSER).set('Cookie', `${SESSION_COOKIE}=${generateJWT(account())}`);
     expect(ok.body.user.email).toBe('a@example.com');
     const none = await request(app()).get('/api/auth/me');
     expect(none.status).toBe(401);
@@ -364,7 +385,11 @@ describe('소스 검사', () => {
     expect(makers).toEqual(['src/routes/auth.js', 'src/routes/users.js']);
     for (const file of makers) {
       const calls = read(path.join(ROOT, file)).match(/[^\n]*\bgenerateJWT\([^\n]*/g);
-      for (const line of calls) expect(line).toMatch(/setSessionCookie\(res, generateJWT\(\w+\)\);/);
+      // 만든 토큰은 쿠키 함수로만 넘어간다 — 바로 넘기거나, 변수에 받아 다음 줄에서 넘긴다
+      for (const line of calls) expect(line).toMatch(/setSessionCookie\(res, generateJWT\(\w+\)\);|^\s*const token = generateJWT\(\w+\);$/);
+      const source = read(path.join(ROOT, file));
+      for (const held of source.match(/const token = generateJWT\(\w+\);\n[^\n]*/g) || []) expect(held).toMatch(/\n\s*setSessionCookie\(res, token\);$/);
+      expect(source).not.toMatch(/json\([^)]*\btoken\b/);
     }
   });
 
@@ -396,6 +421,6 @@ describe('소스 검사', () => {
   test('공용 클라이언트를 안 거치는 쓰기 요청은 화면 헤더를 싣는다', () => {
     const direct = screen.filter((file) => /\bfetch\(/.test(read(file)) && /method:\s*['"](POST|PUT|PATCH|DELETE)/.test(read(file))).map(rel);
     expect(direct).toEqual(['frontend/src/services/streamChat.js']);
-    expect(read(path.join(ROOT, direct[0]))).toMatch(/\.\.\.BROWSER_HEADER,/);
+    expect(read(path.join(ROOT, direct[0]))).toMatch(/\.\.\.browserHeaders\(\),/);
   });
 });

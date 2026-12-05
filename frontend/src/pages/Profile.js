@@ -46,7 +46,7 @@ import {
 import { useForm, Controller } from 'react-hook-form';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import toast from 'react-hot-toast';
-import { userAPI, apiKeyAPI } from '../services/api';
+import { userAPI, apiKeyAPI, setSessionId } from '../services/api';
 import { ADMIN_API_KEY_NOTICE, API_KEY_SCOPE_OPTIONS, DEFAULT_NEW_KEY_SCOPE, apiKeyScopeLabel, apiKeyScopeOf, apiKeyScopeTone } from '../utils/apiKeyScope';
 import { useAuth } from '../contexts/AuthContext';
 import { MONO } from '../theme';
@@ -234,8 +234,10 @@ function PasswordChange() {
 
   const changeMutation = useMutation({
     mutationFn: userAPI.changePassword,
-    onSuccess: () => {
-      // 비밀번호를 바꾸면 그 전의 로그인이 전부 끊긴다 — 이 브라우저는 서버가 새 쿠키로 바꿔 주어 이어 간다 (#1413 · #1417)
+    onSuccess: (response) => {
+      // 비밀번호를 바꾸면 그 전의 로그인이 전부 끊긴다 — 이 브라우저는 서버가 새 쿠키로 바꿔 주어 이어 간다 (#1413 · #1417).
+      // 로그인의 번호도 새것이 됐다 — 이어서 보낼 요청에 새 번호를 싣는다
+      setSessionId(response?.data?.session);
       toast.success('비밀번호가 변경되었습니다. 다른 기기에서는 다시 로그인해야 합니다');
       reset();
     },

@@ -1,6 +1,7 @@
 const express = require('express');
 const mongoose = require('mongoose');
-const { generateJWT, requireAuth, requireNonApiKeyAuth } = require('../middleware/auth');
+const jwt = require('jsonwebtoken');
+const { generateJWT, sessionIdOf, requireAuth, requireNonApiKeyAuth } = require('../middleware/auth');
 const { setSessionCookie, clearSessionCookie } = require('../middleware/sessionCookie');
 const User = require('../models/User');
 const ApiKey = require('../models/ApiKey');
@@ -133,8 +134,14 @@ router.put('/password', requireAuth, async (req, res) => {
     }
 
     // 이 브라우저는 계속 로그인돼 있게 새 토큰으로 쿠키를 바꾼다 (#1417). 키로 온 요청에는 쿠키를 심지 않는다
-    if (req.authMethod === 'cookie') setSessionCookie(res, generateJWT(user));
-    res.json({ message: '비밀번호가 변경되었습니다' });
+    // 로그인이 새것으로 바뀌므로 그 번호도 같이 알려 준다 (화면이 이어서 보낼 요청에 싣는다)
+    let session;
+    if (req.authMethod === 'cookie') {
+      const token = generateJWT(user);
+      setSessionCookie(res, token);
+      session = sessionIdOf(jwt.decode(token).jti);
+    }
+    res.json({ message: '비밀번호가 변경되었습니다', session });
   } catch (error) {
     res.status(500).json({ message: error.message });
   }

@@ -37,7 +37,7 @@ async function signIn() {
 
 async function listProjectIds(session) {
   try {
-    const res = await fetch(`${BASE}/api/projects`, { headers: { Cookie: `${session.name}=${session.value}` } });
+    const res = await fetch(`${BASE}/api/projects`, { headers: { Cookie: `${session.name}=${session.value}`, 'X-VCC-Request': '1' } });
     if (!res.ok) return [];
     const json = await res.json();
     const items = json?.data?.projects || json?.data?.items || json?.projects || [];

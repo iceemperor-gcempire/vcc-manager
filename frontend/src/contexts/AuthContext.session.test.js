@@ -7,22 +7,23 @@ let unauthorized = null;
 vi.mock('../services/api', () => ({
   authAPI: { getProfile: vi.fn(), logout: vi.fn() },
   setUnauthorizedHandler: (fn) => { unauthorized = fn; },
+  setSessionId: vi.fn(),
 }));
 vi.mock('../App', () => ({ queryClient: { clear: vi.fn() } }));
 vi.mock('react-hot-toast', () => ({ default: { error: vi.fn(), success: vi.fn() } }));
 
-import { authAPI } from '../services/api';
+import { authAPI, setSessionId } from '../services/api';
 import { queryClient } from '../App';
-import { AuthProvider, useAuth } from './AuthContext';
+import { AuthProvider, useAuth, session } from './AuthContext';
 
 let auth = null;
 const Probe = () => { auth = useAuth(); return <div>{auth.loading ? 'loading' : (auth.user ? `user:${auth.user.email}` : 'anonymous')}</div>; };
 const open = () => render(<AuthProvider><Probe /></AuthProvider>);
 const rejected = (status) => Promise.reject({ response: { status } });
-const profile = (email) => Promise.resolve({ data: { user: { email } } });
+const profile = (email) => Promise.resolve({ data: { session: `s-${email}`, user: { id: email, email } } });
 const deferred = () => { let resolve; let reject; const promise = new Promise((a, b) => { resolve = a; reject = b; }); return { promise, resolve, reject }; };
 
-beforeEach(() => { vi.clearAllMocks(); auth = null; unauthorized = null; window.history.replaceState(null, '', '/dashboard'); });
+beforeEach(() => { vi.clearAllMocks(); auth = null; unauthorized = null; session.reload = vi.fn(); window.history.replaceState(null, '', '/dashboard'); });
 
 describe('처음 열 때', () => {
   test('서버가 사용자를 주면 로그인돼 있다', async () => {
@@ -96,7 +97,7 @@ describe('로그인 · 로그아웃', () => {
     authAPI.getProfile.mockImplementationOnce(() => slow.promise);
     act(() => { unauthorized(); });
     await act(async () => { await auth.logout(); });
-    await act(async () => { slow.resolve({ data: { user: { email: 'a@example.com' } } }); await slow.promise; });
+    await act(async () => { slow.resolve({ data: { session: 's-a@example.com', user: { id: 'a@example.com', email: 'a@example.com' } } }); await slow.promise; });
     expect(screen.getByText('anonymous')).toBeTruthy();
   });
 });
@@ -104,15 +105,26 @@ describe('로그인 · 로그아웃', () => {
 describe('다른 탭에서 로그인 상태가 바뀌었을 때', () => {
   const comeBack = async () => { await act(async () => { document.dispatchEvent(new Event('visibilitychange')); await new Promise((resolve) => setTimeout(resolve, 10)); }); };
 
-  test('이 탭으로 돌아오면 다시 묻는다 — 다른 계정이 됐으면 앞 계정의 화면 데이터를 비운다', async () => {
-    authAPI.getProfile.mockImplementationOnce(() => Promise.resolve({ data: { user: { id: 'A', email: 'a@example.com' } } }));
+  test('이 탭으로 돌아오면 다시 묻는다 — 다른 계정이 됐으면 화면을 통째로 새로 연다 (앞 계정의 화면을 남기지 않는다)', async () => {
+    authAPI.getProfile.mockImplementationOnce(() => Promise.resolve({ data: { session: 's-a', user: { id: 'A', email: 'a@example.com' } } }));
     open();
     await waitFor(() => expect(screen.getByText('user:a@example.com')).toBeTruthy());
-    queryClient.clear.mockClear();
-    authAPI.getProfile.mockImplementation(() => Promise.resolve({ data: { user: { id: 'B', email: 'b@example.com' } } }));
+    expect(setSessionId).toHaveBeenLastCalledWith('s-a');
+    authAPI.getProfile.mockImplementation(() => Promise.resolve({ data: { session: 's-b', user: { id: 'B', email: 'b@example.com' } } }));
     await comeBack();
-    expect(screen.getByText('user:b@example.com')).toBeTruthy();
-    expect(queryClient.clear).toHaveBeenCalledTimes(1);
+    expect(session.reload).toHaveBeenCalledTimes(1);
+    // 새로 열리기 전까지 앞 계정의 화면에 새 계정의 번호를 물려주지 않는다 — 그 화면의 쓰기는 서버가 거절한다
+    expect(setSessionId).not.toHaveBeenCalledWith('s-b');
+  });
+
+  test('같은 계정의 새 로그인(비밀번호를 바꾼 뒤 등)이면 번호만 바꾼다', async () => {
+    authAPI.getProfile.mockImplementationOnce(() => Promise.resolve({ data: { session: 's-1', user: { id: 'A', email: 'a@example.com' } } }));
+    open();
+    await waitFor(() => expect(screen.getByText('user:a@example.com')).toBeTruthy());
+    authAPI.getProfile.mockImplementation(() => Promise.resolve({ data: { session: 's-2', user: { id: 'A', email: 'a@example.com' } } }));
+    await comeBack();
+    expect(session.reload).not.toHaveBeenCalled();
+    expect(setSessionId).toHaveBeenLastCalledWith('s-2');
   });
 
   test('같은 계정이면 화면 데이터를 건드리지 않는다', async () => {
@@ -128,9 +140,27 @@ describe('다른 탭에서 로그인 상태가 바뀌었을 때', () => {
     authAPI.getProfile.mockImplementationOnce(() => Promise.resolve({ data: { user: { id: 'A', email: 'a@example.com' } } }));
     open();
     await waitFor(() => expect(screen.getByText('user:a@example.com')).toBeTruthy());
+    queryClient.clear.mockClear();
     authAPI.getProfile.mockImplementation(() => rejected(401));
+    window.history.replaceState(null, '', '/login');
     await comeBack();
     expect(screen.getByText('anonymous')).toBeTruthy();
+    // 앞 계정의 화면 데이터를 남기지 않는다 — 다음에 누가 로그인하든
+    expect(queryClient.clear).toHaveBeenCalledTimes(1);
+    expect(setSessionId).toHaveBeenLastCalledWith(null);
+  });
+
+  test('묻는 중에 또 신호가 오면 끝난 뒤 한 번 더 묻는다 — 나중 신호를 삼키지 않는다', async () => {
+    const slow = deferred();
+    authAPI.getProfile.mockImplementationOnce(() => Promise.resolve({ data: { session: 's-a', user: { id: 'A', email: 'a@example.com' } } }));
+    open();
+    await waitFor(() => expect(screen.getByText('user:a@example.com')).toBeTruthy());
+    authAPI.getProfile.mockImplementationOnce(() => slow.promise);
+    act(() => { unauthorized(); unauthorized(); });
+    expect(authAPI.getProfile).toHaveBeenCalledTimes(2);
+    authAPI.getProfile.mockImplementation(() => Promise.resolve({ data: { session: 's-a', user: { id: 'A', email: 'a@example.com' } } }));
+    await act(async () => { slow.resolve({ data: { session: 's-a', user: { id: 'A', email: 'a@example.com' } } }); await new Promise((resolve) => setTimeout(resolve, 10)); });
+    expect(authAPI.getProfile).toHaveBeenCalledTimes(3);
   });
 });
 
@@ -149,6 +179,16 @@ describe('늦게 온 답', () => {
     expect(screen.getByText('user:b@example.com')).toBeTruthy();
     expect(queryClient.clear).not.toHaveBeenCalled();
     expect(window.location.pathname).toBe('/dashboard');
+  });
+
+  test('다른 계정이 된 뒤에 온 앞 계정의 프로필 저장 응답은 받지 않는다', async () => {
+    authAPI.getProfile.mockImplementation(() => Promise.resolve({ data: { session: 's-b', user: { id: 'B', email: 'b@example.com' } } }));
+    open();
+    await waitFor(() => expect(screen.getByText('user:b@example.com')).toBeTruthy());
+    act(() => { auth.updateProfile({ id: 'A', email: 'a@example.com' }); });
+    expect(screen.getByText('user:b@example.com')).toBeTruthy();
+    act(() => { auth.updateProfile({ id: 'B', email: 'b2@example.com' }); });
+    expect(screen.getByText('user:b2@example.com')).toBeTruthy();
   });
 
   test('로그아웃한 뒤에 온 프로필 저장 응답이 사용자를 다시 만들지 않는다', async () => {
@@ -180,7 +220,7 @@ describe('어떤 요청이 401 을 받았을 때', () => {
     authAPI.getProfile.mockImplementation(() => slow.promise);
     act(() => { unauthorized(); unauthorized(); unauthorized(); });
     expect(authAPI.getProfile).toHaveBeenCalledTimes(2);
-    await act(async () => { slow.resolve({ data: { user: { email: 'a@example.com' } } }); await slow.promise; });
+    await act(async () => { slow.resolve({ data: { session: 's-a@example.com', user: { id: 'a@example.com', email: 'a@example.com' } } }); await slow.promise; });
   });
 
   test('확인하지 못하면(503) 로그인을 지우지 않는다', async () => {

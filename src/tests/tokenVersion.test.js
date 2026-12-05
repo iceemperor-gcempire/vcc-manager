@@ -232,7 +232,7 @@ describe('세대를 올리는 자리', () => {
     const password = read('routes/users.js').split("router.put('/password'")[1];
     expect(password).toMatch(/user\.revokeAllSessionsOnSave\(\);\s*\n\s*try \{\s*\n\s*await user\.save\(\);/);
     // 비밀번호를 바꾼 화면은 새 토큰을 받아 이어 간다
-    expect(password).toMatch(/if \(req\.authMethod === 'cookie'\) setSessionCookie\(res, generateJWT\(user\)\);/);
+    expect(password).toMatch(/if \(req\.authMethod === 'cookie'\) \{\n\s+const token = generateJWT\(user\);\n\s+setSessionCookie\(res, token\);/);
     // 읽은 뒤에 세대가 바뀌었으면 저장하지 않는다 — 저장 조건에 읽은 번호를 넣는다
     expect(password).toMatch(/user\.\$where = \{ tokenVersion: readVersion, sessionEpoch: /);
     // 이름이 아니라 오류의 종류로 가린다 — 이름만 같은 다른 오류를 409 로 삼키지 않는다

@@ -168,6 +168,12 @@ const signupRateLimit = rateLimit({
   legacyHeaders: false,
 });
 
+/**
+ * 로그인의 번호 — 화면이 "내가 아는 그 로그인"을 가리키는 데 쓴다 (middleware/apiAuth 의 requireSameSession).
+ * 토큰의 고유 번호를 한 방향으로 바꾼 것이라, 이 값으로는 로그인할 수 없고 거절 목록의 번호도 알 수 없다.
+ */
+const sessionIdOf = (jti) => crypto.createHash('sha256').update(`vcc-session:${jti}`).digest('hex').slice(0, 32);
+
 const generateJWT = (user) => {
   if (!process.env.JWT_SECRET) {
     throw new Error('JWT_SECRET environment variable is required');
@@ -254,6 +260,7 @@ const verifyJWT = async (req, res, next) => {
   req.user = user;
   req.authMethod = 'cookie';
   req.loginToken = read.decoded;
+  req.sessionId = sessionIdOf(read.decoded.jti);
   next();
 };
 
@@ -413,6 +420,7 @@ module.exports = {
   requireAdmin,
   optionalAuth,
   generateJWT,
+  sessionIdOf,
   readLoginToken,
   verifyJWT,
   verifyApiKey,

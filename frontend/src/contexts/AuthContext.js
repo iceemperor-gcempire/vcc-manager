@@ -1,6 +1,6 @@
 import React, { createContext, useContext, useState, useEffect, useRef } from 'react';
 import toast from 'react-hot-toast';
-import { authAPI, setUnauthorizedHandler } from '../services/api';
+import { authAPI, setSessionId, setUnauthorizedHandler } from '../services/api';
 import { queryClient } from '../App';
 
 // 로그인 상태 (#1417).
@@ -8,6 +8,9 @@ import { queryClient } from '../App';
 // 로그인돼 있는지는 서버(GET /auth/me)에 물어 안다 — 화면이 따로 들고 있는 표시는 없다.
 
 const AuthContext = createContext();
+
+/** 화면을 통째로 새로 연다 — 테스트가 바꿔 끼울 수 있게 객체에 둔다 */
+export const session = { reload: () => window.location.reload() };
 
 export function useAuth() {
   const context = useContext(AuthContext);
@@ -26,6 +29,8 @@ export function AuthProvider({ children }) {
 
   // 지금 화면이 보여 주는 계정 — 다른 탭에서 계정이 바뀐 것을 알아채는 데 쓴다
   const shownId = useRef(null);
+  // 다시 묻는 중에 또 신호가 왔으면 끝난 뒤 한 번 더 묻는다 (나중 신호를 삼키지 않는다)
+  const again = useRef(false);
 
   /**
    * 서버에 물어 사용자를 채운다. 그 밖의 실패(연결 · 5xx)는 던진다.
@@ -37,43 +42,47 @@ export function AuthProvider({ children }) {
       const response = await authAPI.getProfile();
       if (generation.current !== mine) return 'stale';
       const next = response.data.user;
-      // 다른 계정이 됐다(다른 탭에서 로그인) — 앞 계정의 화면 데이터를 그대로 두지 않는다
-      if (shownId.current && next?.id && shownId.current !== next.id) queryClient.clear();
+      // 다른 계정이 됐다(다른 탭에서 로그인) — 앞 계정의 화면(열어 둔 확인창 · 입력 · 캐시)을 하나도 남기지 않고 새로 연다
+      if (shownId.current && next?.id && shownId.current !== next.id) { session.reload(); return 'stale'; }
       shownId.current = next?.id || null;
+      setSessionId(response.data.session);
       setUser(next);
       return 'in';
     } catch (error) {
       if (error.response?.status !== 401) throw error;
       if (generation.current !== mine) return 'stale';
+      // 로그인이 풀렸다 — 앞 계정의 화면 데이터를 남기지 않는다 (다음에 누가 로그인하든)
+      if (shownId.current) queryClient.clear();
       shownId.current = null;
+      setSessionId(null);
       setUser(null);
       return 'out';
     }
+  };
+
+  /** 로그인 상태를 다시 묻는다 — 겹치면 하나로, 묻는 중에 온 신호는 끝난 뒤 한 번 더 */
+  const recheckNow = () => {
+    if (recheck.current) { again.current = true; return; }
+    recheck.current = ask()
+      .then((answer) => {
+        // 'stale' — 묻는 사이에 새로 로그인했다. 옛 로그인에 대한 답으로 새 로그인을 내보내지 않는다
+        if (answer === 'out' && window.location.pathname !== '/login') window.location.href = '/login';
+      })
+      .catch(() => { /* 확인하지 못했다 — 로그인을 지우지 않는다 */ })
+      .finally(() => {
+        recheck.current = null;
+        if (again.current) { again.current = false; recheckNow(); }
+      });
   };
 
   useEffect(() => {
     // 서버에 닿지 못했거나 서버가 확인하지 못하면(5xx) 로그인 화면이 보인다 — 쿠키는 그대로라 새로 고치면 다시 묻는다
     ask().catch((error) => console.error('Auth check failed:', error)).finally(() => setLoading(false));
 
-    // 어떤 요청이 401 을 받았다 — 로그인이 정말 풀렸는지 한 번 다시 묻고(겹치면 하나로), 풀렸으면 로그인 화면으로 보낸다
-    setUnauthorizedHandler(() => {
-      if (recheck.current) return;
-      recheck.current = ask()
-        .then((answer) => {
-          // 'stale' — 묻는 사이에 새로 로그인했다. 옛 로그인에 대한 답으로 새 로그인을 내보내지 않는다
-          if (answer !== 'out') return;
-          queryClient.clear();
-          if (window.location.pathname !== '/login') window.location.href = '/login';
-        })
-        .catch(() => { /* 확인하지 못했다 — 로그인을 지우지 않는다 */ })
-        .finally(() => { recheck.current = null; });
-    });
-    // 이 탭으로 돌아왔을 때 다시 묻는다 — 다른 탭에서 로그아웃했거나 다른 계정으로 로그인했을 수 있다.
-    // 쿠키는 탭이 함께 쓰므로, 화면에 보이는 계정과 요청이 나가는 계정이 어긋난 채로 두지 않는다
-    const onVisible = () => {
-      if (document.visibilityState !== 'visible' || recheck.current) return;
-      recheck.current = ask().catch(() => {}).finally(() => { recheck.current = null; });
-    };
+    // 어떤 요청이 401(로그인이 풀렸을 수 있다) · 409(다른 탭에서 로그인이 바뀌었다)를 받았다
+    setUnauthorizedHandler(recheckNow);
+    // 이 탭으로 돌아왔을 때도 다시 묻는다 — 다른 탭에서 로그아웃했거나 다른 계정으로 로그인했을 수 있다
+    const onVisible = () => { if (document.visibilityState === 'visible') recheckNow(); };
     document.addEventListener('visibilitychange', onVisible);
     return () => { setUnauthorizedHandler(null); document.removeEventListener('visibilitychange', onVisible); };
   }, []);
@@ -81,6 +90,7 @@ export function AuthProvider({ children }) {
   /** 로그인 요청이 성공한 뒤(서버가 쿠키를 심었다) 사용자를 채운다. 채우지 못하면 던진다 */
   const login = async () => {
     generation.current += 1;
+    shownId.current = null;   // 방금 이 탭에서 로그인했다 — 계정이 달라도 '다른 탭에서 바뀐 것'이 아니다
     queryClient.clear();
     const answer = await ask();
     if (answer === 'out') throw new Error('로그인 상태를 확인하지 못했습니다');
@@ -104,13 +114,15 @@ export function AuthProvider({ children }) {
   const clearLocalSession = () => {
     generation.current += 1;
     shownId.current = null;
+    setSessionId(null);
     setUser(null);
     queryClient.clear();
   };
 
   const updateProfile = (updatedUser) => {
     // 로그아웃한 뒤에 늦게 온 저장 응답이 사용자를 다시 만들지 않게
-    setUser(prev => (prev ? { ...prev, ...updatedUser } : prev));
+    // 다른 계정이 된 뒤에 온 앞 계정의 저장 응답도 받지 않는다
+    setUser(prev => (prev && (!updatedUser?.id || String(updatedUser.id) === String(prev.id)) ? { ...prev, ...updatedUser } : prev));
   };
 
   const value = {

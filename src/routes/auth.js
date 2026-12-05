@@ -84,6 +84,8 @@ router.get('/google/callback',
 // 로그인돼 있는지는 화면이 여기에 물어 안다 (#1417) — 쿠키의 토큰을 확인해 사용자를 돌려준다
 router.get('/me', verifyJWT, (req, res) => {
   res.json({
+    // 이 로그인의 번호 — 화면이 요청마다 싣는다 (다른 탭에서 로그인이 바뀐 것을 서버가 알아챈다)
+    session: req.sessionId,
     user: {
       id: req.user._id,
       email: req.user.email,

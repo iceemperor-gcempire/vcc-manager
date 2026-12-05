@@ -1,4 +1,4 @@
-import { API_BASE_URL, BROWSER_HEADER, reportUnauthorized } from './api';
+import { API_BASE_URL, browserHeaders, isSessionChanged, reportUnauthorized } from './api';
 
 // SSE 스트리밍 클라이언트 (#490, 채팅 화면 #1288).
 // axios 는 브라우저에서 스트림 응답을 점진적으로 읽기 어려워 fetch + ReadableStream 사용.
@@ -48,7 +48,7 @@ function postSse(path, payload, { onEvent, onError, onClose, signal } = {}) {
   const headers = {
     'Content-Type': 'application/json',
     Accept: 'text/event-stream',
-    ...BROWSER_HEADER,
+    ...browserHeaders(),
   };
 
   (async () => {
@@ -69,10 +69,13 @@ function postSse(path, payload, { onEvent, onError, onClose, signal } = {}) {
     // 스트리밍 시작 전(검증 단계) 실패는 JSON 으로 옴
     if (!res.ok || !res.body) {
       // 로그인이 풀렸다 — 공용 axios 인터셉터와 같게 다룬다 (fetch 는 그 인터셉터를 타지 않는다)
-      if (res.status === 401) {
-        // 로그인이 풀렸는지는 공용 길이 다시 확인한다. 이 요청은 끝났다고 알린다 — 화면이 남아 있으면 입력이 풀려야 한다
+      let failBody = null;
+      if (res.status === 409) { try { failBody = await res.clone().json(); } catch { failBody = null; } }
+      if (res.status === 401 || isSessionChanged(res.status, failBody)) {
+        // 로그인이 풀렸거나 바뀌었는지는 공용 길이 다시 확인한다. 이 요청은 끝났다고 알린다 — 화면이 남아 있으면 입력이 풀려야 한다.
+        // 서버가 받지 않은 요청이다 (저장된 것이 없다) — 상태를 실어 화면이 연결 실패와 가르게 한다
         reportUnauthorized();
-        onError?.(new Error('로그인 상태를 확인하지 못했습니다. 다시 시도해 주세요.'));
+        onError?.(Object.assign(new Error('로그인 상태를 확인하지 못했습니다. 다시 시도해 주세요.'), { status: res.status }));
         return;
       }
       let message = `요청 실패 (HTTP ${res.status})`;

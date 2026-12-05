@@ -14,15 +14,26 @@ const api = axios.create({
 // 대신 모든 요청에 이 헤더를 붙인다: 서버는 이 헤더가 없는 쓰기 요청을 받지 않는다 (다른 사이트가 보낸 요청은 이 헤더를 붙일 수 없다).
 export const BROWSER_HEADER = { 'X-VCC-Request': '1' };
 
-// 서버가 401 로 답했을 때 부를 것 — AuthContext 가 넣는다. 로그인이 정말 풀렸는지 서버에 다시 물어 정리한다
+// 쿠키는 이 브라우저의 모든 탭이 함께 쓴다 — 다른 탭에서 로그인이 바뀌면 이 탭의 요청도 그 로그인으로 나간다.
+// 그래서 이 화면이 아는 로그인의 번호(GET /auth/me 가 준다)를 요청에 싣고, 서버는 번호가 지금의 로그인과 다르면 받지 않는다 (409).
+// 번호는 메모리에만 둔다. 알아도 로그인할 수 없는 값이다
+let sessionId = null;
+export const setSessionId = (id) => { sessionId = typeof id === 'string' && id ? id : null; };
+/** 공용 클라이언트를 안 거치는 요청(fetch · 스트리밍)이 실을 헤더 */
+export const browserHeaders = () => (sessionId ? { ...BROWSER_HEADER, 'X-VCC-Session': sessionId } : { ...BROWSER_HEADER });
+
+// 서버가 "로그인을 다시 확인하라"고 답했을 때 부를 것 — AuthContext 가 넣는다.
+// 401(로그인이 풀렸을 수 있다)과 409 session_changed(다른 탭에서 로그인이 바뀌었다) 모두 서버에 다시 물어 정리한다
 let onUnauthorized = null;
 export const setUnauthorizedHandler = (handler) => { onUnauthorized = handler; };
-/** 공용 클라이언트를 안 거치는 요청(fetch · 스트리밍)이 401 을 받았을 때도 같은 길로 보낸다 */
+/** 공용 클라이언트를 안 거치는 요청(fetch · 스트리밍)이 401 · 409 를 받았을 때도 같은 길로 보낸다 */
 export const reportUnauthorized = () => { if (onUnauthorized) onUnauthorized(); };
+export const isSessionChanged = (status, body) => status === 409 && body?.code === 'session_changed';
 
 api.interceptors.request.use(
   (config) => {
-    Object.assign(config.headers, BROWSER_HEADER);
+    // noLogin: 지금의 로그인과 무관한 요청(로그인 시도 · 로그인 여부 확인)에는 번호를 싣지 않는다
+    Object.assign(config.headers, config.noLogin ? BROWSER_HEADER : browserHeaders());
     return config;
   },
   (error) => {
@@ -64,6 +75,11 @@ api.interceptors.response.use(
     // 옛 로그인으로 보낸 요청의 401 이 늦게 와도, 다시 물었을 때 로그인돼 있으면 아무 일도 없다.
     // noLogin: 지금의 로그인과 무관한 요청(로그인 시도 · 로그인 여부 확인 자체)은 이 신호로 보지 않는다
     if (error.response?.status === 401 && !error.config?.noLogin) reportUnauthorized();
+    // 다른 탭에서 로그인이 바뀌었다 — 다시 확인하는 쪽이 화면을 정리한다. 여기서 따로 알리지 않는다
+    if (isSessionChanged(error.response?.status, error.response?.data)) {
+      reportUnauthorized();
+      return Promise.reject(error);
+    }
 
     // 같은 문구의 알림은 하나만 둔다 (#1298) — 서버가 내려가 있으면 주기적으로 다시 읽는 화면(채팅 응답 대기 ·
     // 작업 히스토리 등)이 읽을 때마다 같은 알림을 쌓는다. id 가 같으면 새로 쌓지 않고 있던 알림을 갱신한다
