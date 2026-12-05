@@ -69,7 +69,7 @@ function Login() {
       onSuccess: async (response) => {
         try {
           // 서버가 로그인 쿠키를 심었다 — 사용자 정보를 가져온 후 리다이렉트
-          await login();
+          await login(from);
 
           toast.success(response.data.message);
           

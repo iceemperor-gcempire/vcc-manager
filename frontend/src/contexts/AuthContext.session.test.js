@@ -23,7 +23,7 @@ const rejected = (status) => Promise.reject({ response: { status } });
 const profile = (email) => Promise.resolve({ data: { session: `s-${email}`, user: { id: email, email } } });
 const deferred = () => { let resolve; let reject; const promise = new Promise((a, b) => { resolve = a; reject = b; }); return { promise, resolve, reject }; };
 
-beforeEach(() => { vi.clearAllMocks(); auth = null; unauthorized = null; session.reload = vi.fn(); session.leave = vi.fn(); window.history.replaceState(null, '', '/dashboard'); });
+beforeEach(() => { vi.clearAllMocks(); auth = null; unauthorized = null; session.reload = vi.fn(); session.leave = vi.fn(); session.enter = vi.fn(); window.history.replaceState(null, '', '/dashboard'); });
 
 describe('처음 열 때', () => {
   test('서버가 사용자를 주면 로그인돼 있다', async () => {
@@ -55,7 +55,6 @@ describe('로그인 · 로그아웃', () => {
     await act(async () => { await auth.login(); });
     expect(screen.getByText('user:b@example.com')).toBeTruthy();
     expect(queryClient.clear).toHaveBeenCalled();
-    expect(auth.login.length).toBe(0);
   });
 
   test('login() — 물었는데 로그인돼 있지 않으면 던진다', async () => {
@@ -180,7 +179,7 @@ describe('이 브라우저에 남겨 둔 앞 계정의 작업 내용', () => {
     expect(session.reload).toHaveBeenCalledTimes(1);
   });
 
-  test('로그아웃 · 로그인 · 로그인이 풀렸을 때도 지운다', async () => {
+  test('로그아웃 · 다시 로그인할 때도 지운다', async () => {
     authAPI.getProfile.mockImplementation(() => profile('a@example.com'));
     authAPI.logout.mockResolvedValue({});
     open();
@@ -189,13 +188,20 @@ describe('이 브라우저에 남겨 둔 앞 계정의 작업 내용', () => {
     await act(async () => { await auth.logout(); });
     expect(left()).toBeNull();
     leave();
-    await act(async () => { await auth.login(); });
+    act(() => { auth.login(); });   // 쓰던 화면에서 다시 로그인 — 새로 열리므로 기다리지 않는다
     expect(left()).toBeNull();
+    expect(session.enter).toHaveBeenCalledTimes(1);
+  });
+
+  test('로그인이 풀린 것을 알았을 때도 지운다', async () => {
+    authAPI.getProfile.mockImplementationOnce(() => profile('a@example.com'));
+    open();
+    await waitFor(() => expect(screen.getByText('user:a@example.com')).toBeTruthy());
     leave();
     authAPI.getProfile.mockImplementation(() => rejected(401));
-    window.history.replaceState(null, '', '/login');
     await comeBack();
     expect(left()).toBeNull();
+    expect(session.leave).toHaveBeenCalledTimes(1);
   });
 
   test('같은 계정으로 다시 확인될 때는 지우지 않는다', async () => {
@@ -257,34 +263,65 @@ describe('로그인이 끝나거나 바뀌면 화면을 새로 연다 — 앞 �
     expect(session.leave).toHaveBeenCalledTimes(1);
   });
 
-  test('처음 로그인하는 화면은 새로 열지 않는다. 누가 쓰던 화면에서 다시 로그인하면 새로 연다', async () => {
+  test('처음 로그인하는 화면은 새로 열지 않는다', async () => {
     authAPI.getProfile.mockImplementationOnce(() => rejected(401));
     open();
     await waitFor(() => expect(screen.getByText('anonymous')).toBeTruthy());
     authAPI.getProfile.mockImplementation(() => profile('a@example.com'));
-    await act(async () => { await auth.login(); });
-    expect(session.reload).not.toHaveBeenCalled();
+    await act(async () => { await auth.login('/projects'); });
+    expect(session.enter).not.toHaveBeenCalled();
+    expect(screen.getByText('user:a@example.com')).toBeTruthy();
+  });
+
+  test('누가 쓰던 화면에서 다시 로그인하면 — 새 로그인을 이 화면에 들이지 않고 바로 새로 연다', async () => {
+    authAPI.getProfile.mockImplementationOnce(() => profile('a@example.com'));
+    open();
+    await waitFor(() => expect(screen.getByText('user:a@example.com')).toBeTruthy());
+    setSessionId.mockClear(); authAPI.getProfile.mockClear();
     authAPI.getProfile.mockImplementation(() => profile('b@example.com'));
-    await act(async () => { await auth.login(); });
-    expect(session.reload).toHaveBeenCalledTimes(1);
+    let settled = false;
+    act(() => { auth.login('/projects').then(() => { settled = true; }, () => { settled = true; }); });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(session.enter).toHaveBeenCalledWith('/projects');
+    // 새 계정의 번호를 이 화면에 설치하지 않는다 — 앞 사람의 남은 요청은 옛 번호를 실은 채 나가 서버가 거절한다
+    expect(authAPI.getProfile).not.toHaveBeenCalled();
+    expect(setSessionId).not.toHaveBeenCalled();
+    expect(screen.getByText('user:a@example.com')).toBeTruthy();
+    expect(settled).toBe(false);   // 부른 쪽은 이 화면에서 이어 가지 않는다
+  });
+
+  test.each([[undefined, '/dashboard'], ['//evil.example.com', '/dashboard'], ['https://evil.example.com', '/dashboard'], ['/workboards', '/workboards']])(
+    '새로 열 주소 %s → %s (우리 화면의 경로만)', async (to, expected) => {
+      authAPI.getProfile.mockImplementation(() => profile('a@example.com'));
+      open();
+      await waitFor(() => expect(screen.getByText('user:a@example.com')).toBeTruthy());
+      act(() => { auth.login(to); });
+      expect(session.enter).toHaveBeenCalledWith(expected);
+    });
+
+  test('아무도 쓰지 않던 화면(로그인 화면에서 입력 중)은 다시 물어 401 이어도 건드리지 않는다', async () => {
+    authAPI.getProfile.mockImplementation(() => rejected(401));
+    open();
+    await waitFor(() => expect(screen.getByText('anonymous')).toBeTruthy());
+    await act(async () => { document.dispatchEvent(new Event('visibilitychange')); await new Promise((resolve) => setTimeout(resolve, 10)); });
+    expect(session.leave).not.toHaveBeenCalled();
   });
 });
 
 describe('늦게 온 답', () => {
-  test('옛 로그인에 대한 401 이 새 로그인 뒤에 와도 새 로그인을 내보내지 않는다', async () => {
+  test('옛 로그인에 대한 401 이 새 로그인 뒤에 와도 로그인 화면으로 내보내지 않는다', async () => {
     const slow = deferred();
     authAPI.getProfile.mockImplementationOnce(() => profile('a@example.com'));
     open();
     await waitFor(() => expect(screen.getByText('user:a@example.com')).toBeTruthy());
     authAPI.getProfile.mockImplementationOnce(() => slow.promise);   // 옛 로그인으로 보낸 재확인
     act(() => { unauthorized(); });
-    authAPI.getProfile.mockImplementation(() => profile('b@example.com'));
-    await act(async () => { await auth.login(); });                   // 그 사이 새로 로그인
+    act(() => { auth.login('/dashboard'); });                          // 그 사이 새로 로그인 — 화면이 새로 열린다
+    expect(session.enter).toHaveBeenCalledTimes(1);
     queryClient.clear.mockClear();
     await act(async () => { slow.reject({ response: { status: 401 } }); await slow.promise.catch(() => {}); await Promise.resolve(); });
-    expect(screen.getByText('user:b@example.com')).toBeTruthy();
+    expect(session.leave).not.toHaveBeenCalled();
     expect(queryClient.clear).not.toHaveBeenCalled();
-    expect(window.location.pathname).toBe('/dashboard');
   });
 
   test('다른 계정이 된 뒤에 온 앞 계정의 프로필 저장 응답은 받지 않는다', async () => {

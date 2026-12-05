@@ -24,6 +24,7 @@ const dropAccountLeftovers = () => { setContinueJobOwner(null); clearContinueJob
 export const session = {
   reload: () => window.location.reload(),
   leave: () => window.location.assign('/login'),
+  enter: (to) => window.location.assign(to),
 };
 
 export function useAuth() {
@@ -84,8 +85,9 @@ export function AuthProvider({ children }) {
     recheck.current = ask()
       .then((answer) => {
         // 'stale' — 묻는 사이에 새로 로그인했다. 옛 로그인에 대한 답으로 새 로그인을 내보내지 않는다
-        // 로그인이 풀렸다 — 앞 사람의 화면을 남기지 않고 새로 연다
-        if (answer === 'out') session.leave();
+        // 로그인이 풀렸다 — 앞 사람의 화면을 남기지 않고 새로 연다.
+        // 아무도 쓰지 않던 화면(로그인 화면에서 입력하는 중 등)은 건드리지 않는다
+        if (answer === 'out' && hadUser.current) session.leave();
       })
       .catch(() => { /* 확인하지 못했다 — 로그인을 지우지 않는다 */ })
       .finally(() => {
@@ -106,17 +108,24 @@ export function AuthProvider({ children }) {
     return () => { setUnauthorizedHandler(null); document.removeEventListener('visibilitychange', onVisible); };
   }, []);
 
-  /** 로그인 요청이 성공한 뒤(서버가 쿠키를 심었다) 사용자를 채운다. 채우지 못하면 던진다 */
-  const login = async () => {
+  /**
+   * 로그인 요청이 성공한 뒤(서버가 쿠키를 심었다) 사용자를 채운다. 채우지 못하면 던진다.
+   * @param {string} [to] 이 화면을 누가 쓰고 있었을 때 새로 열 주소
+   */
+  const login = async (to) => {
     generation.current += 1;
-    const usedBefore = hadUser.current;
-    shownId.current = null;   // 방금 이 탭에서 로그인했다 — 계정이 달라도 '다른 탭에서 바뀐 것'이 아니다
+    if (hadUser.current) {
+      // 이 화면을 앞서 누가 쓰고 있었다(로그아웃을 거치지 않고 로그인 화면에서 다시 로그인).
+      // 새 로그인을 이 화면에 들이지 않고 바로 새로 연다 — 앞 사람의 남은 일은 옛 번호를 실은 채라 서버가 받지 않는다 (409)
+      dropAccountLeftovers();   // 탭 저장소는 새로 열어도 남는다
+      session.enter(typeof to === 'string' && to.startsWith('/') && !to.startsWith('//') ? to : '/dashboard');
+      return new Promise(() => {});   // 새 화면이 열린다 — 부른 쪽이 이 화면에서 이어 가지 않게 한다
+    }
+    shownId.current = null;
     queryClient.clear();
     dropAccountLeftovers();
     const answer = await ask();
     if (answer === 'out') throw new Error('로그인 상태를 확인하지 못했습니다');
-    // 이 화면을 앞서 누가 쓰고 있었다(로그아웃을 거치지 않고 로그인 화면에서 다시 로그인) — 새로 연다
-    if (usedBefore) session.reload();
   };
 
   // 로그아웃은 이 브라우저의 로그인만 끊는다 (#1413) — 서버가 이 로그인을 못 쓰게 하고 쿠키를 지운 뒤에 화면을 정리한다.
