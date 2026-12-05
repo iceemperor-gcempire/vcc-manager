@@ -14,8 +14,17 @@ const AuthContext = createContext();
 // 여기서는 지금 화면의 계정을 알려 주고, 계정이 바뀌거나 로그인이 끝날 때 지운다
 const dropAccountLeftovers = () => { setContinueJobOwner(null); clearContinueJobData(); };
 
-/** 화면을 통째로 새로 연다 — 테스트가 바꿔 끼울 수 있게 객체에 둔다 */
-export const session = { reload: () => window.location.reload() };
+/**
+ * 화면을 통째로 새로 연다 — 테스트가 바꿔 끼울 수 있게 객체에 둔다.
+ *
+ * 이 탭의 로그인이 끝나거나 다른 계정이 되면 화면을 고쳐 쓰지 않고 새로 연다 (#1417).
+ * 화면에는 앞 사람이 누른 뒤 아직 끝나지 않은 일(업로드의 다음 파일 · 응답을 기다리는 다운로드 · 저장 뒤의 다음 요청)이
+ * 남아 있을 수 있고, 그 일이 뒤늦게 이어지면 새로 로그인한 사람의 로그인으로 나간다. 새로 열면 그런 일이 모두 사라진다.
+ */
+export const session = {
+  reload: () => window.location.reload(),
+  leave: () => window.location.assign('/login'),
+};
 
 export function useAuth() {
   const context = useContext(AuthContext);
@@ -34,6 +43,8 @@ export function AuthProvider({ children }) {
 
   // 지금 화면이 보여 주는 계정 — 다른 탭에서 계정이 바뀐 것을 알아채는 데 쓴다
   const shownId = useRef(null);
+  // 이 화면이 열린 뒤로 누군가의 화면을 보여 준 적이 있는지 — 있으면 새 로그인 뒤에 화면을 새로 연다
+  const hadUser = useRef(false);
   // 다시 묻는 중에 또 신호가 왔으면 끝난 뒤 한 번 더 묻는다 (나중 신호를 삼키지 않는다)
   const again = useRef(false);
 
@@ -50,6 +61,7 @@ export function AuthProvider({ children }) {
       // 다른 계정이 됐다(다른 탭에서 로그인) — 앞 계정의 화면(열어 둔 확인창 · 입력 · 캐시)을 하나도 남기지 않고 새로 연다
       if (shownId.current && next?.id && shownId.current !== next.id) { dropAccountLeftovers(); session.reload(); return 'stale'; }
       shownId.current = next?.id || null;
+      if (shownId.current) hadUser.current = true;
       setContinueJobOwner(shownId.current);
       setSessionId(response.data.session);
       setUser(next);
@@ -72,7 +84,8 @@ export function AuthProvider({ children }) {
     recheck.current = ask()
       .then((answer) => {
         // 'stale' — 묻는 사이에 새로 로그인했다. 옛 로그인에 대한 답으로 새 로그인을 내보내지 않는다
-        if (answer === 'out' && window.location.pathname !== '/login') window.location.href = '/login';
+        // 로그인이 풀렸다 — 앞 사람의 화면을 남기지 않고 새로 연다
+        if (answer === 'out') session.leave();
       })
       .catch(() => { /* 확인하지 못했다 — 로그인을 지우지 않는다 */ })
       .finally(() => {
@@ -96,11 +109,14 @@ export function AuthProvider({ children }) {
   /** 로그인 요청이 성공한 뒤(서버가 쿠키를 심었다) 사용자를 채운다. 채우지 못하면 던진다 */
   const login = async () => {
     generation.current += 1;
+    const usedBefore = hadUser.current;
     shownId.current = null;   // 방금 이 탭에서 로그인했다 — 계정이 달라도 '다른 탭에서 바뀐 것'이 아니다
     queryClient.clear();
     dropAccountLeftovers();
     const answer = await ask();
     if (answer === 'out') throw new Error('로그인 상태를 확인하지 못했습니다');
+    // 이 화면을 앞서 누가 쓰고 있었다(로그아웃을 거치지 않고 로그인 화면에서 다시 로그인) — 새로 연다
+    if (usedBefore) session.reload();
   };
 
   // 로그아웃은 이 브라우저의 로그인만 끊는다 (#1413) — 서버가 이 로그인을 못 쓰게 하고 쿠키를 지운 뒤에 화면을 정리한다.
@@ -117,7 +133,8 @@ export function AuthProvider({ children }) {
     return true;
   };
 
-  /** 서버가 이미 로그인을 끝낸 뒤(로그아웃 · 계정 삭제) 화면을 정리한다 */
+
+  /** 서버가 이미 로그인을 끝낸 뒤(로그아웃 · 계정 삭제) 화면을 정리하고 새로 연다 */
   const clearLocalSession = () => {
     generation.current += 1;
     shownId.current = null;
@@ -125,6 +142,7 @@ export function AuthProvider({ children }) {
     setUser(null);
     queryClient.clear();
     dropAccountLeftovers();
+    session.leave();
   };
 
   /**

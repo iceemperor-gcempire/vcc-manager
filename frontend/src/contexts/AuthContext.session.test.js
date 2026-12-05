@@ -23,7 +23,7 @@ const rejected = (status) => Promise.reject({ response: { status } });
 const profile = (email) => Promise.resolve({ data: { session: `s-${email}`, user: { id: email, email } } });
 const deferred = () => { let resolve; let reject; const promise = new Promise((a, b) => { resolve = a; reject = b; }); return { promise, resolve, reject }; };
 
-beforeEach(() => { vi.clearAllMocks(); auth = null; unauthorized = null; session.reload = vi.fn(); window.history.replaceState(null, '', '/dashboard'); });
+beforeEach(() => { vi.clearAllMocks(); auth = null; unauthorized = null; session.reload = vi.fn(); session.leave = vi.fn(); window.history.replaceState(null, '', '/dashboard'); });
 
 describe('처음 열 때', () => {
   test('서버가 사용자를 주면 로그인돼 있다', async () => {
@@ -223,6 +223,50 @@ describe('이 탭이 로그인을 새것으로 바꿨을 때 (비밀번호 변�
     await act(async () => { slow.resolve({ data: { session: 's-old', user: { id: 'A', email: 'a@example.com' } } }); await slow.promise; await Promise.resolve(); });
     expect(setSessionId).toHaveBeenLastCalledWith('s-new');
     expect(queryClient.clear).not.toHaveBeenCalled();
+  });
+});
+
+describe('로그인이 끝나거나 바뀌면 화면을 새로 연다 — 앞 사람이 누른 뒤 끝나지 않은 일을 남기지 않는다', () => {
+  test('로그아웃이 처리되면 새로 연다. 처리되지 않으면 열지 않는다', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    authAPI.getProfile.mockImplementation(() => profile('a@example.com'));
+    open();
+    await waitFor(() => expect(screen.getByText('user:a@example.com')).toBeTruthy());
+    authAPI.logout.mockImplementationOnce(() => rejected(503));
+    await act(async () => { await auth.logout(); });
+    expect(session.leave).not.toHaveBeenCalled();
+    authAPI.logout.mockResolvedValue({});
+    await act(async () => { await auth.logout(); });
+    expect(session.leave).toHaveBeenCalledTimes(1);
+  });
+
+  test('계정 삭제 뒤 정리할 때도 새로 연다', async () => {
+    authAPI.getProfile.mockImplementation(() => profile('a@example.com'));
+    open();
+    await waitFor(() => expect(screen.getByText('user:a@example.com')).toBeTruthy());
+    act(() => { auth.clearLocalSession(); });
+    expect(session.leave).toHaveBeenCalledTimes(1);
+  });
+
+  test('다시 물었더니 로그인이 풀려 있으면 새로 연다', async () => {
+    authAPI.getProfile.mockImplementationOnce(() => profile('a@example.com'));
+    open();
+    await waitFor(() => expect(screen.getByText('user:a@example.com')).toBeTruthy());
+    authAPI.getProfile.mockImplementation(() => rejected(401));
+    await act(async () => { unauthorized(); await new Promise((resolve) => setTimeout(resolve, 10)); });
+    expect(session.leave).toHaveBeenCalledTimes(1);
+  });
+
+  test('처음 로그인하는 화면은 새로 열지 않는다. 누가 쓰던 화면에서 다시 로그인하면 새로 연다', async () => {
+    authAPI.getProfile.mockImplementationOnce(() => rejected(401));
+    open();
+    await waitFor(() => expect(screen.getByText('anonymous')).toBeTruthy());
+    authAPI.getProfile.mockImplementation(() => profile('a@example.com'));
+    await act(async () => { await auth.login(); });
+    expect(session.reload).not.toHaveBeenCalled();
+    authAPI.getProfile.mockImplementation(() => profile('b@example.com'));
+    await act(async () => { await auth.login(); });
+    expect(session.reload).toHaveBeenCalledTimes(1);
   });
 });
 
