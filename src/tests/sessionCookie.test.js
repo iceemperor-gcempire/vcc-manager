@@ -298,7 +298,7 @@ describe('로그아웃 · 로그인 확인', () => {
     const user = account();
     User.findById.mockResolvedValue(user);
     const token = generateJWT(user);
-    const res = await request(app()).post('/api/auth/logout').set(...BROWSER).set('Cookie', `${SESSION_COOKIE}=${token}`);
+    const res = await request(app()).post('/api/auth/logout').set(...BROWSER).set('X-VCC-Session', sessionIdOf(jwt.decode(token).jti)).set('Cookie', `${SESSION_COOKIE}=${token}`);
     expect(res.status).toBe(204);
     expect(RevokedToken.updateOne).toHaveBeenCalledTimes(1);
     expect(cookieOf(res)).toMatch(new RegExp(`^${SESSION_COOKIE}=;`));
@@ -314,6 +314,9 @@ describe('로그아웃 · 로그인 확인', () => {
     expect(res.body.code).toBe('session_changed');
     expect(RevokedToken.updateOne).not.toHaveBeenCalled();
     expect(res.headers['set-cookie']).toBeUndefined();
+    // 번호를 싣지 않은 로그아웃도 끊지 않는다 — 다른 쓰기와 같다
+    expect((await request(app()).post('/api/auth/logout').set(...BROWSER).set('Cookie', now.cookie)).status).toBe(409);
+    expect(RevokedToken.updateOne).not.toHaveBeenCalled();
     const ok = await request(app()).post('/api/auth/logout').set(...BROWSER).set('X-VCC-Session', now.sid).set('Cookie', now.cookie);
     expect(ok.status).toBe(204);
     expect(RevokedToken.updateOne).toHaveBeenCalledTimes(1);
@@ -323,7 +326,8 @@ describe('로그아웃 · 로그인 확인', () => {
     const user = account();
     User.findById.mockResolvedValue(user);
     RevokedToken.updateOne.mockRejectedValue(new Error('store down'));
-    const res = await request(app()).post('/api/auth/logout').set(...BROWSER).set('Cookie', `${SESSION_COOKIE}=${generateJWT(user)}`);
+    const held = signedIn(user);
+    const res = await request(app()).post('/api/auth/logout').set(...BROWSER).set('X-VCC-Session', held.sid).set('Cookie', held.cookie);
     expect(res.status).toBe(503);
     expect(res.headers['set-cookie']).toBeUndefined();
   });

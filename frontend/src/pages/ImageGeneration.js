@@ -60,7 +60,7 @@ import AudioSelectDialog from '../components/common/AudioSelectDialog';
 import PromptGeneratorDialog from '../components/PromptGeneratorDialog';
 import { MONO } from '../theme';
 import { isPromptHidden } from '../utils/promptVisibility';
-import { restorableAdditionalParams } from '../utils/continueJob';
+import { restorableAdditionalParams, readContinueJobData, clearContinueJobData } from '../utils/continueJob';
 import { BRAND_GRADIENTS } from '../utils/brandGradients';
 import config from '../config';
 import { ATTACHMENT_FIELD_TYPES } from '../templates/capabilities';
@@ -926,7 +926,7 @@ function ImageGeneration() {
 
 
       // 로컬스토리지에서 계속하기 데이터 확인
-      const continueJobData = localStorage.getItem('continueJobData');
+      const continueJobData = readContinueJobData();   // 지금 계정이 둔 것만 (#1417)
       let jobInputData = null;
 
       let lastGeneratedMedia = null;
@@ -935,14 +935,14 @@ function ImageGeneration() {
 
       if (continueJobData) {
         try {
-          const parsedData = JSON.parse(continueJobData);
+          const parsedData = continueJobData;
           // 동일한 작업판인 경우 사용
           if (parsedData.workboardId === workboardData._id) {
             jobInputData = parsedData.inputData;
             lastGeneratedMedia = parsedData.lastGeneratedMedia || null;
             prevOutputFormat = parsedData.prevOutputFormat || null; // #673
             sameWorkboardContinue = parsedData.sameWorkboard === true; // #762
-            localStorage.removeItem('continueJobData'); // 사용 후 제거
+            clearContinueJobData(); // 사용 후 제거
           } else {
           }
         } catch (error) {

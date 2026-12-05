@@ -19,6 +19,7 @@ import PromptDataPanel from '../components/common/PromptDataPanel';
 import PromptDataFormDialog from '../components/common/PromptDataFormDialog';
 import WorkboardSelectDialog from '../components/common/WorkboardSelectDialog';
 import PageHeader from '../components/common/PageHeader';
+import { storeContinueJobData } from '../utils/continueJob';
 
 function PromptDataList() {
   const navigate = useNavigate();
@@ -82,14 +83,14 @@ function PromptDataList() {
   const handleWorkboardSelect = (workboard) => {
     if (selectedPromptData) {
       // 프롬프트 데이터로 새로 생성 — 히스토리 계속하기가 아니라 base_model 복원 대상이 없다 (#792)
-      localStorage.setItem('continueJobData', JSON.stringify({
+      storeContinueJobData({
         workboardId: workboard._id,
         inputData: {
           prompt: selectedPromptData.prompt,
           negativePrompt: selectedPromptData.negativePrompt,
           seed: selectedPromptData.seed
         }
-      }));
+      });
       promptDataAPI.use(selectedPromptData._id);
       navigate(`/generate/${workboard._id}`);
     }

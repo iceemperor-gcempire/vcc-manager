@@ -54,8 +54,32 @@ export function buildWorkboardPickerContinue(job) {
   return { inputData: job.inputData, fromJobHistory: true };
 }
 
+// 이 저장 내용은 계정의 것이다 (#1417) — 브라우저 저장소는 계정을 가리지 않고 탭이 함께 쓰므로, 누가 둔 것인지 적어 두고
+// 그 계정일 때만 읽는다. 다른 탭에 남은 앞 계정의 화면이 뒤늦게 써 넣어도, 지금 계정에는 보이지 않는다.
+// 규칙: 이 키는 여기 함수로만 읽고 쓴다 (검사: frontend/src/utils/continueJob.owner.test.js)
+let owner = null;
+/** 지금 화면의 계정 — AuthContext 가 넣는다. 없으면(로그인 전) 읽지도 쓰지도 않는다 */
+export function setContinueJobOwner(id) { owner = id ? String(id) : null; }
+
 export function storeContinueJobData(payload) {
-  localStorage.setItem(KEY, JSON.stringify(payload));
+  if (!owner) return;
+  localStorage.setItem(KEY, JSON.stringify({ ...payload, owner }));
+}
+
+/** 지금 계정이 둔 내용만 돌려준다. 남의 것 · 주인이 적히지 않은 것 · 깨진 것은 지우고 null */
+export function readContinueJobData() {
+  const raw = localStorage.getItem(KEY);
+  if (!raw) return null;
+  try {
+    const { owner: storedOwner, ...payload } = JSON.parse(raw);
+    if (owner && storedOwner === owner) return payload;
+  } catch { /* 깨진 값 */ }
+  localStorage.removeItem(KEY);
+  return null;
+}
+
+export function clearContinueJobData() {
+  try { localStorage.removeItem(KEY); } catch { /* 저장소를 못 쓰는 환경 */ }
 }
 
 // 옛 작업은 값을 inputData 최상위에 두었다. 지금 작업도 백엔드가 aiModel · imageSize 를 최상위에 적는다 (#1174 · #1221).

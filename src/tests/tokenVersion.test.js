@@ -24,7 +24,9 @@ beforeEach(() => {
 });
 afterEach(() => jest.restoreAllMocks());
 
-const { generateJWT, verifyJWT, readLoginToken } = require('../middleware/auth');
+const { generateJWT, verifyJWT, readLoginToken, sessionIdOf } = require('../middleware/auth');
+/** 화면이 로그아웃에 싣는 그 로그인의 번호 */
+const sidOf = (token) => sessionIdOf(jwt.decode(token).jti);
 
 const account = (over = {}) => ({ _id: '5f00000000000000000000aa', email: 'a@example.com', isAdmin: false, authProvider: 'local', isActive: true, approvalStatus: 'approved', tokenVersion: 0, sessionEpoch: '', ...over });
 const sign = (payload, options = {}) => jwt.sign(payload, process.env.JWT_SECRET, { issuer: 'vcc-manager', audience: 'vcc-session', expiresIn: '1h', ...options });
@@ -136,7 +138,7 @@ describe('POST /auth/logout — 이 토큰 하나만 끊는다', () => {
     const token = generateJWT(user);
     const decoded = jwt.decode(token);
     User.findById.mockResolvedValue(user);
-    const res = await request(app()).post('/auth/logout').set('Cookie', `vcc_session=${token}`);
+    const res = await request(app()).post('/auth/logout').set('X-VCC-Session', sidOf(token)).set('Cookie', `vcc_session=${token}`);
     expect(res.status).toBe(204);
     expect(RevokedToken.updateOne).toHaveBeenCalledTimes(1);
     const [filter, change, options] = RevokedToken.updateOne.mock.calls[0];
@@ -162,7 +164,7 @@ describe('POST /auth/logout — 이 토큰 하나만 끊는다', () => {
     const token = generateJWT(user);
     User.findById.mockResolvedValue(user);
     RevokedToken.exists.mockResolvedValue({ _id: 'x' });
-    const res = await request(app()).post('/auth/logout').set('Cookie', `vcc_session=${token}`);
+    const res = await request(app()).post('/auth/logout').set('X-VCC-Session', sidOf(token)).set('Cookie', `vcc_session=${token}`);
     expect(res.status).toBe(204);
     expect(RevokedToken.updateOne).not.toHaveBeenCalled();
   });
@@ -171,7 +173,8 @@ describe('POST /auth/logout — 이 토큰 하나만 끊는다', () => {
     const user = account();
     User.findById.mockResolvedValue(user);
     RevokedToken.updateOne.mockRejectedValue(new Error('db down'));
-    const res = await request(app()).post('/auth/logout').set('Cookie', `vcc_session=${generateJWT(user)}`);
+    const token = generateJWT(user);
+    const res = await request(app()).post('/auth/logout').set('X-VCC-Session', sidOf(token)).set('Cookie', `vcc_session=${token}`);
     expect(res.status).toBe(503);
   });
 });

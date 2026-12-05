@@ -2,6 +2,7 @@ import React, { createContext, useContext, useState, useEffect, useRef } from 'r
 import toast from 'react-hot-toast';
 import { authAPI, setSessionId, setUnauthorizedHandler } from '../services/api';
 import { queryClient } from '../App';
+import { setContinueJobOwner, clearContinueJobData } from '../utils/continueJob';
 
 // 로그인 상태 (#1417).
 // 로그인은 서버가 심은 쿠키로 하고, 화면의 스크립트는 그 쿠키를 읽지 못한다.
@@ -9,11 +10,9 @@ import { queryClient } from '../App';
 
 const AuthContext = createContext();
 
-/**
- * 계정이 바뀌거나 로그인이 끝날 때, 이 브라우저에 남겨 둔 앞 계정의 작업 내용을 지운다.
- * (작업 이어 하기에 쓰려고 저장소에 둔 입력 — 화면을 새로 열어도 남는다. 보기 방식 같은 기기 설정은 지우지 않는다)
- */
-const dropAccountLeftovers = () => { try { window.localStorage.removeItem('continueJobData'); } catch { /* 저장소를 못 쓰는 환경 */ } };
+// 이어 하기용으로 브라우저에 둔 작업 입력은 계정의 것이다 — 누가 둔 것인지는 utils/continueJob 이 적고 가린다.
+// 여기서는 지금 화면의 계정을 알려 주고, 계정이 바뀌거나 로그인이 끝날 때 지운다
+const dropAccountLeftovers = () => { setContinueJobOwner(null); clearContinueJobData(); };
 
 /** 화면을 통째로 새로 연다 — 테스트가 바꿔 끼울 수 있게 객체에 둔다 */
 export const session = { reload: () => window.location.reload() };
@@ -51,6 +50,7 @@ export function AuthProvider({ children }) {
       // 다른 계정이 됐다(다른 탭에서 로그인) — 앞 계정의 화면(열어 둔 확인창 · 입력 · 캐시)을 하나도 남기지 않고 새로 연다
       if (shownId.current && next?.id && shownId.current !== next.id) { dropAccountLeftovers(); session.reload(); return 'stale'; }
       shownId.current = next?.id || null;
+      setContinueJobOwner(shownId.current);
       setSessionId(response.data.session);
       setUser(next);
       return 'in';
