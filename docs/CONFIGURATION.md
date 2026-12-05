@@ -76,7 +76,11 @@ cp .env.production.example .env.production
 
 | 변수 | 설명 |
 |---|---|
-| `FRONTEND_URL` | CORS 허용 origin (예: `http://localhost:8136`, `https://<domain>`) |
+| `FRONTEND_URL` | 화면의 공개 주소 (예: `http://localhost:8136`, `https://<domain>`). **`https://` 로 적어야 로그인 쿠키가 https 전용 · 보호된 이름(`__Host-`)으로 나간다** — https 로 서비스하면서 `http://` 로 적어 두면 그 보호를 쓰지 못한다. 반대로 http 로만 접속하는 설치본에 `https://` 로 적으면 로그인이 되지 않는다 |
+
+> **화면과 API 는 같은 주소 아래에 둔다** (기본 구성: nginx 가 `/api` 를 백엔드로 넘긴다). 로그인 쿠키는 같은 출처의 요청에만 실리므로, 화면과 API 를 서로 다른 주소에 둔 구성은 로그인이 되지 않는다 — 프록시로 같은 주소 아래에 둔다.
+>
+> **http 설치본(내부망)**: 로그인 쿠키에 `Secure` · `__Host-` 보호가 없다. 네트워크에서 쿠키 · 비밀번호 · API 키를 볼 수 있고, 같은 도메인의 다른 하위 도메인이 쿠키를 대신 심을 수 있다. 믿을 수 있는 내부망에서만 쓰고, 믿지 못하는 서비스와 호스트 · 상위 도메인을 나눠 쓰지 않는다.
 | `VITE_API_URL` | 프론트엔드 빌드 시 API 경로 (Vite build arg). 컨테이너 배포에서는 `/api` (nginx 프록시) |
 
 ## SMTP (비밀번호 재설정 이메일, v1.2.4+)

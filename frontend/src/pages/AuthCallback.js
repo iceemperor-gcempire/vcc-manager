@@ -2,7 +2,6 @@ import React, { useEffect, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { Container, Box, CircularProgress, Typography, Alert } from '@mui/material';
 import { useAuth } from '../contexts/AuthContext';
-import { authAPI } from '../services/api';
 
 function AuthCallback() {
   const navigate = useNavigate();
@@ -10,8 +9,7 @@ function AuthCallback() {
   const { login } = useAuth();
   const [error, setError] = useState(null);
 
-  // 토큰은 주소로 받지 않는다 (#1415) — 주소로 받은 토큰을 쓰면 남이 만든 주소를 여는 것만으로 남의 계정에 로그인된다.
-  // 서버가 이 브라우저에 맡겨 둔 것을 한 번 꺼내 온다. 꺼내는 요청은 한 번만 보낸다 (두 번째는 이미 비어 있다)
+  // Google 에서 돌아온 응답이 이미 로그인 쿠키를 심었다 (#1417) — 주소에서는 아무것도 읽지 않고, 로그인됐는지만 확인한다
   const started = useRef(false);
 
   useEffect(() => {
@@ -24,22 +22,7 @@ function AuthCallback() {
     if (started.current) return;
     started.current = true;
 
-    (async () => {
-      let token = null;
-      try {
-        const response = await authAPI.completeGoogleLogin();
-        token = response.data?.token || null;
-      } catch (err) {
-        token = null;
-      }
-      if (!token) { fail('no_token'); return; }
-      try {
-        await login(token);
-        navigate('/dashboard');
-      } catch (err) {
-        fail('login_failed');
-      }
-    })();
+    login().then(() => navigate('/dashboard'), () => fail('login_failed'));
   }, [searchParams, login, navigate]);
 
   return (

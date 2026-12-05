@@ -102,8 +102,7 @@ function blockDuringBackup(req, res, next) {
 
   // 재설정 토큰 검증은 읽기다 — 토큰을 주소에 싣지 않으려고 POST 로 받을 뿐이다 (#1402).
   // 막으면 유효한 링크가 유지보수 동안 "만료"로 보인다. 실제 비밀번호 저장(/auth/reset-password)은 계속 막는다
-  // Google 로그인을 마친 브라우저가 토큰을 꺼내 가는 요청도 읽기다 (#1415)
-  if (req.path === '/auth/verify-reset-token' || req.path === '/auth/google/complete') {
+  if (req.path === '/auth/verify-reset-token') {
     return next();
   }
 

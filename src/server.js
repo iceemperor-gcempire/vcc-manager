@@ -37,7 +37,8 @@ const sequenceRoutes = require('./routes/sequences');
 const sequenceDocRoutes = require('./routes/sequenceDocs');
 const sequenceRunRoutes = require('./routes/sequenceRuns');
 const errorHandler = require('./middleware/errorHandler');
-const { verifyJWT, verifyApiKey, enforceApiKeyScope } = require('./middleware/auth');
+const { enforceApiKeyScope } = require('./middleware/auth');
+const { rejectAuthorizationHeader, requireBrowserHeader, authenticateApi } = require('./middleware/apiAuth');
 const { blockDuringBackup } = require('./middleware/backupLock');
 const { transformUploadUrls } = require('./utils/signedUrl');
 const { initializeQueues, closeQueues, getQueueStats } = require('./services/queueService');
@@ -82,10 +83,15 @@ app.use(compression());
 app.use(morgan(accessLogFormat(morgan)));
 
 // CORS configuration
+// 다른 출처의 화면에는 쿠키를 실은 요청을 허용하지 않는다 (#1417) — credentials 를 켜지 않는다.
+// 화면과 API 는 같은 주소 아래에 둔다 (nginx 가 /api 를 넘긴다).
 app.use(cors({
-  origin: process.env.FRONTEND_URL || 'http://localhost:3001',
-  credentials: true
+  origin: process.env.FRONTEND_URL || 'http://localhost:3001'
 }));
+
+// 로그인 토큰을 헤더로 받지 않고, 키 없이 온 쓰기 요청은 화면이 붙이는 헤더가 있어야 한다 (#1417).
+// 본문을 읽기 전에 건다 — 받지 않을 요청의 본문을 풀지 않는다
+app.use('/api', rejectAuthorizationHeader, requireBrowserHeader);
 
 // Body parsing middleware
 app.use(express.json({ limit: '50mb' }));
@@ -104,28 +110,8 @@ app.use('/api', (req, res, next) => {
 require('./config/passport');
 app.use(passport.initialize());
 
-// JWT / API Key authentication middleware for API routes
-app.use('/api', (req, res, next) => {
-  // Skip auth for auth routes, public endpoints, and signed file URLs
-  // (/files/* handles its own auth via signature or inline JWT/API Key check)
-  if (req.path.startsWith('/auth/') || req.path === '/health' || req.path.startsWith('/files')) {
-    return next();
-  }
-
-  // Check for API Key first
-  const apiKey = req.header('X-API-Key');
-  if (apiKey) {
-    return verifyApiKey(req, res, next);
-  }
-
-  // Require JWT for all other API routes
-  const token = req.header('Authorization')?.replace('Bearer ', '');
-  if (token) {
-    return verifyJWT(req, res, next);
-  } else {
-    return res.status(401).json({ message: 'Authentication required' });
-  }
-});
+// 누구의 요청인지 — API 키 또는 브라우저의 로그인 쿠키 (middleware/apiAuth)
+app.use('/api', authenticateApi);
 
 // MCP 키는 MCP 도구가 쓰는 요청만 (#995) — 인증 뒤, 라우트 앞
 app.use('/api', enforceApiKeyScope);

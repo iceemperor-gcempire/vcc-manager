@@ -1,5 +1,4 @@
-import Cookies from 'js-cookie';
-import { API_BASE_URL } from './api';
+import { API_BASE_URL, BROWSER_HEADER, reportUnauthorized } from './api';
 
 // SSE 스트리밍 클라이언트 (#490, 채팅 화면 #1288).
 // axios 는 브라우저에서 스트림 응답을 점진적으로 읽기 어려워 fetch + ReadableStream 사용.
@@ -45,18 +44,19 @@ export function takeSseFrames(buffer) {
  * 스트림이 끝나면 onClose().
  */
 function postSse(path, payload, { onEvent, onError, onClose, signal } = {}) {
-  const token = Cookies.get('token');
+  // 로그인은 쿠키로 간다 (#1417) — 쓰기 요청이라 화면이 붙이는 헤더를 싣는다
   const headers = {
     'Content-Type': 'application/json',
     Accept: 'text/event-stream',
+    ...BROWSER_HEADER,
   };
-  if (token) headers.Authorization = `Bearer ${token}`;
 
   (async () => {
     let res;
     try {
       res = await fetch(`${API_BASE_URL}${path}`, {
         method: 'POST',
+        credentials: 'same-origin',
         headers,
         body: JSON.stringify(payload),
         signal,
@@ -70,8 +70,7 @@ function postSse(path, payload, { onEvent, onError, onClose, signal } = {}) {
     if (!res.ok || !res.body) {
       // 로그인이 풀렸다 — 공용 axios 인터셉터와 같게 다룬다 (fetch 는 그 인터셉터를 타지 않는다)
       if (res.status === 401) {
-        Cookies.remove('token');
-        window.location.href = '/login';
+        reportUnauthorized();
         return;
       }
       let message = `요청 실패 (HTTP ${res.status})`;

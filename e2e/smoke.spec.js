@@ -1,6 +1,6 @@
 // @ts-check
 const { test, expect } = require('@playwright/test');
-const { signupViaAPI } = require('./helpers/auth');
+const { signupViaAPI, loginViaAPI } = require('./helpers/auth');
 
 // VCC Manager 의 critical user journey smoke tests (#359).
 // 사전 조건: docker-compose up -d 로 frontend (8136) / backend (3136) 실행 중.
@@ -8,7 +8,7 @@ const { signupViaAPI } = require('./helpers/auth');
 // 사용자 공유 패턴: signup rate limit (1시간당 3건) 회피를 위해 worker scope 에서
 // 단일 사용자만 생성하고 모든 test 가 공유. smoke 테스트는 read-only 이므로 공유 OK.
 
-let sharedSession; // { email, password, nickname, token, user }
+let sharedSession; // { email, password, nickname, user }
 
 test.beforeAll(async ({ request }) => {
   sharedSession = await signupViaAPI(request);
@@ -26,15 +26,7 @@ test.describe('Anonymous', () => {
 test.describe('Authenticated user', () => {
 
   test.beforeEach(async ({ context, baseURL }) => {
-    const url = new URL(baseURL || 'http://localhost:8136');
-    await context.addCookies([{
-      name: 'token',
-      value: sharedSession.token,
-      domain: url.hostname,
-      path: '/',
-      httpOnly: false,
-      sameSite: 'Lax',
-    }]);
+    await loginViaAPI(context, sharedSession, baseURL);
   });
 
   test('대시보드 진입', async ({ page }) => {
@@ -96,8 +88,8 @@ test.describe('Authenticated user', () => {
 });
 
 test.describe('Signup flow', () => {
-  test('beforeAll 의 회원가입 API 가 정상 token 반환', async () => {
-    expect(sharedSession.token).toBeTruthy();
+  test('beforeAll 의 회원가입 API 가 사용자를 돌려주고, 로그인 토큰은 본문에 없다', async () => {
+    expect(sharedSession.token).toBeUndefined();
     expect(sharedSession.user?.email).toBeTruthy();
     expect(typeof sharedSession.user?.isAdmin).toBe('boolean');
   });

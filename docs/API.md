@@ -2,7 +2,14 @@
 
 VCC Manager 의 REST API 엔드포인트 목록. 모든 요청의 기본 URL 은 `/api` (예: `http://localhost/api/auth/status`).
 
-인증은 두 가지다 — 로그인 세션은 `Authorization: Bearer <JWT>`, API 키는 **`X-API-Key: <키>` 헤더로만** 보낸다. `Authorization: Bearer` 에 API 키를 넣으면 JWT 로 검증돼 401 이다 (`Bearer <api_key>` 는 MCP 서버에 붙을 때의 규약). 자세한 인증 정책은 root [CLAUDE.md](../CLAUDE.md) 참고.
+인증은 두 가지다 — 요청마다 하나만 쓴다.
+
+- **프로그램**: API 키를 **`X-API-Key: <키>` 헤더로** 보낸다.
+- **브라우저 화면**: 로그인하면 서버가 스크립트가 읽지 못하는 쿠키(`vcc_session`, https 설치본은 `__Host-vcc_session`)를 심는다. 로그인 응답의 본문에는 토큰이 없다.
+
+백엔드는 `Authorization` 헤더를 받지 않는다 (401) — 로그인 토큰을 헤더로 보내는 방식은 없앴다 (`Bearer <api_key>` 는 MCP 서버에 붙을 때의 규약이다).
+키 없이 보내는 쓰기 요청(GET 이 아닌 것)은 **`X-VCC-Request: 1` 헤더**가 있어야 한다 (없으면 403). 화면이 붙이는 헤더이고, 다른 사이트가 사용자의 브라우저로 보내는 요청을 막는다. 로그인 · 가입 · 재설정 요청도 같다. API 키로 보내는 요청에는 필요 없다.
+로그인돼 있는지는 `GET /auth/me` 가 답한다. 자세한 인증 정책은 root [CLAUDE.md](../CLAUDE.md) 참고.
 
 > **API 키로 할 수 없는 작업** (#994, #1017, #1061) — 아래는 어떤 키로도 안 되고 로그인 세션에서만 된다. 키로 요청하면 `403 이 작업은 API 키로 할 수 없습니다`.
 > 키 관리(`/apikeys`), 계정 삭제(`DELETE /users/account`), 백업 복원(`/admin/backup/restore*`)·서명 URL·다운로드·삭제, 사용자 삭제(`DELETE /admin/users/:id`), 무결성 정리(`/admin/integrity/cleanup-*`).
@@ -14,8 +21,7 @@ VCC Manager 의 REST API 엔드포인트 목록. 모든 요청의 기본 URL 은
 | Method | Endpoint | Description | Auth |
 |:---:|---|---|:---:|
 | `GET` | `/auth/google` | Google OAuth 시작 | - |
-| `GET` | `/auth/google/callback` | Google OAuth 콜백 (토큰은 주소에 싣지 않고 그 브라우저에 잠깐 맡긴다) | - |
-| `POST` | `/auth/google/complete` | Google 로그인을 마친 브라우저가 토큰을 한 번 꺼내 간다 | - |
+| `GET` | `/auth/google/callback` | Google OAuth 콜백 — 로그인 쿠키를 심고 화면으로 돌려보낸다 (주소에는 아무것도 싣지 않는다) | - |
 | `GET` | `/auth/me` | 현재 사용자 정보 | Yes |
 | `POST` | `/auth/logout` | 로그아웃 | - |
 | `POST` | `/auth/signup` | 이메일/비밀번호 회원가입 | - |

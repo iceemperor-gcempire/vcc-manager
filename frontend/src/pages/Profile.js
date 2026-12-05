@@ -1,5 +1,4 @@
 import React, { useRef, useState } from 'react';
-import Cookies from 'js-cookie';
 import { copyToClipboard } from '../utils/clipboard';
 import {
   Container,
@@ -235,10 +234,8 @@ function PasswordChange() {
 
   const changeMutation = useMutation({
     mutationFn: userAPI.changePassword,
-    onSuccess: (response) => {
-      // 비밀번호를 바꾸면 그 전에 발급된 로그인 토큰이 전부 끊긴다 — 이 화면은 새로 받은 토큰으로 이어 간다 (#1413)
-      const token = response?.data?.token;
-      if (token) Cookies.set('token', token, { expires: 7 });
+    onSuccess: () => {
+      // 비밀번호를 바꾸면 그 전의 로그인이 전부 끊긴다 — 이 브라우저는 서버가 새 쿠키로 바꿔 주어 이어 간다 (#1413 · #1417)
       toast.success('비밀번호가 변경되었습니다. 다른 기기에서는 다시 로그인해야 합니다');
       reset();
     },

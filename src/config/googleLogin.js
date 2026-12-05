@@ -12,10 +12,15 @@ function googleLoginEnabled(env = process.env) {
   return CLIENT_ID_SHAPE.test(id) && secret.length >= 8;
 }
 
+/** 로그인 전략에 넘길 값 — 판단에 쓴 것과 같은 값(앞뒤 공백을 뗀 것)이다 */
+function googleCredentials(env = process.env) {
+  return { clientID: String(env.GOOGLE_CLIENT_ID || '').trim(), clientSecret: String(env.GOOGLE_CLIENT_SECRET || '').trim() };
+}
+
 /** 쓰지 않는 설치본에서는 Google 경로가 없는 것처럼 답한다 */
 function requireGoogleLogin(req, res, next) {
   if (!googleLoginEnabled()) return res.status(404).json({ message: 'Not found' });
   return next();
 }
 
-module.exports = { googleLoginEnabled, requireGoogleLogin };
+module.exports = { googleLoginEnabled, googleCredentials, requireGoogleLogin };

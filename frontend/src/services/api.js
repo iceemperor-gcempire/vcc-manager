@@ -1,5 +1,4 @@
 import axios from 'axios';
-import Cookies from 'js-cookie';
 import toast from 'react-hot-toast';
 
 export const API_BASE_URL = import.meta.env.VITE_API_URL || '/api';
@@ -11,13 +10,19 @@ const api = axios.create({
   },
 });
 
+// 로그인은 서버가 심은 쿠키로 한다 (#1417) — 화면의 스크립트는 로그인 토큰을 읽지도 싣지도 않는다.
+// 대신 모든 요청에 이 헤더를 붙인다: 서버는 이 헤더가 없는 쓰기 요청을 받지 않는다 (다른 사이트가 보낸 요청은 이 헤더를 붙일 수 없다).
+export const BROWSER_HEADER = { 'X-VCC-Request': '1' };
+
+// 서버가 401 로 답했을 때 부를 것 — AuthContext 가 넣는다. 로그인이 정말 풀렸는지 서버에 다시 물어 정리한다
+let onUnauthorized = null;
+export const setUnauthorizedHandler = (handler) => { onUnauthorized = handler; };
+/** 공용 클라이언트를 안 거치는 요청(fetch · 스트리밍)이 401 을 받았을 때도 같은 길로 보낸다 */
+export const reportUnauthorized = () => { if (onUnauthorized) onUnauthorized(); };
+
 api.interceptors.request.use(
   (config) => {
-    // noLogin: 지금의 로그인과 무관한 요청 — 토큰을 싣지 않고, 401 이 와도 지금의 로그인을 지우지 않는다 (#1415)
-    const token = config.noLogin ? null : Cookies.get('token');
-    if (token) {
-      config.headers.Authorization = `Bearer ${token}`;
-    }
+    Object.assign(config.headers, BROWSER_HEADER);
     return config;
   },
   (error) => {
@@ -55,16 +60,10 @@ export const errorToastId = (message) => `api-error:${message}`;
 api.interceptors.response.use(
   (response) => response,
   (error) => {
-    if (error.response?.status === 401) {
-      // 이 요청이 실어 보낸 토큰이 지금의 토큰과 같을 때만 로그인을 지운다 — 비밀번호를 바꿔 새 토큰을 받은 뒤에
-      // 옛 토큰으로 보냈던 요청의 401 이 늦게 도착해도 새 로그인을 지우지 않는다 (#1413)
-      const sent = String(error.config?.headers?.Authorization || '').replace('Bearer ', '');
-      const current = Cookies.get('token') || '';
-      if (!error.config?.noLogin && (!sent || sent === current)) {
-        Cookies.remove('token');
-        window.location.href = '/login';
-      }
-    }
+    // 401 은 "로그인이 풀렸는지 다시 확인하라"는 신호다 — 여기서 바로 로그인을 지우지 않는다 (#1417).
+    // 옛 로그인으로 보낸 요청의 401 이 늦게 와도, 다시 물었을 때 로그인돼 있으면 아무 일도 없다.
+    // noLogin: 지금의 로그인과 무관한 요청(로그인 시도 · 로그인 여부 확인 자체)은 이 신호로 보지 않는다
+    if (error.response?.status === 401 && !error.config?.noLogin) reportUnauthorized();
 
     // 같은 문구의 알림은 하나만 둔다 (#1298) — 서버가 내려가 있으면 주기적으로 다시 읽는 화면(채팅 응답 대기 ·
     // 작업 히스토리 등)이 읽을 때마다 같은 알림을 쌓는다. id 가 같으면 새로 쌓지 않고 있던 알림을 갱신한다
@@ -80,15 +79,14 @@ api.interceptors.response.use(
 );
 
 export const authAPI = {
-  getProfile: () => api.get('/auth/me'),
+  // 로그인돼 있는지 묻는다 — 401 은 '아니다'라는 답이지 다시 확인할 신호가 아니다
+  getProfile: () => api.get('/auth/me', { noLogin: true, skipErrorToast: true }),
   // 실패는 AuthContext 가 알린다 (로그인 상태를 지우지 않고)
   logout: () => api.post('/auth/logout', undefined, { skipErrorToast: true }),
-  // Google 로그인을 마친 브라우저가 로그인 토큰을 한 번 꺼내 간다 (#1415) — 결과는 콜백 화면이 알린다
-  completeGoogleLogin: () => api.post('/auth/google/complete', undefined, { skipErrorToast: true, noLogin: true }),
   // 로그인 전 화면이 묻는다 — 지금의 로그인과 무관하고, 실패해도 알리지 않는다 (#1416)
   getStatus: () => api.get('/auth/status', { skipErrorToast: true, noLogin: true }),
   signup: (data) => api.post('/auth/signup', data),
-  signin: (data) => api.post('/auth/signin', data),
+  signin: (data) => api.post('/auth/signin', data, { noLogin: true }),
   checkEmail: (email) => api.get(`/auth/check-email/${encodeURIComponent(email)}`),
   checkNickname: (nickname) => api.get(`/auth/check-nickname/${encodeURIComponent(nickname)}`),
   requestPasswordReset: (email) => api.post('/auth/forgot-password', { email }),

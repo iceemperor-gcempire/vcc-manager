@@ -3,7 +3,7 @@ const path = require('path');
 const express = require('express');
 const request = require('supertest');
 const { ROOT } = require('../../scripts/log-call-rule');
-const { googleLoginEnabled, requireGoogleLogin } = require('../config/googleLogin');
+const { googleLoginEnabled, googleCredentials, requireGoogleLogin } = require('../config/googleLogin');
 
 // Google 로그인 값을 넣지 않은 설치본에서는 버튼과 경로를 닫는다 (#1416).
 
@@ -29,6 +29,11 @@ describe('쓰는 설치본인지', () => {
   });
 });
 
+test('로그인 전략에는 판단에 쓴 것과 같은 값(앞뒤 공백을 뗀 것)을 넘긴다', () => {
+  expect(googleCredentials({ GOOGLE_CLIENT_ID: ` ${ID}\n`, GOOGLE_CLIENT_SECRET: ' example-secret ' })).toEqual({ clientID: ID, clientSecret: 'example-secret' });
+  expect(fs.readFileSync(path.join(ROOT, 'src/config/passport.js'), 'utf8')).toMatch(/\.\.\.googleCredentials\(\),/);
+});
+
 describe('경로', () => {
   const saved = { id: process.env.GOOGLE_CLIENT_ID, secret: process.env.GOOGLE_CLIENT_SECRET };
   const restore = (key, value) => { if (value === undefined) delete process.env[key]; else process.env[key] = value; };
@@ -38,19 +43,17 @@ describe('경로', () => {
   app.use('/google', requireGoogleLogin);
   app.get('/google', (req, res) => res.json({ reached: 'start' }));
   app.get('/google/callback', (req, res) => res.json({ reached: 'callback' }));
-  app.post('/google/complete', (req, res) => res.json({ reached: 'complete' }));
 
-  test('값이 없으면 세 경로 모두 없는 것처럼 답한다', async () => {
+  test('값이 없으면 두 경로 모두 없는 것처럼 답한다', async () => {
     delete process.env.GOOGLE_CLIENT_ID; delete process.env.GOOGLE_CLIENT_SECRET;
     expect((await request(app).get('/google')).status).toBe(404);
     expect((await request(app).get('/google/callback?code=x&state=y')).status).toBe(404);
-    expect((await request(app).post('/google/complete')).status).toBe(404);
   });
 
   test('값이 있으면 지나간다', async () => {
     process.env.GOOGLE_CLIENT_ID = ID; process.env.GOOGLE_CLIENT_SECRET = 'example-secret';
     expect((await request(app).get('/google')).body).toEqual({ reached: 'start' });
-    expect((await request(app).post('/google/complete')).body).toEqual({ reached: 'complete' });
+    expect((await request(app).get('/google/callback')).body).toEqual({ reached: 'callback' });
   });
 
   test('값이 없어도 로그인 전략 파일을 불러올 수 있다 — 서버가 뜬다', () => {
@@ -82,7 +85,7 @@ describe('소스 검사 — 판단은 한 곳에서 하고, 경로 · 전략 · 
     const gate = routes.indexOf("router.use('/google', requireGoogleLogin);");
     const paths = [...routes.matchAll(/router\.(get|post|put|delete|all)\('\/google[^']*'/g)];
     expect(gate).toBeGreaterThan(0);
-    expect(paths.map((m) => m[0])).toEqual(["router.get('/google'", "router.get('/google/callback'", "router.post('/google/complete'"]);
+    expect(paths.map((m) => m[0])).toEqual(["router.get('/google'", "router.get('/google/callback'"]);
     for (const match of paths) expect(match.index).toBeGreaterThan(gate);
   });
 
@@ -103,6 +106,6 @@ describe('소스 검사 — 판단은 한 곳에서 하고, 경로 · 전략 · 
       expect(source).toMatch(/<GoogleLoginButton label="/);
       expect(source).not.toMatch(/auth\/google|GoogleIcon/);
     }
-    expect(read('src/routes/auth.js')).toMatch(/googleLogin: googleLoginEnabled\(\),/);
+    expect(read('src/routes/auth.js')).toMatch(/res\.json\(\{ googleLogin: googleLoginEnabled\(\) \}\);/);
   });
 });

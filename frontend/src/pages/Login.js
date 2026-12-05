@@ -68,8 +68,8 @@ function Login() {
   const signinMutation = useMutation({ mutationFn: authAPI.signin,
       onSuccess: async (response) => {
         try {
-          // 토큰을 저장하고 사용자 정보를 가져온 후 리다이렉트
-          await login(response.data.token);
+          // 서버가 로그인 쿠키를 심었다 — 사용자 정보를 가져온 후 리다이렉트
+          await login();
 
           toast.success(response.data.message);
           

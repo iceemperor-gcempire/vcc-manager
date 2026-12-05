@@ -27,12 +27,12 @@ afterEach(() => jest.restoreAllMocks());
 const { generateJWT, verifyJWT, readLoginToken } = require('../middleware/auth');
 
 const account = (over = {}) => ({ _id: '5f00000000000000000000aa', email: 'a@example.com', isAdmin: false, authProvider: 'local', isActive: true, approvalStatus: 'approved', tokenVersion: 0, sessionEpoch: '', ...over });
-const sign = (payload, options = {}) => jwt.sign(payload, process.env.JWT_SECRET, { issuer: 'vcc-manager', audience: 'vcc-users', expiresIn: '1h', ...options });
+const sign = (payload, options = {}) => jwt.sign(payload, process.env.JWT_SECRET, { issuer: 'vcc-manager', audience: 'vcc-session', expiresIn: '1h', ...options });
 
 /** 미들웨어를 한 번 돌려 통과했는지와 응답 상태를 본다 */
 const pass = async (token, userNow) => {
   User.findById.mockResolvedValue(userNow);
-  const req = { header: (name) => (name === 'Authorization' ? `Bearer ${token}` : undefined) };
+  const req = { headers: { cookie: `vcc_session=${token}` } };
   const res = { statusCode: 200, status(code) { this.statusCode = code; return this; }, json() { return this; } };
   const next = jest.fn();
   await verifyJWT(req, res, next);
@@ -110,7 +110,7 @@ describe('검증', () => {
     const token = generateJWT(account());
     User.findById.mockResolvedValue(account());
     breakIt();
-    const req = { header: (name) => (name === 'Authorization' ? `Bearer ${token}` : undefined) };
+    const req = { headers: { cookie: `vcc_session=${token}` } };
     const res = { statusCode: 200, status(code) { this.statusCode = code; return this; }, json() { return this; } };
     const next = jest.fn();
     await verifyJWT(req, res, next);
@@ -136,7 +136,7 @@ describe('POST /auth/logout — 이 토큰 하나만 끊는다', () => {
     const token = generateJWT(user);
     const decoded = jwt.decode(token);
     User.findById.mockResolvedValue(user);
-    const res = await request(app()).post('/auth/logout').set('Authorization', `Bearer ${token}`);
+    const res = await request(app()).post('/auth/logout').set('Cookie', `vcc_session=${token}`);
     expect(res.status).toBe(204);
     expect(RevokedToken.updateOne).toHaveBeenCalledTimes(1);
     const [filter, change, options] = RevokedToken.updateOne.mock.calls[0];
@@ -152,7 +152,7 @@ describe('POST /auth/logout — 이 토큰 하나만 끊는다', () => {
 
   test.each([['토큰 없음', null], ['만료된 토큰', () => sign({ id: 'x', tv: 0, se: '', jti: '11111111-1111-4111-8111-111111111111' }, { expiresIn: -10 })], ['틀린 토큰', () => 'garbage']])('%s 이면 끊을 것이 없다 — 204 로 끝낸다', async (_label, make) => {
     const req = request(app()).post('/auth/logout');
-    const res = await (make ? req.set('Authorization', `Bearer ${make()}`) : req);
+    const res = await (make ? req.set('Cookie', `vcc_session=${make()}`) : req);
     expect(res.status).toBe(204);
     expect(RevokedToken.updateOne).not.toHaveBeenCalled();
   });
@@ -162,7 +162,7 @@ describe('POST /auth/logout — 이 토큰 하나만 끊는다', () => {
     const token = generateJWT(user);
     User.findById.mockResolvedValue(user);
     RevokedToken.exists.mockResolvedValue({ _id: 'x' });
-    const res = await request(app()).post('/auth/logout').set('Authorization', `Bearer ${token}`);
+    const res = await request(app()).post('/auth/logout').set('Cookie', `vcc_session=${token}`);
     expect(res.status).toBe(204);
     expect(RevokedToken.updateOne).not.toHaveBeenCalled();
   });
@@ -171,7 +171,7 @@ describe('POST /auth/logout — 이 토큰 하나만 끊는다', () => {
     const user = account();
     User.findById.mockResolvedValue(user);
     RevokedToken.updateOne.mockRejectedValue(new Error('db down'));
-    const res = await request(app()).post('/auth/logout').set('Authorization', `Bearer ${generateJWT(user)}`);
+    const res = await request(app()).post('/auth/logout').set('Cookie', `vcc_session=${generateJWT(user)}`);
     expect(res.status).toBe(503);
   });
 });
@@ -232,7 +232,7 @@ describe('세대를 올리는 자리', () => {
     const password = read('routes/users.js').split("router.put('/password'")[1];
     expect(password).toMatch(/user\.revokeAllSessionsOnSave\(\);\s*\n\s*try \{\s*\n\s*await user\.save\(\);/);
     // 비밀번호를 바꾼 화면은 새 토큰을 받아 이어 간다
-    expect(password).toMatch(/token: generateJWT\(user\)/);
+    expect(password).toMatch(/if \(req\.authMethod === 'cookie'\) setSessionCookie\(res, generateJWT\(user\)\);/);
     // 읽은 뒤에 세대가 바뀌었으면 저장하지 않는다 — 저장 조건에 읽은 번호를 넣는다
     expect(password).toMatch(/user\.\$where = \{ tokenVersion: readVersion, sessionEpoch: /);
     // 이름이 아니라 오류의 종류로 가린다 — 이름만 같은 다른 오류를 409 로 삼키지 않는다

@@ -200,12 +200,11 @@ const MEASURE = `(() => {
 const HIDE_DIALOGS = `(() => { const d = document.querySelectorAll('.MuiDialog-root'); d.forEach((x) => x.remove());
   document.body.style.overflow = ''; document.body.style.paddingRight = ''; return d.length; })()`;
 
-const LOGGED_IN = '/(?:^|; )token=/.test(document.cookie)';
+const LOGGED_IN = '/(?:^|; )vcc_session=/.test(document.cookie)';
 
-// 견본 ID — 로그인 쿠키의 토큰으로 API 를 부른다 (evaluateAsync 로 실행하는 async 함수 소스)
+// 견본 ID — 로그인 쿠키가 같은 출처의 요청에 실린다 (evaluateAsync 로 실행하는 async 함수 소스)
 const SAMPLES = `async () => {
-  const token = decodeURIComponent(document.cookie.match(/(?:^|; )token=([^;]+)/)[1]);
-  const get = async (p) => { const r = await fetch('/api' + p, { headers: { Authorization: 'Bearer ' + token } }); return r.ok ? r.json() : null; };
+  const get = async (p) => { const r = await fetch('/api' + p, { credentials: 'same-origin' }); return r.ok ? r.json() : null; };
   const wb = await get('/workboards?limit=50'), pj = await get('/projects?limit=1');
   const boards = (wb && ((wb.data && wb.data.workboards) || wb.workboards)) || [];
   const projects = (pj && ((pj.data && pj.data.projects) || pj.projects)) || [];

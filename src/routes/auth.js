@@ -10,7 +10,8 @@ const Group = require('../models/Group');
 const { sendPasswordResetEmail } = require('../services/emailService');
 const { isValidPassword, PASSWORD_POLICY_MESSAGE } = require('../utils/passwordPolicy');
 const { errorMessage, logError } = require('../utils/logError');
-const { startOAuthState, checkOAuthState, leaveLoginHandoff, takeLoginHandoff } = require('../middleware/oauthState');
+const { startOAuthState, checkOAuthState } = require('../middleware/oauthState');
+const { setSessionCookie, clearSessionCookie, readSessionCookie } = require('../middleware/sessionCookie');
 const { googleLoginEnabled, requireGoogleLogin } = require('../config/googleLogin');
 const router = express.Router();
 
@@ -65,10 +66,8 @@ router.get('/google/callback',
         }
       }
       
-      const token = generateJWT(user);
-      
-      // 토큰은 주소에 싣지 않는다 — 이 브라우저의 쿠키에 잠깐 두고, 화면이 /google/complete 로 한 번 꺼내 간다 (#1415)
-      leaveLoginHandoff(req, res, token);
+      // 로그인 결과는 주소에 싣지 않는다 — 이 응답이 로그인 쿠키를 심고, 화면은 /auth/me 로 확인한다 (#1417)
+      setSessionCookie(res, generateJWT(user));
       const frontendUrl = process.env.FRONTEND_URL || 'http://localhost:3001';
       res.redirect(`${frontendUrl}/auth/callback`);
     } catch (error) {
@@ -79,14 +78,7 @@ router.get('/google/callback',
   }
 );
 
-// Google 로그인을 마친 브라우저가 로그인 토큰을 꺼내 간다 — 한 번만 (#1415)
-router.post('/google/complete', (req, res) => {
-  const token = takeLoginHandoff(req, res);
-  res.set('Cache-Control', 'no-store');
-  if (!token) return res.status(401).json({ message: '로그인을 다시 시도해 주세요.' });
-  return res.json({ token });
-});
-
+// 로그인돼 있는지는 화면이 여기에 물어 안다 (#1417) — 쿠키의 토큰을 확인해 사용자를 돌려준다
 router.get('/me', verifyJWT, (req, res) => {
   res.json({
     user: {
@@ -106,8 +98,12 @@ router.get('/me', verifyJWT, (req, res) => {
 // 만료 시각까지 거절 목록에 둔다. 쓸 수 없는 토큰(만료 · 이미 로그아웃)이면 끊을 것이 없으니 그대로 끝낸다.
 // 목록에 적지 못하면 503 — 화면이 "로그아웃됐다"고 믿게 두지 않는다 (다시 누르면 된다)
 router.post('/logout', async (req, res) => {
-  const token = req.header('Authorization')?.replace('Bearer ', '');
-  if (!token) return res.status(204).end();
+  const token = readSessionCookie(req);
+  if (!token) {
+    // 읽을 수 있는 로그인이 없다 — 꼴이 틀린 쿠키가 남아 있을 수 있으니 지우고 끝낸다
+    clearSessionCookie(res);
+    return res.status(204).end();
+  }
   try {
     const read = await readLoginToken(token);
     if (read.ok) {
@@ -115,6 +111,8 @@ router.post('/logout', async (req, res) => {
       const expiresAt = new Date((read.decoded.exp + 300) * 1000);
       await RevokedToken.updateOne({ _id: read.decoded.jti }, { $setOnInsert: { expiresAt, revokedAt: new Date() } }, { upsert: true });
     }
+    // 거절 목록에 적은 뒤에 쿠키를 지운다 — 적지 못했으면(아래 503) 쿠키를 그대로 둔다
+    clearSessionCookie(res);
     return res.status(204).end();
   } catch (error) {
     logError('Logout error:', error);
@@ -165,9 +163,7 @@ router.post('/signup', signupRateLimit, validate(signupSchema), async (req, res)
     }
     await newUser.save();
     
-    // Generate JWT token
-    const token = generateJWT(newUser);
-
+    // 가입은 로그인이 아니다 (#1417) — 로그인 쿠키를 심지 않는다. 승인된 계정은 로그인 화면에서 로그인한다
     res.status(201).json({
       message: '회원가입이 완료되었습니다',
       user: {
@@ -178,8 +174,7 @@ router.post('/signup', signupRateLimit, validate(signupSchema), async (req, res)
         approvalStatus: newUser.approvalStatus,
         authProvider: newUser.authProvider,
         preferences: newUser.preferences
-      },
-      token
+      }
     });
 
   } catch (error) {
@@ -241,8 +236,9 @@ router.post('/signin', authRateLimit, validate(signinSchema), async (req, res) =
     // Update last login
     await user.updateLastLogin();
     
-    // Generate JWT token
-    const token = generateJWT(user);
+    // 로그인 토큰은 본문으로 내보내지 않는다 — 이 응답이 쿠키를 심는다 (#1417)
+    setSessionCookie(res, generateJWT(user));
+    res.set('Cache-Control', 'no-store');
 
     res.json({
       message: '로그인되었습니다',
@@ -254,8 +250,7 @@ router.post('/signin', authRateLimit, validate(signinSchema), async (req, res) =
         isAdmin: user.isAdmin,
         authProvider: user.authProvider,
         preferences: user.preferences
-      },
-      token
+      }
     });
 
   } catch (error) {
@@ -294,20 +289,9 @@ router.get('/check-nickname/:nickname', async (req, res) => {
   }
 });
 
+// 로그인 전 화면이 묻는 설치본의 상태 (#1416). 로그인돼 있는지는 /me 가 답한다
 router.get('/status', (req, res) => {
-  const isAuth = !!req.user;
-  res.json({
-    // 로그인 · 가입 화면이 Google 버튼을 보일지 정한다 (#1416)
-    googleLogin: googleLoginEnabled(),
-    authenticated: isAuth,
-    user: isAuth ? {
-      id: req.user._id,
-      email: req.user.email,
-      nickname: req.user.nickname,
-      isAdmin: req.user.isAdmin,
-      authProvider: req.user.authProvider
-    } : null
-  });
+  res.json({ googleLogin: googleLoginEnabled() });
 });
 
 // Request password reset

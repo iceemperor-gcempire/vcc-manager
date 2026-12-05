@@ -31,15 +31,20 @@ function grantTestAdmin(email) {
   });
 }
 
+// 화면이 붙이는 헤더 — 키 없이 보내는 쓰기 요청에 필요하다 (#1417)
+const BROWSER_HEADER = { 'X-VCC-Request': '1' };
+
 /**
- * API 직접 호출로 회원가입 + 토큰 획득. UI signup 페이지보다 빠르고 안정적.
- * 반환: { email, password, nickname, token, user }
+ * API 직접 호출로 회원가입. UI signup 페이지보다 빠르고 안정적.
+ * 가입은 로그인이 아니다 — 로그인은 loginViaAPI 로 따로 한다.
+ * 반환: { email, password, nickname, user }
  */
 async function signupViaAPI(request, overrides = {}) {
   const email = overrides.email || uniqueEmail();
   const password = overrides.password || 'TestPass!23';
   const nickname = overrides.nickname || uniqueNickname();
   const response = await request.post('/api/auth/signup', {
+    headers: BROWSER_HEADER,
     data: { email, password, confirmPassword: password, nickname },
   });
   if (!response.ok()) {
@@ -48,14 +53,39 @@ async function signupViaAPI(request, overrides = {}) {
   }
   const json = await response.json();
   // 가입한 계정을 승인된 관리자로 만든다 (#1413) — 백엔드 컨테이너에서 테스트용 명령을 실행한다.
-  // 가입 때 받은 토큰을 그대로 쓴다 (권한은 요청마다 DB 에서 읽는다).
   if (overrides.admin !== false) grantTestAdmin(email);
-  return { email, password, nickname, token: json.token, user: json.user };
+  return { email, password, nickname, user: json.user };
+}
+
+/** 백엔드 컨테이너에서 명령을 실행하는 앞부분 (grantTestAdmin 과 같은 설정을 쓴다) */
+const backendExec = () => (process.env.E2E_BACKEND_EXEC || 'docker compose exec -T -e ALLOW_TEST_ADMIN=1 backend').split(/\s+/).filter(Boolean);
+
+const MINT_SESSION = `const mongoose=require('mongoose');const User=require('./src/models/User');const {generateJWT}=require('./src/middleware/auth');
+(async()=>{await mongoose.connect(process.env.MONGODB_URI);const u=await User.findOne({email:process.argv[1]});if(!u)process.exit(3);
+process.stdout.write(generateJWT(u));await mongoose.disconnect();})().catch(()=>process.exit(1));`;
+
+/**
+ * 브라우저 컨텍스트를 그 계정으로 로그인한 상태로 만든다 (#1417).
+ *
+ * 로그인 화면(또는 /auth/signin)을 거치지 않는다 — 로그인하면 관리자 여부가 ADMIN_EMAILS 기준으로 다시 정해져
+ * 테스트 관리자가 풀린다. 대신 백엔드 컨테이너에서 그 계정의 로그인을 발급해, 서버가 심는 것과 같은 쿠키로 넣는다.
+ * 서버에서 명령을 실행할 수 있어야 하는 테스트용 경로다. 로그인 화면 자체를 보려면 signinViaUI 를 쓴다.
+ */
+async function loginViaAPI(context, { email }, baseURL) {
+  const prefix = backendExec();
+  const token = execFileSync(prefix[0], [...prefix.slice(1), 'node', '-e', MINT_SESSION, email], {
+    cwd: path.join(__dirname, '..', '..'), encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 30000,
+  }).trim();
+  if (token.split('.').length !== 3) throw new Error('로그인을 발급하지 못했다');
+  const url = new URL(baseURL || process.env.E2E_BASE_URL || 'http://localhost:8136');
+  const secure = url.protocol === 'https:';
+  // 서버가 심는 쿠키와 같은 이름 · 속성 (src/middleware/sessionCookie.js). `__Host-` 이름은 url 로 지정해야 받는다
+  await context.addCookies([{ name: secure ? '__Host-vcc_session' : 'vcc_session', value: token, url: url.origin, httpOnly: true, secure, sameSite: 'Lax' }]);
 }
 
 /**
  * UI 로 로그인 — signin 페이지의 input 필드 클릭/타이핑.
- * 시간이 더 걸리므로, 토큰 직접 주입이 가능하면 storage state 활용 권장.
+ * 시간이 더 걸리므로, 화면 흐름 자체를 보려는 것이 아니면 loginViaAPI 를 쓴다.
  */
 async function signinViaUI(page, { email, password }) {
   await page.goto('/login');
@@ -66,29 +96,21 @@ async function signinViaUI(page, { email, password }) {
 }
 
 /**
- * 회원가입 + 토큰을 cookie 에 주입하여 로그인 상태로 만들기.
- * frontend 는 js-cookie 로 'token' cookie 를 사용 (AuthContext 참고).
+ * 회원가입 + 로그인 — page 의 컨텍스트를 로그인 상태로 만든다.
  */
 async function authenticatedSession(page, request, baseURL) {
-  const { email, password, nickname, token, user } = await signupViaAPI(request);
-  // baseURL 의 host 로 cookie 도메인 설정
-  const url = new URL(baseURL || 'http://localhost:8136');
-  await page.context().addCookies([{
-    name: 'token',
-    value: token,
-    domain: url.hostname,
-    path: '/',
-    httpOnly: false,
-    sameSite: 'Lax',
-  }]);
-  return { email, password, nickname, token, user };
+  const account = await signupViaAPI(request);
+  await loginViaAPI(page.context(), account, baseURL);
+  return account;
 }
 
 module.exports = {
   grantTestAdmin,
   uniqueEmail,
   uniqueNickname,
+  BROWSER_HEADER,
   signupViaAPI,
+  loginViaAPI,
   signinViaUI,
   authenticatedSession,
 };

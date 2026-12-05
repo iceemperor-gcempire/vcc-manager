@@ -3,13 +3,12 @@ const GoogleStrategy = require('passport-google-oauth20').Strategy;
 const User = require('../models/User');
 const Group = require('../models/Group');
 const { logError } = require('../utils/logError');
-const { googleLoginEnabled } = require('./googleLogin');
+const { googleLoginEnabled, googleCredentials } = require('./googleLogin');
 
 // 값을 넣지 않은 설치본에서는 전략을 등록하지 않는다 (#1416) — 값이 없어도 서버가 뜨고, 경로는 routes/auth 가 닫는다
 if (googleLoginEnabled()) {
   passport.use(new GoogleStrategy({
-    clientID: process.env.GOOGLE_CLIENT_ID,
-    clientSecret: process.env.GOOGLE_CLIENT_SECRET,
+    ...googleCredentials(),
     callbackURL: process.env.GOOGLE_CALLBACK_URL || "/api/auth/google/callback"
   }, async (accessToken, refreshToken, profile, done) => {
     try {

@@ -7,7 +7,7 @@ const { Passport } = require('passport');
 const GoogleStrategy = require('passport-google-oauth20').Strategy;
 const traverse = require('@babel/traverse').default;
 const { ROOT, listSourceFiles, parse } = require('../../scripts/log-call-rule');
-const { startOAuthState, checkOAuthState, leaveLoginHandoff, takeLoginHandoff, STATE_COOKIE, HANDOFF_COOKIE } = require('../middleware/oauthState');
+const { startOAuthState, checkOAuthState, STATE_COOKIE } = require('../middleware/oauthState');
 const OAUTH_STATE_COOKIE = STATE_COOKIE;
 
 // 바깥 로그인을 시작한 브라우저와 돌아온 브라우저가 같은지 확인한다 (#1415).
@@ -15,7 +15,7 @@ const OAUTH_STATE_COOKIE = STATE_COOKIE;
 
 describe('돌아온 요청의 state 대조', () => {
   let provider; let providerUrl; let tokenHits; let app;
-  const savedCallback = process.env.GOOGLE_CALLBACK_URL;
+  const savedCallback = process.env.FRONTEND_URL;
 
   beforeAll(async () => {
     provider = http.createServer((req, res) => {
@@ -46,16 +46,15 @@ describe('돌아온 요청의 state 대조', () => {
       (req, res, next) => passport.authenticate('google', { session: false, scope: ['profile'], state: res.locals.oauthState })(req, res, next));
     app.get('/cb', checkOAuthState(reject),
       passport.authenticate('google', { session: false }),
-      (req, res) => { leaveLoginHandoff(req, res, 'aaa.bbb.ccc'); res.json({ user: req.user.id }); });
-    app.post('/complete', (req, res) => res.json({ token: takeLoginHandoff(req, res) }));
+      (req, res) => res.json({ user: req.user.id }));
   });
 
   afterAll(async () => {
-    if (savedCallback === undefined) delete process.env.GOOGLE_CALLBACK_URL; else process.env.GOOGLE_CALLBACK_URL = savedCallback;
+    if (savedCallback === undefined) delete process.env.FRONTEND_URL; else process.env.FRONTEND_URL = savedCallback;
     await new Promise((resolve) => provider.close(resolve));
   });
 
-  beforeEach(() => { tokenHits = 0; delete process.env.GOOGLE_CALLBACK_URL; });
+  beforeEach(() => { tokenHits = 0; delete process.env.FRONTEND_URL; });
 
   const begin = async () => {
     const res = await request(app).get('/start');
@@ -79,7 +78,7 @@ describe('돌아온 요청의 state 대조', () => {
   });
 
   test('돌아오는 주소가 https 면 쿠키는 https 전용이고, 다른 하위 도메인이 심을 수 없는 이름을 쓴다', async () => {
-    process.env.GOOGLE_CALLBACK_URL = 'https://app.example.com/api/auth/google/callback';
+    process.env.FRONTEND_URL = 'https://app.example.com';
     const res = await request(app).get('/start');
     const sent = new URL(res.headers.location).searchParams.get('state');
     const line = res.headers['set-cookie'].find((item) => item.startsWith(`__Host-${OAUTH_STATE_COOKIE}=`));
@@ -143,50 +142,6 @@ describe('돌아온 요청의 state 대조', () => {
     rejected((req) => req.query({ error: 'access_denied' })));
 });
 
-describe('로그인 토큰 전달 — 주소가 아니라 그 브라우저에 맡긴다', () => {
-  const savedCallback = process.env.GOOGLE_CALLBACK_URL;
-  afterEach(() => { if (savedCallback === undefined) delete process.env.GOOGLE_CALLBACK_URL; else process.env.GOOGLE_CALLBACK_URL = savedCallback; });
-
-  const build = () => {
-    const app = express();
-    app.get('/leave', (req, res) => { leaveLoginHandoff(req, res, 'aaa.bbb.ccc'); res.end(); });
-    app.post('/take', (req, res) => res.json({ token: takeLoginHandoff(req, res) }));
-    return app;
-  };
-
-  test('맡길 때: 스크립트가 못 읽고, 다른 사이트에서 온 요청에는 실리지 않고, 1분 뒤 사라진다', async () => {
-    delete process.env.GOOGLE_CALLBACK_URL;
-    const res = await request(build()).get('/leave');
-    const line = res.headers['set-cookie'].find((item) => item.startsWith(`${HANDOFF_COOKIE}=`));
-    expect(line).toMatch(/HttpOnly/i);
-    expect(line).toMatch(/SameSite=Strict/i);
-    expect(line).toMatch(/Max-Age=60\b/i);
-    expect(line).toMatch(/Path=\//i);
-  });
-
-  test('https 에서는 다른 하위 도메인이 심을 수 없는 이름만 읽는다', async () => {
-    process.env.GOOGLE_CALLBACK_URL = 'https://app.example.com/api/auth/google/callback';
-    const app = build();
-    const res = await request(app).get('/leave');
-    expect(res.headers['set-cookie'].some((item) => item.startsWith(`__Host-${HANDOFF_COOKIE}=aaa.bbb.ccc`) && /; Secure/i.test(item))).toBe(true);
-    expect((await request(app).post('/take').set('Cookie', `${HANDOFF_COOKIE}=aaa.bbb.ccc`)).body).toEqual({ token: null });
-    expect((await request(app).post('/take').set('Cookie', `__Host-${HANDOFF_COOKIE}=aaa.bbb.ccc`)).body).toEqual({ token: 'aaa.bbb.ccc' });
-  });
-
-  test('꺼낼 때: 한 번 주고 지운다. 없거나 · 둘이거나 · 꼴이 틀리면 주지 않는다', async () => {
-    delete process.env.GOOGLE_CALLBACK_URL;
-    const app = build();
-    const ok = await request(app).post('/take').set('Cookie', `${HANDOFF_COOKIE}=aaa.bbb.ccc`);
-    expect(ok.body).toEqual({ token: 'aaa.bbb.ccc' });
-    expect(ok.headers['set-cookie'].some((item) => item.startsWith(`${HANDOFF_COOKIE}=;`))).toBe(true);
-    const empty = await request(app).post('/take');
-    expect(empty.body).toEqual({ token: null });
-    expect(empty.headers['set-cookie']).toBeUndefined(); // 빈 요청은 쿠키를 건드리지 않는다
-    expect((await request(app).post('/take').set('Cookie', `${HANDOFF_COOKIE}=aaa.bbb.ccc; ${HANDOFF_COOKIE}=ddd.eee.fff`)).body).toEqual({ token: null });
-    expect((await request(app).post('/take').set('Cookie', `${HANDOFF_COOKIE}=not-a-token`)).body).toEqual({ token: null });
-  });
-});
-
 describe('소스 검사 — Google 로그인 경로는 state 확인 뒤에만 있다', () => {
   const rel = (file) => path.relative(ROOT, file).split(path.sep).join('/');
   const files = listSourceFiles(['src']).filter((file) => !rel(file).startsWith('src/tests/'));
@@ -238,7 +193,7 @@ describe('소스 검사 — Google 로그인 경로는 state 확인 뒤에만 �
     expect(mentions).toBe(2);
     // 두 미들웨어는 정해 둔 파일에서 가져온 것이고, 다른 이름으로 다시 담지 않는다
     const routes = fs.readFileSync(path.join(ROOT, 'src/routes/auth.js'), 'utf8');
-    expect(routes).toMatch(/const \{ startOAuthState, checkOAuthState, leaveLoginHandoff, takeLoginHandoff \} = require\('\.\.\/middleware\/oauthState'\);/);
+    expect(routes).toMatch(/const \{ startOAuthState, checkOAuthState \} = require\('\.\.\/middleware\/oauthState'\);/);
     for (const name of ['startOAuthState', 'checkOAuthState']) expect(routes.match(new RegExp(`\\b${name}\\b`, 'g'))).toHaveLength(2);
   });
 
@@ -254,24 +209,17 @@ describe('소스 검사 — Google 로그인 경로는 state 확인 뒤에만 �
     expect(registering).toEqual(['src/config/passport.js']);
     expect(fs.readFileSync(path.join(ROOT, 'src/config/passport.js'), 'utf8')).not.toMatch(/\b(state|store|pkce)\s*:/);
   });
-  test('로그인 토큰을 주소에 싣지 않고, 화면도 주소에서 읽지 않는다', () => {
+  test('돌아온 응답이 로그인 쿠키를 심고, 주소에는 아무것도 싣지 않는다', () => {
     const routes = fs.readFileSync(path.join(ROOT, 'src/routes/auth.js'), 'utf8');
     // 주소에 토큰을 붙이는 곳은 재설정 메일 링크 하나뿐이다 (#1402)
     expect(routes.match(/[#?&]token=/g)).toEqual(['#token=']);
-    expect(routes).toMatch(/reset-password#token=\$\{resetToken\}/);
-    expect(routes).toMatch(/leaveLoginHandoff\(req, res, token\);\s+const frontendUrl = [^\n]+\n\s+res\.redirect\(`\$\{frontendUrl\}\/auth\/callback`\);/);
+    expect(routes).toMatch(/setSessionCookie\(res, generateJWT\(user\)\);\s+const frontendUrl = [^\n]+\n\s+res\.redirect\(`\$\{frontendUrl\}\/auth\/callback`\);/);
     const screen = fs.readFileSync(path.join(ROOT, 'frontend/src/pages/AuthCallback.js'), 'utf8');
     expect(screen).not.toMatch(/location\.(hash|search|href)|get\('token'\)|URLSearchParams\(/);
-    expect(screen).toMatch(/authAPI\.completeGoogleLogin\(\)/);
-    // 꺼내는 요청은 지금의 로그인과 무관하다 — 401 이 와도 이미 해 둔 로그인을 지우지 않는다
-    const client = fs.readFileSync(path.join(ROOT, 'frontend/src/services/api.js'), 'utf8');
-    expect(client).toMatch(/completeGoogleLogin: \(\) => api\.post\('\/auth\/google\/complete', undefined, \{ skipErrorToast: true, noLogin: true \}\)/);
-    expect(client).toMatch(/if \(!error\.config\?\.noLogin && \(!sent \|\| sent === current\)\)/);
-    expect(fs.readFileSync(path.join(ROOT, 'src/middleware/backupLock.js'), 'utf8')).toMatch(/req\.path === '\/auth\/google\/complete'/);
-    // login(…) 에 토큰을 넘기는 화면은 로그인 · 가입 · 이 콜백뿐이다 — 주소에서 읽은 값을 넘기는 화면이 생기면 여기서 걸린다
-    const callers = listSourceFiles(['frontend/src']).filter((file) => !/\.test\.js$/.test(file) && /\blogin\(/.test(fs.readFileSync(file, 'utf8'))).map(rel).sort();
-    expect(callers).toEqual(expect.arrayContaining(['frontend/src/pages/AuthCallback.js']));
-    expect(callers.length).toBeLessThanOrEqual(4);
+    // 임시 전달 단계(#1415)는 없앴다 — 다시 들이지 않는다
+    for (const file of ['src/routes/auth.js', 'src/middleware/oauthState.js', 'src/middleware/backupLock.js', 'frontend/src/services/api.js', 'frontend/src/pages/AuthCallback.js']) {
+      expect(fs.readFileSync(path.join(ROOT, file), 'utf8')).not.toMatch(/google\/complete|handoff/i);
+    }
   });
 
   test('예시 · 문서의 콜백 주소는 실제로 받는 경로다', () => {

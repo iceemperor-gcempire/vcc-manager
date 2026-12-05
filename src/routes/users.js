@@ -1,6 +1,7 @@
 const express = require('express');
 const mongoose = require('mongoose');
 const { generateJWT, requireAuth, requireNonApiKeyAuth } = require('../middleware/auth');
+const { setSessionCookie, clearSessionCookie } = require('../middleware/sessionCookie');
 const User = require('../models/User');
 const ApiKey = require('../models/ApiKey');
 const { deleteUserAndContent } = require('../services/userDeletionService');
@@ -113,7 +114,7 @@ router.put('/password', requireAuth, async (req, res) => {
     }
 
     user.password = newPassword; // pre-save 미들웨어가 bcrypt 해시
-    // 지금까지 발급한 로그인 토큰을 전부 끊고(다른 기기), 이 화면이 계속 쓸 새 토큰을 돌려준다 (#1413).
+    // 지금까지 발급한 로그인 토큰을 전부 끊고(다른 기기), 이 화면이 계속 쓸 새 토큰을 쿠키로 준다 (#1413 · #1417).
     // 비밀번호 저장과 같은 쓰기다: 하나만 되고 하나는 안 되는 일이 없다.
     // 읽은 뒤에 세대가 바뀌었으면(다른 요청이 먼저 끊었다) 저장하지 않는다 — 그대로 저장하면 돌려주는 새 토큰의
     // 번호가 저장된 번호와 어긋나고, 그 사이의 끊기를 새 토큰이 덮게 된다
@@ -131,7 +132,9 @@ router.put('/password', requireAuth, async (req, res) => {
       throw saveError;
     }
 
-    res.json({ message: '비밀번호가 변경되었습니다', token: generateJWT(user) });
+    // 이 브라우저는 계속 로그인돼 있게 새 토큰으로 쿠키를 바꾼다 (#1417). 키로 온 요청에는 쿠키를 심지 않는다
+    if (req.authMethod === 'cookie') setSessionCookie(res, generateJWT(user));
+    res.json({ message: '비밀번호가 변경되었습니다' });
   } catch (error) {
     res.status(500).json({ message: error.message });
   }
@@ -182,6 +185,7 @@ router.delete('/account', requireAuth, requireNonApiKeyAuth, async (req, res) =>
     // 개인 콘텐츠 cascade 삭제 — 단일 헬퍼로 통합 (영상/대화/텍스트 등 누락 방지, #660)
     await deleteUserAndContent(req.user._id);
 
+    clearSessionCookie(res);
     res.json({ message: 'Account deleted successfully' });
   } catch (error) {
     res.status(error.status || 500).json({ message: error.message });

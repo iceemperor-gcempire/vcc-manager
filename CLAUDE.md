@@ -364,13 +364,14 @@ pnpm run test:e2e:headed
 
 ### 6. 인증 정책 (JWT + API Key)
 - 백엔드 인증은 JWT 전용. 세션 미들웨어 (`express-session`, `passport.session`) 는 v1.4.10 에서 제거
-- 외부 프로그램은 백엔드 REST 에 **`X-API-Key` 헤더로만** API 키를 보낸다 (사용자 프로필 > 보안 설정에서 발급, 사용자당 최대 10개). `Authorization: Bearer` 는 JWT 용이라 API 키를 넣으면 401 이다. `Bearer <api_key>` 는 **MCP 서버**가 클라이언트에게서 키를 받는 규약이다
+- 외부 프로그램은 백엔드 REST 에 **`X-API-Key` 헤더로만** API 키를 보낸다 (사용자 프로필 > 보안 설정에서 발급, 사용자당 최대 10개). 백엔드는 `Authorization` 헤더를 받지 않는다 (401). `Bearer <api_key>` 는 **MCP 서버**가 클라이언트에게서 키를 받는 규약이다
 - **어떤 키로도 안 되는 작업**은 `requireNonApiKeyAuth` 로 로그인 세션에서만 되게 한다 (#994, #1061): 키 관리, 계정 삭제, 사용자 삭제, 백업 복원·반출(서명 URL·다운로드)·삭제, 무결성 정리. 키를 재발급해도 되돌릴 수 없거나 API 로 제공할 이유가 없는 일이다
 - **관리자 계정의 범용 키로는 구성물 삭제와 백업 실행이 된다** (#1061) — 일반 사용자 키는 `requireAdmin`, MCP 키는 허용 목록이 막는다. 키 종류를 따로 두지 않는다 (사용자 결정 10-17: 관리자가 같은 성격의 키를 또 발급하는 건 어색하다)
 - 새 파괴적 라우트를 만들면 둘 중 어디에 속하는지 정해 `src/tests/apiKeyDestructiveGuard.test.js` 의 `LOGIN_ONLY` 또는 `ADMIN_KEY_OPEN` 에 넣는다
 - 반대로 **구성 작업(서버 등록·수정, 작업판 등 수정, 동기화)은 키로 연다** (#1017) — AI 가 이 저장소를 읽고 서버·작업판을 스스로 등록하는 게 기본 목적이다. 절차는 `docs/AGENT_WORKBOARD_SETUP.md`. 구성용 라우트를 새로 만들면 같은 테스트의 `MUST_STAY_OPEN` 에 넣는다
 - API 키에는 용도가 있다 (#995): `api`(범용, `vcc_`) / `mcp`(MCP 전용, `vccm_`). MCP 키는 `src/constants/apiKeyScopes.js` 의 허용 목록만 통과 (`enforceApiKeyScope`, 전역 인증 직후). **MCP 도구가 새 백엔드 경로를 쓰면 허용 목록에도 넣는다** — `apiKeyScope.test.js` 가 도구 소스와 목록을 양방향으로 대조해 어긋나면 실패한다. 화면 문구는 `frontend/src/utils/apiKeyScope.js`(용도 값은 같은 테스트가 대조)
-- OAuth 콜백은 토큰을 주소에 싣지 않는다 — 그 브라우저의 쿠키에 잠깐 두고 화면이 `POST /api/auth/google/complete` 로 한 번 꺼내 간다. 시작 · 돌아옴 · 전달의 묶음은 `src/middleware/oauthState.js` 한 곳 (#1415)
+- **브라우저 로그인은 서버가 심는 쿠키로 한다** (#1417) — 로그인 토큰을 응답 본문 · 주소로 내보내지 않고, 백엔드는 `Authorization` 헤더를 받지 않는다. 화면의 스크립트는 토큰을 읽지도 싣지도 않고, 로그인 여부는 `GET /api/auth/me` 로 안다. 키 없이 온 쓰기 요청은 화면이 붙이는 `X-VCC-Request: 1` 헤더가 있어야 받는다 — 그래서 **상태를 바꾸는 일을 GET 으로 만들지 않는다**. 요청 판정은 `src/middleware/apiAuth.js`, 쿠키는 `src/middleware/sessionCookie.js` · `src/utils/browserCookie.js`, 검사는 `src/tests/sessionCookie.test.js`
+- Google 로그인의 시작 · 돌아옴 묶음은 `src/middleware/oauthState.js` 한 곳 (#1415). 돌아온 응답이 바로 로그인 쿠키를 심는다
 
 ### 7. Signed URL 정책
 - `/uploads/*` 직접 접근 차단. 미디어는 `/api/files/*` 라우트의 HMAC-SHA256 서명 + 만료시간 검증 후 서빙

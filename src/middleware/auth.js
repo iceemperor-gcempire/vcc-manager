@@ -6,6 +6,10 @@ const rateLimit = require('express-rate-limit');
 const User = require('../models/User');
 const ApiKey = require('../models/ApiKey');
 const { logError } = require('../utils/logError');
+const { readSessionCookie } = require('./sessionCookie');
+
+// 로그인 토큰의 대상 이름 — 쿠키로 옮기기 전(#1417)에 발급한 토큰('vcc-users')은 받지 않는다
+const LOGIN_AUDIENCE = 'vcc-session';
 
 const requireAuth = (req, res, next) => {
   if (!req.user) {
@@ -185,7 +189,7 @@ const generateJWT = (user) => {
     { 
       expiresIn: process.env.JWT_EXPIRES_IN || '7d',
       issuer: 'vcc-manager',
-      audience: 'vcc-users'
+      audience: LOGIN_AUDIENCE
     }
   );
 };
@@ -200,7 +204,7 @@ async function readLoginToken(token) {
   if (!process.env.JWT_SECRET) throw new Error('JWT_SECRET environment variable is required');
   let decoded;
   try {
-    decoded = jwt.verify(token, process.env.JWT_SECRET, { issuer: 'vcc-manager', audience: 'vcc-users', algorithms: ['HS256'] });
+    decoded = jwt.verify(token, process.env.JWT_SECRET, { issuer: 'vcc-manager', audience: LOGIN_AUDIENCE, algorithms: ['HS256'] });
   } catch (error) {
     return { ok: false, reason: error.name === 'TokenExpiredError' ? 'expired' : 'invalid' };
   }
@@ -217,11 +221,12 @@ async function readLoginToken(token) {
   return { ok: true, user, decoded };
 }
 
+// 브라우저의 로그인 — 서버가 심은 쿠키의 토큰을 확인한다 (#1417). 헤더로 온 토큰은 보지 않는다
 const verifyJWT = async (req, res, next) => {
-  const token = req.header('Authorization')?.replace('Bearer ', '');
-  
+  const token = readSessionCookie(req);
+
   if (!token) {
-    return res.status(401).json({ message: 'No token provided' });
+    return res.status(401).json({ message: 'Authentication required' });
   }
   
   let read;
@@ -247,6 +252,7 @@ const verifyJWT = async (req, res, next) => {
   }
 
   req.user = user;
+  req.authMethod = 'cookie';
   req.loginToken = read.decoded;
   next();
 };

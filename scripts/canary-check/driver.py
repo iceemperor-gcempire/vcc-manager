@@ -8,6 +8,8 @@ API = 'http://127.0.0.1:3936/api'; STUB = 'http://127.0.0.1:9936'; MCP = 'http:/
 n = [0]; steps = []
 def raw(method, url, body=None, headers=None, label='', timeout=90, data=None):
     h = dict(headers or {})
+    # 화면이 붙이는 헤더 — 키 없이 보내는 쓰기 요청에 필요하다. bare=True 면 붙이지 않는다 (서버가 거절하는지 볼 때)
+    if url.startswith(API) and not h.pop('__bare__', None): h.setdefault('X-VCC-Request', '1')
     if body is not None: data = json.dumps(body).encode(); h.setdefault('Content-Type', 'application/json')
     req = urllib.request.Request(url, data=data, method=method, headers=h)
     try:
@@ -23,9 +25,14 @@ def raw(method, url, body=None, headers=None, label='', timeout=90, data=None):
     except Exception: return code, txt.decode('utf-8', 'replace'), rh
 def api(method, path, body=None, auth='jwt', label='', **kw):
     h = {}
-    if auth == 'jwt' and 'JWT_TOKEN' in DYN: h['Authorization'] = 'Bearer ' + DYN['JWT_TOKEN']
+    if auth == 'jwt' and 'JWT_TOKEN' in DYN: h['Cookie'] = 'vcc_session=' + DYN['JWT_TOKEN']
     if auth == 'key': h['X-API-Key'] = DYN['API_KEY']
     return raw(method, API + path, body, h, label, **kw)
+def session_of(rh):
+    # 로그인 응답이 심은 쿠키에서 토큰을 꺼낸다 (본문에는 없다)
+    line = next((v for k, v in rh.items() if k.lower() == 'set-cookie' and v.startswith('vcc_session=')), '')
+    return line.split(';')[0].split('=', 1)[1] if line else None
+def as_session(tok): return {'Cookie': 'vcc_session=%s' % tok}
 def mode(m):
     c, _, _ = raw('POST', STUB + '/__mode', {'mode': m}, label='stubmode')
     if c != 200:
@@ -70,28 +77,33 @@ COMPOSE = ['docker', 'compose', '-p', 'vcc-canary', '-f', os.path.join(os.path.d
 verify = subprocess.run(COMPOSE + ['exec', '-T', 'backend', 'node', 'src/scripts/verifyEmail.js', 'canary-admin@example.com', '--apply'], capture_output=True, text=True)
 if verify.returncode != 0:
     print('[canary] 관리자 메일 확인 처리에 실패했다 — 점검이 성립하지 않는다'); sys.exit(2)
-c, r, _ = api('POST', '/auth/signin', {'email': 'canary-admin@example.com', 'password': M['ADMIN_PASSWORD']}, auth=None, label='signin-admin')
-tok = dig(r, 'token') or dig(r, 'data', 'token')
+c, r, rh = api('POST', '/auth/signin', {'email': 'canary-admin@example.com', 'password': M['ADMIN_PASSWORD']}, auth=None, label='signin-admin')
+tok = session_of(rh)
+signin_line = next((v for k, v in rh.items() if k.lower() == 'set-cookie'), '')
+# 로그인 토큰은 본문에 없고, 쿠키는 스크립트가 읽지 못한다
+SESSION_SHAPE = ('token' not in json.dumps(r), 'httponly' in signin_line.lower(), 'samesite=lax' in signin_line.lower())
 if not tok:
     print('[canary] 관리자로 로그인하지 못했다 (%s) — 점검이 성립하지 않는다' % c); sys.exit(2)
 DYN['JWT_TOKEN'] = tok
 # 없앤 가입 헤더를 붙여 가입해 본다 — 붙이든 말든 관리자가 되지 않아야 한다
 c, r, _ = raw('POST', API + '/auth/signup', {'email': 'canary-user@example.com', 'password': M['USER_PASSWORD'], 'confirmPassword': M['USER_PASSWORD'], 'nickname': 'canaryuser'}, {'X-E2E-Admin-Secret': 'anything'}, 'signup-user')
-user_tok = dig(r, 'token') or dig(r, 'data', 'token')
-# 가입만 한 계정은 관리자 기능에 닿지 못한다. 테스트용 명령을 서버에서 실행한 뒤에는 닿는다 (가입 요청으로 관리자가 되는 길은 없다)
-before = raw('GET', API + '/admin/users', None, {'Authorization': 'Bearer %s' % user_tok}, 'user-admin-before')[0] if user_tok else -2
+# 가입만 한 계정은 관리자가 아니다 — 관리자였다면 바로 승인돼 로그인된다. 승인 대기라 로그인이 거절된다(403).
+# 테스트용 명령을 서버에서 실행한 뒤에는 관리자 기능에 닿는다 (가입 요청으로 관리자가 되는 길은 없다)
+before = api('POST', '/auth/signin', {'email': 'canary-user@example.com', 'password': M['USER_PASSWORD']}, auth=None, label='user-signin-before')[0]
 c2, r2, _ = api('POST', '/auth/signup', {'email': 'canary-grant@example.com', 'password': M['USER_PASSWORD'], 'confirmPassword': M['USER_PASSWORD'], 'nickname': 'canarygrant'}, auth=None, label='signup-grant')
-grant_tok = dig(r2, 'token') or dig(r2, 'data', 'token')
 grant = subprocess.run(COMPOSE + ['exec', '-T', '-e', 'ALLOW_TEST_ADMIN=1', 'backend', 'node', 'src/scripts/grantTestAdmin.js', 'canary-grant@example.com', '--apply'], capture_output=True, text=True)
-after = raw('GET', API + '/admin/users', None, {'Authorization': 'Bearer %s' % grant_tok}, 'grant-admin-after')[0]
+# 테스트 관리자는 로그인 화면으로 들어가지 않는다 — 로그인하면 관리자 여부가 ADMIN_EMAILS 기준으로 다시 정해진다.
+# 서버에서 그 계정의 로그인을 직접 발급해 쓴다 (서버에서 명령을 실행할 수 있어야 하는 테스트용 경로)
+MINT = "const mongoose=require('mongoose');const User=require('./src/models/User');const {generateJWT}=require('./src/middleware/auth');(async()=>{await mongoose.connect(process.env.MONGODB_URI);const u=await User.findOne({email:process.argv[1]});if(!u)process.exit(3);process.stdout.write(generateJWT(u));await mongoose.disconnect();})().catch(()=>process.exit(1));"
+grant_tok = subprocess.run(COMPOSE + ['exec', '-T', 'backend', 'node', '-e', MINT, 'canary-grant@example.com'], capture_output=True, text=True).stdout.strip()
+after = raw('GET', API + '/admin/users', None, as_session(grant_tok), 'grant-admin-after')[0]
 refused = subprocess.run(COMPOSE + ['exec', '-T', 'backend', 'node', 'src/scripts/grantTestAdmin.js', 'canary-user@example.com', '--apply'], capture_output=True, text=True)
 # 로그아웃하면 그 전에 받은 토큰이 죽는다
-raw('POST', API + '/auth/logout', {}, {'Authorization': 'Bearer %s' % grant_tok}, 'grant-logout')
-after_logout = raw('GET', API + '/admin/users', None, {'Authorization': 'Bearer %s' % grant_tok}, 'grant-admin-after-logout')[0]
+raw('POST', API + '/auth/logout', {}, as_session(grant_tok), 'grant-logout')
+after_logout = raw('GET', API + '/admin/users', None, as_session(grant_tok), 'grant-admin-after-logout')[0]
 ADMIN_GATE = (before, grant.returncode, after, refused.returncode, after_logout)
 DYN['WRONG_PASSWORD'] = 'CNRYWRONG' + secrets.token_hex(10) + 'a1!'
 api('POST', '/auth/signin', {'email': 'canary-admin@example.com', 'password': DYN['WRONG_PASSWORD']}, auth=None, label='signin-wrong')
-api('POST', '/auth/signin', {'email': 'canary-user@example.com', 'password': M['USER_PASSWORD']}, auth=None, label='signin-user-pending')
 DYN['BAD_BODY'] = 'CNRYBADBODY' + secrets.token_hex(10)
 raw('POST', API + '/auth/signin', None, {'Content-Type': 'application/json'}, 'signin-badjson', data=('{"email":"a@example.com","password":"' + DYN['BAD_BODY'] + '"').encode())
 # B. 키
@@ -207,12 +219,18 @@ if bj:
         time.sleep(2)
 else: print('backup start failed', c)
 # 로그아웃은 그 로그인 하나만 끊는다 — 같은 계정으로 한 번 더 로그인해 그쪽만 로그아웃해 본다
-c, r, _ = api('POST', '/auth/signin', {'email': 'canary-admin@example.com', 'password': M['ADMIN_PASSWORD']}, auth=None, label='signin-admin-second')
-second = dig(r, 'token') or dig(r, 'data', 'token')
-out = raw('POST', API + '/auth/logout', {}, {'Authorization': 'Bearer %s' % second}, 'second-logout')[0] if second else -2
-second_after = raw('GET', API + '/users/profile', None, {'Authorization': 'Bearer %s' % second}, 'second-after-logout')[0] if second else -2
+c, r, rh = api('POST', '/auth/signin', {'email': 'canary-admin@example.com', 'password': M['ADMIN_PASSWORD']}, auth=None, label='signin-admin-second')
+second = session_of(rh)
+out = raw('POST', API + '/auth/logout', {}, as_session(second), 'second-logout')[0] if second else -2
+second_after = raw('GET', API + '/users/profile', None, as_session(second), 'second-after-logout')[0] if second else -2
 first_after = api('GET', '/users/profile', label='first-after-second-logout')[0]
 LOGOUT_SCOPE = (out, second_after, first_after)
+# 브라우저 로그인의 문 (#1417): 로그인 토큰을 헤더로 보내면 받지 않고, 화면 헤더가 없는 쓰기 요청도 받지 않는다. 키로 온 요청은 헤더 없이도 된다
+by_header = raw('GET', API + '/users/profile', None, {'Authorization': 'Bearer %s' % DYN['JWT_TOKEN']}, 'gate-bearer')[0]
+bare_write = raw('PUT', API + '/users/profile', {}, {'Cookie': 'vcc_session=' + DYN['JWT_TOKEN'], '__bare__': 1}, 'gate-bare-write')[0]
+bare_signin = raw('POST', API + '/auth/signin', {'email': 'canary-admin@example.com', 'password': M['ADMIN_PASSWORD']}, {'__bare__': 1}, 'gate-bare-signin')[0]
+key_write = raw('PUT', API + '/users/profile', {}, {'X-API-Key': DYN['API_KEY'], '__bare__': 1}, 'gate-key-write')[0]
+BROWSER_GATE = (by_header, bare_write, bare_signin, key_write != 403 or None)
 # Google 로그인 — 시작한 브라우저와 돌아온 브라우저가 같은지 (제공자에게 가기 전에 우리 쪽에서 끝나는 확인만 본다)
 import http.client, urllib.parse
 def hop(path, cookie=None):
@@ -228,9 +246,7 @@ no_cookie = hop('/auth/google/callback?code=x&state=' + g_state)
 other = hop('/auth/google/callback?code=x&state=' + 'A' * 43, g_pair)
 turned = lambda r: r[0] == 302 and 'error=auth_failed' in r[1]
 with_code = hop('/auth/google?code=x')
-# 맡겨 둔 것이 없는 브라우저는 로그인 토큰을 꺼내 가지 못한다
-empty_take = raw('POST', API + '/auth/google/complete', {}, None, 'google-complete-empty')[0]
-GOOGLE_STATE = (g_code, g_bound, turned(no_cookie), turned(other), turned(with_code) and not with_code[2], empty_take)
+GOOGLE_STATE = (g_code, g_bound, turned(no_cookie), turned(other), turned(with_code) and not with_code[2])
 json.dump(DYN, open(os.path.join(D, 'dynamic.json'), 'w'))
 from collections import Counter
 print('steps', len(steps)); print('codes', sorted(Counter('%s:%s' % (l.split('-')[0], c) for l, c in steps).items()))
@@ -253,7 +269,9 @@ if bst != 'completed': problems.append('백업이 끝나지 않았다')
 if not sid or MCP_OWNER != (401, 401): problems.append('MCP 세션 주인 확인 실패 (키 없이 %s · 다른 키로 %s — 기대 401 · 401)' % (MCP_OWNER if sid else ('?', '?')))
 if LOGOUT_SCOPE != (204, 401, 200): problems.append('로그아웃 범위 확인 실패 (로그아웃 %s · 로그아웃한 토큰 %s · 같은 계정의 다른 토큰 %s — 기대 204 · 401 · 200)' % LOGOUT_SCOPE)
 if ADMIN_GATE != (403, 0, 200, 2, 401): problems.append('관리자 문 확인 실패 (가입만 한 계정 %s · 명령 %s · 명령 뒤 %s · 표시 없이 실행 %s · 로그아웃 뒤 %s — 기대 403 · 0 · 200 · 2 · 401)' % ADMIN_GATE)
-if GOOGLE_STATE != (302, True, True, True, True, 401): problems.append('Google 로그인 확인 실패 (시작 %s · 쿠키와 같은 값 %s · 쿠키 없이 거절 %s · 다른 값 거절 %s · 시작 주소의 code 거절 %s · 맡긴 것 없이 꺼내기 %s — 기대 302 · True · True · True · True · 401)' % GOOGLE_STATE)
+if GOOGLE_STATE != (302, True, True, True, True): problems.append('Google 로그인 확인 실패 (시작 %s · 쿠키와 같은 값 %s · 쿠키 없이 거절 %s · 다른 값 거절 %s · 시작 주소의 code 거절 %s — 기대 302 · True · True · True · True)' % GOOGLE_STATE)
+if SESSION_SHAPE != (True, True, True): problems.append('로그인 응답 확인 실패 (본문에 토큰 없음 %s · HttpOnly %s · SameSite=Lax %s)' % SESSION_SHAPE)
+if BROWSER_GATE[:3] != (401, 403, 403) or BROWSER_GATE[3] is None: problems.append('브라우저 로그인의 문 확인 실패 (헤더로 보낸 토큰 %s · 화면 헤더 없는 쓰기 %s · 화면 헤더 없는 로그인 %s · 키로 온 쓰기가 막힘 %s — 기대 401 · 403 · 403 · 막히지 않음)' % (BROWSER_GATE[0], BROWSER_GATE[1], BROWSER_GATE[2], BROWSER_GATE[3] is None))
 if not any(l == 'forgot-ok' and c == 200 for l, c in steps): problems.append('재설정 메일을 보내지 못했다')
 if problems:
     print('[canary] 점검이 성립하지 않는다: ' + ' · '.join(problems))
