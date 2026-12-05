@@ -164,6 +164,68 @@ describe('다른 탭에서 로그인 상태가 바뀌었을 때', () => {
   });
 });
 
+describe('이 브라우저에 남겨 둔 앞 계정의 작업 내용', () => {
+  const leave = () => window.localStorage.setItem('continueJobData', JSON.stringify({ prompt: 'from A' }));
+  const left = () => window.localStorage.getItem('continueJobData');
+  const comeBack = async () => { await act(async () => { document.dispatchEvent(new Event('visibilitychange')); await new Promise((resolve) => setTimeout(resolve, 10)); }); };
+
+  test('다른 계정이 되면 지운다 — 화면을 새로 열어도 남는 것이다', async () => {
+    authAPI.getProfile.mockImplementationOnce(() => profile('a@example.com'));
+    open();
+    await waitFor(() => expect(screen.getByText('user:a@example.com')).toBeTruthy());
+    leave();
+    authAPI.getProfile.mockImplementation(() => profile('b@example.com'));
+    await comeBack();
+    expect(left()).toBeNull();
+    expect(session.reload).toHaveBeenCalledTimes(1);
+  });
+
+  test('로그아웃 · 로그인 · 로그인이 풀렸을 때도 지운다', async () => {
+    authAPI.getProfile.mockImplementation(() => profile('a@example.com'));
+    authAPI.logout.mockResolvedValue({});
+    open();
+    await waitFor(() => expect(screen.getByText('user:a@example.com')).toBeTruthy());
+    leave();
+    await act(async () => { await auth.logout(); });
+    expect(left()).toBeNull();
+    leave();
+    await act(async () => { await auth.login(); });
+    expect(left()).toBeNull();
+    leave();
+    authAPI.getProfile.mockImplementation(() => rejected(401));
+    window.history.replaceState(null, '', '/login');
+    await comeBack();
+    expect(left()).toBeNull();
+  });
+
+  test('같은 계정으로 다시 확인될 때는 지우지 않는다', async () => {
+    authAPI.getProfile.mockImplementation(() => profile('a@example.com'));
+    open();
+    await waitFor(() => expect(screen.getByText('user:a@example.com')).toBeTruthy());
+    leave();
+    await comeBack();
+    expect(left()).not.toBeNull();
+    window.localStorage.removeItem('continueJobData');
+  });
+});
+
+describe('이 탭이 로그인을 새것으로 바꿨을 때 (비밀번호 변경)', () => {
+  test('그 전에 보낸 확인의 늦은 답이 옛 번호를 되돌리지 않는다', async () => {
+    const slow = deferred();
+    authAPI.getProfile.mockImplementationOnce(() => Promise.resolve({ data: { session: 's-old', user: { id: 'A', email: 'a@example.com' } } }));
+    open();
+    await waitFor(() => expect(screen.getByText('user:a@example.com')).toBeTruthy());
+    authAPI.getProfile.mockImplementationOnce(() => slow.promise);     // 옛 로그인으로 보낸 확인
+    act(() => { unauthorized(); });
+    authAPI.getProfile.mockImplementation(() => Promise.resolve({ data: { session: 's-new', user: { id: 'A', email: 'a@example.com' } } }));
+    await act(async () => { await auth.refreshSession(); });
+    expect(setSessionId).toHaveBeenLastCalledWith('s-new');
+    await act(async () => { slow.resolve({ data: { session: 's-old', user: { id: 'A', email: 'a@example.com' } } }); await slow.promise; await Promise.resolve(); });
+    expect(setSessionId).toHaveBeenLastCalledWith('s-new');
+    expect(queryClient.clear).not.toHaveBeenCalled();
+  });
+});
+
 describe('늦게 온 답', () => {
   test('옛 로그인에 대한 401 이 새 로그인 뒤에 와도 새 로그인을 내보내지 않는다', async () => {
     const slow = deferred();

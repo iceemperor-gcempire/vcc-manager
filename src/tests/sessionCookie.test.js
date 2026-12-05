@@ -305,6 +305,20 @@ describe('로그아웃 · 로그인 확인', () => {
     expect(res.headers['cache-control']).toMatch(/no-store/);
   });
 
+  test('로그아웃 — 화면이 아는 로그인과 쿠키의 로그인이 다르면 끊지 않는다 (다른 탭에서 로그인이 바뀐 화면)', async () => {
+    User.findById.mockResolvedValue(account());
+    const shown = signedIn();
+    const now = signedIn();
+    const res = await request(app()).post('/api/auth/logout').set(...BROWSER).set('X-VCC-Session', shown.sid).set('Cookie', now.cookie);
+    expect(res.status).toBe(409);
+    expect(res.body.code).toBe('session_changed');
+    expect(RevokedToken.updateOne).not.toHaveBeenCalled();
+    expect(res.headers['set-cookie']).toBeUndefined();
+    const ok = await request(app()).post('/api/auth/logout').set(...BROWSER).set('X-VCC-Session', now.sid).set('Cookie', now.cookie);
+    expect(ok.status).toBe(204);
+    expect(RevokedToken.updateOne).toHaveBeenCalledTimes(1);
+  });
+
   test('로그아웃 — 적지 못하면 503 이고 쿠키는 그대로 둔다', async () => {
     const user = account();
     User.findById.mockResolvedValue(user);

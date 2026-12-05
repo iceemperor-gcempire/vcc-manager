@@ -3,7 +3,7 @@ const RevokedToken = require('../models/RevokedToken');
 const passport = require('passport');
 const crypto = require('crypto');
 const rateLimit = require('express-rate-limit');
-const { authRateLimit, generateJWT, readLoginToken, requireAuth, signupRateLimit, verifyJWT } = require('../middleware/auth');
+const { authRateLimit, generateJWT, readLoginToken, requireAuth, sessionIdOf, signupRateLimit, verifyJWT } = require('../middleware/auth');
 const { validate, signupSchema, signinSchema } = require('../utils/validation');
 const User = require('../models/User');
 const Group = require('../models/Group');
@@ -111,6 +111,12 @@ router.post('/logout', async (req, res) => {
   }
   try {
     const read = await readLoginToken(token);
+    // 화면이 아는 로그인과 지금 쿠키의 로그인이 다르면 끊지 않는다 — 다른 탭에서 로그인이 바뀐 화면의 로그아웃 버튼이
+    // 새 로그인을 끊지 못하게 (이 경로는 인증 없이 지나가서 전역 대조를 거치지 않는다)
+    const claimed = req.headers['x-vcc-session'];
+    if (read.ok && claimed !== undefined && claimed !== sessionIdOf(read.decoded.jti)) {
+      return res.status(409).json({ code: 'session_changed', message: '로그인 상태가 바뀌었습니다. 화면을 새로 고칩니다.' });
+    }
     if (read.ok) {
       // 만료 시각에 여유를 둔다 — 서버와 DB 의 시계가 조금 달라도 토큰보다 먼저 지워지지 않게
       const expiresAt = new Date((read.decoded.exp + 300) * 1000);

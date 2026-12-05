@@ -241,8 +241,10 @@ fake_key_logout = raw('POST', API + '/auth/logout', {}, {'Cookie': 'vcc_session=
 # 다른 탭에서 로그인이 바뀐 화면의 쓰기 — 번호가 없거나 다른 로그인의 번호면 받지 않는다
 no_sid_write = raw('PUT', API + '/users/profile', {}, {'Cookie': 'vcc_session=' + DYN['JWT_TOKEN']}, 'gate-nosid-write')[0]
 old_sid_write = raw('PUT', API + '/users/profile', {}, {'Cookie': 'vcc_session=' + DYN['JWT_TOKEN'], 'X-VCC-Session': SIDS.get(second, 'x') or 'x'}, 'gate-oldsid-write')[0]
+# 다른 로그인의 번호를 실은 로그아웃은 지금의 로그인을 끊지 못한다
+old_sid_logout = raw('POST', API + '/auth/logout', {}, {'Cookie': 'vcc_session=' + DYN['JWT_TOKEN'], 'X-VCC-Session': SIDS.get(second, 'x') or 'x'}, 'gate-oldsid-logout')[0]
 still_in = api('GET', '/users/profile', label='gate-still-in')[0]
-BROWSER_GATE = (by_header, bare_write, bare_signin, key_write, bare_read, fake_key_logout, no_sid_write, old_sid_write, still_in)
+BROWSER_GATE = (by_header, bare_write, bare_signin, key_write, bare_read, fake_key_logout, no_sid_write, old_sid_write, old_sid_logout, still_in)
 # Google 로그인 — 시작한 브라우저와 돌아온 브라우저가 같은지 (제공자에게 가기 전에 우리 쪽에서 끝나는 확인만 본다)
 import http.client, urllib.parse
 def hop(path, cookie=None):
@@ -283,7 +285,7 @@ if LOGOUT_SCOPE != (204, 401, 200): problems.append('로그아웃 범위 확인 
 if ADMIN_GATE != (403, 0, 200, 2, 401): problems.append('관리자 문 확인 실패 (가입만 한 계정 %s · 명령 %s · 명령 뒤 %s · 표시 없이 실행 %s · 로그아웃 뒤 %s — 기대 403 · 0 · 200 · 2 · 401)' % ADMIN_GATE)
 if GOOGLE_STATE != (302, True, True, True, True): problems.append('Google 로그인 확인 실패 (시작 %s · 쿠키와 같은 값 %s · 쿠키 없이 거절 %s · 다른 값 거절 %s · 시작 주소의 code 거절 %s — 기대 302 · True · True · True · True)' % GOOGLE_STATE)
 if SESSION_SHAPE != (True, True, True): problems.append('로그인 응답 확인 실패 (본문에 토큰 없음 %s · HttpOnly %s · SameSite=Lax %s)' % SESSION_SHAPE)
-if BROWSER_GATE != (401, 403, 403, 200, 403, 403, 409, 409, 200): problems.append('브라우저 로그인의 문 확인 실패 (헤더로 보낸 토큰 %s · 화면 헤더 없는 쓰기 %s · 화면 헤더 없는 로그인 %s · 키로 온 쓰기 %s · 화면 헤더 없는 읽기 %s · 가짜 키 헤더로 로그아웃 %s · 번호 없는 쓰기 %s · 다른 로그인의 번호로 쓰기 %s · 그 뒤 로그인 상태 %s — 기대 401 · 403 · 403 · 200 · 403 · 403 · 409 · 409 · 200)' % BROWSER_GATE)
+if BROWSER_GATE != (401, 403, 403, 200, 403, 403, 409, 409, 409, 200): problems.append('브라우저 로그인의 문 확인 실패 (헤더로 보낸 토큰 %s · 화면 헤더 없는 쓰기 %s · 화면 헤더 없는 로그인 %s · 키로 온 쓰기 %s · 화면 헤더 없는 읽기 %s · 가짜 키 헤더로 로그아웃 %s · 번호 없는 쓰기 %s · 다른 로그인의 번호로 쓰기 %s · 다른 로그인의 번호로 로그아웃 %s · 그 뒤 로그인 상태 %s — 기대 401 · 403 · 403 · 200 · 403 · 403 · 409 · 409 · 409 · 200)' % BROWSER_GATE)
 if not any(l == 'forgot-ok' and c == 200 for l, c in steps): problems.append('재설정 메일을 보내지 못했다')
 if problems:
     print('[canary] 점검이 성립하지 않는다: ' + ' · '.join(problems))

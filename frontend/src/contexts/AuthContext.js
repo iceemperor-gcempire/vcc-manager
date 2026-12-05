@@ -9,6 +9,12 @@ import { queryClient } from '../App';
 
 const AuthContext = createContext();
 
+/**
+ * 계정이 바뀌거나 로그인이 끝날 때, 이 브라우저에 남겨 둔 앞 계정의 작업 내용을 지운다.
+ * (작업 이어 하기에 쓰려고 저장소에 둔 입력 — 화면을 새로 열어도 남는다. 보기 방식 같은 기기 설정은 지우지 않는다)
+ */
+const dropAccountLeftovers = () => { try { window.localStorage.removeItem('continueJobData'); } catch { /* 저장소를 못 쓰는 환경 */ } };
+
 /** 화면을 통째로 새로 연다 — 테스트가 바꿔 끼울 수 있게 객체에 둔다 */
 export const session = { reload: () => window.location.reload() };
 
@@ -43,7 +49,7 @@ export function AuthProvider({ children }) {
       if (generation.current !== mine) return 'stale';
       const next = response.data.user;
       // 다른 계정이 됐다(다른 탭에서 로그인) — 앞 계정의 화면(열어 둔 확인창 · 입력 · 캐시)을 하나도 남기지 않고 새로 연다
-      if (shownId.current && next?.id && shownId.current !== next.id) { session.reload(); return 'stale'; }
+      if (shownId.current && next?.id && shownId.current !== next.id) { dropAccountLeftovers(); session.reload(); return 'stale'; }
       shownId.current = next?.id || null;
       setSessionId(response.data.session);
       setUser(next);
@@ -52,7 +58,7 @@ export function AuthProvider({ children }) {
       if (error.response?.status !== 401) throw error;
       if (generation.current !== mine) return 'stale';
       // 로그인이 풀렸다 — 앞 계정의 화면 데이터를 남기지 않는다 (다음에 누가 로그인하든)
-      if (shownId.current) queryClient.clear();
+      if (shownId.current) { queryClient.clear(); dropAccountLeftovers(); }
       shownId.current = null;
       setSessionId(null);
       setUser(null);
@@ -92,6 +98,7 @@ export function AuthProvider({ children }) {
     generation.current += 1;
     shownId.current = null;   // 방금 이 탭에서 로그인했다 — 계정이 달라도 '다른 탭에서 바뀐 것'이 아니다
     queryClient.clear();
+    dropAccountLeftovers();
     const answer = await ask();
     if (answer === 'out') throw new Error('로그인 상태를 확인하지 못했습니다');
   };
@@ -117,6 +124,16 @@ export function AuthProvider({ children }) {
     setSessionId(null);
     setUser(null);
     queryClient.clear();
+    dropAccountLeftovers();
+  };
+
+  /**
+   * 이 탭이 로그인을 새것으로 바꿨다(비밀번호 변경) — 그 전에 보낸 확인의 답은 버리고 새 로그인의 번호를 받아 온다.
+   * 계정은 그대로라 화면 데이터는 건드리지 않는다
+   */
+  const refreshSession = async () => {
+    generation.current += 1;
+    try { await ask(); } catch { /* 확인하지 못했다 — 다음 요청의 409 가 다시 묻게 한다 */ }
   };
 
   const updateProfile = (updatedUser) => {
@@ -131,6 +148,7 @@ export function AuthProvider({ children }) {
     login,
     logout,
     clearLocalSession,
+    refreshSession,
     updateProfile,
     isAuthenticated: !!user,
     isAdmin: user?.isAdmin || false
