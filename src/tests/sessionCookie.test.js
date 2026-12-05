@@ -322,6 +322,16 @@ describe('로그아웃 · 로그인 확인', () => {
     expect(RevokedToken.updateOne).toHaveBeenCalledTimes(1);
   });
 
+  test('로그아웃 — 승인 대기가 된 계정은 번호 없이도 로그아웃된다 (번호를 받을 길이 없다)', async () => {
+    const user = account({ approvalStatus: 'pending' });
+    User.findById.mockResolvedValue(user);
+    const held = signedIn(user);
+    expect((await request(app()).get('/api/auth/me').set('Cookie', held.cookie)).status).toBe(403);
+    const res = await request(app()).post('/api/auth/logout').set(...BROWSER).set('Cookie', held.cookie);
+    expect(res.status).toBe(204);
+    expect(RevokedToken.updateOne).toHaveBeenCalledTimes(1);
+  });
+
   test('로그아웃 — 적지 못하면 503 이고 쿠키는 그대로 둔다', async () => {
     const user = account();
     User.findById.mockResolvedValue(user);

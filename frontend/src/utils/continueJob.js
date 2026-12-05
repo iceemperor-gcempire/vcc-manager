@@ -1,6 +1,6 @@
 // '계속하기' / '다른 작업판으로 이어가기' 페이로드 생성 (#792).
 //
-// 이 페이로드는 localStorage('continueJobData') 를 거쳐 ImageGeneration 이 소비한다.
+// 이 페이로드는 sessionStorage('continueJobData') 를 거쳐 ImageGeneration 이 소비한다.
 // 진입점이 두 곳(JobHistoryPanel · pages/JobHistory)이고 각자 객체를 직접 조립하다가,
 // #762 수정이 한쪽에만 적용되어 같은 버그가 다른 경로에 남았다. 계약을 여기 한 곳에 모은다.
 //
@@ -54,32 +54,40 @@ export function buildWorkboardPickerContinue(job) {
   return { inputData: job.inputData, fromJobHistory: true };
 }
 
-// 이 저장 내용은 계정의 것이다 (#1417) — 브라우저 저장소는 계정을 가리지 않고 탭이 함께 쓰므로, 누가 둔 것인지 적어 두고
-// 그 계정일 때만 읽는다. 다른 탭에 남은 앞 계정의 화면이 뒤늦게 써 넣어도, 지금 계정에는 보이지 않는다.
+// 이 저장 내용은 계정의 것이고, 한 탭 안에서 화면을 옮기는 동안만 필요하다 (#1417).
+// - 탭마다 따로인 sessionStorage 에 둔다: 브라우저의 다른 탭 · 다음 사용자가 읽을 수 없고, 탭을 닫으면 사라진다.
+//   (전에는 모든 탭이 함께 쓰는 localStorage 에 두어, 다른 탭에 남은 앞 계정의 화면이 써 넣은 것이 남았다)
+// - 누가 둔 것인지 적어 두고 그 계정일 때만 읽는다: 한 탭에서 계정이 바뀌어 화면을 새로 연 경우.
 // 규칙: 이 키는 여기 함수로만 읽고 쓴다 (검사: frontend/src/utils/continueJob.owner.test.js)
+const store = () => window.sessionStorage;
+// 전에 localStorage 에 두던 것은 읽지 않고 지운다
+try { window.localStorage.removeItem(KEY); } catch { /* 저장소를 못 쓰는 환경 */ }
+
 let owner = null;
 /** 지금 화면의 계정 — AuthContext 가 넣는다. 없으면(로그인 전) 읽지도 쓰지도 않는다 */
 export function setContinueJobOwner(id) { owner = id ? String(id) : null; }
 
+/** 저장하지 못해도(용량 · 저장소를 못 쓰는 환경) 던지지 않는다 — 화면 이동을 막지 않는다. 이어 하기 입력만 빠진다 */
 export function storeContinueJobData(payload) {
-  if (!owner) return;
-  localStorage.setItem(KEY, JSON.stringify({ ...payload, owner }));
+  if (!owner) return false;
+  try { store().setItem(KEY, JSON.stringify({ ...payload, owner })); return true; } catch { return false; }
 }
 
 /** 지금 계정이 둔 내용만 돌려준다. 남의 것 · 주인이 적히지 않은 것 · 깨진 것은 지우고 null */
 export function readContinueJobData() {
-  const raw = localStorage.getItem(KEY);
+  let raw = null;
+  try { raw = store().getItem(KEY); } catch { return null; }
   if (!raw) return null;
   try {
     const { owner: storedOwner, ...payload } = JSON.parse(raw);
     if (owner && storedOwner === owner) return payload;
   } catch { /* 깨진 값 */ }
-  localStorage.removeItem(KEY);
+  clearContinueJobData();
   return null;
 }
 
 export function clearContinueJobData() {
-  try { localStorage.removeItem(KEY); } catch { /* 저장소를 못 쓰는 환경 */ }
+  try { store().removeItem(KEY); } catch { /* 저장소를 못 쓰는 환경 */ }
 }
 
 // 옛 작업은 값을 inputData 최상위에 두었다. 지금 작업도 백엔드가 aiModel · imageSize 를 최상위에 적는다 (#1174 · #1221).

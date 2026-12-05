@@ -165,8 +165,8 @@ describe('다른 탭에서 로그인 상태가 바뀌었을 때', () => {
 });
 
 describe('이 브라우저에 남겨 둔 앞 계정의 작업 내용', () => {
-  const leave = () => window.localStorage.setItem('continueJobData', JSON.stringify({ prompt: 'from A' }));
-  const left = () => window.localStorage.getItem('continueJobData');
+  const leave = () => window.sessionStorage.setItem('continueJobData', JSON.stringify({ prompt: 'from A' }));
+  const left = () => window.sessionStorage.getItem('continueJobData');
   const comeBack = async () => { await act(async () => { document.dispatchEvent(new Event('visibilitychange')); await new Promise((resolve) => setTimeout(resolve, 10)); }); };
 
   test('다른 계정이 되면 지운다 — 화면을 새로 열어도 남는 것이다', async () => {
@@ -205,7 +205,7 @@ describe('이 브라우저에 남겨 둔 앞 계정의 작업 내용', () => {
     leave();
     await comeBack();
     expect(left()).not.toBeNull();
-    window.localStorage.removeItem('continueJobData');
+    window.sessionStorage.removeItem('continueJobData');
   });
 });
 

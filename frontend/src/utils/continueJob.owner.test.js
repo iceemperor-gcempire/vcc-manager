@@ -4,9 +4,9 @@ import path from 'node:path';
 import { setContinueJobOwner, storeContinueJobData, readContinueJobData, clearContinueJobData } from './continueJob';
 
 // 이어 하기용으로 브라우저에 두는 작업 입력은 계정의 것이다 (#1417).
-// 브라우저 저장소는 계정을 가리지 않고 탭이 함께 쓴다 — 누가 둔 것인지 적어 두고 그 계정일 때만 읽는다.
+// 탭마다 따로인 저장소에 두고(다른 탭 · 다음 사용자가 읽지 못한다), 누가 둔 것인지 적어 그 계정일 때만 읽는다.
 const KEY = 'continueJobData';
-beforeEach(() => { localStorage.clear(); setContinueJobOwner(null); });
+beforeEach(() => { sessionStorage.clear(); localStorage.clear(); setContinueJobOwner(null); });
 
 describe('이어 하기 데이터의 주인', () => {
   test('둔 계정이 읽으면 그대로 돌려준다 (주인 표시는 빼고)', () => {
@@ -20,30 +20,43 @@ describe('이어 하기 데이터의 주인', () => {
     storeContinueJobData({ inputData: { prompt: 'from A' } });
     setContinueJobOwner('B');
     expect(readContinueJobData()).toBeNull();
-    expect(localStorage.getItem(KEY)).toBeNull();
+    expect(sessionStorage.getItem(KEY)).toBeNull();
   });
 
   test('주인이 적히지 않은 옛 값 · 깨진 값은 주지 않고 지운다', () => {
     setContinueJobOwner('A');
-    localStorage.setItem(KEY, JSON.stringify({ inputData: { prompt: 'old' } }));
+    sessionStorage.setItem(KEY, JSON.stringify({ inputData: { prompt: 'old' } }));
     expect(readContinueJobData()).toBeNull();
-    localStorage.setItem(KEY, '{broken');
+    sessionStorage.setItem(KEY, '{broken');
     expect(readContinueJobData()).toBeNull();
-    expect(localStorage.getItem(KEY)).toBeNull();
+    expect(sessionStorage.getItem(KEY)).toBeNull();
   });
 
   test('로그인 전에는 읽지도 쓰지도 않는다', () => {
     storeContinueJobData({ inputData: { prompt: 'p' } });
-    expect(localStorage.getItem(KEY)).toBeNull();
-    localStorage.setItem(KEY, JSON.stringify({ owner: 'A', inputData: {} }));
+    expect(sessionStorage.getItem(KEY)).toBeNull();
+    sessionStorage.setItem(KEY, JSON.stringify({ owner: 'A', inputData: {} }));
     expect(readContinueJobData()).toBeNull();
+  });
+
+  test('모든 탭이 함께 쓰는 저장소에는 두지 않는다', () => {
+    setContinueJobOwner('A');
+    expect(storeContinueJobData({ inputData: { prompt: 'p' } })).toBe(true);
+    expect(localStorage.getItem(KEY)).toBeNull();
+    expect(sessionStorage.getItem(KEY)).toContain('"owner":"A"');
+  });
+
+  test('저장하지 못해도 던지지 않는다 — 화면 이동을 막지 않는다', () => {
+    setContinueJobOwner('A');
+    const circular = {}; circular.self = circular;
+    expect(storeContinueJobData(circular)).toBe(false);
   });
 
   test('지우기', () => {
     setContinueJobOwner('A');
     storeContinueJobData({ inputData: {} });
     clearContinueJobData();
-    expect(localStorage.getItem(KEY)).toBeNull();
+    expect(sessionStorage.getItem(KEY)).toBeNull();
   });
 });
 

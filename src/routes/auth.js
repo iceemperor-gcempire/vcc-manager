@@ -114,7 +114,9 @@ router.post('/logout', async (req, res) => {
     // 화면이 아는 로그인과 지금 쿠키의 로그인이 다르면 끊지 않는다 — 다른 탭에서 로그인이 바뀐 화면의 로그아웃 버튼이
     // 새 로그인을 끊지 못하게 (이 경로는 인증 없이 지나가서 전역 대조를 거치지 않는다). 다른 쓰기와 같이 번호가 없어도 끊지 않는다
     const claimed = req.headers['x-vcc-session'];
-    if (read.ok && claimed !== sessionIdOf(read.decoded.jti)) {
+    // 승인 대기 · 거절 계정은 번호를 받을 길이 없다(/auth/me 가 403) — 그 계정은 번호 없이 로그아웃할 수 있게 둔다
+    const mustMatch = read.ok && read.user.approvalStatus === 'approved';
+    if (mustMatch && claimed !== sessionIdOf(read.decoded.jti)) {
       return res.status(409).json({ code: 'session_changed', message: '로그인 상태가 바뀌었습니다. 화면을 새로 고칩니다.' });
     }
     if (read.ok) {
