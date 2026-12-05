@@ -11,6 +11,7 @@ const { sendPasswordResetEmail } = require('../services/emailService');
 const { isValidPassword, PASSWORD_POLICY_MESSAGE } = require('../utils/passwordPolicy');
 const { errorMessage, logError } = require('../utils/logError');
 const { startOAuthState, checkOAuthState, leaveLoginHandoff, takeLoginHandoff } = require('../middleware/oauthState');
+const { googleLoginEnabled, requireGoogleLogin } = require('../config/googleLogin');
 const router = express.Router();
 
 // Rate limit for forgot password - 3 requests per hour per IP
@@ -29,6 +30,9 @@ const rejectGoogleReturn = (req, res) => {
   const frontendUrl = process.env.FRONTEND_URL || 'http://localhost:3001';
   res.redirect(`${frontendUrl}/login?error=auth_failed`);
 };
+
+// Google 값을 넣지 않은 설치본에서는 아래 세 경로가 없는 것처럼 답한다 (#1416)
+router.use('/google', requireGoogleLogin);
 
 router.get('/google',
   startOAuthState(rejectGoogleReturn),
@@ -293,6 +297,8 @@ router.get('/check-nickname/:nickname', async (req, res) => {
 router.get('/status', (req, res) => {
   const isAuth = !!req.user;
   res.json({
+    // 로그인 · 가입 화면이 Google 버튼을 보일지 정한다 (#1416)
+    googleLogin: googleLoginEnabled(),
     authenticated: isAuth,
     user: isAuth ? {
       id: req.user._id,

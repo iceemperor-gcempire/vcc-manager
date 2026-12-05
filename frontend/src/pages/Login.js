@@ -6,7 +6,6 @@ import {
   Button,
   Box,
   TextField,
-  Divider,
   Link,
   Alert,
   InputAdornment,
@@ -15,7 +14,6 @@ import {
 } from '@mui/material';
 import { useTheme } from '@mui/material/styles';
 import {
-  Google as GoogleIcon,
   Visibility,
   VisibilityOff,
   Email,
@@ -27,6 +25,7 @@ import { useMutation } from '@tanstack/react-query';
 import toast from 'react-hot-toast';
 import { authAPI } from '../services/api';
 import { useAuth } from '../contexts/AuthContext';
+import GoogleLoginButton from '../components/auth/GoogleLoginButton';
 import AuthLayout, { AuthTitle } from '../components/auth/AuthLayout';
 
 function Login() {
@@ -105,10 +104,6 @@ function Login() {
           toast.error(errorData?.message || '로그인 실패');
         }
       } });
-
-  const handleGoogleLogin = () => {
-    window.location.href = '/api/auth/google';
-  };
 
   const onSubmit = (data) => {
     signinMutation.mutate(data);
@@ -220,23 +215,7 @@ function Login() {
             </Button>
           </form>
 
-          <Divider sx={{ my: 3 }}>
-            <Typography variant="body2" color="text.secondary" sx={{ whiteSpace: 'nowrap' }}>
-              또는
-            </Typography>
-          </Divider>
-
-          {/* Google Login */}
-          <Button
-            fullWidth
-            variant="outlined"
-            size="large"
-            startIcon={<GoogleIcon />}
-            onClick={handleGoogleLogin}
-            sx={{ mb: 3, py: 1.5 }}
-          >
-            Google로 로그인
-          </Button>
+          <GoogleLoginButton label="Google로 로그인" />
 
           {/* Sign Up Link */}
           <Box textAlign="center">
