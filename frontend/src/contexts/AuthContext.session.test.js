@@ -116,6 +116,19 @@ describe('다른 탭에서 로그인 상태가 바뀌었을 때', () => {
     expect(setSessionId).not.toHaveBeenCalledWith('s-b');
   });
 
+  test('다른 계정이 된 화면에 머물러 있으면(이탈 확인에서 머무르기) 다음 신호 때 다시 새로 열기를 시도한다 — 번호는 끝까지 받지 않는다', async () => {
+    authAPI.getProfile.mockImplementationOnce(() => Promise.resolve({ data: { session: 's-a', user: { id: 'A', email: 'a@example.com' } } }));
+    open();
+    await waitFor(() => expect(screen.getByText('user:a@example.com')).toBeTruthy());
+    setSessionId.mockClear();
+    authAPI.getProfile.mockImplementation(() => Promise.resolve({ data: { session: 's-b', user: { id: 'B', email: 'b@example.com' } } }));
+    await comeBack();
+    await comeBack();
+    expect(session.reload).toHaveBeenCalledTimes(2);
+    expect(setSessionId).not.toHaveBeenCalled();
+    expect(screen.getByText('user:a@example.com')).toBeTruthy();
+  });
+
   test('같은 계정의 새 로그인(비밀번호를 바꾼 뒤 등)이면 번호만 바꾼다', async () => {
     authAPI.getProfile.mockImplementationOnce(() => Promise.resolve({ data: { session: 's-1', user: { id: 'A', email: 'a@example.com' } } }));
     open();

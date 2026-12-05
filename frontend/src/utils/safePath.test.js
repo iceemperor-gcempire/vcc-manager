@@ -7,10 +7,19 @@ describe('safePath', () => {
     expect(safePath(path)).toBe(expected);
   });
 
-  test.each([undefined, null, '', 5, {}, 'projects', 'https://evil.example.com/x', '//evil.example.com', '/\\evil.example.com', '/\t/evil.example.com', 'javascript:alert(1)'])(
+  test.each([undefined, null, '', 5, {}, 'projects', 'https://evil.example.com/x', '//evil.example.com', '/\\evil.example.com', '/\t/evil.example.com', 'javascript:alert(1)', '/.//evil.example.com', '/x/..//evil.example.com', '/%2e//evil.example.com', '/./\\evil.example.com'])(
     '%s → 기본 주소', (path) => {
       expect(safePath(path)).toBe('/dashboard');
     });
+
+  test('돌려준 주소는 다시 넣어도 같은 주소다 — 그대로 주소로 써도 우리 사이트 안이다', () => {
+    for (const path of ['/projects', '/a/../b', '/a/./b?x=1', '/.//evil.example.com', '/x/..//evil.example.com']) {
+      const out = safePath(path);
+      expect(new URL(out, window.location.origin).origin).toBe(window.location.origin);
+      expect(out.startsWith('//')).toBe(false);
+      expect(safePath(out)).toBe(out);
+    }
+  });
 
   test('기본 주소를 바꿀 수 있다', () => { expect(safePath(undefined, '/home')).toBe('/home'); });
 });

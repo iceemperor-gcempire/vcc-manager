@@ -76,8 +76,8 @@ export function AuthProvider({ children }) {
       const next = response.data.user;
       const nextId = next?.id ? String(next.id) : null;
       // 묶인 계정과 다르다(다른 탭에서 로그인) — 이 문서에 들이지 않고 새로 연다
+      // (끝났다고 표시하지 않는다 — 이탈 확인에서 머무르기를 누르면, 다음 신호 때 다시 새로 열기를 시도한다)
       if (boundId.current && nextId !== boundId.current) {
-        ended.current = true;
         dropAccountLeftovers();
         session.reload();
         return 'stale';
