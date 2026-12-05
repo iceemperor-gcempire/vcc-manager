@@ -27,6 +27,7 @@ import { authAPI } from '../services/api';
 import { useAuth } from '../contexts/AuthContext';
 import GoogleLoginButton from '../components/auth/GoogleLoginButton';
 import AuthLayout, { AuthTitle } from '../components/auth/AuthLayout';
+import { safePath } from '../utils/safePath';
 
 function Login() {
   const theme = useTheme();
@@ -35,7 +36,8 @@ function Login() {
   const location = useLocation();
   const { login } = useAuth();
 
-  const from = location.state?.from?.pathname || '/dashboard';
+  // 우리 화면의 경로만 — 꼴이 이상한 주소로는 돌아가지 않는다
+  const from = safePath(location.state?.from?.pathname);
   
   // URL 파라미터에서 오류 확인 (Google OAuth 리디렉션용)
   React.useEffect(() => {

@@ -146,7 +146,9 @@ describe('다른 탭에서 로그인 상태가 바뀌었을 때', () => {
     expect(screen.getByText('anonymous')).toBeTruthy();
     // 앞 계정의 화면 데이터를 남기지 않는다 — 다음에 누가 로그인하든
     expect(queryClient.clear).toHaveBeenCalledTimes(1);
-    expect(setSessionId).toHaveBeenLastCalledWith(null);
+    // 번호는 지우지 않는다 — 새로 열리기 전까지 이 화면의 요청은 앞 계정의 번호를 실은 채 나가 서버가 거절한다
+    expect(setSessionId).not.toHaveBeenCalledWith(null);
+    expect(session.leave).toHaveBeenCalledTimes(1);
   });
 
   test('묻는 중에 또 신호가 오면 끝난 뒤 한 번 더 묻는다 — 나중 신호를 삼키지 않는다', async () => {
@@ -305,6 +307,51 @@ describe('로그인이 끝나거나 바뀌면 화면을 새로 연다 — 앞 �
     await waitFor(() => expect(screen.getByText('anonymous')).toBeTruthy());
     await act(async () => { document.dispatchEvent(new Event('visibilitychange')); await new Promise((resolve) => setTimeout(resolve, 10)); });
     expect(session.leave).not.toHaveBeenCalled();
+  });
+});
+
+describe('한 화면은 한 계정의 것이다 — 새로 열리기 전까지 다른 계정을 들이지 않는다', () => {
+  const comeBack = async () => { await act(async () => { document.dispatchEvent(new Event('visibilitychange')); await new Promise((resolve) => setTimeout(resolve, 10)); }); };
+
+  test('로그인이 풀린 뒤 화면에 머물러 있어도(이탈 확인에서 머무르기), 그 뒤 다른 계정의 번호를 받지 않는다', async () => {
+    authAPI.getProfile.mockImplementationOnce(() => Promise.resolve({ data: { session: 's-a', user: { id: 'A', email: 'a@example.com' } } }));
+    open();
+    await waitFor(() => expect(screen.getByText('user:a@example.com')).toBeTruthy());
+    authAPI.getProfile.mockImplementationOnce(() => rejected(401));
+    await act(async () => { unauthorized(); await new Promise((resolve) => setTimeout(resolve, 10)); });
+    expect(session.leave).toHaveBeenCalledTimes(1);          // 새로 열려고 했다 — 테스트에서는 화면이 그대로 남는다
+    setSessionId.mockClear(); authAPI.getProfile.mockClear();
+    authAPI.getProfile.mockImplementation(() => Promise.resolve({ data: { session: 's-b', user: { id: 'B', email: 'b@example.com' } } }));
+    await comeBack();
+    act(() => { unauthorized(); });
+    await act(async () => { await auth.refreshSession(); });
+    expect(setSessionId).not.toHaveBeenCalled();             // 번호를 지우지도, B 의 것으로 바꾸지도 않는다
+    expect(authAPI.getProfile).not.toHaveBeenCalled();       // 끝난 화면은 더 묻지 않는다
+    expect(screen.getByText('anonymous')).toBeTruthy();
+  });
+
+  test('로그아웃한 뒤에도 같다', async () => {
+    authAPI.getProfile.mockImplementationOnce(() => Promise.resolve({ data: { session: 's-a', user: { id: 'A', email: 'a@example.com' } } }));
+    authAPI.logout.mockResolvedValue({});
+    open();
+    await waitFor(() => expect(screen.getByText('user:a@example.com')).toBeTruthy());
+    await act(async () => { await auth.logout(); });
+    setSessionId.mockClear();
+    authAPI.getProfile.mockImplementation(() => Promise.resolve({ data: { session: 's-b', user: { id: 'B', email: 'b@example.com' } } }));
+    await comeBack();
+    expect(setSessionId).not.toHaveBeenCalled();
+    act(() => { auth.login('/dashboard'); });
+    expect(session.enter).toHaveBeenCalledWith('/dashboard');
+    expect(setSessionId).not.toHaveBeenCalled();
+  });
+
+  test('비밀번호를 바꾼 뒤 번호를 받아 오다 로그인이 풀려 있으면 화면을 끝낸다', async () => {
+    authAPI.getProfile.mockImplementationOnce(() => Promise.resolve({ data: { session: 's-a', user: { id: 'A', email: 'a@example.com' } } }));
+    open();
+    await waitFor(() => expect(screen.getByText('user:a@example.com')).toBeTruthy());
+    authAPI.getProfile.mockImplementation(() => rejected(401));
+    await act(async () => { await auth.refreshSession(); });
+    expect(session.leave).toHaveBeenCalledTimes(1);
   });
 });
 

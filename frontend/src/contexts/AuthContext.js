@@ -3,6 +3,7 @@ import toast from 'react-hot-toast';
 import { authAPI, setSessionId, setUnauthorizedHandler } from '../services/api';
 import { queryClient } from '../App';
 import { setContinueJobOwner, clearContinueJobData } from '../utils/continueJob';
+import { safePath } from '../utils/safePath';
 
 // 로그인 상태 (#1417).
 // 로그인은 서버가 심은 쿠키로 하고, 화면의 스크립트는 그 쿠키를 읽지 못한다.
@@ -38,57 +39,68 @@ export function useAuth() {
 export function AuthProvider({ children }) {
   const [user, setUser] = useState(null);
   const [loading, setLoading] = useState(true);
-  // 로그인 상태를 바꾼 횟수 — 묻는 사이에 상태가 바뀌었으면(로그인 · 로그아웃) 늦게 온 답은 버린다
+  // 로그인 상태를 바꾼 횟수 — 묻는 사이에 상태가 바뀌었으면 늦게 온 답은 버린다
   const generation = useRef(0);
   const recheck = useRef(null);
-
-  // 지금 화면이 보여 주는 계정 — 다른 탭에서 계정이 바뀐 것을 알아채는 데 쓴다
-  const shownId = useRef(null);
-  // 이 화면이 열린 뒤로 누군가의 화면을 보여 준 적이 있는지 — 있으면 새 로그인 뒤에 화면을 새로 연다
-  const hadUser = useRef(false);
   // 다시 묻는 중에 또 신호가 왔으면 끝난 뒤 한 번 더 묻는다 (나중 신호를 삼키지 않는다)
   const again = useRef(false);
 
+  // **이 화면(문서)은 한 계정의 것이다.** 처음 누군가의 화면을 보여 준 뒤로는 그 계정에 묶이고, 문서가 닫힐 때까지 바뀌지 않는다.
+  // - 다른 계정이 됐거나 로그인이 풀렸으면 화면을 새로 연다. 이 문서에 다른 계정을 들이지 않는다
+  // - 새로 열리기 전까지(이탈 확인에서 '머무르기'를 눌러도) 이 문서의 요청은 묶인 계정의 로그인 번호를 그대로 싣는다 —
+  //   그 사이 누가 로그인했든 서버가 받지 않는다. 그래서 번호를 지우거나 남의 번호로 바꾸지 않는다
+  const boundId = useRef(null);
+  // 묶인 계정의 로그인이 끝났다 — 이 문서는 더 쓰지 않는다 (새로 여는 중)
+  const ended = useRef(false);
+
+  /** 이 문서를 끝낸다 — 앞 계정의 화면 데이터와 남겨 둔 작업 내용을 지우고 로그인 화면으로 새로 연다 */
+  const end = () => {
+    ended.current = true;
+    generation.current += 1;
+    setUser(null);
+    queryClient.clear();
+    dropAccountLeftovers();
+    session.leave();
+  };
+
   /**
    * 서버에 물어 사용자를 채운다. 그 밖의 실패(연결 · 5xx)는 던진다.
-   * @returns {Promise<'in'|'out'|'stale'>} 로그인돼 있다 / 아니다(401) / 묻는 사이에 로그인 상태가 바뀌어 이 답은 버렸다
+   * @returns {Promise<'in'|'out'|'stale'>} 로그인돼 있다 / 아니다(401) / 이 답은 쓰지 않았다(묻는 사이 상태가 바뀜 · 문서를 새로 여는 중)
    */
   const ask = async () => {
+    if (ended.current) return 'stale';
     const mine = generation.current;
     try {
       const response = await authAPI.getProfile();
-      if (generation.current !== mine) return 'stale';
+      if (generation.current !== mine || ended.current) return 'stale';
       const next = response.data.user;
-      // 다른 계정이 됐다(다른 탭에서 로그인) — 앞 계정의 화면(열어 둔 확인창 · 입력 · 캐시)을 하나도 남기지 않고 새로 연다
-      if (shownId.current && next?.id && shownId.current !== next.id) { dropAccountLeftovers(); session.reload(); return 'stale'; }
-      shownId.current = next?.id || null;
-      if (shownId.current) hadUser.current = true;
-      setContinueJobOwner(shownId.current);
-      setSessionId(response.data.session);
+      const nextId = next?.id ? String(next.id) : null;
+      // 묶인 계정과 다르다(다른 탭에서 로그인) — 이 문서에 들이지 않고 새로 연다
+      if (boundId.current && nextId !== boundId.current) {
+        ended.current = true;
+        dropAccountLeftovers();
+        session.reload();
+        return 'stale';
+      }
+      if (nextId) boundId.current = nextId;
+      setContinueJobOwner(nextId);
+      setSessionId(response.data.session);   // 같은 계정의 새 로그인이면 번호만 바뀐다
       setUser(next);
       return 'in';
     } catch (error) {
       if (error.response?.status !== 401) throw error;
-      if (generation.current !== mine) return 'stale';
-      // 로그인이 풀렸다 — 앞 계정의 화면 데이터를 남기지 않는다 (다음에 누가 로그인하든)
-      if (shownId.current) { queryClient.clear(); dropAccountLeftovers(); }
-      shownId.current = null;
-      setSessionId(null);
-      setUser(null);
+      if (generation.current !== mine || ended.current) return 'stale';
+      // 묶인 계정의 로그인이 풀렸다 — 문서를 끝낸다. 아무도 쓰지 않던 문서(로그인 화면)는 그대로 둔다
+      if (boundId.current) end(); else setUser(null);
       return 'out';
     }
   };
 
   /** 로그인 상태를 다시 묻는다 — 겹치면 하나로, 묻는 중에 온 신호는 끝난 뒤 한 번 더 */
   const recheckNow = () => {
+    if (ended.current) return;
     if (recheck.current) { again.current = true; return; }
     recheck.current = ask()
-      .then((answer) => {
-        // 'stale' — 묻는 사이에 새로 로그인했다. 옛 로그인에 대한 답으로 새 로그인을 내보내지 않는다
-        // 로그인이 풀렸다 — 앞 사람의 화면을 남기지 않고 새로 연다.
-        // 아무도 쓰지 않던 화면(로그인 화면에서 입력하는 중 등)은 건드리지 않는다
-        if (answer === 'out' && hadUser.current) session.leave();
-      })
       .catch(() => { /* 확인하지 못했다 — 로그인을 지우지 않는다 */ })
       .finally(() => {
         recheck.current = null;
@@ -110,25 +122,26 @@ export function AuthProvider({ children }) {
 
   /**
    * 로그인 요청이 성공한 뒤(서버가 쿠키를 심었다) 사용자를 채운다. 채우지 못하면 던진다.
-   * @param {string} [to] 이 화면을 누가 쓰고 있었을 때 새로 열 주소
+   * @param {string} [to] 이 문서가 이미 누군가의 것이었을 때 새로 열 주소
    */
   const login = async (to) => {
-    generation.current += 1;
-    if (hadUser.current) {
-      // 이 화면을 앞서 누가 쓰고 있었다(로그아웃을 거치지 않고 로그인 화면에서 다시 로그인).
-      // 새 로그인을 이 화면에 들이지 않고 바로 새로 연다 — 앞 사람의 남은 일은 옛 번호를 실은 채라 서버가 받지 않는다 (409)
+    if (boundId.current || ended.current) {
+      // 이 문서는 앞 사람의 것이다(로그아웃을 거치지 않고 로그인 화면에서 다시 로그인).
+      // 새 로그인을 이 문서에 들이지 않고 바로 새로 연다 — 앞 사람의 남은 일은 옛 번호를 실은 채라 서버가 받지 않는다 (409)
+      ended.current = true;
+      generation.current += 1;
       dropAccountLeftovers();   // 탭 저장소는 새로 열어도 남는다
-      session.enter(typeof to === 'string' && to.startsWith('/') && !to.startsWith('//') ? to : '/dashboard');
+      session.enter(safePath(to));
       return new Promise(() => {});   // 새 화면이 열린다 — 부른 쪽이 이 화면에서 이어 가지 않게 한다
     }
-    shownId.current = null;
+    generation.current += 1;
     queryClient.clear();
     dropAccountLeftovers();
     const answer = await ask();
-    if (answer === 'out') throw new Error('로그인 상태를 확인하지 못했습니다');
+    if (answer !== 'in') throw new Error('로그인 상태를 확인하지 못했습니다');
   };
 
-  // 로그아웃은 이 브라우저의 로그인만 끊는다 (#1413) — 서버가 이 로그인을 못 쓰게 하고 쿠키를 지운 뒤에 화면을 정리한다.
+  // 로그아웃은 이 브라우저의 로그인만 끊는다 (#1413) — 서버가 이 로그인을 못 쓰게 하고 쿠키를 지운 뒤에 화면을 새로 연다.
   // 서버가 처리하지 못했으면(연결 실패 · 5xx) 지웠다고 믿게 두지 않고 알린다. 다시 누르면 된다
   const logout = async () => {
     try {
@@ -138,21 +151,12 @@ export function AuthProvider({ children }) {
       toast.error('로그아웃을 처리하지 못했습니다. 잠시 뒤 다시 시도해 주세요.');
       return false;
     }
-    clearLocalSession();
+    end();
     return true;
   };
 
-
-  /** 서버가 이미 로그인을 끝낸 뒤(로그아웃 · 계정 삭제) 화면을 정리하고 새로 연다 */
-  const clearLocalSession = () => {
-    generation.current += 1;
-    shownId.current = null;
-    setSessionId(null);
-    setUser(null);
-    queryClient.clear();
-    dropAccountLeftovers();
-    session.leave();
-  };
+  /** 서버가 이미 로그인을 끝낸 뒤(계정 삭제) 화면을 정리하고 새로 연다 */
+  const clearLocalSession = () => end();
 
   /**
    * 이 탭이 로그인을 새것으로 바꿨다(비밀번호 변경) — 그 전에 보낸 확인의 답은 버리고 새 로그인의 번호를 받아 온다.
