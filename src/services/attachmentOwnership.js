@@ -13,7 +13,9 @@ const { logFields, val } = require('../utils/logError');
 // 워커는 그 id 의 파일을 읽어 보내던 것이 그 사례다 (#1422). 다른 파일에서 id 를 따로 꺼내지 않는다 (검사: attachmentRefsGuard.test.js).
 //
 // 읽는 쪽은 읽기 직전에 한 번 더 소유를 확인한다 (loadAttachmentDoc) — 확인과 읽기 사이에 다른 길로 들어온 입력이 있어도
-// 남의 파일을 읽지 않는다.
+// 남의 파일을 읽지 않는다. **미디어 문서를 찾는 조회도 이것 하나다**: 확인(findUnusableAttachments)은 "읽는 쪽이 그 문서를 받는가"로
+// 판정하고, 첨부의 내용을 보는 사전 검사(무음 영상 · 이미지 방향)도 이 조회로만 문서를 받는다. 따로 찾는 자리를 두면
+// 한쪽이 쓸 수 있다고 본 것과 다른 쪽이 읽는 것이 어긋난다.
 //
 // 쓸 수 있는 미디어 = 허용된 소유자(ownerIds)의 업로드본 또는 생성물.
 // 없는 id 와 남의 id 는 호출자에게 같은 결과로 돌려준다 — 메시지로 존재 여부를 흘리지 않는다.
@@ -47,11 +49,16 @@ function attachmentIdOf(entry, type) {
   // 저장된 입력에서는 id 가 ObjectId 로 들어 있을 수 있다
   if (entry._bsontype === 'ObjectId') return String(entry);
   for (const key of ID_KEYS_BY_TYPE[type] || []) {
-    const value = entry[key];
-    if (value === null || value === undefined || value === '') continue;
-    return String(value);
+    const id = idText(entry[key]);
+    if (id) return id;
   }
   return null;
+}
+
+/** 칸에 든 값을 id 글로 — 빈 값은 null */
+function idText(value) {
+  if (value === null || value === undefined || value === '') return null;
+  return String(value);
 }
 
 /**
@@ -71,10 +78,17 @@ function attachmentIdsOf(inputData, field) {
     .filter(Boolean);
 }
 
-/** 참조 이미지(inputData.referenceImages)의 id 들 */
+/**
+ * 참조 이미지(inputData.referenceImages)의 id 들 — **저장되는 꼴 `{ imageId }` 만** 읽는다.
+ * 작업 문서의 referenceImages 는 `{ imageId, method, strength }` 하위 문서 배열이다. 글이나 `{ id }` · `{ _id }` 로 보낸 값은
+ * 저장될 때 사라지거나 다른 값(자동으로 붙는 하위 문서 _id)이 되어, 보낼 때 읽힌 id 와 재시도 때 읽히는 id 가 달라진다.
+ * 저장되는 칸만 읽으면 보낸 입력과 저장된 입력에서 같은 id 가 나온다 (검사: attachmentReferenceCast.test.js)
+ */
 function referenceImageIdsOf(inputData) {
   const list = Array.isArray(inputData?.referenceImages) ? inputData.referenceImages : [];
-  return list.map((entry) => attachmentIdOf(entry, 'image')).filter(Boolean);
+  return list
+    .map((entry) => (entry && typeof entry === 'object' && !Array.isArray(entry) ? idText(entry.imageId) : null))
+    .filter(Boolean);
 }
 
 /**
@@ -95,31 +109,30 @@ function collectAttachmentRefs(workboard, inputData = {}) {
   return refs;
 }
 
-async function ownerOf(type, id) {
+/** 서버 로그에 남길 사유를 가른다 — 그 id 의 문서가 (누구 것이든) 있는가. 쓸 수 있는지는 이것으로 정하지 않는다 */
+async function existsForAnyone(type, id) {
   for (const Model of [UPLOADED_MEDIA_MODELS_BY_TYPE[type], GENERATED_MEDIA_MODELS_BY_TYPE[type]]) {
-    const doc = await Model.findById(id).select('userId').lean();
-    if (doc) return doc.userId ? String(doc.userId) : null;
+    if (await Model.findById(id).select('_id').lean()) return true;
   }
-  return null;
+  return false;
 }
 
 /**
  * 허용된 소유자 것이 아닌 첨부 참조.
- * @param {{ workboard: Object, inputData: Object, ownerIds: Array, label?: string }} args
+ * **쓸 수 있다 = 읽는 쪽의 조회(loadAttachmentDoc)가 문서를 준다.** 판정을 따로 하지 않는다 — 여기서 통과한 id 는 워커가 같은 조회로 읽는다.
+ * @param {{ workboard: Object, inputData: Object, ownerIds: 'any'|Array, label?: string }} args
  * @returns {Promise<Array<{ field, label, type, id, reason: 'invalid'|'not_found'|'not_owned' }>>} 없으면 []
  */
 async function findUnusableAttachments({ workboard, inputData, ownerIds, label = 'attachments' }) {
   const refs = collectAttachmentRefs(workboard, inputData);
-  const owners = new Set((ownerIds || []).filter(Boolean).map(String));
   const unusable = [];
   for (const ref of refs) {
     if (!OBJECT_ID_RE.test(ref.id)) {
       unusable.push({ ...ref, reason: 'invalid' });
       continue;
     }
-    const owner = await ownerOf(ref.type, ref.id);
-    if (!owner) unusable.push({ ...ref, reason: 'not_found' });
-    else if (!owners.has(owner)) unusable.push({ ...ref, reason: 'not_owned' });
+    if (await loadAttachmentDoc(ref.type, ref.id, ownerIds)) continue;
+    unusable.push({ ...ref, reason: (await existsForAnyone(ref.type, ref.id)) ? 'not_owned' : 'not_found' });
   }
   const detail = unusable.length
     ? ` ${unusable.slice(0, 20).map(({ field, type, id, reason }) => logFields({ field, type, id: OBJECT_ID_RE.test(id) ? id : '(형식 아님)', reason })).join(' | ')}`
@@ -141,7 +154,7 @@ function resolveAttachmentOwners(given, userId) {
 
 /**
  * 파일을 읽기 직전의 조회 — 허용된 소유자의 미디어일 때만 문서를 준다. 아니면 null (없는 것과 같은 결과).
- * 워커는 이 함수로만 첨부 문서를 찾는다.
+ * 워커 · 사전 검사 · 확인이 모두 이 함수로만 첨부 문서를 찾는다.
  * @param {'image'|'video'|'audio'} type
  * @param {string} id
  * @param {'any'|string[]} ownerIds
@@ -167,6 +180,20 @@ function describeUnusableAttachments(unusable) {
   return `쓸 수 없는 첨부가 있습니다: ${labels.join(', ')}`;
 }
 
+/**
+ * 쓸 수 없는 첨부가 있어 작업을 받지 않았다 — 대기열에 넣는 자리(addImageGenerationJob)가 던진다.
+ * 요청을 고치면 되는 검증 실패다(400). 호출자는 이 종류로 알아보고 검증 실패로 다룬다 (상태 값이나 문구로 가려내지 않는다)
+ */
+class AttachmentRefusedError extends Error {
+  constructor(unusable) {
+    super(describeUnusableAttachments(unusable));
+    this.name = 'AttachmentRefusedError';
+    this.status = 400;
+    // 호출자가 문구를 다시 만들 수 있게 칸만 들고 간다 — id 와 사유는 싣지 않는다 (서버 로그에만 남는다)
+    this.unusable = unusable.map(({ field, label, type }) => ({ field, label, type }));
+  }
+}
+
 module.exports = {
   ANY_OWNER,
   attachmentIdOf,
@@ -178,4 +205,5 @@ module.exports = {
   resolveAttachmentOwners,
   loadAttachmentDoc,
   describeUnusableAttachments,
+  AttachmentRefusedError,
 };

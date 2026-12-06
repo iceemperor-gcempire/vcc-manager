@@ -33,6 +33,7 @@ const mediaModels = require('../models/mediaModels');
 const {
   ANY_OWNER, attachmentIdOf, attachmentEntriesOf, attachmentIdsOf, referenceImageIdsOf,
   collectAttachmentRefs, findUnusableAttachments, resolveAttachmentOwners, loadAttachmentDoc, describeUnusableAttachments,
+  AttachmentRefusedError,
 } = require('../services/attachmentOwnership');
 
 const MINE_UP = 'a'.repeat(24);
@@ -40,6 +41,13 @@ const MINE_GEN = 'b'.repeat(24);
 const OTHERS = 'c'.repeat(24);
 const MISSING = 'd'.repeat(24);
 const PROJECT_OWNER_IMG = 'e'.repeat(24);
+// 같은 id 가 업로드본(남의 것)과 생성물(내 것) 양쪽에 있는 경우
+const BOTH_SIDES = 'f'.repeat(24);
+
+// 소유자 id — 읽는 쪽의 조회가 id 꼴인 소유자만 받는다
+const ME = '0a'.repeat(12);
+const SOMEONE_ELSE = '0b'.repeat(12);
+const PROJECT_OWNER = '0c'.repeat(12);
 
 const workboard = {
   additionalInputFields: [
@@ -52,10 +60,12 @@ const workboard = {
 
 beforeAll(() => {
   Object.assign(mediaModels.__owners, {
-    [`uploaded:${MINE_UP}`]: 'me',
-    [`generated:${MINE_GEN}`]: 'me',
-    [`uploaded:${OTHERS}`]: 'someone',
-    [`uploaded:${PROJECT_OWNER_IMG}`]: 'owner',
+    [`uploaded:${MINE_UP}`]: ME,
+    [`generated:${MINE_GEN}`]: ME,
+    [`uploaded:${OTHERS}`]: SOMEONE_ELSE,
+    [`uploaded:${PROJECT_OWNER_IMG}`]: PROJECT_OWNER,
+    [`uploaded:${BOTH_SIDES}`]: SOMEONE_ELSE,
+    [`generated:${BOTH_SIDES}`]: ME,
   });
 });
 
@@ -129,9 +139,18 @@ describe('attachmentEntriesOf · attachmentIdsOf · referenceImageIdsOf', () => 
     expect(attachmentIdsOf({ additionalParams: { ref_video: [null, { imageId: X }, {}, { videoId: Y }] } }, field)).toEqual([X, Y]);
   });
 
-  test('참조 이미지 — 글 · 객체 모두', () => {
-    expect(referenceImageIdsOf({ referenceImages: [{ imageId: X }, Y, null, {}] })).toEqual([X, Y]);
+  // 작업 문서의 referenceImages 는 `{ imageId, method, strength }` 하위 문서 배열이다. 그 밖의 꼴은 저장될 때 사라지거나 다른 값이 된다
+  test('참조 이미지 — 저장되는 꼴 `{ imageId }` 만 읽는다', () => {
+    expect(referenceImageIdsOf({ referenceImages: [{ imageId: X }, { imageId: Y, method: 'm', strength: 0.5 }] })).toEqual([X, Y]);
+    expect(referenceImageIdsOf({ referenceImages: [Y, { id: Y }, { _id: Y }, { videoId: Y }, null, {}, [X], 7, { imageId: '' }, { imageId: null }] })).toEqual([]);
     expect(referenceImageIdsOf({ referenceImages: 'not-a-list' })).toEqual([]);
+    expect(referenceImageIdsOf({ referenceImages: { imageId: X } })).toEqual([]);
+    expect(referenceImageIdsOf(null)).toEqual([]);
+  });
+
+  test('참조 이미지 — 저장된 입력의 ObjectId 도 읽는다', () => {
+    const mongoose = require('mongoose');
+    expect(referenceImageIdsOf({ referenceImages: [{ imageId: new mongoose.Types.ObjectId(X) }] })).toEqual([X]);
   });
 });
 
@@ -161,7 +180,7 @@ describe('collectAttachmentRefs', () => {
 describe('findUnusableAttachments', () => {
   test('내 업로드·생성물은 통과, 로그는 0건도 남긴다', async () => {
     const out = await findUnusableAttachments({
-      workboard, inputData: { additionalParams: { start_image: [MINE_UP, MINE_GEN] } }, ownerIds: ['me'], label: 't',
+      workboard, inputData: { additionalParams: { start_image: [MINE_UP, MINE_GEN] } }, ownerIds: [ME], label: 't',
     });
     expect(out).toEqual([]);
     expect(logSpy).toHaveBeenCalledWith('[attachmentOwnership] t: asked=2 unusable=0');
@@ -171,7 +190,7 @@ describe('findUnusableAttachments', () => {
     const out = await findUnusableAttachments({
       workboard,
       inputData: { additionalParams: { start_image: [OTHERS], ref_video: [MISSING] }, referenceImages: [{ imageId: '../x' }] },
-      ownerIds: ['me'],
+      ownerIds: [ME],
     });
     expect(out.map((u) => [u.field, u.reason])).toEqual([
       ['referenceImages', 'invalid'],
@@ -182,7 +201,7 @@ describe('findUnusableAttachments', () => {
 
   test('허용 소유자가 여럿이면 그중 하나면 통과 — 공유 프로젝트 소유자 첨부 (#923)', async () => {
     const out = await findUnusableAttachments({
-      workboard, inputData: { start_image: [PROJECT_OWNER_IMG] }, ownerIds: ['me', 'owner'],
+      workboard, inputData: { start_image: [PROJECT_OWNER_IMG] }, ownerIds: [ME, PROJECT_OWNER],
     });
     expect(out).toEqual([]);
   });
@@ -196,13 +215,75 @@ describe('findUnusableAttachments', () => {
     ['ref_video', 'video', { id: OTHERS }],
     ['ref_video', 'video', OTHERS],
   ])('%s(%s) 칸에 남의 미디어를 %j 꼴로 넣어도 거절된다', async (name, type, value) => {
-    const out = await findUnusableAttachments({ workboard, inputData: { additionalParams: { [name]: value } }, ownerIds: ['me'] });
+    const out = await findUnusableAttachments({ workboard, inputData: { additionalParams: { [name]: value } }, ownerIds: [ME] });
     expect(out.map((u) => [u.field, u.type, u.id, u.reason])).toEqual([[name, type, OTHERS, 'not_owned']]);
   });
 
   test('허용 소유자가 없으면 전부 거절', async () => {
     const out = await findUnusableAttachments({ workboard, inputData: { start_image: [MINE_UP] }, ownerIds: [] });
     expect(out).toHaveLength(1);
+  });
+
+  test.each([
+    ['id 꼴이 아닌 소유자', ['me']],
+    ['배열도 any 도 아닌 값', 'everyone'],
+    ['주지 않음', undefined],
+  ])('허용 소유자가 %s 이면 전부 거절 — 읽는 쪽이 못 읽는 것은 확인도 통과시키지 않는다', async (name, ownerIds) => {
+    const out = await findUnusableAttachments({ workboard, inputData: { start_image: [MINE_UP] }, ownerIds });
+    expect(out.map((u) => u.reason)).toEqual(['not_owned']);
+  });
+
+  test("가리지 않는 범위('any')로 물으면 있는 미디어는 누구 것이든 통과, 없는 것만 걸린다", async () => {
+    const out = await findUnusableAttachments({
+      workboard, inputData: { additionalParams: { start_image: [OTHERS, MINE_UP], ref_video: [MISSING] } }, ownerIds: ANY_OWNER,
+    });
+    expect(out.map((u) => [u.field, u.id, u.reason])).toEqual([['ref_video', MISSING, 'not_found']]);
+  });
+});
+
+// #1422 — 확인과 읽기가 따로 판정하면 어긋나는 자리가 생긴다. 확인은 "읽는 쪽의 조회가 문서를 주는가"로만 판정한다
+describe('확인의 판정 = 읽는 쪽의 조회 결과', () => {
+  const field = { name: 'start_image', type: 'image' };
+  const ids = [MINE_UP, MINE_GEN, OTHERS, MISSING, PROJECT_OWNER_IMG, BOTH_SIDES];
+  const scopes = [[ME], [SOMEONE_ELSE], [ME, PROJECT_OWNER], [PROJECT_OWNER], [], ANY_OWNER];
+
+  test.each(scopes.flatMap((ownerIds) => ids.map((id) => [JSON.stringify(ownerIds), id, ownerIds])))(
+    '범위 %s · id %s — 통과 여부가 조회 결과와 같다', async (name, id, ownerIds) => {
+      const readable = (await loadAttachmentDoc('image', id, ownerIds)) !== null;
+      const unusable = await findUnusableAttachments({ workboard: { additionalInputFields: [field] }, inputData: { start_image: [id] }, ownerIds });
+      expect(unusable.length === 0).toBe(readable);
+    });
+
+  test('같은 id 가 남의 업로드본과 내 생성물에 함께 있으면 — 읽는 쪽이 내 생성물을 주므로 확인도 통과한다', async () => {
+    const doc = await loadAttachmentDoc('image', BOTH_SIDES, [ME]);
+    expect(doc).toMatchObject({ kind: 'generated', userId: ME });
+    expect(await findUnusableAttachments({ workboard, inputData: { start_image: [BOTH_SIDES] }, ownerIds: [ME] })).toEqual([]);
+    // 남의 범위로는 그 사람의 업로드본이 나온다
+    expect(await loadAttachmentDoc('image', BOTH_SIDES, [SOMEONE_ELSE])).toMatchObject({ kind: 'uploaded', userId: SOMEONE_ELSE });
+  });
+
+  test('소스 — 확인은 읽는 쪽의 조회 함수를 부르고, 소유자를 따로 견주지 않는다', () => {
+    const source = require('fs').readFileSync(require.resolve('../services/attachmentOwnership'), 'utf8');
+    const check = source.slice(source.indexOf('async function findUnusableAttachments('), source.indexOf('function resolveAttachmentOwners('));
+    expect(check).toMatch(/await loadAttachmentDoc\(ref\.type, ref\.id, ownerIds\)/);
+    expect(check).not.toMatch(/owners\.has\(|userId/);
+  });
+});
+
+describe('AttachmentRefusedError — 대기열에 넣는 자리의 거절', () => {
+  test('검증 실패(400)이고, 문구에 사유를 싣지 않는다', () => {
+    const error = new AttachmentRefusedError([{ label: '시작 이미지', reason: 'not_owned' }]);
+    expect(error).toBeInstanceOf(Error);
+    expect(error.name).toBe('AttachmentRefusedError');
+    expect(error.status).toBe(400);
+    expect(error.message).toBe('쓸 수 없는 첨부가 있습니다: 시작 이미지');
+  });
+
+  test('들고 가는 것은 칸뿐이다 — id 와 사유는 싣지 않는다', () => {
+    const error = new AttachmentRefusedError([{ field: 'start_image', label: '시작 이미지', type: 'image', id: 'c'.repeat(24), reason: 'not_owned' }]);
+    expect(error.unusable).toEqual([{ field: 'start_image', label: '시작 이미지', type: 'image' }]);
+    expect(describeUnusableAttachments(error.unusable)).toBe(error.message);
+    expect(JSON.stringify({ ...error, message: error.message })).not.toMatch(/not_owned|c{24}/);
   });
 });
 

@@ -20,8 +20,13 @@ const { findOrientationViolation } = require('./imageOrientationGuard');
 const { findModelFolderViolation } = require('./modelFolderGuard');
 const { findLoraFolderViolation, findLoraFieldViolation } = require('./loraFolderGuard');
 const { findFieldValueViolation } = require('./fieldValueGuard');
-const { ANY_OWNER, findUnusableAttachments, describeUnusableAttachments } = require('./attachmentOwnership');
+const {
+  ANY_OWNER, attachmentIdsOf, referenceImageIdsOf, findUnusableAttachments, describeUnusableAttachments, AttachmentRefusedError,
+} = require('./attachmentOwnership');
 const { logFields, val } = require('../utils/logError');
+
+// 첨부 거절 문구의 뒷부분 — 확인하는 자리가 둘(아래 확인 · 대기열에 넣는 자리)이라 한 곳에 둔다
+const OWN_MEDIA_ONLY = '내가 올리거나 만든 미디어만 첨부할 수 있습니다';
 
 class GenerationRequestError extends Error {
   constructor(status, message) {
@@ -81,34 +86,39 @@ async function submitGenerationRequest({ user, body }) {
 
   // required 이미지/비디오/오디오 필드 검증 (#758, #772) — 프론트 rules 를 우회하는 API/MCP 경로 커버.
   // (일반 필드의 required 는 프론트 CustomFieldControl 이 강제 — 여기서는 첨부형만 본다)
+  // **대기열에 들어갈 입력으로** 본다 (#1422): 첨부 칸은 additionalParams 로만 실리고(본문 최상위의 임의 칸은 아래에서 버린다) 참조 이미지만
+  // 최상위로 실린다. "첨부했는가"도 값이 있는지가 아니라 id 가 나오는지로 본다 — 읽는 쪽(워커)이 쓰는 그 함수로
   const ap0 = additionalParams || {};
+  const queuedAttachments = { referenceImages: referenceImages || [], additionalParams: ap0 };
   for (const field of (wb.additionalInputFields || [])) {
     if (!field.required || !ATTACHMENT_FIELD_TYPES.includes(field.type)) continue;
-    const v = ap0[field.name] !== undefined ? ap0[field.name] : body[field.name];
-    const empty = Array.isArray(v) ? v.length === 0 : !v;
-    if (empty) {
+    if (attachmentIdsOf(queuedAttachments, field).length === 0) {
       throw new GenerationRequestError(400, `필수 첨부가 누락되었습니다: ${field.label || field.name}`);
     }
   }
 
+  // 이 요청이 첨부로 쓸 수 있는 미디어의 소유자 (#1422) — 아래 확인 · 첨부의 내용을 읽는 사전 검사 · 대기열이 **같은 값**을 쓴다.
+  // 관리자만 가리지 않는다
+  const attachmentOwners = user.isAdmin ? ANY_OWNER : [user._id];
+
   // 첨부 참조 검증 (#959) — 첨부 메타데이터를 읽는 아래 사전 검사들보다 먼저 한다
-  if (!user.isAdmin) {
+  if (attachmentOwners !== ANY_OWNER) {
     const unusable = await findUnusableAttachments({
-      workboard: wb, inputData: { ...body, additionalParams: ap0 }, ownerIds: [user._id], label: 'generate',
+      workboard: wb, inputData: { ...body, additionalParams: ap0 }, ownerIds: attachmentOwners, label: 'generate',
     });
     if (unusable.length > 0) {
-      throw new GenerationRequestError(400, `${describeUnusableAttachments(unusable)} — 내가 올리거나 만든 미디어만 첨부할 수 있습니다`);
+      throw new GenerationRequestError(400, `${describeUnusableAttachments(unusable)} — ${OWN_MEDIA_ONLY}`);
     }
   }
 
   // 무음 영상 + "소리도 참조" 차단 (#859) — 통과시키면 ComfyUI 에서 원인불명 실패가 된다
-  const silentViolation = await findSilentVideoViolation(wb, { ...body, additionalParams: ap0 });
+  const silentViolation = await findSilentVideoViolation(wb, { ...body, additionalParams: ap0 }, attachmentOwners);
   if (silentViolation) {
     throw new GenerationRequestError(400, silentViolation);
   }
 
   // 이미지·영상 방향 불일치 차단 (#862) — 늘리기 모드의 세로↔가로 조합은 시작 프레임을 뭉갠다
-  const orientationViolation = await findOrientationViolation(wb, { ...body, additionalParams: ap0 });
+  const orientationViolation = await findOrientationViolation(wb, { ...body, additionalParams: ap0 }, attachmentOwners);
   if (orientationViolation) {
     throw new GenerationRequestError(400, orientationViolation);
   }
@@ -166,11 +176,11 @@ async function submitGenerationRequest({ user, body }) {
       : negativePrompt.trim(),
     aiModel,
     imageSize,
-    referenceImages: referenceImages || [],
+    referenceImages: queuedAttachments.referenceImages,
     referenceImageMethod,
     stylePreset,
     upscaleMethod,
-    additionalParams: additionalParams || {},
+    additionalParams: queuedAttachments.additionalParams,
     seed,
     randomSeed,
     tags: Array.isArray(tags) ? tags : []
@@ -179,10 +189,17 @@ async function submitGenerationRequest({ user, body }) {
   console.log(`📦 Prepared inputData for job creation: keys=${val(Object.keys(inputData || {}).join(','))}`);
   
   // 첨부 주소는 서명을 떼고 /uploads 경로로 저장한다 (#966) — 응답에서 다시 서명하므로 만료가 남지 않는다.
-  // 허용 소유자도 함께 넘긴다 (#1422) — 대기열에 넣는 자리와 워커가 같은 범위로 다시 확인한다. 관리자만 가리지 않는다
-  const job = await addImageGenerationJob(user._id, workboardId, reverseUploadUrls(inputData), {
-    attachmentOwnerIds: user.isAdmin ? ANY_OWNER : [user._id],
-  });
+  // 허용 소유자도 함께 넘긴다 (#1422) — 대기열에 넣는 자리와 워커가 같은 범위로 다시 확인한다
+  let job;
+  try {
+    job = await addImageGenerationJob(user._id, workboardId, reverseUploadUrls(inputData), { attachmentOwnerIds: attachmentOwners });
+  } catch (error) {
+    // 대기열에 넣는 자리의 첨부 거절도 검증 실패다 (위의 확인 뒤에 첨부가 지워진 경우 등) — 호출자(라우트 · 채팅 도구)가 검증 실패로 다루게 한다
+    if (error instanceof AttachmentRefusedError) {
+      throw new GenerationRequestError(400, `${describeUnusableAttachments(error.unusable)} — ${OWN_MEDIA_ONLY}`);
+    }
+    throw error;
+  }
   
   console.log(`✅ Job created successfully: ${logFields({
     jobId: job._id,
@@ -190,13 +207,12 @@ async function submitGenerationRequest({ user, body }) {
     createdAt: job.createdAt
   })}`);
   
-  if (referenceImages && referenceImages.length > 0) {
-    for (const refImg of referenceImages) {
-      await UploadedImage.findByIdAndUpdate(refImg.imageId, {
-        $push: { referencedBy: { jobId: job._id } },
-        isReferenced: true
-      });
-    }
+  // 참조 이미지에 "이 작업이 참조함" 을 적는다 — id 는 확인 · 워커와 같은 함수로 꺼낸다 (빈 항목 · id 없는 항목은 건너뛴다)
+  for (const imageId of referenceImageIdsOf(inputData)) {
+    await UploadedImage.findByIdAndUpdate(imageId, {
+      $push: { referencedBy: { jobId: job._id } },
+      isReferenced: true
+    });
   }
 
   return job;

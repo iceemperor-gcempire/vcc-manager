@@ -128,8 +128,9 @@ router.get('/:id', requireAuth, async (req, res) => {
       .populate('workboardId', 'name')
       .populate('resultImages')
       .populate('resultVideos')
-      .populate('resultAudios')
-      .populate('inputData.referenceImages.imageId');
+      .populate('resultAudios');
+    // 입력에 적힌 첨부 id(참조 이미지 등)로 미디어 문서를 붙여 주지 않는다 (#1422) — 입력의 id 는 요청이 적어 보낸 값이고,
+    // 그 미디어를 이 사람이 볼 수 있는지는 여기서 따지지 않는다. 결과물(result*)은 서버가 적은 것이라 붙인다
     
     if (!job) {
       return res.status(404).json({ message: 'Job not found' });
@@ -247,19 +248,22 @@ router.post('/:id/retry', requireAuth, async (req, res) => {
 
     // 무음 영상 + "소리도 참조" 조합의 재시도는 반드시 같은 이유로 죽는다 — 여기서 사유를 알린다 (#859)
     const retryWb = await Workboard.findById(job.workboardId).lean();
+    // 재시도가 쓸 수 있는 첨부는 작업 주인 한 사람의 것이다 (#959) — 누가 누르든(관리자 포함) 넓히지 않는다.
+    // 아래 확인 · 첨부의 내용을 읽는 사전 검사 · 대기열이 같은 값을 쓴다 (#1422)
+    const retryOwners = [job.userId];
     if (retryWb) {
-      // 첨부 참조는 작업 주인 기준 (#959) — 저장된 입력이 재시도로 검증을 비켜가지 않게
+      // 저장된 입력이 재시도로 검증을 비켜가지 않게
       const unusable = await findUnusableAttachments({
-        workboard: retryWb, inputData: job.inputData || {}, ownerIds: [job.userId], label: 'retry',
+        workboard: retryWb, inputData: job.inputData || {}, ownerIds: retryOwners, label: 'retry',
       });
       if (unusable.length > 0) {
         return res.status(400).json({ message: describeUnusableAttachments(unusable) });
       }
-      const silentViolation = await findSilentVideoViolation(retryWb, job.inputData || {});
+      const silentViolation = await findSilentVideoViolation(retryWb, job.inputData || {}, retryOwners);
       if (silentViolation) {
         return res.status(400).json({ message: silentViolation });
       }
-      const orientationViolation = await findOrientationViolation(retryWb, job.inputData || {});
+      const orientationViolation = await findOrientationViolation(retryWb, job.inputData || {}, retryOwners);
       if (orientationViolation) {
         return res.status(400).json({ message: orientationViolation });
       }
@@ -285,7 +289,8 @@ router.post('/:id/retry', requireAuth, async (req, res) => {
     const newJob = await addImageGenerationJob(
       job.userId,
       job.workboardId,
-      job.inputData
+      job.inputData,
+      { attachmentOwnerIds: retryOwners }
     );
     
     res.json({

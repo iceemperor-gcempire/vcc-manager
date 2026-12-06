@@ -7,11 +7,12 @@
  *
  * 발동 조건: 맞춤 방식(anchorFitField)이 '늘리기'(disabled)일 때만. 크롭(center) 등
  * 비율 보존 모드는 의도적 사용이므로 막지 않는다. 판정 불가(메타데이터 없음)는 허용.
+ *
+ * 이미지 문서는 attachmentOwnership 의 loadAttachmentDoc 으로만 받는다 (#1422) — 이 요청이 쓸 수 있는 소유자의 이미지일 때만 나온다.
+ * 여기서 미디어 모델을 직접 찾지 않는다.
  */
-const UploadedImage = require('../models/UploadedImage');
-const GeneratedImage = require('../models/GeneratedImage');
 const { logFields, val } = require('../utils/logError');
-const { attachmentIdsOf } = require('./attachmentOwnership');
+const { attachmentIdsOf, loadAttachmentDoc } = require('./attachmentOwnership');
 
 // 'WxH' → { w, h } (파싱 불가 시 null)
 const parseSize = (value) => {
@@ -30,11 +31,9 @@ const fieldValueOf = (inputLike, name) => {
   return ap[name] !== undefined ? ap[name] : inputLike[name];
 };
 
-const imageDimensionsOf = async (imageId) => {
+const imageDimensionsOf = async (imageId, ownerIds) => {
   if (!imageId) return null;
-  const doc =
-    (await UploadedImage.findById(imageId).catch(() => null)) ||
-    (await GeneratedImage.findById(imageId).catch(() => null));
+  const doc = await loadAttachmentDoc('image', imageId, ownerIds).catch(() => null);
   const meta = doc?.metadata;
   if (!meta?.width || !meta?.height) return null;
   return { w: meta.width, h: meta.height };
@@ -44,8 +43,9 @@ const imageDimensionsOf = async (imageId) => {
  * 위반 시 사용자용 사유 문자열, 문제없으면 null.
  * @param workboard additionalInputFields 를 가진 Workboard 문서 (lean 가능)
  * @param inputLike { additionalParams, ...top-level } — generate 요청 body 또는 job.inputData
+ * @param ownerIds 이 요청이 첨부로 쓸 수 있는 미디어의 소유자 — 소유 확인 · 대기열과 같은 값을 넘긴다
  */
-const findOrientationViolation = async (workboard, inputLike) => {
+const findOrientationViolation = async (workboard, inputLike, ownerIds) => {
   const fields = workboard.additionalInputFields || [];
   const checked = [];
 
@@ -65,7 +65,7 @@ const findOrientationViolation = async (workboard, inputLike) => {
     if (!imageId) continue;
 
     const size = parseSize(fieldValueOf(inputLike, field.anchorSizeField));
-    const dims = await imageDimensionsOf(imageId);
+    const dims = await imageDimensionsOf(imageId, ownerIds);
     if (!size || !dims) {
       checked.push({ field: field.name, verdict: 'unknown' });
       continue; // 판정 불가 — 오판으로 막지 않는다

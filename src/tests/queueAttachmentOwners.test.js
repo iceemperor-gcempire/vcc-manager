@@ -50,7 +50,7 @@ const Workboard = require('../models/Workboard');
 const ImageGenerationJob = require('../models/ImageGenerationJob');
 const comfyUIService = require('../services/comfyUIService');
 const mediaModels = require('../models/mediaModels');
-const { ANY_OWNER } = require('../services/attachmentOwnership');
+const { ANY_OWNER, AttachmentRefusedError } = require('../services/attachmentOwnership');
 const queueService = require('../services/queueService');
 
 const ME = 'a1'.repeat(12);
@@ -138,8 +138,23 @@ describe('넣을 때 — 대기열에 들어갈 그 입력으로 다시 확인�
 
   test('참조 이미지(referenceImages)도 같다', async () => {
     await expect(enqueue({ prompt: 'p', referenceImages: [{ imageId: THEIRS.image }] })).rejects.toMatchObject({ status: 400 });
-    await expect(enqueue({ prompt: 'p', referenceImages: [THEIRS.image] })).rejects.toMatchObject({ status: 400 });
+    await expect(enqueue({ prompt: 'p', referenceImages: [{ imageId: MINE.image }, { imageId: THEIRS.image, method: 'm' }] })).rejects.toMatchObject({ status: 400 });
     expect(mockQueue.added).toHaveLength(0);
+  });
+
+  // 호출자(생성 요청 · 재시도 · 파이프라인)가 종류로 알아보고 검증 실패로 다룬다 — 상태 값이나 문구로 가려내지 않게
+  test('거절은 정해 둔 오류 종류로 던진다', async () => {
+    const refused = await enqueue({ prompt: 'p', additionalParams: { ref_video: { imageId: THEIRS.video } } }).catch((error) => error);
+    expect(refused).toBeInstanceOf(AttachmentRefusedError);
+    expect(refused.status).toBe(400);
+    expect(refused.message).toBe('쓸 수 없는 첨부가 있습니다: 참조 영상');
+  });
+
+  test('거절 문구에 사유(없음 · 남의 것)를 싣지 않는다 — 둘이 같은 문구다', async () => {
+    const missing = await enqueue({ prompt: 'p', additionalParams: { ref_video: id(9) } }).catch((error) => error);
+    const theirs = await enqueue({ prompt: 'p', additionalParams: { ref_video: THEIRS.video } }).catch((error) => error);
+    expect(missing).toBeInstanceOf(AttachmentRefusedError);
+    expect(missing.message).toBe(theirs.message);
   });
 
   test('최상위에 넣어도 같다 (additionalParams 가 비었을 때 읽는 자리)', async () => {
@@ -208,6 +223,14 @@ describe('실행할 때 — 파일을 읽기 직전에 허용 소유자 범위�
     expect(mine.map((image) => image.buffer.toString())).toEqual(['my-image', 'my-image']);
     const theirs = await loadImageInputs(FIELDS, { referenceImages: [{ imageId: THEIRS.image }, THEIRS.image], additionalParams: { start_image: [{ imageId: THEIRS.image }] } }, [ME]);
     expect(theirs).toEqual([]);
+  });
+
+  // 참조 이미지는 저장되는 꼴 `{ imageId }` 만 읽는다. 다른 꼴은 저장될 때 사라지거나 다른 값이 되어, 보낼 때와 재시도 때 읽히는 것이 달라진다
+  test('참조 이미지를 저장되지 않는 꼴(글 · `id` · `_id`)로 넣으면 내 것이어도 읽지 않는다', async () => {
+    const loaded = await loadImageInputs([], { referenceImages: [MINE.image, { id: MINE.image }, { _id: MINE.image }] }, [ME]);
+    expect(loaded).toEqual([]);
+    const canonical = await loadImageInputs([], { referenceImages: [{ imageId: MINE.image }] }, [ME]);
+    expect(canonical.map((image) => image.buffer.toString())).toEqual(['my-image']);
   });
 
   test('허용 범위에 든 소유자(공유 프로젝트의 주인)의 미디어는 읽는다. 범위 밖이면 읽지 않는다', async () => {

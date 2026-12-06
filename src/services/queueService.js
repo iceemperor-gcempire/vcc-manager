@@ -22,7 +22,7 @@ const { FIELD_ROLES, WELL_KNOWN_FIELD_NAME_TO_ROLE } = require('../constants/fie
 const { resolveJobConnection } = require('./jobConnection');
 const {
   ANY_OWNER, attachmentIdsOf, referenceImageIdsOf, loadAttachmentDoc,
-  findUnusableAttachments, describeUnusableAttachments, resolveAttachmentOwners,
+  findUnusableAttachments, resolveAttachmentOwners, AttachmentRefusedError,
 } = require('./attachmentOwnership');
 const { jsonErrorPlace } = require('../utils/outsideText');
 const { describeConnectionTarget, parseRedisUrl } = require('../utils/connectionTarget');
@@ -1400,11 +1400,7 @@ const addImageGenerationJob = async (userId, workboardId, inputData, marker = {}
     const attachmentOwners = resolveAttachmentOwners(marker.attachmentOwnerIds, userId);
     if (attachmentOwners !== ANY_OWNER) {
       const unusable = await findUnusableAttachments({ workboard, inputData, ownerIds: attachmentOwners, label: 'enqueue' });
-      if (unusable.length > 0) {
-        const refused = new Error(describeUnusableAttachments(unusable));
-        refused.status = 400;
-        throw refused;
-      }
+      if (unusable.length > 0) throw new AttachmentRefusedError(unusable);
     }
     
     // 대기열 항목의 id 를 작업 id 로 정해 **등록 전에** 적어 둔다 (#1333).
