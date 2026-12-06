@@ -1,12 +1,16 @@
 // "지금 이 작업판을 쓸 수 있는가" — 판정은 이 파일 한 곳에서 한다 (#1431).
 //
 // 작업판을 쓸 수 있는지는 네 가지로 갈린다: 있는가 · 그 사용자가 접근 그룹에 드는가 · 켜져 있는가 · 연결된 서버가 있고 켜져 있는가.
-// 이 조건들이 라우트 · 서비스마다 따로 적혀 있어서, 자리마다 하나씩 빠져 있었다 (글 작업판은 꺼져 있어도 실행됐고,
-// 이미지 쪽은 서버가 꺼져 있어도 실행됐다). 그래서 **무엇을 보는지는 쓰임이 정하고, 쓰임마다 보는 것은 아래 표 하나에 둔다.**
+// 이 조건들을 라우트 · 서비스마다 따로 적으면 자리마다 보는 것이 달라진다. 그래서 **무엇을 보는지는 쓰임이 정하고,
+// 쓰임마다 보는 것은 아래 표 하나에 둔다.**
 //
-// 판정에 쓰는 문서는 이 파일이 읽는다. 밖에서 읽은 문서를 받아 판정하지 않는다 — 판정에 필요한 칸(활성 · 접근 그룹 ·
-// 서버의 활성)을 빼고 읽은 문서는 오류 없이 "그룹 없음" · "켜져 있음"으로 읽힌다. 프로젝트의 작업판 목록이 접근 그룹을
-// 빼고 읽어 일반 사용자에게 늘 빈 목록을 주고 있었다.
+// 이 파일이 기대는 것은 둘이다.
+//  1. 판정에 쓰는 문서는 이 파일이 읽는다. 밖에서 읽은 문서를 받아 판정하지 않는다 — 판정에 필요한 칸(활성 · 접근 그룹 ·
+//     서버의 활성)이 빠진 문서는 오류 없이 "켜져 있음" · "그룹 없음"으로 읽힌다. 그래서 읽을 칸은 이름을 나열한 꼴로만
+//     받고, 판정에 쓰는 칸은 늘 더해 읽는다
+//  2. 식별자는 이 파일이 한 가지 꼴로 읽는다 (idOf). 같은 식별자를 적는 꼴은 여럿이고(대문자 · 문서 · 목록) 조회와 저장은
+//     그것들을 저마다의 방식으로 읽는다 — 판정이 읽은 것과 저장되는 것이 달라지지 않게, **요청이 고른 판의 식별자를 저장할
+//     때는 요청이 보낸 값이 아니라 판정이 돌려준 값(문서의 `_id` · 결과의 `id`)을 저장한다**
 //
 // 사용자는 `{ _id, isAdmin, groupIds }` 만 있으면 된다 (문서든 lean 이든). 그래서 나중에 다시 확인해야 하는 자리
 // (대기열에서 꺼낸 뒤 · 재시도)가 그때의 사용자를 읽어 같은 함수를 부를 수 있다.
@@ -46,12 +50,27 @@ const BLOCK_HTTP = {
 };
 
 const OBJECT_ID = /^[a-f0-9]{24}$/i;
-// 식별자는 글 · ObjectId · 문서(`_id` 를 가진 것)로만 받는다. 목록은 원소가 하나여도 식별자가 아니다 — 글로 바꾸면 그 원소와 같아 보인다
-const idOf = (value) => {
-  if (Array.isArray(value)) return '';
-  return String(value && typeof value === 'object' && value._id ? value._id : value);
+
+const textOf = (value) => {
+  if (typeof value === 'string') return value;
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  try {
+    return String(value);
+  } catch (unreadable) {
+    return null;
+  }
 };
-const isId = (value) => value != null && OBJECT_ID.test(idOf(value));
+
+/**
+ * 식별자를 읽는다 — 이 파일에서 식별자를 읽는 곳은 여기 하나다.
+ * 받는 꼴은 글 · ObjectId · 문서(`_id` 를 가진 것)다. 목록은 원소가 하나여도 식별자가 아니다 (글로 바꾸면 그 원소와 같아 보인다).
+ * @returns {string|null} 소문자 16진 24자, 식별자로 읽히지 않으면 null. 같은 식별자는 어떤 꼴로 적혀 있어도 같은 글이 된다
+ */
+function idOf(value) {
+  if (value == null) return null;
+  const text = textOf(typeof value === 'object' && value._id != null ? value._id : value);
+  return text !== null && OBJECT_ID.test(text) ? text.toLowerCase() : null;
+}
 
 function ruleOf(use) {
   const rule = Object.prototype.hasOwnProperty.call(USES, use) ? USES[use] : null;
@@ -80,31 +99,38 @@ function blockOf(user, workboard, rule, onServer) {
   if (!userHasWorkboardAccess(user, workboard)) return 'no_access';
   const state = stateBlock(workboard, rule);
   if (state) return state;
-  if (onServer !== undefined && idOf(workboard.serverId) !== idOf(onServer)) return 'other_server';
+  if (onServer !== undefined) {
+    // 식별자로 읽히지 않는 값 · 서버가 없는 판은 어느 서버의 판도 아니다
+    const wanted = idOf(onServer);
+    if (!wanted || idOf(workboard.serverId) !== wanted) return 'other_server';
+  }
   return null;
 }
 
 // 판정에 쓰는 칸은 호출하는 쪽이 고른 칸과 무관하게 늘 읽는다
 const JUDGED_FIELDS = ['isActive', 'allowedGroupIds', 'serverId'];
 
-function withFields(fields, required) {
-  const asked = String(fields || '').split(/\s+/).filter(Boolean);
-  if (asked.length === 0) return undefined; // 전부 읽는다
-  if (asked.some((name) => name.startsWith('-'))) {
-    // 빼는 꼴로 고른 경우 — 판정에 쓰는 칸을 빼지 않았는지만 본다
-    const dropped = asked.filter((name) => required.includes(name.slice(1)));
-    if (dropped.length > 0) throw new Error(`workboardUse: 판정에 쓰는 칸은 뺄 수 없다 — ${dropped.join(' ')}`);
-    return asked.join(' ');
+const FIELD_NAME = /^[A-Za-z_][A-Za-z0-9_.]*$/;
+
+// 읽을 칸은 이름을 빈칸 하나로 나열한 글로만 받는다 (`'name outputFormat'`). 그 밖의 꼴 — 빼는 꼴(`-name`) · 빈 글 · 객체 —
+// 은 받지 않는다: 어떤 칸이 읽히는지를 이 파일이 정할 수 없게 되고, 빠진 판정 칸은 오류 없이 통과로 읽힌다
+function namesOf(option, value) {
+  if (value === undefined) return null; // 고르지 않았다
+  const names = typeof value === 'string' ? value.split(' ') : [];
+  if (names.length === 0 || !names.every((name) => FIELD_NAME.test(name))) {
+    throw new Error(`workboardUse: ${option} 는 읽을 칸의 이름을 빈칸 하나로 나열한 글이어야 한다`);
   }
-  return [...new Set([...asked, ...required])].join(' ');
+  return names;
 }
+
+const selectOf = (names, required) => [...new Set([...names, ...required])].join(' ');
 
 /**
  * 읽는 방법.
  * @typedef {Object} ReadOptions
- * @property {string} [fields] 작업판에서 읽을 칸 (Mongoose select 글). 판정에 쓰는 칸은 알아서 더한다
- * @property {string} [serverFields] 서버에서 읽을 칸. 실행 판정이면 활성 칸을 알아서 더한다. 안 주면 — 실행은 서버 문서를 통째로
- *   (실행하는 쪽이 주소 · 키를 읽는다), 그 밖의 쓰임은 서버를 붙이지 않는다
+ * @property {string} [fields] 작업판에서 읽을 칸 — 이름을 빈칸 하나로 나열한 글. 판정에 쓰는 칸은 알아서 더한다. 안 주면 통째로
+ * @property {string} [serverFields] 서버에서 읽을 칸 — 같은 꼴. 실행 판정이면 활성 칸을 알아서 더한다. 안 주면 — 실행은 서버
+ *   문서를 통째로 (실행하는 쪽이 주소 · 키를 읽는다), 그 밖의 쓰임은 서버를 붙이지 않는다
  * @property {boolean} [lean]
  *
  * 서버 말고 더 붙일 것(만든 사람 · 지침 문서 등)은 받지 않는다 — 돌려받은 문서에 호출하는 쪽이 경로를 적어 붙인다.
@@ -112,23 +138,37 @@ function withFields(fields, required) {
  */
 const READ_OPTIONS = ['fields', 'serverFields', 'lean', 'onServer'];
 
-// 모르는 이름은 조용히 넘기지 않는다 — 서버 칸을 고르는 이름을 잘못 적으면 서버 문서가 통째로 붙는다
+// 읽기 옵션을 확인해 정해 둔 꼴로 바꾼다. 식별자를 보기 전에 부른다 — 틀린 옵션은 읽을 것이 없는 호출에서도 드러난다.
+// 모르는 이름은 조용히 넘기지 않는다: 서버 칸을 고르는 이름을 잘못 적으면 서버 문서가 통째로 붙는다
 function checkedOptions(options) {
-  const unknown = Object.keys(options || {}).filter((name) => !READ_OPTIONS.includes(name));
+  const given = options === undefined ? {} : options;
+  if (given === null || typeof given !== 'object' || Array.isArray(given)) {
+    throw new Error('workboardUse: 읽기 옵션은 객체로 넘긴다');
+  }
+  const unknown = Object.keys(given).filter((name) => !READ_OPTIONS.includes(name));
   if (unknown.length > 0) throw new Error(`workboardUse: 모르는 읽기 옵션이다 — ${unknown.join(' ')}`);
-  return options || {};
+  if (given.lean !== undefined && typeof given.lean !== 'boolean') {
+    throw new Error('workboardUse: lean 은 참 · 거짓으로 넘긴다');
+  }
+  return {
+    fields: namesOf('fields', given.fields),
+    serverFields: namesOf('serverFields', given.serverFields),
+    lean: given.lean === true,
+    onServer: given.onServer,
+  };
 }
 
-function applyRead(query, rule, { fields, serverFields, lean } = {}) {
-  const select = withFields(fields, JUDGED_FIELDS);
-  let q = select ? query.select(select) : query;
+const NO_OPTIONS = checkedOptions();
+
+// read 는 checkedOptions 가 돌려준 값이다
+function applyRead(query, rule, read) {
+  let q = read.fields ? query.select(selectOf(read.fields, JUDGED_FIELDS)) : query;
   if (rule.server) {
-    const serverSelect = withFields(serverFields, ['isActive']);
-    q = serverSelect ? q.populate('serverId', serverSelect) : q.populate('serverId');
-  } else if (serverFields) {
-    q = q.populate('serverId', serverFields);
+    q = read.serverFields ? q.populate('serverId', selectOf(read.serverFields, ['isActive'])) : q.populate('serverId');
+  } else if (read.serverFields) {
+    q = q.populate('serverId', selectOf(read.serverFields, []));
   }
-  return lean ? q.lean() : q;
+  return read.lean ? q.lean() : q;
 }
 
 /**
@@ -143,34 +183,43 @@ function applyRead(query, rule, { fields, serverFields, lean } = {}) {
 async function loadWorkboard(user, id, use, options) {
   const rule = ruleOf(use);
   const read = checkedOptions(options);
-  if (!isId(id)) return { workboard: null, block: 'missing' };
-  const workboard = await applyRead(Workboard.findById(idOf(id)), rule, read);
+  const key = idOf(id);
+  if (!key) return { workboard: null, block: 'missing' };
+  const workboard = await applyRead(Workboard.findById(key), rule, read);
   return { workboard: workboard || null, block: blockOf(user, workboard, rule, read.onServer) };
 }
 
 /**
  * 작업판 여럿을 읽어 판정한다.
- * @returns {Promise<{ of: (id: *) => { workboard: Object|null, block: string|null }, all: Array<{ id: string, workboard: Object|null, block: string|null }> }>}
- *   of(id) — 그 식별자의 판정. 식별자는 받은 꼴 그대로(글 · ObjectId · 문서) 넘긴다 — 열쇠를 호출하는 쪽이 글로 바꿔 찾지 않는다.
- *            묻지 않은 식별자 · 꼴이 틀린 식별자는 없는 판이다.
- *   all    — 물은 식별자마다 한 줄 (물은 순서, 같은 것은 한 번. 없는 것 · 꼴이 틀린 것도 싣는다)
+ * @param {Array<*>} ids 식별자들 — 받은 꼴 그대로(글 · ObjectId · 문서) 넘긴다
+ * @returns {Promise<{ of: (id: *) => { id: string|null, workboard: Object|null, block: string|null }, all: Array<{ id: string, workboard: Object|null, block: string|null }> }>}
+ *   of(id) — 그 식별자의 판정. 받은 꼴 그대로 넘긴다 — 열쇠를 호출하는 쪽이 글로 바꿔 찾지 않는다.
+ *            `id` 는 판정이 읽은 식별자다 (idOf 의 꼴). 식별자로 읽히지 않는 값 · 묻지 않은 식별자는 `id` 가 null 인 없는 판이다.
+ *            **요청이 고른 판을 저장할 때는 이 `id`(또는 문서의 `_id`)를 저장한다 — 요청이 보낸 값을 저장하지 않는다**
+ *   all    — 물은 식별자마다 한 줄 (물은 순서, 같은 것은 한 번. 읽었는데 없는 것도 싣는다). 식별자로 읽히지 않는 값은 줄이 없다
  */
 async function loadWorkboards(user, ids, use, options) {
   const rule = ruleOf(use);
   const read = checkedOptions(options);
-  const asked = [...new Set((Array.isArray(ids) ? ids : []).filter((id) => id != null).map(idOf))];
-  const readable = asked.filter((id) => OBJECT_ID.test(id));
-  const found = readable.length > 0
-    ? await applyRead(Workboard.find({ _id: { $in: readable } }), rule, read)
+  const asked = [...new Set((Array.isArray(ids) ? ids : []).map(idOf).filter(Boolean))];
+  const found = asked.length > 0
+    ? await applyRead(Workboard.find({ _id: { $in: asked } }), rule, read)
     : [];
-  const byId = new Map(found.map((workboard) => [String(workboard._id), workboard]));
+  const byId = new Map();
+  for (const workboard of found) {
+    const key = idOf(workboard);
+    // 읽혀 온 문서는 모두 물은 식별자의 것이어야 한다. 어느 열쇠에도 붙지 않는 문서를 흘려보내면, 있는 판이 "없는 판"으로
+    // 읽혀 판정을 지나지 않는다
+    if (!key || !asked.includes(key)) throw new Error('workboardUse: 물은 식별자에 붙지 않는 작업판이 읽혔다');
+    byId.set(key, workboard);
+  }
   const judged = new Map(asked.map((id) => {
     const workboard = byId.get(id) || null;
-    return [id, { workboard, block: blockOf(user, workboard, rule, read.onServer) }];
+    return [id, { id, workboard, block: blockOf(user, workboard, rule, read.onServer) }];
   }));
   return {
-    of: (id) => (id == null ? null : judged.get(idOf(id))) || { workboard: null, block: 'missing' },
-    all: [...judged.entries()].map(([id, entry]) => ({ id, ...entry })),
+    of: (id) => judged.get(idOf(id)) || { id: null, workboard: null, block: 'missing' },
+    all: [...judged.values()],
   };
 }
 
@@ -181,8 +230,9 @@ async function loadWorkboards(user, ids, use, options) {
  */
 async function loadWorkboardForQueue(id) {
   const rule = USES.run;
-  if (!isId(id)) return { workboard: null, block: 'missing' };
-  const workboard = await applyRead(Workboard.findById(idOf(id)), rule);
+  const key = idOf(id);
+  if (!key) return { workboard: null, block: 'missing' };
+  const workboard = await applyRead(Workboard.findById(key), rule, NO_OPTIONS);
   return { workboard: workboard || null, block: workboard ? stateBlock(workboard, rule) : 'missing' };
 }
 
@@ -204,10 +254,12 @@ function openableWorkboardFilter(user) {
 }
 
 /**
- * 작업판 목록의 조회 조건. 꺼진 판까지 싣는 목록은 관리자의 것이다 — includeInactive 는 inactiveIncluded 가 돌려준 값만 넘긴다.
+ * 작업판 목록의 조회 조건. 꺼진 판까지 싣는 목록은 관리자의 것이다 — 누가 청했는지는 여기서 다시 본다
+ * (관리자가 아니면 includeInactive 가 무엇이든 열 수 있는 판만 싣는다).
  */
 function listedWorkboardFilter(user, includeInactive) {
-  return includeInactive === true ? { ...buildWorkboardAccessFilter(user) } : openableWorkboardFilter(user);
+  const widened = includeInactive === true && !!(user && user.isAdmin);
+  return widened ? { ...buildWorkboardAccessFilter(user) } : openableWorkboardFilter(user);
 }
 
 /**
@@ -217,8 +269,9 @@ function listedWorkboardFilter(user, includeInactive) {
 async function hasOpenableWorkboardOn(user, serverId) {
   if (!user) return false;
   if (user.isAdmin) return true;
-  if (!isId(serverId)) return false;
-  const found = await Workboard.exists({ serverId: idOf(serverId), ...openableWorkboardFilter(user) });
+  const key = idOf(serverId);
+  if (!key) return false;
+  const found = await Workboard.exists({ serverId: key, ...openableWorkboardFilter(user) });
   return !!found;
 }
 
