@@ -28,6 +28,11 @@ const MCP_KEY_ALLOWED_ROUTES = [
   ['GET', '/images/generated/:id'],
   ['GET', '/images/videos/:id'],
   ['GET', '/images/audios/:id'],
+  // download_result 가 서명 주소를 쓰지 못할 때(stdio 모드 · VCC_BASE_URL_FOR_MCP 미설정) 파일을 직접 받는다 (#1420).
+  // 그동안 목록에 없어서 MCP 용 키로는 그 경우의 내려받기가 403 이었다 — 경로를 도구 안에서 조립해 대조 검사가 보지 못했다
+  ['POST', '/images/generated/:id/download'],
+  ['POST', '/images/videos/:id/download'],
+  ['POST', '/images/audios/:id/download'],
   ['POST', '/images/upload'],
   ['GET', '/projects'],
   ['GET', '/projects/:id/pipelines'],
@@ -37,10 +42,17 @@ const MCP_KEY_ALLOWED_ROUTES = [
   ['GET', '/projects/:id/pipeline-runs/:id'],
 ];
 
-function routePatternToRegExp(pattern) {
+// `:id` 자리는 **식별자 꼴(24자리 16진수)** 일 때만 맞는다 (#1420).
+// 아무 글이나 받으면 같은 깊이의 고정 경로(`/workboards/favorites` 등)까지 허용된 것으로 판정된다 —
+// 목록에 없는 라우트가 MCP 키로 열린다. 이 목록의 `:id` 는 모두 Mongo 문서의 id 다.
+const ID_SEGMENT = '[0-9a-fA-F]{24}';
+// 식별자 자리에 무엇이 오든 맞는 느슨한 꼴 — 허용 여부가 아니라 "왜 막혔는지"를 가리는 데만 쓴다
+const ANY_SEGMENT = '[^/]+';
+
+function routePatternToRegExp(pattern, idSegment = ID_SEGMENT) {
   const body = pattern
     .split('/')
-    .map((seg) => (seg.startsWith(':') ? '[^/]+' : seg.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')))
+    .map((seg) => (seg.startsWith(':') ? idSegment : seg.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')))
     .join('/');
   return new RegExp(`^${body}$`);
 }
@@ -49,6 +61,7 @@ const MCP_KEY_ALLOWED = MCP_KEY_ALLOWED_ROUTES.map(([method, pattern]) => ({
   method,
   pattern,
   regex: routePatternToRegExp(pattern),
+  looseRegex: routePatternToRegExp(pattern, ANY_SEGMENT),
 }));
 
 function normalizePath(path) {
@@ -63,11 +76,23 @@ function isMcpKeyAllowed(method, path) {
   return MCP_KEY_ALLOWED.some((r) => r.method === m && r.regex.test(p));
 }
 
+/**
+ * 허용된 주소와 꼴은 같은데 식별자 자리가 식별자가 아니어서 막힌 요청인가.
+ * 도구를 쓰는 쪽에 "이 키로는 안 된다"가 아니라 "식별자가 틀렸다"고 알려 주려고 가린다 — 허용하는 판정이 아니다.
+ */
+function isMcpRouteWithBadId(method, path) {
+  const m = String(method || '').toUpperCase();
+  const p = normalizePath(path);
+  if (MCP_KEY_ALLOWED.some((r) => r.method === m && r.regex.test(p))) return false;
+  return MCP_KEY_ALLOWED.some((r) => r.method === m && r.looseRegex.test(p));
+}
+
 module.exports = {
   API_KEY_SCOPES,
   DEFAULT_API_KEY_SCOPE,
   API_KEY_PREFIX,
   MCP_KEY_ALLOWED_ROUTES,
   isMcpKeyAllowed,
+  isMcpRouteWithBadId,
   routePatternToRegExp,
 };

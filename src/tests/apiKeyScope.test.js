@@ -6,43 +6,65 @@
  */
 const fs = require('fs');
 const path = require('path');
-const { isMcpKeyAllowed, MCP_KEY_ALLOWED_ROUTES, API_KEY_PREFIX, API_KEY_SCOPES } = require('../constants/apiKeyScopes');
+const { isMcpKeyAllowed, isMcpRouteWithBadId, MCP_KEY_ALLOWED_ROUTES, API_KEY_PREFIX, API_KEY_SCOPES } = require('../constants/apiKeyScopes');
 const { enforceApiKeyScope } = require('../middleware/auth');
 const ApiKey = require('../models/ApiKey');
 
 const TOOLS_DIR = path.join(__dirname, '../../mcp-server/src/tools');
 
+// 식별자 자리에 넣을 견본 — 허용 목록의 `:id` 는 이 꼴(24자리 16진수)일 때만 맞는다 (#1420)
+const ID = '5f0000000000000000000001';
+const sample = (pattern) => pattern.replace(/:\w+/g, ID);
+
 // MCP 도구 소스에서 (메서드, 경로 패턴) 을 뽑는다. `${…}` 는 :id 로 바꾼다.
+// unknown: 경로를 읽어 내지 못한 호출 — 경로를 조립해 넘기면 대조에서 빠지므로, 모르는 꼴이 생기면 테스트가 깨진다
 function toolRoutes() {
   const toPattern = (p) => p.replace(/\$\{[^}]+\}/g, ':id');
+  const methodOf = (options) => (/method:\s*'([A-Z]+)'/.exec(options || '') || [])[1] || 'GET';
   const found = new Set();
+  const unknown = [];
   for (const file of fs.readdirSync(TOOLS_DIR).filter((f) => f.endsWith('.js'))) {
     const src = fs.readFileSync(path.join(TOOLS_DIR, file), 'utf8');
-    // apiRequest('/x', { method: 'POST', … })
-    const call = /apiRequest\(\s*([`'])(\/[^`']+)\1\s*(?:,\s*\{([\s\S]{0,400}?)\})?\s*\)/g;
     let m;
-    while ((m = call.exec(src))) {
-      const method = (/method:\s*'([A-Z]+)'/.exec(m[3] || '') || [])[1] || 'GET';
-      found.add(`${method} ${toPattern(m[2])}`);
+    // 1) 글로 적은 경로: apiRequest('/x', { method: 'POST', … })
+    const call = /apiRequest\(\s*([`'])(\/[^`']+)\1\s*(?:,\s*\{([\s\S]{0,400}?)\})?\s*\)/g;
+    while ((m = call.exec(src))) found.add(`${methodOf(m[3])} ${toPattern(m[2])}`);
+    // 2) 표에 적어 둔 경로 함수: apiRequest(spec.path(id)) · apiRequest(spec.downloadPath(id), { method: 'POST', … })
+    //    표의 `이름: (id) => `/…`` 항목마다 그 메서드로 부르는 것으로 본다
+    const viaSpec = /apiRequest\(\s*spec\.(\w+)\([^)]*\)\s*(?:,\s*\{([\s\S]{0,400}?)\})?\s*\)/g;
+    while ((m = viaSpec.exec(src))) {
+      const entry = new RegExp(`\\b${m[1]}:\\s*\\([^)]*\\)\\s*=>\\s*\`(\\/[^\`]+)\``, 'g');
+      let e;
+      let entries = 0;
+      while ((e = entry.exec(src))) { found.add(`${methodOf(m[2])} ${toPattern(e[1])}`); entries += 1; }
+      if (!entries) unknown.push(`${file}: spec.${m[1]} — 표에 경로가 없다`);
     }
-    // media.js: { path: (id) => `/images/generated/${id}` } — download_result 가 GET 으로 메타데이터를 읽는다
-    const spec = /path:\s*\([^)]*\)\s*=>\s*`(\/[^`]+)`/g;
-    while ((m = spec.exec(src))) found.add(`GET ${toPattern(m[1])}`);
+    // 3) 그 밖의 꼴은 읽어 내지 못한다
+    const every = /apiRequest\(\s*([^\s,)][^,)]{0,40})/g;
+    while ((m = every.exec(src))) {
+      if (!/^(['`]\/|spec\.\w+\()/.test(m[1])) unknown.push(`${file}: apiRequest(${m[1]}`);
+    }
   }
-  return found;
+  return { found, unknown };
 }
 
 describe('MCP 키 허용 목록 (#995)', () => {
+  test('MCP 도구의 호출은 모두 경로를 읽어 낼 수 있는 꼴이다 — 조립한 경로를 넘기지 않는다', () => {
+    const { found, unknown } = toolRoutes();
+    expect(unknown).toEqual([]);
+    expect(found.size).toBeGreaterThanOrEqual(15);
+  });
+
   test('MCP 도구가 호출하는 모든 경로가 허용 목록에 있다', () => {
-    const missing = [...toolRoutes()].filter((r) => {
+    const missing = [...toolRoutes().found].filter((r) => {
       const [method, p] = r.split(' ');
-      return !isMcpKeyAllowed(method, p.replace(/:id/g, 'x1'));
+      return !isMcpKeyAllowed(method, sample(p));
     });
     expect(missing).toEqual([]);
   });
 
   test('허용 목록에 도구가 안 쓰는 경로가 남아 있지 않다', () => {
-    const used = toolRoutes();
+    const used = toolRoutes().found;
     const stale = MCP_KEY_ALLOWED_ROUTES
       .map(([m, p]) => `${m} ${p}`)
       .filter((r) => !used.has(r));
@@ -51,29 +73,127 @@ describe('MCP 키 허용 목록 (#995)', () => {
 
   test.each([
     ['GET', '/workboards'],
-    ['GET', '/workboards/abc123'],
-    ['GET', '/workboards/abc123/'],
+    ['GET', `/workboards/${ID}`],
+    ['GET', `/workboards/${ID}/`],
+    ['GET', `/workboards/${ID.toUpperCase()}`],
     ['post', '/jobs/generate'],
     ['GET', '/jobs/my'],
-    ['GET', '/images/videos/v1'],
-    ['POST', '/projects/p1/pipeline-runs'],
+    ['GET', `/jobs/${ID}`],
+    ['GET', `/images/videos/${ID}`],
+    ['POST', `/images/generated/${ID}/download`],
+    ['POST', `/projects/${ID}/pipeline-runs`],
+    ['GET', `/projects/${ID}/pipelines/${ID}`],
   ])('허용: %s %s', (method, p) => {
     expect(isMcpKeyAllowed(method, p)).toBe(true);
+    expect(isMcpRouteWithBadId(method, p)).toBe(false);
   });
 
   test.each([
-    ['DELETE', '/jobs/j1'],
+    ['DELETE', `/jobs/${ID}`],
     ['POST', '/jobs/bulk-delete'],
-    ['PUT', '/workboards/w1'],
+    ['PUT', `/workboards/${ID}`],
     ['POST', '/workboards/import'],
     ['GET', '/admin/stats'],
     ['GET', '/users/profile'],
     ['DELETE', '/users/account'],
     ['GET', '/apikeys'],
     ['POST', '/images/bulk-delete'],
-    ['GET', '/workboards/w1/extra'],
+    ['GET', `/workboards/${ID}/extra`],
+    ['GET', `/workboards/${ID}/export`],
+    ['GET', `/Workboards/${ID}`],
+    ['GET', `/images/generated/${ID}/download`],
   ])('거부: %s %s', (method, p) => {
     expect(isMcpKeyAllowed(method, p)).toBe(false);
+    expect(isMcpRouteWithBadId(method, p)).toBe(false);
+  });
+
+  // `:id` 자리에 아무 글이나 받으면 같은 깊이의 고정 경로까지 허용된 것으로 판정된다 (#1420)
+  test.each([
+    ['GET', '/workboards/favorites'],
+    ['GET', '/workboards/install-status'],
+    ['GET', '/jobs/queue'],
+    ['GET', '/jobs/not-an-id'],
+    ['GET', `/jobs/${ID.slice(1)}`],
+    ['GET', `/jobs/${ID}0`],
+    ['GET', `/jobs/${ID}\n`],
+    ['GET', `/jobs/g${ID.slice(1)}`],
+    ['GET', '/jobs/%35f0000000000000000000001'],
+    ['GET', `/projects/favorites/pipelines`],
+    ['GET', `/projects/${ID}/pipelines/latest`],
+    ['POST', '/images/generated/all/download'],
+  ])('식별자 꼴이 아니면 허용하지 않는다: %s %s', (method, p) => {
+    expect(isMcpKeyAllowed(method, p)).toBe(false);
+    expect(isMcpRouteWithBadId(method, p)).toBe(true);
+  });
+});
+
+// 허용 목록은 경로의 꼴로 판정하고, 실제로 무엇이 실행되는지는 Express 의 라우트가 정한다.
+// 둘이 어긋나면 목록에 없는 라우트가 MCP 키로 열린다 — 그래서 **실제 라우트 전부**를 놓고 대조한다 (#1420)
+describe('MCP 키로 닿는 라우트는 허용 목록에 적힌 것과 정확히 같다', () => {
+  const { isOpenPath } = require('../middleware/apiAuth');
+  const server = fs.readFileSync(path.join(__dirname, '../server.js'), 'utf8');
+  const fileOf = Object.fromEntries([...server.matchAll(/const (\w+) = require\('\.\/routes\/(\w+)'\);/g)].map((m) => [m[1], m[2]]));
+  const mounts = [...server.matchAll(/app\.use\('\/api(\/[^']*)',\s*(\w+)\);/g)]
+    .filter((m) => fileOf[m[2]])
+    .map((m) => ({ prefix: m[1], file: fileOf[m[2]] }));
+
+  /** 키 인증을 거치는 라우트 전부 — { method, pattern } (pattern 은 /api 를 뗀 경로, 인자 이름은 :id 로 통일) */
+  const allRoutes = () => {
+    const routes = [];
+    for (const { prefix, file } of mounts) {
+      if (isOpenPath(prefix)) continue;   // /auth · /files — 키 인증을 거치지 않는다 (스스로 확인한다)
+      // eslint-disable-next-line global-require, import/no-dynamic-require
+      const router = require(`../routes/${file}`);
+      for (const layer of router.stack) {
+        if (!layer.route) {
+          // 라우터 안에 또 라우터를 달면 여기서 읽지 못한다 — 그런 구조가 생기면 이 검사를 먼저 고친다
+          if (layer.name === 'router') throw new Error(`${file}: 라우터 안의 라우터는 읽지 못한다`);
+          continue;
+        }
+        const paths = Array.isArray(layer.route.path) ? layer.route.path : [layer.route.path];
+        for (const routePath of paths) {
+          if (typeof routePath !== 'string' || /[*?()+]/.test(routePath)) throw new Error(`${file}: 읽지 못하는 꼴의 경로 ${String(routePath)}`);
+          const full = `${prefix}${routePath === '/' ? '' : routePath}`;
+          for (const method of Object.keys(layer.route.methods).filter((name) => name !== '_all')) {
+            routes.push({ method: method.toUpperCase(), pattern: full.replace(/:\w+/g, ':id'), file });
+          }
+        }
+      }
+    }
+    return routes;
+  };
+
+  test('라우트 파일을 빠짐없이 읽었다', () => {
+    const required = [...server.matchAll(/require\('\.\/routes\/(\w+)'\)/g)].map((m) => m[1]).sort();
+    expect(mounts.map((m) => m.file).sort()).toEqual(required);
+    expect(mounts.filter((m) => isOpenPath(m.prefix)).map((m) => m.prefix).sort()).toEqual(['/auth', '/files']);
+    expect(allRoutes().length).toBeGreaterThan(150);
+  });
+
+  test('모든 라우트에 대해: MCP 키로 통과 ⇔ 허용 목록에 그 라우트가 적혀 있다', () => {
+    const listed = new Set(MCP_KEY_ALLOWED_ROUTES.map(([m, p]) => `${m} ${p}`));
+    const wrong = allRoutes()
+      .filter((r) => isMcpKeyAllowed(r.method, sample(r.pattern)) !== listed.has(`${r.method} ${r.pattern}`))
+      .map((r) => `${r.method} ${r.pattern} (${r.file})`);
+    expect(wrong).toEqual([]);
+  });
+
+  test('허용 목록의 항목은 모두 실제로 있는 라우트다', () => {
+    const real = new Set(allRoutes().map((r) => `${r.method} ${r.pattern}`));
+    expect(MCP_KEY_ALLOWED_ROUTES.map(([m, p]) => `${m} ${p}`).filter((r) => !real.has(r))).toEqual([]);
+  });
+
+  test('`:id` 자리를 느슨하게 보면 걸리는 라우트가 실제로 있다 — 이 검사가 빈 것을 보고 있지 않다', () => {
+    const { routePatternToRegExp } = require('../constants/apiKeyScopes');
+    const loose = MCP_KEY_ALLOWED_ROUTES.map(([m, p]) => ({ m, regex: routePatternToRegExp(p, '[^/]+') }));
+    const listed = new Set(MCP_KEY_ALLOWED_ROUTES.map(([m, p]) => `${m} ${p}`));
+    const shadowed = allRoutes()
+      .filter((r) => !r.pattern.includes(':id') && !listed.has(`${r.method} ${r.pattern}`))
+      .filter((r) => loose.some((l) => l.m === r.method && l.regex.test(r.pattern)))
+      .map((r) => `${r.method} ${r.pattern}`)
+      .sort();
+    expect(shadowed).toEqual(['GET /workboards/favorites', 'GET /workboards/install-status']);
+    for (const r of shadowed) { const [m, p] = r.split(' '); expect(isMcpKeyAllowed(m, p)).toBe(false); }
   });
 });
 
@@ -95,6 +215,22 @@ describe('enforceApiKeyScope', () => {
     const { next, res } = run({ authMethod: 'apikey', apiKeyScope: 'mcp', method: 'GET', path: '/admin/stats' });
     expect(res.status).toHaveBeenCalledWith(403);
     expect(next).not.toHaveBeenCalled();
+  });
+
+  test('MCP 키 + 허용된 주소인데 식별자 꼴이 아님 → 400 으로 식별자를 고치라고 알린다. 다음으로 안 넘김', () => {
+    for (const p of ['/workboards/favorites', '/workboards/install-status', '/jobs/not-an-id']) {
+      const { next, res } = run({ authMethod: 'apikey', apiKeyScope: 'mcp', method: 'GET', path: p });
+      expect(res.status).toHaveBeenCalledWith(400);
+      expect(res.json.mock.calls[0][0].message).toMatch(/식별자/);
+      expect(res.json.mock.calls[0][0].message).not.toMatch(/API 용 키/);
+      expect(next).not.toHaveBeenCalled();
+    }
+  });
+
+  test('MCP 키 + 식별자 꼴의 허용 경로 → 통과', () => {
+    const { next, res } = run({ authMethod: 'apikey', apiKeyScope: 'mcp', method: 'GET', path: `/workboards/${ID}` });
+    expect(next).toHaveBeenCalled();
+    expect(res.status).not.toHaveBeenCalled();
   });
 
   test('범용 키는 영향 없음', () => {

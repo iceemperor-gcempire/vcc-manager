@@ -26,11 +26,12 @@ const MIME_TYPES = {
   '.m4a': 'audio/mp4',
 };
 
-// mediaType → 조회 경로 · 응답 키 · 기본 확장자/MIME (#805)
+// mediaType → 조회 경로 · 내려받기 경로 · 응답 키 · 기본 확장자/MIME (#805)
+// 경로는 여기 표에 통째로 적는다 — 호출하는 자리에서 조립하면 MCP 키 허용 목록과의 대조 검사(src/tests/apiKeyScope.test.js)가 보지 못한다 (#1420)
 const MEDIA_SPEC = {
-  image: { path: (id) => `/images/generated/${id}`, key: 'image', ext: 'png', mime: 'image/png' },
-  video: { path: (id) => `/images/videos/${id}`, key: 'video', ext: 'mp4', mime: 'video/mp4' },
-  audio: { path: (id) => `/images/audios/${id}`, key: 'audio', ext: 'mp3', mime: 'audio/mpeg' },
+  image: { path: (id) => `/images/generated/${id}`, downloadPath: (id) => `/images/generated/${id}/download`, key: 'image', ext: 'png', mime: 'image/png' },
+  video: { path: (id) => `/images/videos/${id}`, downloadPath: (id) => `/images/videos/${id}/download`, key: 'video', ext: 'mp4', mime: 'video/mp4' },
+  audio: { path: (id) => `/images/audios/${id}`, downloadPath: (id) => `/images/audios/${id}/download`, key: 'audio', ext: 'mp3', mime: 'audio/mpeg' },
 };
 
 /**
@@ -92,11 +93,10 @@ export function registerMediaTools(server, apiRequest, options = {}) {
         }
 
         // Fallback: VCC_BASE_URL_FOR_MCP 미설정 또는 signed URL 생성 실패
-        const downloadPath = `${spec.path(mediaId)}/download`;
 
         // 이미지: base64 인라인 반환
         if (mediaType === 'image') {
-          const { buffer } = await apiRequest(downloadPath, {
+          const { buffer } = await apiRequest(spec.downloadPath(mediaId), {
             method: 'POST',
             responseType: 'buffer',
           });
@@ -131,15 +131,13 @@ export function registerMediaTools(server, apiRequest, options = {}) {
       }
 
       // ── stdio mode: download to local disk ──────────────────────────
-      const downloadPath = `${spec.path(mediaId)}/download`;
-
       const targetDir = downloadDir
         ? downloadDir.replace(/^~/, homedir())
         : DEFAULT_DOWNLOAD_DIR;
 
       await mkdir(targetDir, { recursive: true });
 
-      const { buffer } = await apiRequest(downloadPath, {
+      const { buffer } = await apiRequest(spec.downloadPath(mediaId), {
         method: 'POST',
         responseType: 'buffer',
       });
