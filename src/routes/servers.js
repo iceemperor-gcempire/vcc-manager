@@ -36,7 +36,9 @@ function foldersFromQuery(raw) {
 /**
  * 서버에 딸린 목록(모델 · LoRA)을 읽는 작업판 맥락 (#198 · #1431).
  * 일반 사용자는 열 수 있는 작업판을 통해서만 읽는다 — 그 판은 이 서버에 연결된 판이어야 한다 (다른 서버의 판을 내밀어
- * 이 서버의 목록을 읽지 못한다). 관리자는 관리 화면에서 판 없이 읽지만, 판을 주면 같은 판정을 거친다.
+ * 이 서버의 목록을 읽지 못한다). 관리자에게 판은 문이 아니다 — 관리 화면에서 판 없이 읽는다. 관리자가 준 판은 목록을
+ * 거르는 기준이라 꺼진 판이어도 된다 (작업 절차 관리 화면이 꺼진 판의 단계 값을 고를 때 쓴다). 있는 판이고 이 서버의
+ * 판이어야 하는 것은 관리자에게도 같다.
  * 서버 문서를 읽기 전에 부른다 — 맥락이 막힌 요청에는 그 서버에 대한 것을 아무것도 답하지 않는다.
  * @param {string} noBoardMessage 판 없이 온 일반 사용자에게 답할 문구
  * @returns {Promise<{ workboard: Object|null, refusal?: { status: number, message: string } }>}
@@ -48,7 +50,9 @@ async function listWorkboardOf(req, noBoardMessage) {
       ? { workboard: null }
       : { workboard: null, refusal: { status: 403, message: noBoardMessage } };
   }
-  const { workboard, block } = await loadWorkboard(req.user, workboardId, 'open', { onServer: req.params.id });
+  const { workboard, block } = req.user?.isAdmin
+    ? await loadWorkboard(req.user, workboardId, 'reference', { onServer: req.params.id })
+    : await loadWorkboard(req.user, workboardId, 'open', { onServer: req.params.id });
   return block ? { workboard: null, refusal: refusalOf(block) } : { workboard };
 }
 

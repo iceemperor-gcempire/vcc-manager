@@ -3,7 +3,8 @@
  * — GET /api/servers/:id/models · /loras · /models/status · /loras/status
  *
  * 일반 사용자는 열 수 있는 작업판을 통해서만 서버의 모델 · LoRA 목록을 읽는다. 그 판은 그 서버에 연결된 판이어야 한다
- * (다른 서버의 판을 내밀어 이 서버의 목록을 읽지 못한다). 관리자는 관리 화면에서 판 없이 읽지만, 판을 주면 같은 판정을 거친다.
+ * (다른 서버의 판을 내밀어 이 서버의 목록을 읽지 못한다). 관리자는 관리 화면에서 판 없이 읽는다 — 관리자가 준 판은 문이 아니라
+ * 목록을 거르는 기준이라 꺼진 판이어도 되고, 있는 판 · 그 서버의 판이어야 하는 것은 같다.
  * 동기화 상태는 그 서버에 연결된 판을 하나라도 열 수 있는 사용자가 읽고, 실패 사유의 원문은 관리자에게만 싣는다.
  * 접근 판정과 판정 파일은 실물을 쓴다 — 관리자는 접근 검사를 건너뛰므로 일반 사용자로 본다.
  * (판의 제한이 목록에 어떻게 적용되는지는 serverModelsRestrictions.test.js 가 본다.)
@@ -105,9 +106,11 @@ describe.each(LISTS)('%s', (_title, list, search, noBoardMessage) => {
     ['접근 그룹에 들지 않은 사용자', stranger, board(), 403, '이 작업판에 접근할 권한이 없습니다.'],
     ['그룹이 없는 사용자', loner, board(), 403, '이 작업판에 접근할 권한이 없습니다.'],
     ['꺼진 판', member, board({ isActive: false }), 403, '비활성 작업판입니다.'],
-    ['관리자 — 꺼진 판', admin, board({ isActive: false }), 403, '비활성 작업판입니다.'],
     ['다른 서버의 판', member, board({ serverId: OTHER_SERVER }), 400, '이 서버의 작업판이 아닙니다.'],
+    ['관리자 — 없는 판', admin, null, 404, '작업판을 찾을 수 없습니다.'],
     ['관리자 — 다른 서버의 판', admin, board({ serverId: OTHER_SERVER }), 400, '이 서버의 작업판이 아닙니다.'],
+    ['관리자 — 다른 서버의 꺼진 판', admin, board({ serverId: OTHER_SERVER, isActive: false }), 400, '이 서버의 작업판이 아닙니다.'],
+    ['관리자 — 서버가 연결되지 않은 판', admin, board({ serverId: null }), 400, '이 서버의 작업판이 아닙니다.'],
     ['서버가 연결되지 않은 판', member, board({ serverId: null }), 400, '이 서버의 작업판이 아닙니다.'],
     // 접근할 수 없는 사람에게는 그 판이 어느 서버의 것인지, 켜져 있는지를 알려 주지 않는다
     ['접근할 수 없는 다른 서버의 판', stranger, board({ serverId: OTHER_SERVER }), 403, '이 작업판에 접근할 권한이 없습니다.'],
@@ -144,6 +147,23 @@ describe.each(LISTS)('%s', (_title, list, search, noBoardMessage) => {
   test('연결된 서버를 문서(붙여 읽은 꼴)로 갖고 있어도 같은 서버로 읽는다', async () => {
     Workboard.findById.mockResolvedValue(board({ serverId: { _id: SERVER, name: '서버' } }));
     expect((await list({ workboardId: WB })).status).toBe(200);
+  });
+
+  // 관리자에게 판은 문이 아니다 (판 없이도 읽는다) — 준 판은 목록을 거르는 기준이라 꺼진 판이어도 읽는다.
+  // 작업 절차 관리 화면이 꺼진 판의 단계 값을 고를 때 이 길로 온다
+  test.each([
+    ['꺼진 판', board({ isActive: false })],
+    ['접근 그룹이 빈 꺼진 판', board({ isActive: false, allowedGroupIds: [] })],
+  ])('관리자가 준 판은 꺼져 있어도 그 판으로 거른다 — %s', async (_name, doc) => {
+    mockCurrentUser = admin;
+    Workboard.findById.mockResolvedValue(doc);
+    const res = await list({ workboardId: WB });
+    expect(res.status).toBe(200);
+    expect(Workboard.findById).toHaveBeenCalledWith(WB);
+    expect(Server.findById.mock.calls).toEqual([[SERVER]]);
+    expect(search).toHaveBeenCalledTimes(1);
+    // 판의 제한이 실제로 적용된다 — 판 없이 읽은 것과 같은 목록이 아니다
+    expect(res.body.data.restrictions.folders).toEqual(search === modelMetadataService.searchServerModels ? ['Krea2/'] : ['style/']);
   });
 
   test('관리자는 판 없이 읽는다 (관리 화면)', async () => {

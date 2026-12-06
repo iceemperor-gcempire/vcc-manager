@@ -532,8 +532,10 @@ describe('판정 함수를 부르는 자리', () => {
         'hasOpenableWorkboardOn(req.user, req.params.id)',  // 모델 동기화 상태
         'hasOpenableWorkboardOn(req.user, req.params.id)',  // LoRA 동기화 상태
         'inactiveIncluded(req.user, req.query.includeInactive)',
-        // 서버에 딸린 모델 · LoRA 목록 — 그 서버에 연결된, 열 수 있는 판을 통해서
+        // 서버에 딸린 모델 · LoRA 목록 — 일반 사용자는 그 서버에 연결된, 열 수 있는 판을 통해서
         "loadWorkboard(req.user, workboardId, 'open', { onServer: req.params.id })",
+        // 관리자가 준 판 — 문이 아니라 목록을 거르는 기준이다 (그 서버의, 있는 판이면 꺼져 있어도 된다)
+        "loadWorkboard(req.user, workboardId, 'reference', { onServer: req.params.id })",
         'refusalOf(block)',
       ],
       'src/routes/texts.js': [
@@ -630,9 +632,11 @@ describe('판의 식별자 — 저장하거나 넘기는 값은 판정이 돌려
         'req.params.workboardId → wbId = req.params.workboardId',  // 떼어 낸다 — 판을 읽지 않고, 목록에서 그 식별자를 뺀다
       ],
       [SERVERS]: [
-        // 서버에 딸린 목록의 작업판 맥락 — 여는 판정으로
+        // 서버에 딸린 목록의 작업판 맥락 — 일반 사용자는 여는 판정으로. 관리자에게 판은 목록을 거르는 기준이라
+        // 적는 판정으로 읽는다 (관리자는 판 없이도 읽는다 — 꺼진 판의 제한으로도 거를 수 있어야 한다)
         '{ workboardId } = req.query → !workboardId',
         "{ workboardId } = req.query → loadWorkboard(req.user, workboardId, 'open', { onServer: req.params.id })",
+        "{ workboardId } = req.query → loadWorkboard(req.user, workboardId, 'reference', { onServer: req.params.id })",
       ],
       'src/routes/texts.js': [
         'req.body.workboardId → referableWorkboardId(req.user, req.body.workboardId)',  // 저장하는 글에 적는 판 — 적는 판정으로 간다
