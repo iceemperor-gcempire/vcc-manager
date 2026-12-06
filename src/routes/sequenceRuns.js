@@ -82,7 +82,8 @@ router.get('/:runId', requireAuth, async (req, res) => {
       if (wb) delete wb.additionalInputFields;
     }
 
-    // 지금도 이 작업 절차를 실행할 수 있는지 — "다시 실행" 노출용. 정의가 사라졌거나 권한이 빠졌을 수 있다.
+    // 지금도 이 작업 절차에 접근할 수 있는지 — "다시 실행" 노출용. 정의가 사라졌거나 권한이 빠졌을 수 있다.
+    // (단계의 판을 실행할 수 있는지는 여기서 보지 않는다 — 실행을 시작할 때 판정한다)
     const sequence = await Sequence.findById(run.sequenceId).select('name isActive allowedGroupIds').lean();
     const available = !!sequence && userHasSequenceAccess(req.user, sequence);
     res.json({

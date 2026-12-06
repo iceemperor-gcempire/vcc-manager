@@ -465,31 +465,63 @@ describe('글 모델을 부르기 전의 실행 판정 (#1431)', () => {
     expect(Workboard.findById.mock.calls.map(([id]) => String(id))).toEqual([WB_VIDEO, WB_TEXT]);
   });
 
-  // 글 모델을 부르는 함수 자신도 상태를 본다 — 판정을 거치지 않은 문서를 넘기는 길이 새로 생겨도 여기서 멈춘다
+  // 글 모델을 부르는 함수는 실행 판정이 읽어 통과시킨 그 문서만 받는다 — 판정을 거치지 않은 문서를 넘기는 길이 새로 생겨도 여기서 멈춘다.
+  // 문서의 내용은 여기서 다시 보지 않는다: 켜져 있고 서버가 켜져 있는 문서라도 판정 파일이 통과시킨 것이 아니면 받지 않는다
   describe('글 모델을 부르는 자리', () => {
+    const { loadWorkboard } = require('../services/workboardUse');
     const call = (textWorkboard) => callTextWorkboard({
       userId: 'u1', run: fakeRun(), textWorkboard, inputData: {}, definitionStep: {}, userContent: '고양이', ctx: { runner },
     });
-
-    test.each([
-      ['꺼진 판', { isActive: false }, '작업판이 비활성'],
-      ['서버가 꺼진 판', { serverId: textServer({ isActive: false }) }, '작업판의 서버가 비활성'],
-      ['연결된 서버가 없는 판', { serverId: null }, '작업판에 연결된 서버가 없음'],
-    ])('%s 은 부르지 않는다', async (_name, board, message) => {
-      await expect(call(workboardDoc(WB_TEXT, board))).rejects.toThrow(message);
+    const judge = (doc, use = 'run') => {
+      mockWorkboards({ [WB_TEXT]: doc });
+      return loadWorkboard(runner, WB_TEXT, use);
+    };
+    const notCalled = () => {
       expect(openAIChatService.complete).not.toHaveBeenCalled();
       expect(ConversationJob.create).not.toHaveBeenCalled();
-    });
+    };
+    const UNJUDGED = '실행 판정을 거치지 않은';
 
-    test('서버 문서를 붙이지 않고 읽은 판(식별자만)은 부르지 않고 던진다', async () => {
-      await expect(call(workboardDoc(WB_TEXT, { serverId: 'e'.repeat(24) }))).rejects.toThrow('서버 문서를 붙이지 않은');
-      expect(openAIChatService.complete).not.toHaveBeenCalled();
-    });
-
-    test('켜져 있고 서버도 켜져 있으면 부른다', async () => {
-      const { content } = await call(workboardDoc(WB_TEXT));
+    test('실행 판정을 통과한 그 문서로 부른다', async () => {
+      const { workboard, block } = await judge(workboardDoc(WB_TEXT));
+      expect(block).toBeNull();
+      const { content } = await call(workboard);
       expect(content).toBe('생성된 프롬프트');
       expect(openAIChatService.complete).toHaveBeenCalledTimes(1);
+    });
+
+    test('판정을 거치지 않은 문서는 부르지 않는다 — 켜져 있고 서버가 켜져 있어도', async () => {
+      await expect(call(workboardDoc(WB_TEXT))).rejects.toThrow(UNJUDGED);
+      notCalled();
+    });
+
+    test.each([
+      ['꺼진 판', { isActive: false }, 'inactive'],
+      ['서버가 꺼진 판', { serverId: textServer({ isActive: false }) }, 'server_inactive'],
+      ['연결된 서버가 없는 판', { serverId: null }, 'server_missing'],
+      ['접근할 수 없는 판', { allowedGroupIds: ['other'] }, 'no_access'],
+    ])('판정에서 막힌 문서(%s)는 넘겨도 부르지 않는다', async (_name, board, expected) => {
+      const { workboard, block } = await judge(workboardDoc(WB_TEXT, board));
+      expect(block).toBe(expected);
+      await expect(call(workboard)).rejects.toThrow(UNJUDGED);
+      notCalled();
+    });
+
+    test('실행이 아닌 쓰임으로 읽은 문서 · 통과한 문서를 옮겨 담은 사본은 부르지 않는다', async () => {
+      const opened = await judge(workboardDoc(WB_TEXT), 'open');
+      expect(opened.block).toBeNull();
+      await expect(call(opened.workboard)).rejects.toThrow(UNJUDGED);
+      const passed = await judge(workboardDoc(WB_TEXT));
+      expect(passed.block).toBeNull();
+      await expect(call({ ...passed.workboard })).rejects.toThrow(UNJUDGED);
+      notCalled();
+    });
+
+    test('문서가 아닌 값은 부르지 않는다', async () => {
+      for (const notDoc of [null, undefined, WB_TEXT, {}]) {
+        await expect(call(notDoc)).rejects.toThrow(UNJUDGED);
+      }
+      notCalled();
     });
   });
 });

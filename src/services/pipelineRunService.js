@@ -28,7 +28,7 @@ const { IMAGE_ONLY_REQUEST, isPromptEnhanceOn, findPromptEnhanceProblem } = requ
 const { findLoraFolderViolation, findLoraFieldViolation } = require('./loraFolderGuard');
 const { findFieldValueViolation } = require('./fieldValueGuard');
 const { buildSequenceStepInput } = require('../utils/sequenceInputs');
-const { loadWorkboard, runStateBlock, describeBlock } = require('./workboardUse');
+const { loadWorkboard, wasJudgedRunnable, describeBlock } = require('./workboardUse');
 const queueService = require('./queueService');
 
 // 파이프라인·작업 절차 실행 background worker (#407, #952).
@@ -163,10 +163,10 @@ const { loadGuidesForWorkboard } = require('./promptGuideService');
 async function callTextWorkboard({ userId, run, textWorkboard, inputData, definitionStep, targetWorkboard, userContent, images, ctx = {} }) {
   const viewer = ctx.runner || { _id: userId };
   const docs = ctx.docs || createProjectDocSource({ viewer, project: ctx.project });
+  // 글 모델을 부르는 자리 (#1431) — 실행 판정(loadWorkboard(…, 'run'))이 읽어 통과시킨 바로 그 문서만 받는다.
+  // 판정을 거치지 않은 문서를 넘기는 길이 새로 생겨도 여기서 멈춘다. 문서의 내용을 여기서 다시 판정하지 않는다
+  if (!wasJudgedRunnable(textWorkboard)) throw new Error('실행 판정을 거치지 않은 작업판으로는 글 모델을 부르지 않는다');
   const workboard = textWorkboard;
-  // 글 모델을 부르기 직전 — 실행 판정을 받은 문서만 여기까지 온다. 판과 서버의 상태를 한 번 더 본다 (#1431)
-  const state = runStateBlock(workboard);
-  if (state) throw new Error(describeBlock(state));
   const server = workboard.serverId;
 
   const systemPrompt = extractOpt(getFieldValueByRole(workboard, inputData, FIELD_ROLES.SYSTEM_PROMPT)) || '';

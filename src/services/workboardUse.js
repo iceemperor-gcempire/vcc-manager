@@ -5,16 +5,19 @@
 // 쓰임마다 보는 것은 아래 표 하나에 둔다.**
 //
 // 이 파일이 기대는 것은 둘이다.
-//  1. 판정에 쓰는 문서는 이 파일이 읽는다. 밖에서 읽은 문서를 받아 판정하지 않는다 — 판정에 필요한 칸(활성 · 접근 그룹 ·
-//     서버의 활성)이 빠진 문서는 오류 없이 "켜져 있음" · "그룹 없음"으로 읽힌다. 그래서 읽을 칸은 이름을 나열한 꼴로만
-//     받고, 판정에 쓰는 칸은 늘 더해 읽는다
+//  1. 판정에 쓰는 문서는 이 파일이 읽는다. 밖에서 읽은 문서를 받아 판정하는 함수를 두지 않는다 — 판정에 필요한 칸(활성 ·
+//     접근 그룹 · 서버의 활성)이 빠진 문서는 오류 없이 "켜져 있음" · "그룹 없음"으로 읽힌다. 그래서 읽을 칸은 이름을 나열한
+//     꼴로만 받고, 판정에 쓰는 칸은 늘 더해 읽는다. 문서를 받는 함수는 하나뿐이고(wasJudgedRunnable) 판정하지 않는다 —
+//     이 파일이 실행 판정으로 읽어 통과시킨 바로 그 문서인지만 알아본다
 //  2. 식별자는 이 파일이 한 가지 꼴로 읽는다 (idOf). 같은 식별자를 적는 꼴은 여럿이고(대문자 · 문서 · 목록) 조회와 저장은
-//     그것들을 저마다의 방식으로 읽는다 — 판정이 읽은 것과 저장되는 것이 달라지지 않게, **요청이 고른 판의 식별자를 저장할
-//     때는 요청이 보낸 값이 아니라 판정이 돌려준 값(문서의 `_id` · 결과의 `id`)을 저장한다**
+//     그것들을 저마다의 방식으로 읽는다 — 판정이 읽은 것과 저장되는 것이 달라지지 않게, **판의 식별자를 저장하거나 다음
+//     자리로 넘길 때는 받은 값이 아니라 판정이 돌려준 값(문서의 `_id` · 결과의 `id`)을 쓴다.** 읽을 때 값이 가진 코드
+//     (`toString` 등)를 부르지 않는다 — 같은 값은 몇 번을 읽어도 같은 식별자다
 //
 // 사용자는 `{ _id, isAdmin, groupIds }` 만 있으면 된다 (문서든 lean 이든). 그래서 나중에 다시 확인해야 하는 자리
 // (대기열에서 꺼낸 뒤 · 재시도)가 그때의 사용자를 읽어 같은 함수를 부를 수 있다.
 
+const mongoose = require('mongoose');
 const Workboard = require('../models/Workboard');
 const { userHasWorkboardAccess, buildWorkboardAccessFilter } = require('../middleware/auth');
 
@@ -51,19 +54,17 @@ const BLOCK_HTTP = {
 
 const OBJECT_ID = /^[a-f0-9]{24}$/i;
 
+// 글은 그대로, ObjectId(드라이버 · Mongoose 가 만든 값)는 16진 표기로 읽는다. 그 밖의 값은 글로 바꿔 보지 않는다 —
+// 값이 가진 toString 을 부르지 않는다. ObjectId 처럼 보이게 꾸민 객체(`_bsontype` 을 적은 객체 등)도 ObjectId 가 아니다
 const textOf = (value) => {
   if (typeof value === 'string') return value;
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
-  try {
-    return String(value);
-  } catch (unreadable) {
-    return null;
-  }
+  return value instanceof mongoose.Types.ObjectId ? value.toHexString() : null;
 };
 
 /**
  * 식별자를 읽는다 — 이 파일에서 식별자를 읽는 곳은 여기 하나다.
- * 받는 꼴은 글 · ObjectId · 문서(`_id` 를 가진 것)다. 목록은 원소가 하나여도 식별자가 아니다 (글로 바꾸면 그 원소와 같아 보인다).
+ * 받는 꼴은 글 · ObjectId · 문서(`_id` 가 글이나 ObjectId 인 것)다. 그 밖의 값은 — 목록(원소가 하나여도), 글로 바꾸면 식별자처럼
+ * 보이는 객체도 — 식별자가 아니다.
  * @returns {string|null} 소문자 16진 24자, 식별자로 읽히지 않으면 null. 같은 식별자는 어떤 꼴로 적혀 있어도 같은 글이 된다
  */
 function idOf(value) {
@@ -105,6 +106,19 @@ function blockOf(user, workboard, rule, onServer) {
     if (!wanted || idOf(workboard.serverId) !== wanted) return 'other_server';
   }
   return null;
+}
+
+// 이 파일이 실행 판정(접근 · 활성 · 서버)으로 읽어 막히지 않은 문서들 — 문서 객체 그 자체를 적어 둔다
+// (옮겨 담은 사본은 그 문서가 아니다)
+const RUNNABLE = new WeakSet();
+
+// 사용자를 받아 판정한 결과를 돌려주기 전에 지난다 — 그 문서의 마지막 판정이 "실행할 수 있다"일 때만 적어 둔다
+function judgedResult(workboard, block, rule) {
+  if (workboard) {
+    if (block === null && rule === USES.run) RUNNABLE.add(workboard);
+    else RUNNABLE.delete(workboard);
+  }
+  return { workboard: workboard || null, block };
 }
 
 // 판정에 쓰는 칸은 호출하는 쪽이 고른 칸과 무관하게 늘 읽는다
@@ -186,7 +200,7 @@ async function loadWorkboard(user, id, use, options) {
   const key = idOf(id);
   if (!key) return { workboard: null, block: 'missing' };
   const workboard = await applyRead(Workboard.findById(key), rule, read);
-  return { workboard: workboard || null, block: blockOf(user, workboard, rule, read.onServer) };
+  return judgedResult(workboard, blockOf(user, workboard, rule, read.onServer), rule);
 }
 
 /**
@@ -215,7 +229,7 @@ async function loadWorkboards(user, ids, use, options) {
   }
   const judged = new Map(asked.map((id) => {
     const workboard = byId.get(id) || null;
-    return [id, { id, workboard, block: blockOf(user, workboard, rule, read.onServer) }];
+    return [id, { id, ...judgedResult(workboard, blockOf(user, workboard, rule, read.onServer), rule) }];
   }));
   return {
     of: (id) => judged.get(idOf(id)) || { id: null, workboard: null, block: 'missing' },
@@ -224,8 +238,8 @@ async function loadWorkboards(user, ids, use, options) {
 }
 
 /**
- * 대기열에 넣기 직전 — 판과 서버의 상태만 본다 (실행의 상태 부분). 여기에는 사용자 문서가 없다: 접근은 넣는 쪽이
- * 판정하고 온다. 서버 문서를 통째로 붙여 돌려준다.
+ * 대기열에 넣기 직전 — 판과 서버의 상태만 본다 (실행의 상태 부분). 여기에는 사용자 문서가 없어 접근 그룹은 보지 않는다:
+ * 접근 판정은 넣는 쪽의 일이다. 서버 문서를 통째로 붙여 돌려준다. 넣는 쪽은 돌려받은 문서의 `_id` 를 작업에 적는다.
  * @returns {Promise<{ workboard: Object|null, block: string|null }>}
  */
 async function loadWorkboardForQueue(id) {
@@ -233,16 +247,17 @@ async function loadWorkboardForQueue(id) {
   const key = idOf(id);
   if (!key) return { workboard: null, block: 'missing' };
   const workboard = await applyRead(Workboard.findById(key), rule, NO_OPTIONS);
+  // 접근을 보지 않은 읽기다 — 실행 판정을 통과한 문서로 적어 두지 않는다
   return { workboard: workboard || null, block: workboard ? stateBlock(workboard, rule) : 'missing' };
 }
 
 /**
- * 이미 판정해 받은 실행용 문서를 쓰기 직전에 상태만 다시 본다 (글 모델을 부르는 자리 — 이미지 쪽의 대기열 입구에 해당한다).
- * loadWorkboard(…, 'run') · loadWorkboardForQueue 가 돌려준 문서만 넘긴다.
- * @returns {string|null}
+ * 이 파일이 실행 판정으로 읽어 통과시킨 바로 그 문서인가 — 실행하는 자리(글 모델을 부르는 함수)가 받은 문서를 쓰기 전에 본다.
+ * 문서를 판정하지 않는다: 다른 데서 읽은 문서 · 옮겨 담은 사본 · 실행이 아닌 쓰임으로 읽은 문서 · 막힌 문서는 내용이 어떻든 아니다.
+ * @returns {boolean}
  */
-function runStateBlock(workboard) {
-  return workboard ? stateBlock(workboard, USES.run) : 'missing';
+function wasJudgedRunnable(workboard) {
+  return RUNNABLE.has(workboard);
 }
 
 /**
@@ -311,7 +326,7 @@ module.exports = {
   loadWorkboard,
   loadWorkboards,
   loadWorkboardForQueue,
-  runStateBlock,
+  wasJudgedRunnable,
   openableWorkboardFilter,
   listedWorkboardFilter,
   hasOpenableWorkboardOn,

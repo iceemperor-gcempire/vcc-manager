@@ -7,12 +7,15 @@
  */
 jest.mock('../models/Workboard', () => ({ findById: jest.fn(), find: jest.fn(), exists: jest.fn() }));
 
+const mongoose = require('mongoose');
 const Workboard = require('../models/Workboard');
 const {
-  loadWorkboard, loadWorkboards, loadWorkboardForQueue, runStateBlock,
+  loadWorkboard, loadWorkboards, loadWorkboardForQueue, wasJudgedRunnable,
   openableWorkboardFilter, listedWorkboardFilter, hasOpenableWorkboardOn, inactiveIncluded,
   refusalOf, describeBlock, BLOCK_REASONS,
 } = require('../services/workboardUse');
+
+const { ObjectId } = mongoose.Types;
 
 const ID = {
   a: '6b0000000000000000000001',
@@ -31,15 +34,33 @@ const loner = { _id: 'u3', isAdmin: false, groupIds: [] };
 const server = (extra = {}) => ({ _id: ID.server, name: '서버', serverType: 'ComfyUI', isActive: true, ...extra });
 const board = (extra = {}) => ({ _id: ID.a, name: '판', isActive: true, allowedGroupIds: ['g1'], serverId: server(), ...extra });
 
-// Mongoose 쿼리 흉내 — 무엇을 골라 읽고 무엇을 붙였는지 적어 둔다
+// Mongoose 쿼리 흉내 — 무엇을 골라 읽고 무엇을 붙였는지 적어 두고, **고른 칸만 남긴 문서를 돌려준다.**
+// 읽기에서 판정에 쓰는 칸이 빠지면 실제 조회처럼 그 칸이 없는 문서가 판정된다 — 꺼진 판이 통과해 테스트가 깨진다.
+// 칸을 고르지 않은 읽기는 받은 문서를 그대로(같은 객체로) 돌려준다
+const only = (doc, fields) => {
+  const kept = new Set(['_id', ...fields.split(' ').map((name) => name.split('.')[0])]);
+  return Object.fromEntries(Object.entries(doc).filter(([key]) => kept.has(key)));
+};
+function shaped(doc, calls) {
+  if (!doc || typeof doc !== 'object') return doc;
+  let out = doc;
+  for (const fields of calls.select) out = only(out, fields);
+  for (const [path, fields] of calls.populate) {
+    const attached = out[path];
+    if (fields === undefined || !attached || typeof attached !== 'object' || attached instanceof ObjectId) continue;
+    out = { ...out, [path]: only(attached, fields) };
+  }
+  return out;
+}
 function query(result) {
   const calls = { select: [], populate: [], lean: 0 };
+  const read = () => (Array.isArray(result) ? result.map((doc) => shaped(doc, calls)) : shaped(result, calls));
   const chain = {
     calls,
     select: (arg) => { calls.select.push(arg); return chain; },
     populate: (...args) => { calls.populate.push(args); return chain; },
     lean: () => { calls.lean += 1; return chain; },
-    then: (resolve, reject) => Promise.resolve(result).then(resolve, reject),
+    then: (resolve, reject) => Promise.resolve().then(read).then(resolve, reject),
   };
   return chain;
 }
@@ -124,6 +145,10 @@ describe('쓰임마다 보는 것', () => {
     { $ne: null }, {}, { id: ID.a }, { _id: null }, { _id: [ID.a] }, { _id: { $ne: null } },
     ['x'], [ID.a], [[ID.a]], [ID.a, ID.a],
     { toString: () => { throw new Error('글로 바꿀 수 없다'); } }, Object.create(null),
+    // 글로 바꾸면 식별자가 되는 객체 · ObjectId 처럼 보이게 꾸민 객체 — 글도 ObjectId 도 아니다
+    { toString: () => ID.a }, { _id: { toString: () => ID.a } }, { _bsontype: 'ObjectId', toString: () => ID.a },
+    { _bsontype: 'ObjectId', toHexString: () => ID.a }, { _id: { _bsontype: 'ObjectId', toHexString: () => ID.a } },
+    { _id: { _id: ID.a } }, Buffer.from(ID.a), new Date(),
   ];
 
   test('식별자로 읽히지 않는 값은 조회하지 않고 없는 것으로 읽는다', async () => {
@@ -139,8 +164,8 @@ describe('쓰임마다 보는 것', () => {
   // 같은 식별자를 적는 여러 꼴 — 어느 꼴이든 소문자 글 하나로 읽는다
   const UPPER = ID.a.toUpperCase();
   const SAME_ID = [
-    ID.a, UPPER, '6B0000000000000000000001', { toString: () => ID.a }, { toString: () => UPPER },
-    { _id: ID.a, name: '붙어 온 문서' }, { _id: UPPER }, { _id: { toString: () => UPPER } },
+    ID.a, UPPER, '6B0000000000000000000001', new ObjectId(ID.a), new ObjectId(UPPER),
+    { _id: ID.a, name: '붙어 온 문서' }, { _id: UPPER }, { _id: new ObjectId(ID.a) },
   ];
 
   test('식별자는 어느 꼴로 받아도 같은 글(소문자)로 조회한다 — 하나를 읽을 때 · 대기열 입구', async () => {
@@ -155,13 +180,26 @@ describe('쓰임마다 보는 것', () => {
     }
   });
 
-  test('값을 글로 바꾸는 것은 한 번이다 — 확인한 값과 조회하는 값이 같다', async () => {
+  // 같은 값은 몇 번을 읽어도 같은 식별자다 — 읽을 때 값이 가진 코드를 부르면, 부를 때마다 다른 글을 내는 값이 판정과 조회를 가른다
+  test('값이 가진 코드를 부르지 않는다 — 글로 바꾸는 함수를 가진 값은 식별자가 아니다', async () => {
     let reads = 0;
-    const shifting = { toString: () => { reads += 1; return reads === 1 ? ID.a : ID.b; } };
-    findsOne(board());
-    await loadWorkboard(member, shifting, 'open');
-    expect(reads).toBe(1);
-    expect(Workboard.findById).toHaveBeenLastCalledWith(ID.a);
+    const spy = () => { reads += 1; return reads % 2 ? ID.a : ID.b; };
+    const sly = [
+      { toString: spy }, { valueOf: spy, toString: spy }, { [Symbol.toPrimitive]: spy }, { toHexString: spy },
+      { _bsontype: 'ObjectId', toString: spy, toHexString: spy }, { _id: { toString: spy } }, { toJSON: spy },
+    ];
+    for (const value of sly) {
+      expect(await loadWorkboard(member, value, 'open')).toEqual({ workboard: null, block: 'missing' });
+      expect(await loadWorkboardForQueue(value)).toEqual({ workboard: null, block: 'missing' });
+      const judged = await loadWorkboards(member, [value], 'open');
+      expect(judged.all).toEqual([]);
+      expect(judged.of(value)).toEqual({ id: null, workboard: null, block: 'missing' });
+      expect(await hasOpenableWorkboardOn(member, value)).toBe(false);
+    }
+    expect(reads).toBe(0);
+    expect(Workboard.findById).not.toHaveBeenCalled();
+    expect(Workboard.find).not.toHaveBeenCalled();
+    expect(Workboard.exists).not.toHaveBeenCalled();
   });
 });
 
@@ -262,10 +300,13 @@ describe('판정에 쓰는 칸은 이 파일이 읽는다', () => {
 
   test('서버 문서가 붙지 않은 작업판(식별자만)은 실행 판정을 통과시키지 않고 던진다', async () => {
     const objectIdLike = { _bsontype: 'ObjectId', _id: ID.server, toString: () => ID.server };
-    for (const unattached of [ID.server, objectIdLike, 42]) {
+    for (const unattached of [ID.server, new ObjectId(ID.server), objectIdLike, 42]) {
       findsOne(board({ serverId: unattached }));
       await expect(loadWorkboard(member, ID.a, 'run')).rejects.toThrow('서버 문서를 붙이지 않은');
-      expect(() => runStateBlock(board({ serverId: unattached }))).toThrow('서버 문서를 붙이지 않은');
+      findsMany([board({ serverId: unattached })]);
+      await expect(loadWorkboards(member, [ID.a], 'run')).rejects.toThrow('서버 문서를 붙이지 않은');
+      findsOne(board({ serverId: unattached }));
+      await expect(loadWorkboardForQueue(ID.a)).rejects.toThrow('서버 문서를 붙이지 않은');
     }
     // 열기는 서버를 보지 않으므로 식별자만 있어도 된다
     findsOne(board({ serverId: ID.server }));
@@ -297,7 +338,11 @@ describe('그 서버의 작업판인가', () => {
     findsOne(board());
     expect((await loadWorkboard(member, ID.a, 'open', { onServer: ID.server })).block).toBeNull();
     findsOne(board({ serverId: ID.server }));
-    expect((await loadWorkboard(member, ID.a, 'open', { onServer: { toString: () => ID.server } })).block).toBeNull();
+    expect((await loadWorkboard(member, ID.a, 'open', { onServer: new ObjectId(ID.server) })).block).toBeNull();
+    findsOne(board({ serverId: new ObjectId(ID.server) }));
+    expect((await loadWorkboard(member, ID.a, 'open', { onServer: ID.server })).block).toBeNull();
+    findsOne(board({ serverId: new ObjectId(ID.server) }));
+    expect((await loadWorkboard(member, ID.a, 'open', { onServer: ID.otherServer })).block).toBe('other_server');
     findsOne(board());
     expect((await loadWorkboard(member, ID.a, 'open', { onServer: ID.otherServer })).block).toBe('other_server');
     findsOne(board({ serverId: null }));
@@ -312,7 +357,7 @@ describe('그 서버의 작업판인가', () => {
   test('서버 식별자도 어느 꼴로 적든 같은 서버다', async () => {
     const upper = ID.server.toUpperCase();
     expect(upper).not.toBe(ID.server);
-    for (const form of [upper, { _id: upper }, { toString: () => upper }]) {
+    for (const form of [upper, { _id: upper }, new ObjectId(upper), { _id: new ObjectId(upper) }]) {
       findsOne(board());
       expect((await loadWorkboard(member, ID.a, 'open', { onServer: form })).block).toBeNull();
       findsOne(board({ serverId: upper }));
@@ -322,7 +367,7 @@ describe('그 서버의 작업판인가', () => {
 
   test('식별자로 읽히지 않는 서버 값 · 서버가 없는 판은 어느 서버의 판도 아니다', async () => {
     // 글로 바꾸면 우연히 같아지는 짝이 있다 — 없는 서버(null · undefined)와 그 글자 그대로의 값
-    const unreadable = [null, 'null', 'undefined', '', 'abc', [ID.server], { $ne: null }, {}, 0, false];
+    const unreadable = [null, 'null', 'undefined', '', 'abc', [ID.server], { $ne: null }, {}, 0, false, { toString: () => ID.server }];
     for (const serverId of [null, undefined, 'undefined', 'null', '']) {
       for (const onServer of unreadable) {
         findsOne(board({ serverId }));
@@ -365,8 +410,8 @@ describe('여럿을 한 번에', () => {
   test('of — 식별자를 받은 꼴 그대로 넘겨 찾는다. 답에는 판정이 읽은 식별자가 실린다', async () => {
     const a = board();
     findsMany([a]);
-    const judged = await loadWorkboards(member, [{ toString: () => ID.a }, ID.gone], 'open');
-    for (const form of [ID.a, { toString: () => ID.a }, { _id: ID.a, name: '붙어 온 문서' }]) {
+    const judged = await loadWorkboards(member, [new ObjectId(ID.a), ID.gone], 'open');
+    for (const form of [ID.a, new ObjectId(ID.a), { _id: ID.a, name: '붙어 온 문서' }, { _id: new ObjectId(ID.a) }]) {
       expect(judged.of(form)).toEqual({ id: ID.a, workboard: a, block: null });
     }
     // 읽었는데 없는 판 — 식별자는 조회한 그 값이다
@@ -377,7 +422,7 @@ describe('여럿을 한 번에', () => {
   test('같은 식별자를 어떤 꼴로 묻고 어떤 꼴로 찾아도 같은 판정이다 (대문자 · 문서)', async () => {
     const upper = { a: ID.a.toUpperCase(), b: ID.b.toUpperCase() };
     const hidden = board({ _id: ID.b, allowedGroupIds: ['g9'] });
-    const forms = (id) => [id, id.toUpperCase(), { _id: id.toUpperCase() }, { toString: () => id.toUpperCase() }];
+    const forms = (id) => [id, id.toUpperCase(), { _id: id.toUpperCase() }, new ObjectId(id), { _id: new ObjectId(id) }];
     for (const askedA of forms(ID.a)) {
       for (const askedB of forms(ID.b)) {
         const a = board();
@@ -448,7 +493,7 @@ describe('여럿을 한 번에', () => {
   });
 });
 
-describe('대기열에 넣기 직전 · 글 모델을 부르기 직전 — 상태만 다시 본다', () => {
+describe('대기열에 넣기 직전 — 상태만 다시 본다', () => {
   const STATES = [
     ['쓸 수 있는 판', board(), null],
     ['없는 판', null, 'missing'],
@@ -459,9 +504,149 @@ describe('대기열에 넣기 직전 · 글 모델을 부르기 직전 — 상�
   ];
 
   test.each(STATES)('%s', async (_name, doc, expected) => {
-    findsOne(doc);
+    const chain = findsOne(doc);
     expect(await loadWorkboardForQueue(ID.a)).toEqual({ workboard: doc, block: expected });
-    expect(runStateBlock(doc)).toBe(expected);
+    // 통째로 읽는다 — 칸을 골라 읽지 않는다
+    expect(chain.calls).toEqual({ select: [], populate: [['serverId']], lean: 0 });
+  });
+});
+
+// 실행하는 자리(글 모델을 부르는 함수)가 받은 문서를 쓰기 전에 본다. 문서의 내용을 판정하지 않는다 —
+// 이 파일이 실행 판정으로 읽어 통과시킨 그 문서 객체인지만 안다
+describe('실행 판정을 통과한 그 문서인가', () => {
+  test('실행 판정으로 읽어 막히지 않은 문서다 — 하나를 읽든 여럿을 읽든', async () => {
+    const doc = board();
+    findsOne(doc);
+    const { workboard } = await loadWorkboard(member, ID.a, 'run');
+    expect(workboard).toBe(doc);
+    expect(wasJudgedRunnable(workboard)).toBe(true);
+
+    findsMany([board(), board({ _id: ID.b })]);
+    const judged = await loadWorkboards(admin, [ID.a, ID.b], 'run');
+    expect(judged.all.map((row) => [row.block, wasJudgedRunnable(row.workboard)])).toEqual([[null, true], [null, true]]);
+  });
+
+  test.each([
+    ['꺼진 판', board({ isActive: false }), 'inactive'],
+    ['서버가 꺼진 판', board({ serverId: server({ isActive: false }) }), 'server_inactive'],
+    ['서버가 없는 판', board({ serverId: null }), 'server_missing'],
+    ['접근할 수 없는 판', board({ allowedGroupIds: ['g9'] }), 'no_access'],
+  ])('막힌 문서는 아니다 — %s', async (_name, doc, expected) => {
+    findsOne(doc);
+    const one = await loadWorkboard(member, ID.a, 'run');
+    expect(one).toEqual({ workboard: doc, block: expected });
+    expect(wasJudgedRunnable(one.workboard)).toBe(false);
+    findsMany([doc]);
+    const many = await loadWorkboards(member, [ID.a], 'run');
+    expect(many.of(ID.a).block).toBe(expected);
+    expect(wasJudgedRunnable(many.of(ID.a).workboard)).toBe(false);
+  });
+
+  test('다른 서버의 판이라 막힌 문서도 아니다', async () => {
+    const doc = board();
+    findsOne(doc);
+    expect((await loadWorkboard(member, ID.a, 'run', { onServer: ID.otherServer })).block).toBe('other_server');
+    expect(wasJudgedRunnable(doc)).toBe(false);
+  });
+
+  test('실행이 아닌 쓰임으로 읽은 문서는 아니다 — 통과했어도', async () => {
+    for (const use of ['reference', 'open']) {
+      const doc = board();
+      findsOne(doc);
+      expect((await loadWorkboard(member, ID.a, use)).block).toBeNull();
+      expect(wasJudgedRunnable(doc)).toBe(false);
+      const listed = board();
+      findsMany([listed]);
+      expect((await loadWorkboards(member, [ID.a], use)).of(ID.a).block).toBeNull();
+      expect(wasJudgedRunnable(listed)).toBe(false);
+    }
+  });
+
+  test('대기열 입구가 읽은 문서는 아니다 — 접근을 보지 않은 읽기다', async () => {
+    const doc = board({ allowedGroupIds: [] });
+    findsOne(doc);
+    expect((await loadWorkboardForQueue(ID.a)).block).toBeNull();
+    expect(wasJudgedRunnable(doc)).toBe(false);
+  });
+
+  test('다른 데서 읽은 문서 · 옮겨 담은 사본은 내용이 같아도 아니다', async () => {
+    const doc = board();
+    findsOne(doc);
+    const { workboard } = await loadWorkboard(member, ID.a, 'run');
+    expect(wasJudgedRunnable(workboard)).toBe(true);
+    expect(wasJudgedRunnable({ ...workboard })).toBe(false);
+    expect(wasJudgedRunnable(JSON.parse(JSON.stringify(workboard)))).toBe(false);
+    expect(wasJudgedRunnable(board())).toBe(false);
+    for (const notDoc of [null, undefined, '', ID.a, 0, true, [], {}, () => {}]) {
+      expect(wasJudgedRunnable(notDoc)).toBe(false);
+    }
+  });
+
+  test('같은 문서 객체가 다시 판정돼 막히면 더는 아니다 — 마지막 판정을 따른다', async () => {
+    const doc = board();
+    findsOne(doc);
+    await loadWorkboard(member, ID.a, 'run');
+    expect(wasJudgedRunnable(doc)).toBe(true);
+    findsOne(doc);
+    expect((await loadWorkboard(stranger, ID.a, 'run')).block).toBe('no_access');
+    expect(wasJudgedRunnable(doc)).toBe(false);
+    findsOne(doc);
+    await loadWorkboard(member, ID.a, 'run');
+    expect(wasJudgedRunnable(doc)).toBe(true);
+    findsOne(doc);
+    expect((await loadWorkboard(member, ID.a, 'open')).block).toBeNull();
+    expect(wasJudgedRunnable(doc)).toBe(false);
+  });
+});
+
+// 읽을 칸을 어떻게 고르든 판정은 같아야 한다. 이 테스트의 조회 흉내는 고른 칸만 남기므로, 읽기에서 판정에 쓰는 칸이
+// 빠지면(판의 활성 · 접근 그룹 · 서버, 서버의 활성) 아래 표의 막힌 판이 통과로 읽혀 깨진다
+describe('읽을 칸을 어떻게 고르든 판정은 같다', () => {
+  const READS = [
+    ['고르지 않음', undefined],
+    ['판의 칸만', { fields: 'name' }],
+    ['판 · 서버의 칸', { fields: 'name outputFormat', serverFields: 'name serverType' }],
+    ['서버의 칸만', { serverFields: 'serverType' }],
+    ['lean', { fields: 'name', serverFields: 'name', lean: true }],
+  ];
+  // [문서, 사용자, 쓰임, 판정]
+  const JUDGED = [
+    [() => board(), member, 'reference', null],
+    [() => board(), member, 'open', null],
+    [() => board(), member, 'run', null],
+    [() => board({ allowedGroupIds: ['g9'] }), member, 'reference', 'no_access'],
+    [() => board({ allowedGroupIds: [] }), member, 'open', 'no_access'],
+    [() => board({ allowedGroupIds: ['g9'], isActive: false }), member, 'run', 'no_access'],
+    [() => board({ isActive: false }), member, 'open', 'inactive'],
+    [() => board({ isActive: false }), admin, 'run', 'inactive'],
+    [() => board({ serverId: null }), member, 'run', 'server_missing'],
+    [() => board({ serverId: server({ isActive: false }) }), member, 'run', 'server_inactive'],
+    [() => board({ serverId: server({ isActive: false }) }), admin, 'run', 'server_inactive'],
+  ];
+
+  test.each(READS)('%s', async (_name, options) => {
+    for (const [make, user, use, expected] of JUDGED) {
+      findsOne(make());
+      expect((await loadWorkboard(user, ID.a, use, options)).block).toBe(expected);
+      findsMany([make()]);
+      expect((await loadWorkboards(user, [ID.a], use, options)).of(ID.a).block).toBe(expected);
+      // 그 서버의 판인지까지 물어도 같다 — 표의 통과하는 판은 모두 그 서버의 판이고, 앞의 이유가 먼저다
+      findsOne(make());
+      expect((await loadWorkboard(user, ID.a, use, { ...options, onServer: ID.server })).block).toBe(expected);
+    }
+  });
+
+  test('이 테스트의 조회 흉내는 고른 칸만 남긴다 (위 표가 기대는 전제)', async () => {
+    const off = board({ isActive: false, serverId: server({ isActive: false, serverUrl: 'http://comfy.invalid' }) });
+    const selected = query(off);
+    selected.select('name');
+    expect(await selected).toEqual({ _id: ID.a, name: '판' });
+    const attached = query(off);
+    attached.select('name serverId').populate('serverId', 'name');
+    expect(await attached).toEqual({ _id: ID.a, name: '판', serverId: { _id: ID.server, name: '서버' } });
+    const whole = query(off);
+    whole.populate('serverId');
+    expect(await whole).toBe(off);
   });
 });
 
@@ -653,7 +838,6 @@ describe('실제 스키마로 — 칸을 빼고 읽은 문서가 어떻게 읽�
 
   // 실제 문서의 식별자는 ObjectId 다 — 글로 흉내 낸 값이 아니라 그 꼴로 판정 파일을 지나 본다
   test('ObjectId 로 든 식별자 — 판 · 서버 · 접근 그룹 모두', async () => {
-    const { Types: { ObjectId } } = require('mongoose'); // eslint-disable-line global-require
     const group = '6d0000000000000000000001';
     const user = { _id: new ObjectId(), isAdmin: false, groupIds: [new ObjectId(group)] };
     const raw = () => ({ _id: new ObjectId(ID.a), name: '판', allowedGroupIds: [new ObjectId(group)], serverId: new ObjectId(ID.server) });
