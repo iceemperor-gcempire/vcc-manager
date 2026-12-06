@@ -1,9 +1,11 @@
 /**
  * 작업판을 여는 길 (#1431) — GET /api/workboards/:id · GET /api/workboards/:id/lora-models
+ * · POST /api/workboards/:id/lora-models/refresh
  *
- * 두 길 모두 "열 수 있는 판인가"(있는가 · 접근 그룹 · 활성)를 판정 파일에 맡긴다. 여기서는 일반 사용자로 불러
+ * 읽는 두 길은 "열 수 있는 판인가"(있는가 · 접근 그룹 · 활성)를 판정 파일에 맡긴다. 여기서는 일반 사용자로 불러
  * 막히는 경우마다 무엇으로 답하는지와, 막힌 요청이 판의 내용을 읽으러 가지 않는지를 본다.
  * 접근 판정과 판정 파일은 실물을 쓴다 — 관리자는 접근 검사를 건너뛰므로 관리자로만 보면 아무것도 확인되지 않는다.
+ * LoRA 캐시 갱신은 서버를 동기화시키는 일이라 관리자만 하고, 같은 판정으로 판을 읽는다 (관리자 검사도 실물이다).
  */
 const express = require('express');
 const request = require('supertest');
@@ -15,7 +17,7 @@ jest.mock('../middleware/auth', () => {
   return {
     requireNonApiKeyAuth: (req, res, next) => next(),
     requireAuth: (req, res, next) => { req.user = mockCurrentUser; next(); },
-    requireAdmin: (req, res, next) => { req.user = mockCurrentUser; next(); },
+    requireAdmin: actual.requireAdmin,
     userHasWorkboardAccess: actual.userHasWorkboardAccess,
     buildWorkboardAccessFilter: actual.buildWorkboardAccessFilter,
   };
@@ -79,6 +81,8 @@ function findsOne(result) {
 function createApp() {
   const app = express();
   app.use(express.json());
+  // 전역 인증이 하는 일 — 요청에 사용자를 싣는다. 관리자 검사는 실물이 그 값을 읽는다
+  app.use((req, res, next) => { req.user = mockCurrentUser; next(); });
   app.use('/api/workboards', require('../routes/workboards'));
   return app;
 }
@@ -90,6 +94,8 @@ beforeEach(() => {
   jest.clearAllMocks();
   Workboard.findById.mockReset();
   loraMetadataService.searchServerLoras.mockReset();
+  loraMetadataService.syncServerLoras.mockReset();
+  loraMetadataService.syncServerLoras.mockResolvedValue(undefined);
   errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
   mockCurrentUser = member;
 });
@@ -210,5 +216,70 @@ describe('GET /api/workboards/:id/lora-models — 열 수 있는 판', () => {
     expect(res.status).toBe(200);
     expect(res.body.loraModels).toEqual([]);
     expect(loraMetadataService.searchServerLoras).not.toHaveBeenCalled();
+  });
+});
+
+describe('POST /api/workboards/:id/lora-models/refresh — 서버를 동기화시키는 일이라 관리자만', () => {
+  const refresh = (id = ID.board) => request(app).post(`/api/workboards/${id}/lora-models/refresh`);
+  let logSpy;
+  beforeEach(() => { logSpy = jest.spyOn(console, 'log').mockImplementation(() => {}); });
+  afterEach(() => logSpy.mockRestore());
+
+  test.each([
+    ['판을 열 수 있는 일반 사용자', member],
+    ['접근 그룹에 들지 않은 사용자', stranger],
+    ['그룹이 없는 사용자', loner],
+  ])('%s 는 하지 못한다 — 판을 읽지도, 동기화를 시작하지도 않는다', async (_name, user) => {
+    mockCurrentUser = user;
+    findsOne(boardDoc());
+    const res = await refresh();
+    expect(res.status).toBe(403);
+    expect(res.body).toEqual({ message: 'Admin access required' });
+    expect(Workboard.findById).not.toHaveBeenCalled();
+    expect(loraMetadataService.syncServerLoras).not.toHaveBeenCalled();
+  });
+
+  test('로그인하지 않은 요청은 401', async () => {
+    mockCurrentUser = undefined;
+    const res = await refresh();
+    expect(res.status).toBe(401);
+    expect(Workboard.findById).not.toHaveBeenCalled();
+    expect(loraMetadataService.syncServerLoras).not.toHaveBeenCalled();
+  });
+
+  describe('관리자', () => {
+    beforeEach(() => { mockCurrentUser = admin; });
+
+    test('그 판의 서버에서 동기화를 시작한다 — 서버는 쓰는 칸만 붙여 읽는다', async () => {
+      const chain = findsOne(boardDoc({ allowedGroupIds: [] }));
+      const res = await refresh();
+      expect(res.status).toBe(200);
+      expect(res.body).toMatchObject({ serverId: ID.server, serverName: '서버' });
+      expect(Workboard.findById).toHaveBeenCalledWith(ID.board);
+      expect(chain.calls).toEqual({ select: [], populate: [['serverId', 'name serverType serverUrl']] });
+      expect(loraMetadataService.syncServerLoras).toHaveBeenCalledTimes(1);
+      expect(loraMetadataService.syncServerLoras).toHaveBeenCalledWith(ID.server, 'http://comfy.invalid');
+    });
+
+    test.each([
+      ['없는 판', null, 404, 'Workboard not found'],
+      ['꺼진 판', () => boardDoc({ isActive: false }), 403, 'Workboard is not active'],
+      ['연결된 서버가 없는 판', () => boardDoc({ serverId: null }), 400, 'Workboard has no server configured'],
+      ['ComfyUI 가 아닌 서버의 판', () => boardDoc({ serverId: { _id: ID.server, name: '글 서버', serverType: 'OpenAI' } }), 400, 'LoRA refresh is only supported on ComfyUI servers'],
+    ])('%s → 동기화를 시작하지 않는다', async (_name, doc, status, message) => {
+      findsOne(doc ? doc() : null);
+      const res = await refresh();
+      expect(res.status).toBe(status);
+      expect(res.body).toEqual({ message });
+      expect(loraMetadataService.syncServerLoras).not.toHaveBeenCalled();
+    });
+
+    test('식별자 꼴이 틀리면 조회하지 않고 404', async () => {
+      const res = await refresh('abc');
+      expect(res.status).toBe(404);
+      expect(res.body).toEqual({ message: 'Workboard not found' });
+      expect(Workboard.findById).not.toHaveBeenCalled();
+      expect(loraMetadataService.syncServerLoras).not.toHaveBeenCalled();
+    });
   });
 });

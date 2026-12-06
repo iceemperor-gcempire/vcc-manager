@@ -1251,18 +1251,15 @@ router.get('/:id/lora-models', requireAuth, async (req, res) => {
   }
 });
 
-// LoRA 모델 캐시 갱신 (서버 단위 동기화 트리거)
-router.post('/:id/lora-models/refresh', requireAuth, async (req, res) => {
+// LoRA 모델 캐시 갱신 (서버 단위 동기화 트리거) — 서버 동기화(POST /servers/:id/loras/sync)와 같은 일이라 관리자만 한다
+router.post('/:id/lora-models/refresh', requireAdmin, async (req, res) => {
   try {
-    const workboard = await Workboard.findById(req.params.id)
-      .populate('serverId', 'name serverType serverUrl');
-
-    if (!workboard) {
-      return res.status(404).json({ message: 'Workboard not found' });
-    }
-
-    if (!workboard.isActive) {
-      return res.status(403).json({ message: 'Workboard is not active' });
+    const { workboard, block } = await loadWorkboard(req.user, req.params.id, 'open', {
+      serverFields: 'name serverType serverUrl',
+    });
+    if (block) {
+      const refusal = refusalOf(block, OPEN_REFUSALS);
+      return res.status(refusal.status).json({ message: refusal.message });
     }
 
     if (!workboard.serverId) {
