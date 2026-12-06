@@ -80,7 +80,10 @@ const MIXED = [T.strangers, T.sharedProject, T.privateProject, T.mine, T.missing
 const USABLE = [T.sharedProject, T.mine];
 
 const MODELS = [UploadedImage, UploadedVideo, UploadedAudio, GeneratedImage, GeneratedVideo, GeneratedAudio, PromptData, UploadedText, GeneratedText];
-/** 저장된 문서 — `${모델}:${id}` */
+/**
+ * 저장된 문서 — `${모델}:${id}` → **저장한 순간의 값**. 문서 객체를 그대로 담아 두지 않는다: 읽어 온 문서를 고치기만 하고 저장하지 않은
+ * 것이 저장된 것처럼 보이면 안 된다. 읽을 때마다 그 값으로 새 문서를 만들어 준다
+ */
 const store = new Map();
 const stored = (Model) => [...store.entries()].filter(([key]) => key.startsWith(`${Model.modelName}:`)).map(([, doc]) => doc);
 // 저장된 태그 — 원소가 식별자(ObjectId)로 들어갔는지도 함께 본다 (글자로 견주면 꼴이 달라도 같아 보인다)
@@ -98,15 +101,16 @@ function stubPersistence(Model) {
   jest.spyOn(Model.prototype, 'save').mockImplementation(async function save() {
     const invalid = this.validateSync();
     if (invalid) throw invalid;
-    store.set(`${Model.modelName}:${this._id}`, this);
+    store.set(`${Model.modelName}:${this._id}`, this.toObject());
     return this;
   });
   jest.spyOn(Model.prototype, 'populate').mockImplementation(async function populate() { return this; });
   jest.spyOn(Model, 'create').mockImplementation(async (fields) => new Model(fields).save());
-  jest.spyOn(Model, 'findById').mockImplementation((id) => found(store.get(`${Model.modelName}:${id}`) || null));
+  const load = (id) => (store.has(`${Model.modelName}:${id}`) ? Model.hydrate(store.get(`${Model.modelName}:${id}`)) : null);
+  jest.spyOn(Model, 'findById').mockImplementation((id) => found(load(id)));
   // 프롬프트 데이터는 소유자 조건을 함께 건다
   jest.spyOn(Model, 'findOne').mockImplementation((filter) => {
-    const doc = store.get(`${Model.modelName}:${filter._id}`) || null;
+    const doc = load(filter._id);
     const owned = doc && (!filter.createdBy || String(doc.createdBy) === String(filter.createdBy));
     return found(owned ? doc : null);
   });
@@ -313,6 +317,7 @@ describe('업로드 — 폼의 태그 칸이 어떤 꼴로 와도 푸는 곳의 
     test.each([
       ['식별자가 아닌 글', [T.mine, 'not-a-tag-id']],
       ['쉼표로 이은 글이 든 목록', [`${T.mine},${T.mineToo}`]],
+      ['앞뒤에 공백이 붙은 식별자', [T.mine, ` ${T.mineToo} `]],   // 쉼표로 이은 글의 조각만 다듬는다 — 목록의 원소는 온 그대로 푸는 곳에 간다
       ['빈 글', [T.mine, '']],
       ['객체', [T.mine, { $ne: null }]],
     ])('목록 안에 %s 이 있으면 400 — 만들지 않는다', async (kind, tags) => {

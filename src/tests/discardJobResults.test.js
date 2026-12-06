@@ -165,8 +165,13 @@ describe('discardJobResults — 이 작업이 방금 만들었고 아무도 손�
     deleteMediaFilesFor.mockImplementationOnce(async () => { order.push('files'); return {}; });
     const real = GeneratedImage.deleteMany.getMockImplementation();
     GeneratedImage.deleteMany.mockImplementationOnce(async (f) => { order.push('docs'); return real(f); });
+    const realUpdate = Tag.updateOne.getMockImplementation();
     Tag.updateOne.mockImplementation(async () => { order.push('tags'); return {}; });
-    await discardJobResults('job-1', { images: ['img-1'] }, OWNER);
+    try {
+      await discardJobResults('job-1', { images: ['img-1'] }, OWNER);
+    } finally {
+      Tag.updateOne.mockImplementation(realUpdate);   // 다음 테스트로 넘어가지 않게 — clearAllMocks 는 바꿔 끼운 구현을 되돌리지 않는다
+    }
     expect(order.slice(0, 2)).toEqual(['files', 'docs']);
     expect(order.indexOf('tags')).toBeGreaterThan(order.indexOf('docs'));
   });

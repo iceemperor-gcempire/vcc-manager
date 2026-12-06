@@ -1,6 +1,7 @@
 const express = require('express');
 const { requireAuth, userHasWorkboardAccess, userHasProjectAccess } = require('../middleware/auth');
-const { loadRequesterContextDocs, loadRequesterSystemPromptDoc, resolveProjectTag } = require('../services/containerDocAccess');
+const { loadRequesterContextDocs, loadRequesterSystemPromptDoc } = require('../services/containerDocAccess');
+const { usableTagIds } = require('../services/tagAccess');
 const { loadTargetWorkboardInstructions } = require('../services/targetWorkboardInstructions');
 const { addImageGenerationJob, getQueueStats, cancelQueueJob, abortActiveJob } = require('../services/queueService');
 const openAIChatService = require('../services/openAIChatService');
@@ -555,10 +556,9 @@ router.post('/generate-prompt', requireAuth, async (req, res) => {
         attachments: turnAttachments,
         images: turnImages,
       });
-      // 프로젝트 작업 시 자동으로 프로젝트 태그 주입 (이미지 작업과 통일된 필터 메커니즘, #397 후속)
-      // 프로젝트 태그 — 독자도 읽을 수 있는 프로젝트면 붙는다 (#923)
-      const destTagId = resolveProjectTag({ viewer: req.user, project });
-      const projectTagIds = destTagId ? [destTagId] : [];
+      // 프로젝트의 태그를 대화에 단다 (#397 후속 — 태그로 거르는 목록에 이 대화가 나오게). 공유 프로젝트의 독자의 대화에도 달린다 (#923).
+      // 달 수 있는 태그인지는 다른 자리와 같은 곳이 정한다 (#1428, services/tagAccess)
+      const projectTagIds = await usableTagIds(req.user, project?.tagId ? [project.tagId] : [], 'conversation project tag');
       conversation = await historyService.create(ConversationJob, {
         userId: req.user._id,
         workboardId: workboard._id,

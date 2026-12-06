@@ -20,6 +20,7 @@ jest.mock('../middleware/auth', () => {
     // 판정 규칙은 실물 — 프로젝트를 읽을 수 있는지가 이 테스트의 갈림길이다
     userHasWorkboardAccess: actual.userHasWorkboardAccess,
     userHasProjectAccess: actual.userHasProjectAccess,
+    buildProjectAccessFilter: actual.buildProjectAccessFilter,
   };
 });
 jest.mock('../services/queueService', () => ({
@@ -98,7 +99,10 @@ beforeEach(() => {
   // 요청하는 사람은 공유 프로젝트의 독자다 (프로젝트 그룹에 속함, 주인은 아님)
   mockCurrentUser = { _id: READER, isAdmin: false, groupIds: [GROUP_A, GROUP_SHARED] };
   Project.docs = [{ _id: PROJECT_ID, userId: OWNER, tagId: PROJECT_TAG, allowedGroupIds: [GROUP_SHARED], isPublic: false }];
-  Tag.docs = [{ _id: OWNER_WORLDVIEW_TAG, userId: OWNER, name: BUILTIN_TAG_NAMES.WORLDVIEW }];
+  Tag.docs = [
+    { _id: OWNER_WORLDVIEW_TAG, userId: OWNER, name: BUILTIN_TAG_NAMES.WORLDVIEW },
+    { _id: PROJECT_TAG, userId: OWNER, name: '프로젝트', isProjectTag: true },
+  ];
   UploadedText.docs = [
     // 주인의 문서 — 프로젝트에 걸지 않은 것
     { _id: DOC.ownerPrivate, userId: OWNER, title: '비공개', content: OWNER_PRIVATE, tags: [] },
@@ -227,6 +231,46 @@ describe('프로젝트에 걸린 문서 — 주인이 걸어 둔 것은 독자�
     mockCurrentUser = { _id: OWNER, isAdmin: false, groupIds: [GROUP_A] };
     await generatePrompt({ projectId: PROJECT_ID, useWorldview: true });
     expect(sentText()).toContain(OWNER_LINKED);
+  });
+});
+
+// 대화에 다는 프로젝트의 태그도 다른 자리와 같은 곳이 정한다 (services/tagAccess) — 요청한 사람이 달 수 있는 태그일 때만 달린다
+describe('새 대화에 달리는 프로젝트의 태그', () => {
+  const saved = () => ConversationJob.create.mock.calls[0][0];
+  const tagLines = () => logSpy.mock.calls.map((c) => String(c[0])).filter((line) => line.startsWith('[tagAccess]'));
+
+  test('읽을 수 있는 프로젝트 → 그 프로젝트의 태그 하나. 푸는 곳을 한 번 지난다', async () => {
+    expect((await generatePrompt({ projectId: PROJECT_ID })).status).toBe(200);
+    expect(saved().tags).toEqual([PROJECT_TAG]);
+    expect(tagLines()).toEqual(['[tagAccess] conversation project tag: asked=1 usable=1 dropped=0 droppedIds=']);
+  });
+
+  test('주인 자신이 요청해도 같다', async () => {
+    mockCurrentUser = { _id: OWNER, isAdmin: false, groupIds: [GROUP_A] };
+    expect((await generatePrompt({ projectId: PROJECT_ID })).status).toBe(200);
+    expect(saved().tags).toEqual([PROJECT_TAG]);
+  });
+
+  test('프로젝트가 가리키는 태그 문서가 없으면 프로젝트는 남고 태그는 달리지 않는다', async () => {
+    Tag.docs = Tag.docs.filter((tag) => tag._id !== PROJECT_TAG);
+    expect((await generatePrompt({ projectId: PROJECT_ID })).status).toBe(200);
+    expect(String(saved().projectId)).toBe(PROJECT_ID);
+    expect(saved().tags).toEqual([]);
+    expect(tagLines()).toEqual([`[tagAccess] conversation project tag: asked=1 usable=0 dropped=1 droppedIds=${PROJECT_TAG}`]);
+  });
+
+  test('태그 칸이 빈 프로젝트 · 프로젝트 없는 요청 → 태그 없음. 푸는 곳은 조회하지 않는다', async () => {
+    Project.docs[0].tagId = null;
+    expect((await generatePrompt({ projectId: PROJECT_ID })).status).toBe(200);
+    expect((await generatePrompt({})).status).toBe(200);
+    expect(ConversationJob.create.mock.calls.map(([fields]) => fields.tags)).toEqual([[], []]);
+    expect(tagLines()).toEqual([]);
+    expect(Tag.find).not.toHaveBeenCalled();
+  });
+
+  test('요청 본문에 적은 태그는 대화에 달리지 않는다 — 이 요청이 받는 태그 칸은 없다', async () => {
+    expect((await generatePrompt({ projectId: PROJECT_ID, tags: [OWNER_WORLDVIEW_TAG], inputData: { userPrompt: '고양이', base_model: 'gpt-x', tags: [OWNER_WORLDVIEW_TAG] } })).status).toBe(200);
+    expect(saved().tags).toEqual([PROJECT_TAG]);
   });
 });
 

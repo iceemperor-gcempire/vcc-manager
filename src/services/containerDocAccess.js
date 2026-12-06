@@ -119,16 +119,6 @@ async function loadVisionImagesForContainer({ imageIds, viewer, project }) {
 }
 
 /**
- * 결과물에 붙일 프로젝트 태그. 실행자가 읽을 수 있는 프로젝트의 tagId 만 돌려준다.
- * 예전 `Project.findOne({ _id, userId })` 는 공유 프로젝트 독자에게 항상 null 이었다.
- * @returns {import('mongoose').Types.ObjectId|null}
- */
-function resolveProjectTag({ viewer, project }) {
-  if (!project || !userHasProjectAccess(viewer, project)) return null;
-  return project.tagId || null;
-}
-
-/**
  * 작업 절차 컨텍스트 문서 다중 로드 (#952). 순서는 프로젝트 문서와 같은 createdAt 순.
  * 빠진 id 는 전부 not_found — 참조 중인 문서는 삭제가 막히므로, 여기 걸리면 정합성 문제다.
  */
@@ -185,7 +175,6 @@ module.exports = {
   loadRequesterContextDocs,
   loadRequesterSystemPromptDoc,
   loadVisionImagesForContainer,
-  resolveProjectTag,
   loadSequenceContextDocs,
   loadSequenceSystemPromptDoc,
   createProjectDocSource,

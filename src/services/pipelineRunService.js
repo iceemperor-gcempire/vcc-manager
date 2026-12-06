@@ -18,9 +18,8 @@ const { parseRedisUrl } = require('../utils/connectionTarget');
 const { FIELD_ROLES } = require('../constants/fieldRoles');
 const { computeOpenAITextCost, computeGeminiTextCost } = require('../utils/pricing');
 const { errorMessage, val } = require('../utils/logError');
-const {
-  createProjectDocSource, createSequenceDocSource, resolveProjectTag,
-} = require('./containerDocAccess');
+const { createProjectDocSource, createSequenceDocSource } = require('./containerDocAccess');
+const { usableTagIdsForUserId } = require('./tagAccess');
 const { findDefinitionMismatch } = require('../utils/runSteps');
 const { MEDIA_FIELD_TYPES } = require('../utils/sequenceSteps');
 const { ANY_OWNER, attachmentIdOf, findUnusableAttachments, describeUnusableAttachments } = require('./attachmentOwnership');
@@ -204,10 +203,10 @@ async function callTextWorkboard({ userId, run, textWorkboard, inputData, defini
   if (composedSystem) messages.push({ role: 'system', content: composedSystem });
   messages.push({ role: 'user', content: userContent, ...(stepImages.length ? { images: stepImages } : {}) });
 
-  // 결과 귀속 프로젝트 태그 (#923) — targetProjectId 가 있으면 그쪽, 없으면 파이프라인의 프로젝트.
+  // 결과가 귀속되는 프로젝트의 태그 (#923) — targetProjectId 가 있으면 그쪽, 없으면 파이프라인의 프로젝트.
+  // 대화 주인(실행한 사람)이 달 수 있는 태그일 때만 달린다. 판정은 다른 자리와 같은 곳이 한다 (#1428, services/tagAccess)
   const destProject = ctx.destProject || ctx.project || null;
-  const destTagId = resolveProjectTag({ viewer, project: destProject });
-  const projectTagIds = destTagId ? [destTagId] : [];
+  const projectTagIds = await usableTagIdsForUserId(userId, destProject?.tagId ? [destProject.tagId] : [], 'pipeline conversation project tag');
 
   const conversation = await require('./historyService').create(ConversationJob, {
     userId,
@@ -381,9 +380,10 @@ async function runImageStep(userId, run, step, inputData, ctx = {}) {
   const workboard = await Workboard.findById(step.workboardId);
   if (!workboard) throw new Error('작업판이 삭제됨');
 
-  // 프로젝트 태그 주입
+  // 결과가 귀속되는 프로젝트의 태그를 단계의 태그에 더한다 (#923). 달 수 있는 태그인지는 여기서 가리지 않는다 —
+  // 대기열 입구가 작업 주인 기준으로 전부 푼다 (#1428, services/tagAccess)
   const mergedTags = Array.isArray(inputData.tags) ? [...inputData.tags] : [];
-  const destTagId = resolveProjectTag({ viewer, project: ctx.destProject || ctx.project || null });
+  const destTagId = (ctx.destProject || ctx.project || null)?.tagId;
   if (destTagId && !mergedTags.some((t) => String(t) === String(destTagId))) {
     mergedTags.push(destTagId);
   }

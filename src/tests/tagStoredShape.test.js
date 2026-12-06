@@ -9,8 +9,13 @@
  *   2. 그렇게 저장된 목록은 푸는 곳과 횟수를 내리는 곳이 전부 읽는다
  *
  * Mongoose 를 올려 저장되는 꼴이 달라지면 1 의 표가 깨진다. 태그 칸이 새로 생기면 칸 목록이 깨진다 — 그 칸에 값을 넣는 자리가
- * 푸는 곳을 지나는지 보고(requestIdsGuard.test.js 의 "태그 칸에 값을 넣는 자리"), 목록에 한 줄 더한다.
- * 스키마를 지나지 않는 쓰기(백업 복원이 새 문서를 넣을 때)는 여기서 보지 않는다.
+ * 푸는 곳을 지나는지 보고(requestIdsGuard.test.js 의 "태그 칸 이름이 나오는 자리"), 목록에 한 줄 더한다.
+ *
+ * 보는 범위: 표는 **문서를 만들 때** 스키마가 원소를 어떻게 바꾸는지다 (`doc.set` → 검증 → 저장 직렬화). 조건 갱신(`$set`)이 값을 바꾸는
+ * 길, 스키마를 지나지 않는 쓰기(백업 복원이 새 문서를 넣을 때)는 여기서 보지 않는다 — 조건 갱신으로 쓰는 자리(기동 때 도는 이관)는
+ * 알파의 실제 DB 에서 저장된 원소의 종류를 본다. 칸 목록은 **스키마가 태그를 가리킨다고 적어 둔 칸**이다: 하위 스키마 · 하위 문서 목록 ·
+ * discriminator 까지 내려가고, 무엇을 가리키는지 스키마만으로 알 수 없는 칸(함수로 준 ref · refPath)은 따로 적는다.
+ * 꼴을 정하지 않은 칸(Mixed) 안에 든 값은 찾지 못한다.
  */
 const fs = require('fs');
 const path = require('path');
@@ -23,19 +28,38 @@ const MODELS_DIR = path.join(__dirname, '..', 'models');
 const hex = (pair) => pair.repeat(12);
 const isId = (value) => value instanceof mongoose.Types.ObjectId;
 
-// 태그를 가리키는 목록 칸 — 모델 파일을 전부 읽어 찾는다 (`모델.칸`)
-function tagSlots() {
-  const slots = [];
+// 한 모델에서 태그를 가리키는 칸을 찾는다 (`모델.칸`) — 목록 칸 · 값 하나짜리 칸 · 무엇을 가리키는지 스키마만으로 알 수 없는 칸으로 나눈다
+function collectTagRefs(Model, found) {
+  const walk = (schema, modelName, prefix) => {
+    schema.eachPath((slot, type) => {
+      const at = `${modelName}.${prefix}${slot}`;
+      const element = type.caster || type.$embeddedSchemaType;
+      const refOf = (schemaType) => schemaType?.options?.ref;
+      const unknown = (schemaType) => typeof refOf(schemaType) === 'function' || Boolean(schemaType?.options?.refPath);
+      if (type.schema) walk(type.schema, modelName, `${prefix}${slot}.`);   // 하위 문서 · 하위 문서 목록
+      if (unknown(type) || unknown(element)) found.unknown.push(at);
+      else if (type.instance === 'Array' && refOf(element) === 'Tag') found.lists.push(at);
+      else if (refOf(type) === 'Tag') found.singles.push(at);
+    });
+  };
+  walk(Model.schema, Model.modelName, '');
+  for (const Sub of Object.values(Model.discriminators || {})) walk(Sub.schema, Sub.modelName, '');
+  return found;
+}
+// 모델 파일을 전부 읽어 찾는다
+function tagRefs() {
+  const found = { lists: [], singles: [], unknown: [] };
+  let models = 0;
   for (const file of fs.readdirSync(MODELS_DIR).filter((name) => name.endsWith('.js')).sort()) {
     const Model = require(path.join(MODELS_DIR, file));
     if (!Model?.schema) continue;   // 모델이 아닌 파일 (공용 스키마 조각 · 모델 표)
-    Model.schema.eachPath((slot, type) => {
-      const element = type.caster || type.$embeddedSchemaType;
-      if (type.instance === 'Array' && element?.options?.ref === 'Tag') slots.push(`${Model.modelName}.${slot}`);
-    });
+    models += 1;
+    collectTagRefs(Model, found);
   }
-  return slots;
+  return { ...found, models };
 }
+// 파일을 읽을 때 한 번 찾는다 — 모델이 이때 등록되므로 아래 테스트는 어느 것 하나만 골라 돌려도 된다
+const REFS = tagRefs();
 
 const SLOTS = [
   'ConversationJob.tags',
@@ -71,7 +95,42 @@ beforeAll(() => { jest.spyOn(console, 'log').mockImplementation(() => {}); });
 afterAll(() => jest.restoreAllMocks());
 
 test('태그를 가리키는 목록 칸은 열둘이다', () => {
-  expect(tagSlots()).toEqual(SLOTS);
+  expect(REFS.models).toBeGreaterThan(20);
+  expect(REFS.lists).toEqual(SLOTS);
+});
+
+test('값 하나로 태그를 가리키는 칸은 프로젝트의 태그 칸뿐이다', () => {
+  expect(REFS.singles).toEqual(['Project.tagId']);
+});
+
+test('무엇을 가리키는지 스키마만으로 알 수 없는 칸은 하나다 — 태그를 가리키지 않는다', () => {
+  // 프롬프트 데이터의 대표 이미지 — 가리키는 모델을 옆 칸(imageType)이 정한다
+  expect(REFS.unknown).toEqual(['PromptData.representativeImage.imageId']);
+  const kinds = mongoose.model('PromptData').schema.path('representativeImage.imageType').enumValues;
+  expect(kinds.length).toBeGreaterThan(0);
+  expect(kinds).not.toContain('Tag');
+});
+
+test('칸을 찾는 방법이 하위 스키마 · 값 하나짜리 칸 · 알 수 없는 칸을 실제로 가른다', () => {
+  const { Schema } = mongoose;
+  const id = Schema.Types.ObjectId;
+  const Probe = mongoose.model('TagRefProbe', new Schema({
+    plain: [{ type: id, ref: 'Tag' }],
+    one: { type: id, ref: 'Tag' },
+    other: [{ type: id, ref: 'User' }],
+    nested: { deep: { list: [{ type: id, ref: 'Tag' }] } },
+    sub: new Schema({ list: [{ type: id, ref: 'Tag' }], one: { type: id, ref: 'Tag' } }),
+    rows: [new Schema({ list: [{ type: id, ref: 'Tag' }] })],
+    byFunction: [{ type: id, ref: () => 'Tag' }],
+    byPath: { type: id, refPath: 'kind' },
+    kind: String,
+  }));
+  expect(collectTagRefs(Probe, { lists: [], singles: [], unknown: [] })).toEqual({
+    lists: ['TagRefProbe.plain', 'TagRefProbe.nested.deep.list', 'TagRefProbe.sub.list', 'TagRefProbe.rows.list'],
+    singles: ['TagRefProbe.one', 'TagRefProbe.sub.one'],
+    unknown: ['TagRefProbe.byFunction', 'TagRefProbe.byPath'],
+  });
+  mongoose.deleteModel('TagRefProbe');
 });
 
 describe.each(SLOTS)('%s 에 저장될 수 있는 원소', (slot) => {

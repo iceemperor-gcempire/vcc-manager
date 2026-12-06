@@ -14,7 +14,7 @@ const UploadedText = require('../models/UploadedText');
 const { loadVisionImages } = require('../utils/visionImages');
 const {
   allowedOwnerIds, loadRequesterContextDocs, loadRequesterSystemPromptDoc, createProjectDocSource,
-  loadVisionImagesForContainer, resolveProjectTag,
+  loadVisionImagesForContainer,
 } = require('../services/containerDocAccess');
 
 // 컨테이너 범위는 로더 묶음으로만 닿는다 (#1428) — 정의에 적힌 식별자에 쓰는 길
@@ -43,6 +43,9 @@ const privateProject = { _id: 'p3', userId: 'owner1', allowedGroupIds: [], isPub
 
 beforeEach(() => {
   jest.clearAllMocks();
+  // clearAllMocks 는 호출 기록만 지운다 — 앞 테스트가 정해 둔 반환값(쓰고 남은 한 번짜리 포함)이 다음 테스트로 넘어가지 않게 비운다
+  UploadedText.find.mockReset();
+  UploadedText.findOne.mockReset();
   selected.length = 0;
   jest.spyOn(console, 'log').mockImplementation(() => {});
 });
@@ -199,22 +202,5 @@ describe('loadVisionImagesForContainer', () => {
     const out = await loadVisionImagesForContainer({ imageIds: ['i1'], viewer: reader, project: sharedProject });
     expect(out).toHaveLength(1);
     expect(loadVisionImages).toHaveBeenCalledWith(['i1'], ['reader1', 'owner1']);
-  });
-});
-
-describe('resolveProjectTag', () => {
-  test('읽을 수 있는 프로젝트 → tagId (독자 포함)', () => {
-    expect(resolveProjectTag({ viewer: reader, project: sharedProject })).toBe('tagP');
-    expect(resolveProjectTag({ viewer: owner, project: sharedProject })).toBe('tagP');
-  });
-  test('비회원 / 프로젝트 없음 → null', () => {
-    expect(resolveProjectTag({ viewer: outsider, project: sharedProject })).toBeNull();
-    expect(resolveProjectTag({ viewer: reader, project: null })).toBeNull();
-  });
-  test('공개 프로젝트 → 누구에게든 tagId, 공유하지 않은 프로젝트 → 소유자 · 관리자에게만', () => {
-    expect(resolveProjectTag({ viewer: outsider, project: publicProject })).toBe('tagPublic');
-    expect(resolveProjectTag({ viewer: outsider, project: privateProject })).toBeNull();
-    expect(resolveProjectTag({ viewer: owner, project: privateProject })).toBe('tagPrivate');
-    expect(resolveProjectTag({ viewer: admin, project: privateProject })).toBe('tagPrivate');
   });
 });
