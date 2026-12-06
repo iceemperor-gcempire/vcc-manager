@@ -237,8 +237,22 @@ describe('GET /api/sequences/:id', () => {
     expect(sequence.steps[0].workboard).toEqual({
       _id: WB_TEXT, name: 'LLM', outputFormat: 'text', serverId: SERVER._id, serverType: 'ComfyUI', allowedModelTypes: [],
     });
-    expect(Array.isArray(sequence.steps[0].fields)).toBe(true);
+    // 입력 칸은 판의 정의에서 나온다 — 이미지 판의 첨부 칸(ref)이 실리고, 앞 단계가 채우는 칸은 그렇게 표시된다
+    expect(sequence.steps[0].fields.map((f) => [f.name, f.type, f.mode])).toEqual([['prompt', 'string', 'exposed']]);
+    expect(sequence.steps[1].fields.map((f) => [f.name, f.type, f.mode])).toEqual([
+      ['prompt', 'string', 'previous'],
+      ['ref', 'image', 'exposed'],
+    ]);
+    expect(sequence.steps[1].fields[1]).toMatchObject({ maxItems: 1, defaultValue: [] });
     expect(sequence).not.toHaveProperty('allowedGroupIds');
+  });
+
+  test('관리 보기는 admin 전용 — 일반 사용자는 절차도 판도 읽기 전에 거절된다', async () => {
+    mockCurrentUser = member;
+    const res = await request(app).get(`/api/sequences/${SEQ}?view=manage`);
+    expect(res.status).toBe(403);
+    expect(Sequence.findById).not.toHaveBeenCalled();
+    expect(Workboard.find).not.toHaveBeenCalled();
   });
 
   test('관리 보기는 판정하지 않고 판을 있는 그대로 싣는다', async () => {
@@ -287,6 +301,38 @@ describe('POST /api/sequences — 관리자 생성', () => {
     const res = await request(app).post('/api/sequences').send({ name: 'x', steps: [{ workboardId: WB_TEXT }] });
     expect(res.status).toBe(400);
     expect(Sequence.create).not.toHaveBeenCalled();
+  });
+});
+
+// 판을 있는 그대로 읽는 길(편집 미리보기 · 수정)은 관리자만 지난다 — 일반 사용자의 요청은 아무것도 읽지 않고 끝난다
+describe('관리자 전용 길 — 일반 사용자', () => {
+  const nothingTouched = () => {
+    expect(Workboard.find).not.toHaveBeenCalled();
+    expect(Sequence.findById).not.toHaveBeenCalled();
+    expect(Sequence.create).not.toHaveBeenCalled();
+    expect(Sequence.findByIdAndDelete).not.toHaveBeenCalled();
+    expect(SequenceDoc.find).not.toHaveBeenCalled();
+    expect(Group.find).not.toHaveBeenCalled();
+  };
+
+  test.each([
+    ['입력 출처 미리보기', () => request(app).post('/api/sequences/preview-inputs').send({ steps: [{ workboardId: WB_IMAGE }] })],
+    ['수정', () => request(app).patch(`/api/sequences/${SEQ}`).send({ steps: [{ workboardId: WB_IMAGE }], allowedGroupIds: [G1] })],
+    ['삭제', () => request(app).delete(`/api/sequences/${SEQ}`)],
+  ])('%s 은 403 — 판 · 절차를 읽지 않는다', async (_name, send) => {
+    mockCurrentUser = member;
+    const res = await send();
+    expect(res.status).toBe(403);
+    expect(res.body).not.toHaveProperty('data');
+    nothingTouched();
+  });
+
+  test('관리자의 입력 출처 미리보기는 고른 판의 입력 칸을 읽는다 (같은 요청이 관리자에게는 된다)', async () => {
+    mockCurrentUser = admin;
+    const res = await request(app).post('/api/sequences/preview-inputs').send({ steps: [{ workboardId: WB_IMAGE }] });
+    expect(res.status).toBe(200);
+    expect(Workboard.find).toHaveBeenCalledWith({ _id: { $in: [WB_IMAGE] } });
+    expect(res.body.data.steps[0].fieldModes.map((f) => f.name)).toContain('ref');
   });
 });
 

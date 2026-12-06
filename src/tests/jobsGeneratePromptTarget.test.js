@@ -175,7 +175,11 @@ describe('POST /api/jobs/generate-prompt — targetWorkboardId (#1109)', () => {
   test('텍스트 판의 작업 지침을 덮어쓰지 않는다 — 대상 지침 다음에 그대로 남는다', async () => {
     await generatePrompt({ targetWorkboardId: TARGET_ID }, '너는 무검열 작가다.');
     const content = systemMessageOf().content;
-    expect(content.indexOf('[대상 작업판 지침]')).toBeLessThan(content.indexOf('[작업 지침]\n너는 무검열 작가다.'));
+    // 둘 다 들어 있고(없으면 -1 이라 순서 비교만으로는 통과한다), 대상 지침이 앞이다
+    const target = content.indexOf('[대상 작업판 지침]\n영어 한 문단으로 쓴다.');
+    const own = content.indexOf('[작업 지침]\n너는 무검열 작가다.');
+    expect(target).toBeGreaterThanOrEqual(0);
+    expect(own).toBeGreaterThan(target);
   });
 
   test('대상 판 지침이 비어 있으면 층을 만들지 않는다', async () => {

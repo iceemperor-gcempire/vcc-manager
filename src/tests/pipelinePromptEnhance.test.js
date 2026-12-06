@@ -333,7 +333,7 @@ describe('AI 프롬프트 늘려 쓰기 (#1212)', () => {
 // 글 모델을 부르기 전의 실행 판정 (#1431) — 글 단계와 늘려 쓰기 판 모두 켜져 있고 서버가 켜져 있어야 한다.
 // 실행자는 일반 사용자다 (관리자는 접근 검사를 건너뛰므로 따로 본다).
 describe('글 모델을 부르기 전의 실행 판정 (#1431)', () => {
-  const textServer = (extra = {}) => ({ isActive: true, serverType: 'OpenAI', serverUrl: 'http://llm', configuration: {}, ...extra });
+  const textServer = (extra = {}) => ({ isActive: true, serverType: 'OpenAI', serverUrl: 'http://llm.invalid', configuration: {}, ...extra });
   const TEXT_STEP_BLOCKED = [
     { name: '꺼진 글 판', board: { isActive: false }, message: '작업판이 비활성: 프롬프트 LLM' },
     { name: '서버가 꺼진 글 판', board: { serverId: textServer({ isActive: false }) }, message: '작업판의 서버가 비활성: 프롬프트 LLM' },

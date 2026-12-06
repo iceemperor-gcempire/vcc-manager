@@ -165,6 +165,10 @@ describe.each(KINDS)('즐겨찾기 — $kind', ({ kind, field, max, Model, visib
       put(visible(ID.a), visible(ID.b));
       expect((await listFavorites(member, kind)).ids).toEqual([ID.a]);
       expect(users.find((user) => user._id === 'a1')[field]).toEqual([ID.b, ID.gone]);
+      // 읽은 사용자 문서는 요청한 사람의 것 하나다. 남의 목록에 든 것(ID.b)은 문서로도 찾지 않는다
+      expect(User.findById.mock.calls).toEqual([['u1']]);
+      expect(Model.find.mock.calls).toEqual([[{ _id: { $in: [ID.a] } }]]);
+      noWrite();
     });
   });
 
@@ -307,9 +311,23 @@ describe('종류마다 다른 것 — 볼 수 있는가의 판정', () => {
   });
 
   test('작업판: 넣을 때 · 셀 때는 판정에 쓰는 칸만 읽는다', async () => {
-    items.get(Workboard).push({ _id: ID.a, isActive: true, allowedGroupIds: ['g1'] });
-    await toggleFavorite(member, 'workboard', ID.a);
+    // 저장된 것이 제한만큼 있어야 세러 간다 — 하나는 꺼진 판이라 칸이 남는다
+    const full = Array.from({ length: 12 }, (_, i) => hex(100 + i));
+    users[0].favoriteWorkboards = full;
+    items.get(Workboard).push(
+      { _id: ID.a, isActive: true, allowedGroupIds: ['g1'] },
+      { _id: full[0], isActive: false, allowedGroupIds: ['g1'] },
+      ...full.slice(1).map((id) => ({ _id: id, isActive: true, allowedGroupIds: ['g1'] })),
+    );
+    expect((await toggleFavorite(member, 'workboard', ID.a)).outcome).toBe('added');
+    // 넣어도 되는지 볼 때
+    expect(Workboard.findById).toHaveBeenCalledTimes(1);
     expect(Workboard.findById.mock.results[0].value.selected).toEqual(['isActive allowedGroupIds serverId']);
+    expect(Workboard.findById.mock.results[0].value.populated).toEqual([]);
+    // 셀 때
+    expect(Workboard.find).toHaveBeenCalledTimes(1);
+    expect(Workboard.find.mock.results[0].value.selected).toEqual(['isActive allowedGroupIds serverId']);
+    expect(Workboard.find.mock.results[0].value.populated).toEqual([]);
   });
 
   test('프로젝트: 내 것 · 공개된 것 · 내 그룹에 공유된 것이 보인다. 관리자는 전부 본다', async () => {
