@@ -127,7 +127,7 @@ describe('실행할 수 있는 판', () => {
 
   // 판정한 판과 대기열에 들어가는 판이 같아야 한다 — 요청이 보낸 값을 그대로 넘기면, 뒤의 자리가 그 값을 다르게 읽을 때 둘이 갈린다
   test('대기열에는 요청이 보낸 값이 아니라 판정이 읽은 문서의 식별자를 넘긴다 — 어떤 꼴로 보내든', async () => {
-    const readId = { toString: () => WB }; // 읽힌 문서가 가진 식별자 객체 — 같은 객체가 넘어가는지 본다
+    const readId = new (require('mongoose').Types.ObjectId)(WB); // 읽힌 문서가 가진 식별자 — 같은 객체가 넘어가는지 본다
     for (const sent of [WB, WB.toUpperCase(), { _id: WB.toUpperCase() }, { _id: WB, _bsontype: 'ObjectId' }]) {
       addImageGenerationJob.mockClear();
       finds(board({ _id: readId }));

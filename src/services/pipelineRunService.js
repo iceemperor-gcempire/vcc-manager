@@ -163,7 +163,7 @@ const { loadGuidesForWorkboard } = require('./promptGuideService');
 async function callTextWorkboard({ userId, run, textWorkboard, inputData, definitionStep, targetWorkboard, userContent, images, ctx = {} }) {
   const viewer = ctx.runner || { _id: userId };
   const docs = ctx.docs || createProjectDocSource({ viewer, project: ctx.project });
-  // 글 모델을 부르는 자리 (#1431) — 실행 판정(loadWorkboard(…, 'run'))이 읽어 통과시킨 바로 그 문서만 받는다.
+  // 글 모델을 부르는 자리 (#1431) — 판정 파일이 실행 판정('run')으로 읽어 통과시킨 바로 그 문서만 받는다.
   // 판정을 거치지 않은 문서를 넘기는 길이 새로 생겨도 여기서 멈춘다. 문서의 내용을 여기서 다시 판정하지 않는다
   if (!wasJudgedRunnable(textWorkboard)) throw new Error('실행 판정을 거치지 않은 작업판으로는 글 모델을 부르지 않는다');
   const workboard = textWorkboard;
