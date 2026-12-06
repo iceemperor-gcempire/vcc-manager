@@ -119,7 +119,8 @@ router.post('/', requireAuth, async (req, res) => {
     if (!runnable) {
       return res.status(400).json({ success: false, message: describeBlockedSteps(blockedSteps), data: { blockedSteps } });
     }
-    // 여기부터 쓰는 판은 모두 위 판정을 지난 것이다. 단계의 판은 판정에 물어 찾는다 (judged.of) — 식별자를 여기서 글로 바꿔 찾지 않는다
+    // 여기부터 쓰는 판은 모두 위 판정을 지난 것이다. 이 라우트는 단계의 판을 판정에 물어 찾는다 (judged.of) — 식별자를
+    // 여기서 글로 바꿔 찾지 않는다. 입력 검사(validateRunInputs)는 판정이 읽은 식별자로 만든 아래 표에서 찾는다
     const workboardsById = new Map(judged.all.map(({ id, workboard }) => [id, workboard]));
 
     // 실행 입력 (#953) — 노출된 필드만, 필수·형식 검사. initialPrompt 는 첫 단계 프롬프트의 호환 별칭

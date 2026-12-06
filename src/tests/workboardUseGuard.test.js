@@ -13,16 +13,25 @@
  *   - 꺼진 것까지 싣는 목록(`includeInactive`)은 판정 파일의 함수 하나가 정한다
  *   - 사용자 문서의 즐겨찾기 칸은 src/services/favorites.js 만 읽고 쓴다
  *
- * **이 검사가 보는 것과 못 보는 것.** src/ 의 코드(테스트 제외)를 문법 트리로 읽고, **이름을 그대로 적은 코드**를 본다.
- * 요청에서 풀어 받은 판의 식별자는 그 이름을 쓰는 자리를 모두 따라가 적는다 (값이 닿는 자리마다 한 줄).
- * 못 보는 것: 계산해 만든 이름(`obj[name]`), 펼쳐 넣는 객체(`{ ...body }`), 다른 이름에 옮겨 담은 함수 · 모델 · 값(별칭 —
- * 요청의 값을 다른 변수에 옮겨 담으면 그 줄까지만 적힌다), 요청에서 오지 않은 식별자를 인자의 자리로 넘기는 것
- * (`f(userId, job.workboardId)` — 대기열 입구만 따로 적는다), 문서를 붙여 읽어(populate) 응답에 싣는 판의 칸
- * (응답에 무엇을 싣는지는 이 검사의 일이 아니다). 판정 함수와 모델은 그런 꼴로 쓰지 않는다 — 가져오는 꼴 자체를 검사가 막는다.
- * scripts/ 는 서버가 받는 요청을 다루지 않아 읽지 않는다.
+ * **이 검사가 보는 것과 못 보는 것.** src/ 의 코드(테스트 제외 — src/scripts/ 포함)를 문법 트리로 읽고, **이름을 그대로 적은
+ * 코드**를 본다. 실행해 보는 검사가 아니다 — 소스에 적힌 꼴과 순서를 본다.
+ *   - 판의 식별자가 들어오는 자리: 요청의 부분(`req.body` · `req.query` · `req.params`, 그리고 `body` · `query` · `params` 라는
+ *     이름의 값)에서 바로 읽는 줄과, `…workboardId` 라는 이름으로 풀어 받는(구조 분해) 모든 줄. 풀어 받는 쪽은 무엇에서 푸는지를
+ *     가리지 않고 적고, 그 이름을 쓰는 자리마다 한 줄씩 적는다. 함수를 건너 값의 출처를 따라가지는 않는다
+ *   - 서버 라우트의 문: 처리기 안에서 문의 이름과 서버 모델의 이름이 **소스에 처음 나오는 순서**를 견준다. 문이 실제로
+ *     실행되는지는 길마다의 테스트가 본다
+ *   - 판정 · 즐겨찾기 함수: 파일 맨 위에서 이름 그대로 풀어 가져온 것을 따라간다 — 다른 꼴로 가져오면 그 자체가 문제로 적힌다.
+ *     가져온 함수를 부르지 않고 값으로 쓰는 것도 문제로 적힌다 (상수는 값으로 쓴 자리를 줄로 적는다)
+ *   - 작업판 · 서버 모델: `const 이름 = require('…/models/…')` 로 담은 이름을 따라간다 (이름은 무엇이든). 다른 꼴로 들이면
+ *     문제로 적힌다. 적는 것은 어느 라우트에서 어느 메서드를 부르는가까지다 — 조회 조건에 든 값이 어디서 왔는지는 보지 않는다
+ *   - 활성 칸(`isActive`): 그 낱말이 나오는 자리 — 식별자 · 속성 이름 · 글 안의 낱말(붙여 읽는 칸 목록에 적은 것 포함)
+ * 못 보는 것: 계산해 만든 이름(`obj[name]`), 펼쳐 넣는 객체(`{ ...body }`), 요청의 값을 다른 이름의 변수에 옮겨 담은 뒤의 흐름
+ * (옮겨 담는 줄까지만 적힌다), 요청에서 오지 않은 식별자를 인자의 자리로 넘기는 것(`f(userId, job.workboardId)` — 대기열 입구만
+ * 따로 적는다), 응답에 무엇을 싣는가. 저장소 맨 위의 scripts/ 는 서버가 받는 요청을 다루지 않아 읽지 않는다.
  *
- * **채팅 탭의 파일**(CHAT_FILES)은 다른 작업 줄기에서 고치는 중이다. 그 파일들은 줄을 고정하지 않고, 어느 파일에 그런 자리가
- * 있는지만 적는다 — 새 파일에 같은 자리가 생기면 깨진다.
+ * **채팅 탭의 파일**(CHAT_FILES)은 다른 작업 줄기에서 고치는 중이다. 줄을 적는 표(splitChat 을 지나는 표)는 그 파일들의 줄을
+ * 고정하지 않고 어느 파일에 그런 자리가 있는지만 적는다 — 새 파일에 같은 자리가 생기면 깨진다. 가져오는 꼴의 검사와
+ * 목록 선택지(`includeInactive`)의 검사는 그 파일들도 똑같이 본다.
  *
  * 동작은 workboardUse.test.js 와 길마다의 테스트(generationRequestRun · pipelinePromptEnhance · pipelineStepBoardIds ·
  * projectWorkboards · serverListAccess · sequenceRoutes · favorites · generatedTextBoardRef …)가 본다. 여기는 **새 길이 생겼을 때
@@ -415,7 +424,7 @@ describe('접근을 판정하는 함수는 판정 파일만 부른다', () => {
 });
 
 describe('판정 파일이 내보내는 것', () => {
-  test('내보내는 이름은 정해져 있다 — 문서를 받는 함수는 하나뿐이고, 그 함수는 판정하지 않는다', () => {
+  test('내보내는 이름은 정해져 있다 — 판정된 문서를 받는 함수는 하나뿐이고, 그 함수는 판정하지 않는다', () => {
     const source = read(HOME);
     const exported = /module\.exports = \{([^}]*)\}/.exec(source)[1].split(',').map((entry) => entry.split(':')[0].trim()).filter(Boolean).sort();
     expect(exported).toEqual([
@@ -432,7 +441,8 @@ describe('판정 파일이 내보내는 것', () => {
       'refusalOf',                // 막힌 이유 → 응답
       'wasJudgedRunnable',        // 실행 판정으로 읽어 통과시킨 그 문서인가 (판정하지 않는다)
     ]);
-    // 함수가 받는 것 — 식별자를 받아 스스로 읽는다. 문서를 받는 것은 wasJudgedRunnable 하나다
+    // 함수가 받는 것 — 식별자를 받아 스스로 읽는다 (식별자 자리에 문서를 건네도 `_id` 만 읽고 문서는 다시 읽는다).
+    // 판정된 문서 그 자체를 받는 것은 wasJudgedRunnable 하나다
     const signatures = [];
     traverse(ast(source), {
       FunctionDeclaration(at) {
@@ -536,7 +546,7 @@ describe('판정 함수를 부르는 자리', () => {
         'listedWorkboardFilter(req.user, includeInactive)',
         "loadWorkboard(req.user, req.params.id, 'open', { serverFields: 'name serverType serverUrl isActive', })",  // 판 열기
         "loadWorkboard(req.user, req.params.id, 'open', { serverFields: 'name serverType serverUrl', })",           // 판의 LoRA 목록
-        "loadWorkboard(req.user, req.params.id, 'open', { serverFields: 'name serverType serverUrl', })",           // 판의 LoRA 동기화 상태
+        "loadWorkboard(req.user, req.params.id, 'open', { serverFields: 'name serverType serverUrl', })",           // 판의 서버 LoRA 동기화를 시작한다 (관리자)
         'refusalOf(block, OPEN_REFUSALS)',
         'refusalOf(block, OPEN_REFUSALS)',
         'refusalOf(block, OPEN_REFUSALS)',
@@ -667,7 +677,7 @@ describe('판의 식별자 — 저장하거나 넘기는 값은 판정이 돌려
         'return ← workboardId: judged.of(s.workboardId).id',  // 실행 기록의 단계 — 판정이 읽은 식별자
       ],
       'src/routes/sequences.js': [
-        'return ← workboardId: idOf(s?.workboardId)',  // 응답 (저장하지 않는다)
+        'return ← workboardId: idOf(s?.workboardId)',  // 편집 미리보기 — 입력 출처를 계산할 임시 단계 (저장하지 않는다)
       ],
       'src/routes/texts.js': [
         // 저장하는 글 — 직접 보낸 내용이면 판정이 읽은 문서의 식별자(referableWorkboardId), 대화의 메시지면 그 대화에 적힌 판
@@ -695,9 +705,10 @@ describe('판의 식별자 — 저장하거나 넘기는 값은 판정이 돌려
         'return ← workboardId: workboardId || undefined',  // 받은 꼴을 다듬는다 — 저장하는 쪽(pipelines)이 판정이 읽은 식별자로 바꿔 적는다
       ],
       'src/utils/sequenceSteps.js': [
-        // 작업 절차의 정의를 다듬는다 (관리자만 만든다) — 판이 있는지 본 식별자
+        // 관리 보기의 그룹별 점검(computeGroupCoverage) — 문제가 있는 단계의 식별자를 결과에 싣는다 (판이 없는 단계도 싣는다)
         'out.push(…) ← workboardId: workboardId',
         'out.push(…) ← workboardId: workboardId',
+        // 작업 절차의 정의를 다듬는다(normalizeSequenceSteps — 관리자만 만든다) — 판이 있는지 본 식별자
         'step = ← workboardId: workboardId',
       ],
     });
@@ -706,7 +717,7 @@ describe('판의 식별자 — 저장하거나 넘기는 값은 판정이 돌려
   test('대기열 입구에 넘기는 판의 식별자는 판정이 읽은 문서의 것이다', () => {
     expect(tableOf((code) => callsNamed(code, 'addImageGenerationJob'))).toEqual({
       'src/routes/jobs.js': [
-        // 재시도 — 저장된 작업의 식별자 (그 작업을 만들 때 입구가 적은 값이다)
+        // 재시도 — 저장된 작업에 적힌 식별자를 그대로 넘긴다 (입구가 그 식별자로 판을 다시 읽는다)
         'addImageGenerationJob(job.userId, job.workboardId, job.inputData, { attachmentOwnerIds: retryOwners })',
       ],
       'src/services/generationRequest.js': [
@@ -806,18 +817,20 @@ describe('작업판 · 서버 모델을 판정 파일 밖에서 직접 읽는 �
       'src/migrations/dropBaseInputFieldsSchema.js': ['Workboard.collection @ (라우트 밖)', 'Workboard.collection @ (라우트 밖)'],
       'src/migrations/dropWorkboardApiFormat.js': ['Workboard.collection @ (라우트 밖)'],
       'src/migrations/repairDanglingGroupRefs.js': ['Workboard.find(…) @ (라우트 밖)', 'Workboard.updateOne(…) @ (라우트 밖)'],
-      // 대시보드의 판 사용량 — 조회 조건이 판정 파일의 것이다 (openableWorkboardFilter)
+      // 대시보드의 판 사용량 — 조회 조건은 판정 파일의 것 그대로다 (openableWorkboardFilter)
       'src/routes/dashboard.js': ['Workboard.find(…) @ get /workboard-usage'],
-      // 재시도 — 저장된 작업의 판을 읽어 첨부를 다시 확인한다. 실행할 수 있는지는 대기열 입구가 본다
+      // 재시도 — 작업의 주인(또는 관리자)인지 본 뒤, 저장된 작업의 판을 읽어 첨부 · 모델 · 입력값을 다시 확인한다.
+      // 판과 서버의 상태는 대기열 입구가 다시 본다
       'src/routes/jobs.js': ['Workboard.findById(…) @ post /:id/retry'],
       // 관리 보기 · 편집 미리보기(loadStepWorkboards)와 정의 저장(prepareSteps) — 부르는 자리는 관리자만 지난다
       'src/routes/sequences.js': ['Workboard.find(…) @ (라우트 밖)', 'Workboard.find(…) @ (라우트 밖)'],
-      // 판 목록 — 조회 조건이 판정 파일의 것이다 (listedWorkboardFilter)
+      // 판 목록 — 누구에게 무엇을 싣는가(접근 그룹 · 활성)는 판정 파일의 조건이다 (listedWorkboardFilter).
+      // 라우트는 거기에 출력 종류 · 서버 종류 · 판 종류 · 검색 거름만 더한다
       'src/routes/workboards.js': ['Workboard.countDocuments(…) @ get /', 'Workboard.find(…) @ get /'],
-      // 백업 · 무결성 점검이 다루는 모델 표 (관리자 · 로그인 세션 전용)
+      // 백업 · 복원 · 무결성 점검이 다루는 모델 표 — 부르는 라우트는 관리자 전용이고, 무결성 점검은 명령줄(src/scripts)에서도 돈다
       'src/services/backupCollections.js': ['Workboard (값으로): model: Workboard @ (라우트 밖)'],
       'src/services/integrityService.js': ['Workboard (값으로): Model: Workboard @ (라우트 밖)', 'Workboard (값으로): Model: Workboard @ (라우트 밖)'],
-      // 히스토리 목록에 싣는 판의 이름 · 출력 종류 — 자기 작업 기록에 적힌 판
+      // 히스토리 색인에 적어 둘 판의 이름 · 출력 종류 — 넘겨받은 작업 기록들에 적힌 판을 읽는다 (보는 사람을 받지 않는다)
       'src/services/historyKinds.js': ['Workboard.find(…) @ (라우트 밖)'],
       // 작업 절차 재시도 — 앞 단계 판의 출력 종류를 읽어 입력 출처를 정한다. 돌릴 단계의 판은 따로 실행 판정을 지난다
       [RUNS]: ['Workboard.findById(…) @ (라우트 밖)'],
@@ -846,7 +859,7 @@ describe('작업판 · 서버 모델을 판정 파일 밖에서 직접 읽는 �
       ],
       // 판 목록을 서버 종류로 거를 때 — 그 종류인 서버의 식별자만 읽는다
       'src/routes/workboards.js': ['Server.find(…) @ get /'],
-      // 백업 · 무결성 점검이 다루는 모델 표
+      // 백업 · 복원 · 무결성 점검이 다루는 모델 표
       'src/services/backupCollections.js': ['Server (값으로): model: Server @ (라우트 밖)'],
       'src/services/integrityService.js': ['Server (값으로): Model: Server @ (라우트 밖)'],
       // 워커가 작업의 서버 주소를 읽는다 — 대기열에서 꺼낸 작업
@@ -908,7 +921,7 @@ describe('서버 라우트의 문', () => {
       'get /:id/models — requireAuth — listWorkboardOf → Server',            // 그 서버에 연결된, 열 수 있는 판을 통해서 (기본 모드는 관리자만)
       'get /:id/loras — requireAuth — listWorkboardOf → Server',
       'post /:id/models/sync — requireAdmin',
-      'get /:id/models/status — requireAuth — hasOpenableWorkboardOn → Server',  // 그 서버에 연결된 판을 열 수 있는 사용자
+      'get /:id/models/status — requireAuth — hasOpenableWorkboardOn → Server',  // 일반 사용자는 그 서버에 연결된 판을 열 수 있어야 한다 (관리자는 그대로 지난다)
       'delete /:id/models/cache — requireAdmin',
       'post /:id/loras/sync — requireAdmin',
       'get /:id/loras/status — requireAuth — hasOpenableWorkboardOn → Server',
@@ -1080,7 +1093,7 @@ describe('꺼진 것까지 싣는 목록은 판정 파일의 함수가 정한다
     expect(offenders).toEqual([]);
   });
 
-  // 전체 보기(includeAll)는 접근 그룹을 건너뛰는 선택지다 — 관리자에게만 뜻이 있고, 목록 조건 함수가 관리자인지 다시 본다
+  // includeAll 은 옛 판 종류(workboardType) 거름을 끌 뿐이다 — 누구에게나 같고, 접근 그룹 · 활성 조건은 넓히지 않는다
   test('includeAll 이 나오는 자리는 정해져 있다', () => {
     expect(rowsOf('includeAll')).toEqual({
       'src/routes/workboards.js': ["includeAll === 'true' @ get /", 'includeAll @ get /', 'includeAll @ get /'],
