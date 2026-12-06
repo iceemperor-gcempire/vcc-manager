@@ -183,14 +183,19 @@ describe('파이프라인 저장 — 단계에 적는 판 (#1431)', () => {
     expect(Pipeline.create).not.toHaveBeenCalled();
   });
 
-  test('같은 판을 여러 단계에 적어도 한 번만 읽고, 식별자 꼴이 아닌 값은 조회에 넣지 않는다', async () => {
-    await post(app, [
+  test('같은 판을 여러 단계에 적어도 한 번만 읽고, 식별자 꼴이 아닌 값은 조회에 넣지 않는다 — 그런 값이 있으면 저장하지 않는다', async () => {
+    const res = await post(app, [
       { workboardId: VIDEO },
       { workboardId: VIDEO, promptEnhance: { enabled: false, workboardId: TEXT } },
       { workboardId: { $ne: null } },
       { workboardId: 'not-an-id' },
     ]);
-    // 꼴이 틀린 값은 없는 판으로 읽힌다 — 조회 조건으로 넘어가지 않는다
+    // 꼴이 틀린 값은 조회 조건으로 넘어가지 않는다
     expect(asked).toEqual([[VIDEO, TEXT]]);
+    expect(res.status).toBe(400);
+    expect(res.body.message).toBe('각 단계에 workboardId 필수');
+    expect(Pipeline.create).not.toHaveBeenCalled();
   });
+
+  // 저장되는 식별자의 꼴(대문자 · 목록 · 객체)과 고치기(PATCH) 경로는 pipelineStepBoardIds.test.js 가 실제 스키마로 본다
 });

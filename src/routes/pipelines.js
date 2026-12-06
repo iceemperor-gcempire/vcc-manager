@@ -17,19 +17,22 @@ const loadProject = loadProjectForRead('projectId');
 const loadProjectManage = loadProjectForManage('projectId');
 
 // 요청 본문의 단계 → 저장할 단계. POST·PATCH 가 같은 모양을 쓴다.
-function toStepDoc(s) {
+// 작업판 식별자는 요청이 보낸 값이 아니라 판정이 읽은 값(boards — validateSteps 가 돌려준 것)을 적는다 (#1431).
+// 요청이 보낸 값을 그대로 넘기면 저장할 때 스키마가 한 번 더 읽는데, 그 읽기가 판정의 읽기와 같다는 보장이 없다
+function toStepDoc(s, boards) {
+  const promptEnhance = normalizePromptEnhance(s.promptEnhance);
   return {
-    workboardId: s.workboardId,
+    workboardId: boards.step,
     autoInject: s.autoInject !== false,
     inputs: (s.inputs && typeof s.inputs === 'object') ? s.inputs : {},
     contextDocIds: Array.isArray(s.contextDocIds) ? s.contextDocIds : [],
     systemPromptDocId: s.systemPromptDocId || undefined,
-    promptEnhance: normalizePromptEnhance(s.promptEnhance),
+    promptEnhance: promptEnhance && { ...promptEnhance, workboardId: boards.enhancer || undefined },
     note: s.note,
   };
 }
 
-// 모든 단계 워크보드가 사용자 소유인지 검증
+// 단계에 적은 판을 확인한다. 통과하면 단계마다 저장할 식별자를 함께 돌려준다 — { step, enhancer }
 async function validateSteps(user, steps) {
   if (!Array.isArray(steps) || steps.length === 0) return { ok: false, message: '단계가 비어 있습니다' };
   const ids = steps.map((s) => s.workboardId).filter(Boolean);
@@ -47,7 +50,10 @@ async function validateSteps(user, steps) {
   // 고칠 수 있도록 여기서 막지 않는다 (실행할 때 막힌다).
   const judged = await loadWorkboards(user, [...ids, ...enhancerIds], 'reference', { lean: true });
   const boardOf = (id) => judged.of(id).workboard;
-  // 단계 판 존재 검사는 예전 그대로다 — 전부 없을 때만 막는다 (늘려 쓰기와 무관한 동작은 바꾸지 않는다)
+  // 식별자로 읽히지 않는 값은 판을 고르지 않은 것이다 — 판정이 읽지 못한 값을 정의에 적지 않는다
+  if (ids.some((id) => !judged.of(id).id)) return { ok: false, message: '각 단계에 workboardId 필수' };
+  // 단계 판 존재 검사는 예전 그대로다 — 전부 없을 때만 막는다 (늘려 쓰기와 무관한 동작은 바꾸지 않는다).
+  // 없는 판은 판정이 조회한 그 식별자로 남는다
   if (!ids.some((id) => boardOf(id))) {
     return { ok: false, message: '존재하지 않는 작업판이 있습니다' };
   }
@@ -65,7 +71,14 @@ async function validateSteps(user, steps) {
     });
     if (problem) return { ok: false, message: problem };
   }
-  return { ok: true };
+  return {
+    ok: true,
+    boards: steps.map((s, i) => ({
+      step: judged.of(s.workboardId).id,
+      // 늘려 쓰기의 글 판은 위에서 읽힌 판만 지나온다
+      enhancer: enhances[i]?.workboardId ? judged.of(enhances[i].workboardId).id : null,
+    })),
+  };
 }
 
 router.get('/', requireAuth, async (req, res) => {
@@ -116,9 +129,11 @@ router.post('/', requireAuth, async (req, res) => {
     // useWorldview 는 더 이상 사용 안 함 (#401) — 들어와도 무시.
     const { name, description, steps } = req.body;
     if (!name?.trim()) return res.status(400).json({ success: false, message: '이름 필수' });
+    let stepDocs = [];
     if (Array.isArray(steps) && steps.length > 0) {
       const check = await validateSteps(req.user, steps);
       if (!check.ok) return res.status(400).json({ success: false, message: check.message });
+      stepDocs = steps.map((s, i) => toStepDoc(s, check.boards[i]));
     }
     const pipeline = await Pipeline.create({
       // 파이프라인은 프로젝트 자산이다 (#802) — 조회·삭제는 projectId 로 스코프하고
@@ -127,7 +142,7 @@ router.post('/', requireAuth, async (req, res) => {
       projectId: project._id,
       name: name.trim(),
       description: (description || '').trim(),
-      steps: Array.isArray(steps) ? steps.map(toStepDoc) : [],
+      steps: stepDocs,
     });
     res.status(201).json({ success: true, data: { pipeline } });
   } catch (error) {
@@ -149,7 +164,7 @@ router.patch('/:id', requireAuth, async (req, res) => {
     if (Array.isArray(steps)) {
       const check = await validateSteps(req.user, steps);
       if (!check.ok) return res.status(400).json({ success: false, message: check.message });
-      pipeline.steps = steps.map(toStepDoc);
+      pipeline.steps = steps.map((s, i) => toStepDoc(s, check.boards[i]));
       // Mixed 타입 (step.inputs) 변경은 mongoose 가 자동 감지 못 함 — 명시 markModified
       pipeline.markModified('steps');
     }
