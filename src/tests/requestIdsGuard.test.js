@@ -939,7 +939,8 @@ describe('태그 — 문서에는 풀려 나온 태그만 쓴다', () => {
         'src/migrations/alignTagColorsV2.js': ['Tag.updateMany(…)'],
         [BACKFILL]: ['ConversationJob.updateMany(…)', 'groups.set(…)'],       // 대화의 태그 칸 (위에서 고정) · 묶음 표(Map)
         [JOBS]: ['ImageGenerationJob.updateOne(…)'],                          // 작업의 메모
-        [PROJECTS]: ['User.updateMany(…)', 'docIndexById.set(…)', 'tagCache.set(…)', 'wbIndexById.set(…)'],   // 즐겨찾기에서 빼기 · 가져오기의 표(Map) 셋
+        [PROJECTS]: ['docIndexById.set(…)', 'tagCache.set(…)', 'wbIndexById.set(…)'],   // 가져오기의 표(Map) 셋
+        'src/services/favorites.js': ['User.updateMany(…)', ...repeat(3, 'User.updateOne(…)')],   // 사용자 문서의 즐겨찾기 칸 — 넣기 · 빼기 · 지워진 것 거두기 (#1431)
         [TAG_COUNTS]: [...repeat(2, 'Tag.updateMany(…)'), 'Tag.updateOne(…)'],
       }));
       // 모델을 들이지 않는 파일까지 — 태그 · 프로젝트 문서를 담는 이름(`tag` · `project`)에 통째로 얹거나 그 문서를 조건으로 고치는 호출이 없다

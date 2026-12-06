@@ -5,7 +5,6 @@ const { requireAuth, requireAdmin, userHasWorkboardAccess,
 const { reverseSignedUrl } = require('../utils/signedUrl');
 const Project = require('../models/Project');
 const Tag = require('../models/Tag');
-const User = require('../models/User');
 const GeneratedImage = require('../models/GeneratedImage');
 const GeneratedVideo = require('../models/GeneratedVideo');
 const PromptData = require('../models/PromptData');
@@ -23,6 +22,7 @@ const { normalizePromptEnhance } = require('../utils/promptEnhance');
 const { removeTagFromAllItems } = require('../services/tagCleanup');
 const { usableTagIds } = require('../services/tagAccess');
 const { isBuiltinTagName } = require('../services/deletionGuards');
+const { listFavorites, toggleFavorite, favoriteIdsOf, forgetFavorite } = require('../services/favorites');
 const historyService = require('../services/historyService');
 const router = express.Router();
 
@@ -30,14 +30,11 @@ const router = express.Router();
 const ACTIVE_RUN_STATUSES = ['pending', 'running'];
 
 // GET /favorites - 즐겨찾기 프로젝트 목록 (대시보드용) - 구체적 경로를 /:id 위에 배치
+// 규칙(보이는 것만 싣는다 · 빼기는 늘 된다 · 개수는 보이는 것으로 센다)은 작업판 즐겨찾기와 같고 services/favorites.js 에 있다.
+// 볼 수 있는 프로젝트는 상세(GET /:id)와 같은 조건이다
 router.get('/favorites', requireAuth, async (req, res) => {
   try {
-    const user = await User.findById(req.user._id).populate({
-      path: 'favoriteProjects',
-      populate: { path: 'tagId', select: 'name color' }
-    });
-
-    const projects = user.favoriteProjects || [];
+    const { items: projects } = await listFavorites(req.user, 'project', { listed: true });
 
     // 각 프로젝트의 콘텐츠 카운트 조회
     const projectsWithCounts = await Promise.all(projects.map(async (project) => ({
@@ -97,9 +94,8 @@ router.get('/', requireAuth, async (req, res) => {
       counts: await buildProjectCounts(req.user._id, project.tagId._id),
     })));
 
-    // 즐겨찾기 목록 가져오기
-    const user = await User.findById(req.user._id).select('favoriteProjects');
-    const favoriteIds = (user.favoriteProjects || []).map(id => id.toString());
+    // 즐겨찾기 목록 가져오기 — 별 표시에 쓴다
+    const favoriteIds = await favoriteIdsOf(req.user, 'project');
 
     res.json({
       success: true,
@@ -189,8 +185,7 @@ router.get('/:id', requireAuth, async (req, res) => {
     const counts = await buildProjectCounts(req.user._id, project.tagId._id);
 
     // 즐겨찾기 여부 확인
-    const user = await User.findById(req.user._id).select('favoriteProjects');
-    const isFavorite = (user.favoriteProjects || []).some(id => id.toString() === project._id.toString());
+    const isFavorite = (await favoriteIdsOf(req.user, 'project')).includes(String(project._id));
 
     res.json({
       success: true,
@@ -355,10 +350,7 @@ router.delete('/:id', requireAuth, async (req, res) => {
     if (tagId) await removeTagFromAllItems(tagId);
 
     // 즐겨찾기에서 제거
-    await User.updateMany(
-      { favoriteProjects: project._id },
-      { $pull: { favoriteProjects: project._id } }
-    );
+    await forgetFavorite('project', project._id);
 
     // 이 프로젝트의 파이프라인과 그 실행 기록. 조건은 위에서 찾은 프로젝트의 id 다 — 요청 값으로 만들지 않는다.
     // 다른 프로젝트의 파이프라인이 이 프로젝트를 결과 귀속처(targetProjectId)로 돌린 실행은 그쪽 것이라 남긴다.
@@ -395,38 +387,19 @@ router.delete('/:id', requireAuth, async (req, res) => {
 // POST /:id/favorite - 즐겨찾기 토글
 router.post('/:id/favorite', requireAuth, async (req, res) => {
   try {
-    const project = await Project.findOne({
-      _id: req.params.id,
-      ...buildProjectAccessFilter(req.user)
-    });
-
-    if (!project) {
-      return res.status(404).json({ success: false, message: '프로젝트를 찾을 수 없습니다' });
+    // 빼기는 프로젝트를 더는 볼 수 없어도 된다. 넣는 것은 볼 수 있는 프로젝트만, 개수 제한은 지금 보이는 즐겨찾기로 센다
+    const result = await toggleFavorite(req.user, 'project', req.params.id);
+    if (result.outcome === 'no_user') return res.status(404).json({ success: false, message: '사용자를 찾을 수 없습니다' });
+    if (result.outcome === 'not_found') return res.status(404).json({ success: false, message: '프로젝트를 찾을 수 없습니다' });
+    if (result.outcome === 'full') {
+      return res.status(400).json({ success: false, message: `즐겨찾기는 최대 ${result.max}개까지 가능합니다` });
     }
-
-    const user = await User.findById(req.user._id);
-    const favoriteIndex = user.favoriteProjects.findIndex(
-      id => id.toString() === project._id.toString()
-    );
-
-    if (favoriteIndex > -1) {
-      // 이미 즐겨찾기에 있으면 제거
-      user.favoriteProjects.splice(favoriteIndex, 1);
-    } else {
-      // 최대 3개 제한
-      if (user.favoriteProjects.length >= 3) {
-        return res.status(400).json({ success: false, message: '즐겨찾기는 최대 3개까지 가능합니다' });
-      }
-      user.favoriteProjects.push(project._id);
-    }
-
-    await user.save();
 
     res.json({
       success: true,
       data: {
-        isFavorite: favoriteIndex === -1,
-        favoriteCount: user.favoriteProjects.length
+        isFavorite: result.outcome === 'added',
+        favoriteCount: result.favoriteCount
       }
     });
   } catch (error) {
