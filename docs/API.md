@@ -71,6 +71,10 @@ VCC Manager 의 REST API 엔드포인트 목록. 모든 요청의 기본 URL 은
 | `POST` | `/servers/:id/loras/sync` | LoRA 동기화 시작 | **Admin** |
 | `GET` | `/servers/:id/loras/status` | LoRA 동기화 상태 — 아래 "동기화 상태" | Yes |
 
+**응답에 싣는 칸** (#1437) — 서버 목록은 요청한 사용자에 따라 싣는 것이 다르다.
+- 관리자가 아닌 사용자의 `GET /servers` 는 켜진 서버의 `_id` · `name` · `serverType` · `healthCheck.status` · `healthCheck.responseTime` 만 싣는다 (화면의 서버 상태 표시가 쓴다). 서버 주소 · 설명 · 연결 설정 · 점검 시각과 오류 글 · 등록한 사람은 싣지 않는다
+- 관리자에게는 서버 문서를 싣는다. 저장된 서버 키(`configuration.apiKey`)는 어느 응답에도 싣지 않는다 — 목록 · 상세와, 등록(`POST /servers`) · 수정(`PUT /servers/:id`)의 응답 `data.server` 모두 같다. 키가 저장돼 있는지는 응답으로 알 수 없다
+
 `GET /servers/:id/models?detailed=true` 의 모델 항목마다 `license` 가 붙는다 (#1073) — 아래 모델 라이선스가 붙은 것이 있으면 `{ licenseId, name, url, commercialUse, note, matchedBy, target }`, 없으면 `null` (화면에는 "라이선스 미등록").
 
 `workboardId` 를 함께 주면 그 작업판의 모델 제한을 서버가 직접 적용한다 (#1086) — 허용 모델 폴더(`allowedModelFolders`), 허용 모델 타입(`allowedModelTypes`, Civitai 분류), 노출 목록(`modelWhitelist`), 로더 폴더(checkpoints / diffusion_models). 제한은 겹쳐 적용되고, 이때 쿼리의 `allowedBaseModels` 는 쓰지 않는다. 응답 `data.restrictions` 에 적용한 제한(`{ folders, modelTypes, whitelist }`)이, `data.availableFolders` 에 폴더 후보가 실린다.
@@ -144,6 +148,14 @@ VCC Manager 의 REST API 엔드포인트 목록. 모든 요청의 기본 URL 은
 - `POST /jobs/generate-prompt` 는 `workboardId` 와 `inputData.userPrompt` 가 둘 다 왔는지를 먼저 본다 (빠지면 `400`). 그 다음이 이 판정이고, 이미지 · 영상 판을 보내면 `400` 이다
 - 저장하는 글(`POST /texts/generated`)의 작업판 표시: 본문(`content`)을 직접 보낸 글은 함께 보낸 `workboardId` 를 적기로 판정하고, 막히면 표시 없이 저장한다. 대화의 메시지를 저장하는 글은 요청의 `workboardId` 를 읽지 않고 그 대화의 작업판을 적는다
 
+**응답에 싣는 칸** (#1437) — 관리자가 아닌 사용자에게 싣는 작업판은 정해 둔 칸만 담는다. 문서에 칸이 새로 생겨도 여기 적히기 전에는 실리지 않는다.
+- **카드** (`GET /workboards` 의 한 줄): `_id` · `name` · `description` · `workboardType` · `outputFormat` · `isActive` · `serverId` · `additionalInputFields` · `allowedModelTypes` · `allowedModelFolders` · `modelExposurePolicy` · `modelWhitelist` · `promptGuideIds` · `defaultPrompt` · `defaultNegativePrompt` · `version` · `usageCount` · `createdAt` · `updatedAt`
+- **상세** (`GET /workboards/:id`): 카드의 칸에 `promptGeneratorInstructions` 와 서버가 계산해 주는 `omitConditionedFields` · `supportedInputs` 를 더한다
+- 붙어 오는 서버(`serverId`)는 `{ _id, name, serverType }`, 프롬프트 가이드(`promptGuideIds[]`)는 `{ _id, title, isActive }` 다
+- 싣지 않는 것: 워크플로 본문(`workflowData`), 서버 주소(`serverUrl` · `serverId.serverUrl`), 만든 사람, 접근 그룹, 모델 서버에 보내는 추가 설정(`llmExtraParams`), LoRA 목록을 거르는 설정(`loraExposurePolicy` · `loraWhitelist` · `allowedLoraFolders` — 걸러진 목록과 적용한 제한은 `GET /workboards/:id/lora-models` · `GET /servers/:id/loras` 응답의 `restrictions` 로 읽는다), 태그
+- 관리자의 `GET /workboards` · `GET /workboards/:id` 는 읽은 문서를 그대로 싣는다 (관리 화면 · 구성 스크립트가 쓴다). 워크플로 본문까지 읽으려면 `GET /workboards/admin/:id` 다
+- **누가 부르든 카드로 싣는 응답**: 즐겨찾기(`GET /workboards/favorites`), 프로젝트에 걸린 판(`GET /projects/:id/workboards`), 대시보드의 작업판 사용량(`GET /dashboard/workboard-usage`)
+
 **작업판 즐겨찾기** (#1216) — 대시보드의 "즐겨찾기 작업판" 칸과 목록·생성 화면의 별 버튼이 쓴다. 프로젝트 즐겨찾기와 같은 `{ success, data }` 형식이다.
 - `GET /workboards/favorites` → `data.workboards`(즐겨찾기한 순서), `data.favoriteIds`. 둘 다 생성 화면을 열 수 있는 판만 싣는다 — 활성 판이고 접근 권한이 있어야 한다(관리자도 비활성 판은 빠진다). 비활성이 되거나 권한이 회수된 판은 감추기만 하고 저장해 둔다. 다시 켜지면 그대로 보인다. 지워진 판은 이때 저장 목록에서도 빠진다(판을 지울 때도 모든 사용자의 즐겨찾기에서 빠진다).
 - `POST /workboards/:id/favorite` → `data.isFavorite`, `data.favoriteCount`(저장해 둔 개수 — 감춰진 것도 센다). 이미 즐겨찾기한 판이면 판 상태와 관계없이 뺀다. 새로 넣을 때는 활성 판이고 접근 권한이 있어야 하며, 아니면 `404` 다 (없는 판 · 식별자 꼴이 아닌 값도 같다). 지금 보이는 즐겨찾기가 12개면 `400`("즐겨찾기는 최대 12개까지 가능합니다")이다.
@@ -155,6 +167,22 @@ VCC Manager 의 REST API 엔드포인트 목록. 모든 요청의 기본 URL 은
 **허용 LoRA 폴더** (`allowedLoraFolders`, ComfyUI 작업판, #1099) — 규칙은 허용 모델 폴더와 같다. 이 폴더(하위 포함) 안의 LoRA 만 LoRA 선택 목록에 나오고, 프롬프트의 `<lora:이름:가중치>` 태그가 폴더 밖 파일을 가리키거나 `lora` 타입 입력 칸의 값이 폴더 밖 파일이면 `POST /jobs/generate` · 재시도 · 파이프라인 단계는 `400` 이다(빈 칸은 LoRA 를 걸지 않으므로 검사하지 않는다). 태그는 LoRA 태그 로더(`LoraTagLoader`)와 같은 규칙으로 파일에 맞춘다 — 서버 LoRA 목록(정렬 순)에서 파일 이름이 태그 이름으로 시작하는 첫 파일. 목록에 없는 이름은 판단하지 않고 통과시킨다(로더도 그 태그를 건너뛴다). 계열이 다른 LoRA 는 ComfyUI 가 오류 없이 무시하므로, 짝이 정해진 판은 폴더로 묶어 둔다.
 
 **입력 칸의 허용 값** (#1163) — 이미지·영상·오디오 생성에서 `select` 칸은 선택지(`options[].value`) 안의 값만 받고, `number` 칸은 숫자와 판이 정한 범위(`validation.min` · `max`)만 받는다. 밖의 값으로 들어온 `POST /jobs/generate` 와 작업 재시도는 `400` 이다(`지원하지 않는 값입니다: <칸 이름> = <값>`). 파이프라인 · 작업 절차는 실행을 받은 뒤 그 단계가 같은 메시지로 실패한다. 기본값으로 바꿔 실행하지 않는다. 선택지 값은 글자지만 숫자로 보내도 된다(`4` 와 `"4"` 는 같다). 표시 이름(`options[].key`)은 값이 아니다. 칸을 보내지 않으면 판 기본값으로 돌고, 그 기본값도 같은 검사를 받는다 — 선택지에서 기본값을 뺐다면 기본값도 함께 고친다. 빈 값(`""`)을 직접 보낸 것은 이 검사에서 보지 않는다. 판의 선택지를 줄이면 그 전에 만든 작업의 재시도도 막힌다 — 값을 고쳐 새로 만든다. 선택지를 정하지 않은 `select` 칸, 글자 칸, 텍스트 작업판은 검사하지 않는다. 모델 · LoRA 칸은 위의 폴더 규칙을 따른다.
+
+## 프롬프트 가이드 (Prompt Guides, #766)
+
+모델별 프롬프트 작성 가이드. 작업판에 연결하면(`promptGuideIds`) 그 판으로 프롬프트를 만들 때 본문이 모델에 함께 보내진다. 소유자가 없는 전역 문서이고, 누구에게 적용되는지는 연결된 작업판의 접근 그룹이 정한다.
+
+| Method | Endpoint | Description | Auth |
+|:---:|---|---|:---:|
+| `GET` | `/prompt-guides` | 켜진 가이드 목록. `includeInactive=true`(꺼진 가이드까지)는 관리자만 — 다른 사용자가 보내면 `403` | Yes |
+| `GET` | `/prompt-guides/:id` | 가이드 한 건 | Yes |
+| `POST` | `/prompt-guides` | 등록 (`title` · `content` 필수) | **Admin** |
+| `PUT` | `/prompt-guides/:id` | 수정 (온 칸만) | **Admin** |
+| `DELETE` | `/prompt-guides/:id` | 삭제 — 연결된 작업판이 있으면 `400` (`data.linkedWorkboards`) | **Admin** |
+
+**응답에 싣는 칸** (#1437)
+- 관리자: 목록은 본문을 빼고 길이(`contentLength`)를 싣고, 한 건 조회는 본문(`content`)까지 싣는다
+- 관리자가 아닌 사용자: 목록 · 한 건 모두 `{ _id, title, isActive }` 만 싣는다. 본문은 모델에 보내는 글이라 읽어 주지 않는다 — 그 가이드가 연결된 판을 쓸 때 서버가 적용한다. 작업판 응답의 `promptGuideIds[]` 도 같은 꼴이다
 
 ## 작업 (Jobs)
 
