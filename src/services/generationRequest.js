@@ -8,11 +8,10 @@
 // 그대로 돌려준다. 그 밖의 오류는 그대로 올라간다 (라우트는 예전처럼 400 으로 답한다).
 
 const { isPromptOptional } = require('../utils/workflowDirectives');
-const { userHasWorkboardAccess } = require('../middleware/auth');
+const { loadWorkboard, refusalOf } = require('./workboardUse');
 const { ATTACHMENT_FIELD_TYPES } = require('../constants/mediaTypes');
 const { addImageGenerationJob } = require('./queueService');
 const { reverseUploadUrls } = require('../utils/signedUrl');
-const Workboard = require('../models/Workboard');
 const { getImageSizeValue, getModelValue } = require('../utils/customFieldHelpers');
 const { findSilentVideoViolation } = require('./videoAudioGuard');
 const { findOrientationViolation } = require('./imageOrientationGuard');
@@ -27,6 +26,9 @@ const { TagShapeError, TAG_SHAPE_MESSAGE } = require('./tagAccess');
 
 // 첨부 거절 문구의 뒷부분 — 확인하는 자리가 둘(아래 확인 · 대기열에 넣는 자리)이라 한 곳에 둔다
 const OWN_MEDIA_ONLY = '내가 올리거나 만든 미디어만 첨부할 수 있습니다';
+
+// 실행할 수 없는 판일 때의 답 — 이 길이 예전부터 쓰던 문구다. 나머지는 판정 파일의 기본값을 쓴다
+const RUN_REFUSALS = { missing: { message: 'Workboard not found' } };
 
 class GenerationRequestError extends Error {
   constructor(status, message) {
@@ -64,13 +66,11 @@ async function submitGenerationRequest({ user, body }) {
     throw new GenerationRequestError(400, 'Missing required fields: workboardId, prompt');
   }
 
-  // 작업판 접근 권한 검사 (#198)
-  const wb = await Workboard.findById(workboardId);
-  if (!wb) {
-    throw new GenerationRequestError(404, 'Workboard not found');
-  }
-  if (!userHasWorkboardAccess(user, wb)) {
-    throw new GenerationRequestError(403, '이 작업판에 접근할 권한이 없습니다.');
+  // 실행할 수 있는 판인가 (#198 · #1431) — 있는가 · 접근 그룹 · 판의 활성 · 서버의 활성. 아래 검사들은 판정을 통과한 판만 읽는다
+  const { workboard: wb, block } = await loadWorkboard(user, workboardId, 'run');
+  if (block) {
+    const { status, message } = refusalOf(block, RUN_REFUSALS);
+    throw new GenerationRequestError(status, message);
   }
 
   // 프롬프트는 필수 — 워크플로가 프롬프트를 쓰지 않는 ComfyUI 판만 비워도 된다 (#1035)

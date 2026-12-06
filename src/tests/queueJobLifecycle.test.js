@@ -133,7 +133,7 @@ describe('작업 등록 — 대기열 번호를 먼저 적는다 (#1333)', () =>
   });
 
   test('작업 기록을 저장할 때 이미 대기열 번호가 들어 있고, 그 번호로 대기열에 넣는다', async () => {
-    const job = await queueService.addImageGenerationJob('user-1', 'wb-1', { prompt: 'p' });
+    const job = await queueService.addImageGenerationJob('user-1', 'b1b1b1b1b1b1b1b1b1b1b1b1', { prompt: 'p' });
     expect(ImageGenerationJob.savedSnapshots).toHaveLength(1);
     const saved = ImageGenerationJob.savedSnapshots[0];
     expect(saved.queueJobId).toMatch(/^[0-9a-f]{24}$/);
@@ -147,11 +147,11 @@ describe('작업 등록 — 대기열 번호를 먼저 적는다 (#1333)', () =>
   test('작업은 히스토리 서비스로 만든다 — 줄의 종류는 작업판의 출력 종류 (#1348)', async () => {
     const historyService = require('../services/historyService');
     historyService.create.mockClear();
-    await queueService.addImageGenerationJob('user-1', 'wb-1', { prompt: 'p' });
+    await queueService.addImageGenerationJob('user-1', 'b1b1b1b1b1b1b1b1b1b1b1b1', { prompt: 'p' });
     expect(historyService.create).toHaveBeenCalledTimes(1);
     const [Model, fields, ctx] = historyService.create.mock.calls[0];
     expect(Model).toBe(ImageGenerationJob);
-    expect(fields).toMatchObject({ userId: 'user-1', workboardId: 'wb-1' });
+    expect(fields).toMatchObject({ userId: 'user-1', workboardId: 'b1b1b1b1b1b1b1b1b1b1b1b1' });
     expect(ctx).toEqual({ outputFormat: 'image' });
   });
 
@@ -159,12 +159,12 @@ describe('작업 등록 — 대기열 번호를 먼저 적는다 (#1333)', () =>
     const order = [];
     ImageGenerationJob.create.mockImplementationOnce(async (fields) => { order.push('save'); return { ...fields }; });
     mockQueue.add.mockImplementationOnce(async (n, d, opts) => { order.push('add'); return { id: opts.jobId }; });
-    await queueService.addImageGenerationJob('user-1', 'wb-1', { prompt: 'p' });
+    await queueService.addImageGenerationJob('user-1', 'b1b1b1b1b1b1b1b1b1b1b1b1', { prompt: 'p' });
     expect(order).toEqual(['save', 'add']);
   });
 
   test('등록 뒤에는 작업 기록을 다시 쓰지 않는다 — 워커가 바꾼 상태를 덮지 않는다', async () => {
-    const job = await queueService.addImageGenerationJob('user-1', 'wb-1', { prompt: 'p' });
+    const job = await queueService.addImageGenerationJob('user-1', 'b1b1b1b1b1b1b1b1b1b1b1b1', { prompt: 'p' });
     expect(job.save).not.toHaveBeenCalled();
     expect(ImageGenerationJob.create).toHaveBeenCalledTimes(1);
     expect(ImageGenerationJob.updateOne).not.toHaveBeenCalled();
@@ -173,7 +173,7 @@ describe('작업 등록 — 대기열 번호를 먼저 적는다 (#1333)', () =>
 
   test('대기열 등록이 실패하면 던진다 (작업 기록은 대기열에 없는 pending 으로 남아 지울 수 있다)', async () => {
     mockQueue.add.mockRejectedValueOnce(new Error('redis down'));
-    await expect(queueService.addImageGenerationJob('user-1', 'wb-1', { prompt: 'p' })).rejects.toThrow('redis down');
+    await expect(queueService.addImageGenerationJob('user-1', 'b1b1b1b1b1b1b1b1b1b1b1b1', { prompt: 'p' })).rejects.toThrow('redis down');
   });
 });
 
@@ -359,7 +359,7 @@ describe('대기열에 넣지 못한 작업 (#1338)', () => {
 
   test('실패로 바꾸고 원래 오류를 그대로 올린다 — 실행될 길 없는 "대기 중"으로 남기지 않는다', async () => {
     mockQueue.add.mockRejectedValueOnce(new Error('redis down'));
-    await expect(queueService.addImageGenerationJob('user-1', 'wb-1', { prompt: 'p' })).rejects.toThrow('redis down');
+    await expect(queueService.addImageGenerationJob('user-1', 'b1b1b1b1b1b1b1b1b1b1b1b1', { prompt: 'p' })).rejects.toThrow('redis down');
     const failed = ImageGenerationJob.transitionStatus.mock.calls.filter(([, to]) => to === 'failed');
     expect(failed).toHaveLength(1);
     expect(failed[0][2].error.code).toBe('INTERRUPTED');
@@ -369,11 +369,11 @@ describe('대기열에 넣지 못한 작업 (#1338)', () => {
   test('실패로 바꾸는 것마저 실패해도 원래 오류를 올린다', async () => {
     mockQueue.add.mockRejectedValueOnce(new Error('redis down'));
     ImageGenerationJob.transitionStatus.mockRejectedValueOnce(new Error('db down'));
-    await expect(queueService.addImageGenerationJob('user-1', 'wb-1', { prompt: 'p' })).rejects.toThrow('redis down');
+    await expect(queueService.addImageGenerationJob('user-1', 'b1b1b1b1b1b1b1b1b1b1b1b1', { prompt: 'p' })).rejects.toThrow('redis down');
   });
 
   test('정상으로 넣었으면 상태를 건드리지 않는다', async () => {
-    await queueService.addImageGenerationJob('user-1', 'wb-1', { prompt: 'p' });
+    await queueService.addImageGenerationJob('user-1', 'b1b1b1b1b1b1b1b1b1b1b1b1', { prompt: 'p' });
     expect(ImageGenerationJob.transitionStatus).not.toHaveBeenCalled();
   });
 });

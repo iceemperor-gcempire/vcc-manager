@@ -81,7 +81,7 @@ function workboardDoc(id, overrides = {}) {
       _id: WB_TEXT, name: '프롬프트 LLM', outputFormat: 'text', allowedGroupIds: ['g1'], additionalInputFields: [],
       serverId: { isActive: true, serverType: 'OpenAI', serverUrl: 'http://llm', configuration: {} },
     }
-    : { _id: WB_IMAGE, name: '이미지', outputFormat: 'image', allowedGroupIds: ['g1'], additionalInputFields: [{ name: 'prompt', type: 'string' }] };
+    : { _id: WB_IMAGE, name: '이미지', outputFormat: 'image', allowedGroupIds: ['g1'], serverId: { isActive: true, serverType: 'ComfyUI' }, additionalInputFields: [{ name: 'prompt', type: 'string' }] };
   return { ...base, incrementUsage: jest.fn(), ...overrides };
 }
 
@@ -144,7 +144,7 @@ const INSTRUCTIONS = 'H3 구조로 쓴다: integrated_multimodal_description …
 
 function videoBoard(overrides = {}) {
   return {
-    _id: WB_VIDEO, name: 'H3 I2V', outputFormat: 'video', allowedGroupIds: ['g1'],
+    _id: WB_VIDEO, name: 'H3 I2V', outputFormat: 'video', allowedGroupIds: ['g1'], serverId: { isActive: true, serverType: 'ComfyUI' },
     additionalInputFields: [{ name: 'prompt', type: 'string' }, { name: 'first_frame', label: '첫 프레임 (선택)', type: 'image' }, { name: 'last_frame', label: '끝 프레임 (선택)', type: 'image' }],
     promptGeneratorInstructions: INSTRUCTIONS,
     incrementUsage: jest.fn(),
@@ -388,6 +388,81 @@ describe('글 모델을 부르기 전의 실행 판정 (#1431)', () => {
 
     expect(run.steps[0]).toMatchObject({ status: 'failed', error: { message: 'AI 프롬프트에 쓸 텍스트 판을 찾을 수 없습니다' } });
     expect(queueService.addImageGenerationJob).not.toHaveBeenCalled();
+  });
+
+  // 이미지 · 영상 단계도 같은 판정을 거친다 — 판이 꺼져 있거나 서버가 꺼져 있으면 대기열까지 가지 않는다
+  const imageServer = (extra = {}) => ({ isActive: true, serverType: 'ComfyUI', ...extra });
+  const IMAGE_STEP_BLOCKED = [
+    { name: '꺼진 판', board: { isActive: false }, message: '작업판이 비활성: 이미지' },
+    { name: '서버가 꺼진 판', board: { serverId: imageServer({ isActive: false }) }, message: '작업판의 서버가 비활성: 이미지' },
+    { name: '연결된 서버가 없는 판', board: { serverId: null }, message: '작업판에 연결된 서버가 없음: 이미지' },
+    { name: '접근할 수 없는 판', board: { allowedGroupIds: ['other'] }, message: '작업판 접근 권한이 없습니다: 이미지' },
+    // 접근할 수 없는 실행자의 기록에는 그 판이 꺼져 있는지를 남기지 않는다
+    { name: '접근할 수 없고 꺼진 판', board: { allowedGroupIds: ['other'], isActive: false }, message: '작업판 접근 권한이 없습니다: 이미지' },
+  ];
+
+  test.each(IMAGE_STEP_BLOCKED)('이미지 단계 — $name 이면 대기열에 넣지 않고 그 단계에서 멈춘다', async ({ board, message }) => {
+    mockWorkboards({ [WB_IMAGE]: workboardDoc(WB_IMAGE, board) });
+    const run = pipelineRun([{ workboardId: WB_IMAGE }]);
+    await runPipeline(run, [{ workboardId: WB_IMAGE, inputs: { prompt: '고양이' } }]);
+
+    expect(run.status).toBe('failed');
+    expect(run.steps[0]).toMatchObject({ status: 'failed', error: { message } });
+    expect(queueService.addImageGenerationJob).not.toHaveBeenCalled();
+  });
+
+  test('이미지 단계 — 실행자가 관리자여도 서버가 꺼진 판은 실행하지 않는다', async () => {
+    User.findById.mockReturnValue(lean({ _id: 'u1', isAdmin: true, groupIds: [] }));
+    mockWorkboards({ [WB_IMAGE]: workboardDoc(WB_IMAGE, { allowedGroupIds: [], serverId: imageServer({ isActive: false }) }) });
+    const run = pipelineRun([{ workboardId: WB_IMAGE }]);
+    await runPipeline(run, [{ workboardId: WB_IMAGE, inputs: { prompt: '고양이' } }]);
+
+    expect(run.steps[0]).toMatchObject({ status: 'failed', error: { message: '작업판의 서버가 비활성: 이미지' } });
+    expect(queueService.addImageGenerationJob).not.toHaveBeenCalled();
+  });
+
+  test('지워진 판의 단계는 그 단계에서 멈추고 남은 단계는 건너뛴다', async () => {
+    mockWorkboards({ [WB_IMAGE]: workboardDoc(WB_IMAGE) });
+    const run = pipelineRun([{ workboardId: WB_TEXT }, { workboardId: WB_IMAGE }]);
+    await runPipeline(run, [{ workboardId: WB_TEXT }, { workboardId: WB_IMAGE }]);
+
+    expect(run.steps.map((s) => s.status)).toEqual(['failed', 'skipped']);
+    expect(run.steps[0].error.message).toBe('작업판이 삭제됨');
+    expect(openAIChatService.complete).not.toHaveBeenCalled();
+    expect(queueService.addImageGenerationJob).not.toHaveBeenCalled();
+  });
+
+  test('실행자를 찾을 수 없으면 판을 읽지 않고 멈춘다', async () => {
+    User.findById.mockReturnValue(lean(null));
+    const run = pipelineRun([{ workboardId: WB_IMAGE }]);
+    await runPipeline(run, [{ workboardId: WB_IMAGE }]);
+
+    expect(run.steps[0]).toMatchObject({ status: 'failed', error: { message: '실행자를 찾을 수 없음' } });
+    expect(Workboard.findById).not.toHaveBeenCalled();
+    expect(queueService.addImageGenerationJob).not.toHaveBeenCalled();
+  });
+
+  // 판정한 문서와 실행하는 문서가 따로면, 판정을 통과한 것과 다른 상태의 판이 실행된다 — 단계마다 한 번 읽어 그 문서로 실행한다
+  test('단계의 판은 단계마다 한 번만 읽는다 — 판정한 그 문서로 글 모델을 부르고 대기열에 넣는다', async () => {
+    const text = workboardDoc(WB_TEXT);
+    const image = workboardDoc(WB_IMAGE);
+    mockWorkboards({ [WB_TEXT]: text, [WB_IMAGE]: image });
+    const run = pipelineRun([{ workboardId: WB_TEXT }, { workboardId: WB_IMAGE }]);
+    await runPipeline(run, [{ workboardId: WB_TEXT }, { workboardId: WB_IMAGE }]);
+
+    expect(run.status).toBe('completed');
+    expect(Workboard.findById.mock.calls.map(([id]) => String(id))).toEqual([WB_TEXT, WB_IMAGE]);
+    expect(text.incrementUsage).toHaveBeenCalledTimes(1);
+    expect(queueService.addImageGenerationJob.mock.calls[0][1]).toBe(image._id);
+  });
+
+  test('늘려 쓰기를 켠 단계는 단계 판과 늘려 쓰기 판을 한 번씩 읽는다', async () => {
+    mockWorkboards({ [WB_TEXT]: workboardDoc(WB_TEXT), [WB_VIDEO]: videoBoard() });
+    const run = pipelineRun([enhanceStep()]);
+    await runPipeline(run, [enhanceStep()]);
+
+    expect(run.status).toBe('completed');
+    expect(Workboard.findById.mock.calls.map(([id]) => String(id))).toEqual([WB_VIDEO, WB_TEXT]);
   });
 
   // 글 모델을 부르는 함수 자신도 상태를 본다 — 판정을 거치지 않은 문서를 넘기는 길이 새로 생겨도 여기서 멈춘다

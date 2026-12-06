@@ -28,6 +28,7 @@ const { jsonErrorPlace } = require('../utils/outsideText');
 const { describeConnectionTarget, parseRedisUrl } = require('../utils/connectionTarget');
 const { errorMessage, logError, logFields, val } = require('../utils/logError');
 const { usableTagIdsForUserId } = require('./tagAccess');
+const { loadWorkboardForQueue, describeBlock } = require('./workboardUse');
 const { incrementTagCounts } = require('../utils/tagUsage');
 
 let imageGenerationQueue;
@@ -1391,12 +1392,10 @@ const updateJobProgress = async (jobId, progress) => {
 // marker — 작업이 속한 상위 실행 표시 ({ sequenceRunId }, #952). 일반 히스토리 제외에 쓰인다.
 const addImageGenerationJob = async (userId, workboardId, inputData, marker = {}) => {
   try {
-    const Workboard = require('../models/Workboard');
-    const workboard = await Workboard.findById(workboardId).populate('serverId');
-    
-    if (!workboard || !workboard.isActive) {
-      throw new Error('Workboard not found or inactive');
-    }
+    // 대기열에 넣기 직전의 판정 (#1431) — 판이 있고 켜져 있으며, 연결된 서버가 있고 켜져 있어야 한다. 작업을 만드는 길이 여럿이라
+    // (생성 · 재시도 · 파이프라인 · 작업 절차 · 채팅 도구) 모두가 지나는 이 자리에서 본다. 접근 그룹은 넣는 쪽이 판정하고 온다
+    const { workboard, block } = await loadWorkboardForQueue(workboardId);
+    if (block) throw new Error(describeBlock(block));
 
     // 첨부를 쓸 수 있는 소유자 (#1422). 작업을 만드는 길이 여럿이라(생성 · 재시도 · 파이프라인 · 작업 절차 · 채팅 도구) 각자 확인하고 오지만,
     // 모두가 지나는 이 자리에서 **대기열에 들어갈 그 입력으로** 한 번 더 확인한다 — 확인을 빠뜨린 길이 생겨도 남의 미디어가 실행되지 않는다.
