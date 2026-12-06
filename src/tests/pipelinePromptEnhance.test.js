@@ -65,7 +65,7 @@ const User = require('../models/User');
 const openAIChatService = require('../services/openAIChatService');
 const queueService = require('../services/queueService');
 const { createSequenceDocSource, createProjectDocSource } = require('../services/containerDocAccess');
-const { processPipelineRun } = require('../services/pipelineRunService');
+const { processPipelineRun, callTextWorkboard } = require('../services/pipelineRunService');
 const { IMAGE_ONLY_REQUEST } = require('../utils/promptEnhance');
 
 const WB_TEXT = 'a'.repeat(24);
@@ -327,5 +327,94 @@ describe('AI 프롬프트 늘려 쓰기 (#1212)', () => {
     const conv = ConversationJob.create.mock.calls[0][0];
     expect(conv.targetWorkboardId).toBeUndefined();
     expect(conv.targetWorkboardInstructions).toBeUndefined();
+  });
+});
+
+// 글 모델을 부르기 전의 실행 판정 (#1431) — 글 단계와 늘려 쓰기 판 모두 켜져 있고 서버가 켜져 있어야 한다.
+// 실행자는 일반 사용자다 (관리자는 접근 검사를 건너뛰므로 따로 본다).
+describe('글 모델을 부르기 전의 실행 판정 (#1431)', () => {
+  const textServer = (extra = {}) => ({ isActive: true, serverType: 'OpenAI', serverUrl: 'http://llm', configuration: {}, ...extra });
+  const TEXT_STEP_BLOCKED = [
+    { name: '꺼진 글 판', board: { isActive: false }, message: '작업판이 비활성: 프롬프트 LLM' },
+    { name: '서버가 꺼진 글 판', board: { serverId: textServer({ isActive: false }) }, message: '작업판의 서버가 비활성: 프롬프트 LLM' },
+    { name: '연결된 서버가 없는 글 판', board: { serverId: null }, message: '작업판에 연결된 서버가 없음: 프롬프트 LLM' },
+  ];
+
+  test.each(TEXT_STEP_BLOCKED)('글 단계 — $name 은 LLM 을 부르지 않고 그 단계에서 멈춘다', async ({ board, message }) => {
+    mockWorkboards({ [WB_TEXT]: workboardDoc(WB_TEXT, board) });
+    const run = pipelineRun([{ workboardId: WB_TEXT }]);
+    await runPipeline(run, [{ workboardId: WB_TEXT }]);
+
+    expect(run.status).toBe('failed');
+    expect(run.steps[0]).toMatchObject({ status: 'failed', error: { message } });
+    expect(openAIChatService.complete).not.toHaveBeenCalled();
+    expect(ConversationJob.create).not.toHaveBeenCalled();
+  });
+
+  test('글 단계 — 실행자가 관리자여도 꺼진 판은 실행하지 않는다', async () => {
+    User.findById.mockReturnValue(lean({ _id: 'u1', isAdmin: true, groupIds: [] }));
+    mockWorkboards({ [WB_TEXT]: workboardDoc(WB_TEXT, { isActive: false, allowedGroupIds: [] }) });
+    const run = pipelineRun([{ workboardId: WB_TEXT }]);
+    await runPipeline(run, [{ workboardId: WB_TEXT }]);
+
+    expect(run.steps[0]).toMatchObject({ status: 'failed', error: { message: '작업판이 비활성: 프롬프트 LLM' } });
+    expect(openAIChatService.complete).not.toHaveBeenCalled();
+  });
+
+  const ENHANCER_BLOCKED = [
+    { name: '꺼진 판', board: { isActive: false }, message: 'AI 프롬프트 판이 비활성: 프롬프트 LLM' },
+    { name: '서버가 꺼진 판', board: { serverId: textServer({ isActive: false }) }, message: 'AI 프롬프트 판의 서버가 비활성: 프롬프트 LLM' },
+    { name: '연결된 서버가 없는 판', board: { serverId: null }, message: 'AI 프롬프트 판에 연결된 서버가 없음: 프롬프트 LLM' },
+    // 쓸 수 없는 판의 종류를 먼저 알려 주지 않는다 — 접근 쪽 말로 답한다
+    { name: '접근할 수 없고 글 판도 아닌 판', board: { allowedGroupIds: ['other'], outputFormat: 'image' }, message: 'AI 프롬프트 판 접근 권한이 없습니다: 프롬프트 LLM' },
+    { name: '접근할 수 없고 꺼진 판', board: { allowedGroupIds: ['other'], isActive: false }, message: 'AI 프롬프트 판 접근 권한이 없습니다: 프롬프트 LLM' },
+  ];
+
+  test.each(ENHANCER_BLOCKED)('늘려 쓰기 — $name 이면 LLM 도 부르지 않고 생성도 하지 않는다', async ({ board, message }) => {
+    mockWorkboards({ [WB_TEXT]: workboardDoc(WB_TEXT, board), [WB_VIDEO]: videoBoard() });
+    const run = pipelineRun([enhanceStep()]);
+    await runPipeline(run, [enhanceStep()]);
+
+    expect(run.status).toBe('failed');
+    expect(run.steps[0]).toMatchObject({ status: 'failed', error: { message } });
+    expect(openAIChatService.complete).not.toHaveBeenCalled();
+    expect(queueService.addImageGenerationJob).not.toHaveBeenCalled();
+  });
+
+  test('늘려 쓰기 — 판이 지워졌으면 생성하지 않고 멈춘다', async () => {
+    mockWorkboards({ [WB_VIDEO]: videoBoard() });
+    const run = pipelineRun([enhanceStep()]);
+    await runPipeline(run, [enhanceStep()]);
+
+    expect(run.steps[0]).toMatchObject({ status: 'failed', error: { message: 'AI 프롬프트에 쓸 텍스트 판을 찾을 수 없습니다' } });
+    expect(queueService.addImageGenerationJob).not.toHaveBeenCalled();
+  });
+
+  // 글 모델을 부르는 함수 자신도 상태를 본다 — 판정을 거치지 않은 문서를 넘기는 길이 새로 생겨도 여기서 멈춘다
+  describe('글 모델을 부르는 자리', () => {
+    const call = (textWorkboard) => callTextWorkboard({
+      userId: 'u1', run: fakeRun(), textWorkboard, inputData: {}, definitionStep: {}, userContent: '고양이', ctx: { runner },
+    });
+
+    test.each([
+      ['꺼진 판', { isActive: false }, '작업판이 비활성'],
+      ['서버가 꺼진 판', { serverId: textServer({ isActive: false }) }, '작업판의 서버가 비활성'],
+      ['연결된 서버가 없는 판', { serverId: null }, '작업판에 연결된 서버가 없음'],
+    ])('%s 은 부르지 않는다', async (_name, board, message) => {
+      await expect(call(workboardDoc(WB_TEXT, board))).rejects.toThrow(message);
+      expect(openAIChatService.complete).not.toHaveBeenCalled();
+      expect(ConversationJob.create).not.toHaveBeenCalled();
+    });
+
+    test('서버 문서를 붙이지 않고 읽은 판(식별자만)은 부르지 않고 던진다', async () => {
+      await expect(call(workboardDoc(WB_TEXT, { serverId: 'e'.repeat(24) }))).rejects.toThrow('서버 문서를 붙이지 않은');
+      expect(openAIChatService.complete).not.toHaveBeenCalled();
+    });
+
+    test('켜져 있고 서버도 켜져 있으면 부른다', async () => {
+      const { content } = await call(workboardDoc(WB_TEXT));
+      expect(content).toBe('생성된 프롬프트');
+      expect(openAIChatService.complete).toHaveBeenCalledTimes(1);
+    });
   });
 });

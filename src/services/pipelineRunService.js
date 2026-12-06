@@ -28,6 +28,7 @@ const { IMAGE_ONLY_REQUEST, isPromptEnhanceOn, findPromptEnhanceProblem } = requ
 const { findLoraFolderViolation, findLoraFieldViolation } = require('./loraFolderGuard');
 const { findFieldValueViolation } = require('./fieldValueGuard');
 const { buildSequenceStepInput } = require('../utils/sequenceInputs');
+const { loadWorkboard, runStateBlock, describeBlock } = require('./workboardUse');
 const queueService = require('./queueService');
 
 // 파이프라인·작업 절차 실행 background worker (#407, #952).
@@ -163,8 +164,10 @@ async function callTextWorkboard({ userId, run, textWorkboard, inputData, defini
   const viewer = ctx.runner || { _id: userId };
   const docs = ctx.docs || createProjectDocSource({ viewer, project: ctx.project });
   const workboard = textWorkboard;
+  // 글 모델을 부르기 직전 — 실행 판정을 받은 문서만 여기까지 온다. 판과 서버의 상태를 한 번 더 본다 (#1431)
+  const state = runStateBlock(workboard);
+  if (state) throw new Error(describeBlock(state));
   const server = workboard.serverId;
-  if (!server || !server.isActive) throw new Error('서버가 비활성');
 
   const systemPrompt = extractOpt(getFieldValueByRole(workboard, inputData, FIELD_ROLES.SYSTEM_PROMPT)) || '';
   const resolvedModel = extractOpt(getFieldValueByRole(workboard, inputData, FIELD_ROLES.MODEL));
@@ -265,12 +268,28 @@ async function loadStepVisionImages(workboard, inputData, docs) {
   return loaded.map((im) => ({ base64: im.base64, mimeType: im.mimeType }));
 }
 
+// 판이 판정에 막혔을 때 실행 기록에 남기는 말 — 이유마다 한 줄, 읽힌 판이면 이름을 붙인다.
+// 표에 없는 이유는 판정 파일의 말을 쓴다
+const STEP_BLOCK_TEXT = { no_access: '작업판 접근 권한이 없습니다' };
+const ENHANCER_BLOCK_TEXT = {
+  missing: 'AI 프롬프트에 쓸 텍스트 판을 찾을 수 없습니다',
+  no_access: 'AI 프롬프트 판 접근 권한이 없습니다',
+  inactive: 'AI 프롬프트 판이 비활성',
+  server_missing: 'AI 프롬프트 판에 연결된 서버가 없음',
+  server_inactive: 'AI 프롬프트 판의 서버가 비활성',
+};
+function blockedBoardMessage(block, workboard, own = {}) {
+  const text = Object.prototype.hasOwnProperty.call(own, block) ? own[block] : describeBlock(block);
+  return workboard ? `${text}: ${workboard.name}` : text;
+}
+
 // 텍스트 단계 실행
 async function runTextStep(userId, run, step, definitionStep, inputData, prevOutput, ctx = {}) {
   const viewer = ctx.runner || { _id: userId };
   const docs = ctx.docs || createProjectDocSource({ viewer, project: ctx.project });
-  const workboard = await Workboard.findById(step.workboardId).populate('serverId');
-  if (!workboard) throw new Error('작업판이 삭제됨');
+  // 실행할 수 있는 판인가 (#1431) — 글 단계도 판이 켜져 있어야 실행한다
+  const { workboard, block } = await loadWorkboard(ctx.runner || null, step.workboardId, 'run');
+  if (block) throw new Error(blockedBoardMessage(block, workboard, STEP_BLOCK_TEXT));
 
   // 이미지 입력(vision) — image 타입 필드 값(앞 이미지 단계 산출물 또는 사전 첨부)을 LLM 에 전달.
   const stepImages = await loadStepVisionImages(workboard, inputData, docs);
@@ -333,13 +352,12 @@ async function enhanceStepPrompt({ userId, run, stepWorkboard, definitionStep, i
   const viewer = ctx.runner || { _id: userId };
   const docs = ctx.docs || createProjectDocSource({ viewer, project: ctx.project });
   const pe = definitionStep.promptEnhance || {};
-  const enhancer = await Workboard.findById(pe.workboardId).populate('serverId');
+  // 실행 직전 판정 (#802 · #1431) — 단계 판과 같은 최종 방어선. 저장 이후 그룹 · 판 권한 · 활성 상태가 바뀔 수 있다.
+  // 판의 종류를 따지는 것은 판정 뒤다 — 쓸 수 없는 판의 종류를 먼저 알려 주지 않는다.
+  const { workboard: enhancer, block } = await loadWorkboard(ctx.runner || null, pe.workboardId, 'run');
+  if (block) throw new Error(blockedBoardMessage(block, enhancer, ENHANCER_BLOCK_TEXT));
   const problem = findPromptEnhanceProblem({ stepWorkboard, enhancerWorkboard: enhancer, stepNumber: stepIndex + 1 });
   if (problem) throw new Error(problem);
-  // 실행 직전 접근 검사 (#802) — 단계 판과 같은 최종 방어선. 저장 이후 그룹·판 권한이 바뀔 수 있다.
-  if (!ctx.runner || !userHasWorkboardAccess(ctx.runner, enhancer)) {
-    throw new Error(`AI 프롬프트 판 접근 권한이 없습니다: ${enhancer.name}`);
-  }
 
   const original = resolveStepPrompt(inputData);
   const { entries, orderedIds } = describeStepImages(stepWorkboard, inputData);
@@ -682,6 +700,7 @@ module.exports = {
   closePipelineRunQueue,
   clearPipelineRunQueue,
   // 테스트용 내부 헬퍼
+  callTextWorkboard,
   collectImageIds,
   applyStepFieldDefaults,
   resolveStepPrompt,

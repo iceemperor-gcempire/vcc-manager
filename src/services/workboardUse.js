@@ -63,7 +63,7 @@ function stateBlock(workboard, rule) {
     const server = workboard.serverId;
     if (!server) return 'server_missing';
     // 서버 문서를 붙여 읽는 것은 이 파일의 일이다. 식별자만 든 문서가 여기까지 오면 통과시키지 않는다
-    if (typeof server !== 'object' || server._bsontype || !('_id' in server)) {
+    if (typeof server !== 'object' || server._bsontype) {
       throw new Error('workboardUse: 서버 문서를 붙이지 않은 작업판은 실행 판정을 할 수 없다');
     }
     if (server.isActive === false) return 'server_inactive';
