@@ -2,10 +2,11 @@ const express = require('express');
 const { logError } = require('../utils/logError');
 const router = express.Router();
 
-const { requireAuth, buildWorkboardAccessFilter } = require('../middleware/auth');
+const { requireAuth } = require('../middleware/auth');
 const PipelineRun = require('../models/PipelineRun');
 const { GENERATED_MEDIA_MODELS_BY_TYPE } = require('../models/mediaModels');
 const Workboard = require('../models/Workboard');
+const { openableWorkboardFilter } = require('../services/workboardUse');
 
 // 대시보드 위젯 전용 읽기 전용 집계 엔드포인트 (#453).
 // req.user 는 server.js 의 전역 /api 인증 미들웨어가 주입한다.
@@ -115,11 +116,11 @@ router.get(['/media-trend', '/image-trend'], requireAuth, async (req, res) => {
 });
 
 // 3) 자주 쓰는 작업판 — usageCount 상위 N(기본 4, 최대 10).
-//    활성 작업판 한정 + 사용자 접근 권한(그룹) 필터. admin 은 전체.
+//    그 사용자가 열 수 있는 판만 (켜져 있고 접근 그룹에 드는 판 — 조건은 판정 파일의 것이다).
 router.get('/workboard-usage', requireAuth, async (req, res) => {
   try {
     const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 4, 1), 10);
-    const filter = { isActive: true, ...buildWorkboardAccessFilter(req.user) };
+    const filter = openableWorkboardFilter(req.user);
 
     const workboards = await Workboard.find(filter)
       .select('name usageCount outputFormat serverId')

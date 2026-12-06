@@ -252,27 +252,6 @@ workboardSchema.methods.incrementUsage = function() {
   return this.save();
 };
 
-// 서버 정보와 함께 조회하는 static method
-workboardSchema.statics.findWithServer = function(filter = {}) {
-  return this.find(filter)
-    .populate('serverId', 'name serverType serverUrl outputType isActive')
-    .populate('createdBy', 'email nickname');
-};
-
-// 특정 서버를 사용하는 워크보드 조회
-workboardSchema.statics.findByServer = function(serverId) {
-  return this.find({ serverId, isActive: true })
-    .populate('serverId', 'name serverType serverUrl outputType isActive')
-    .populate('createdBy', 'email nickname');
-};
-
-// 워크보드 타입별 조회
-workboardSchema.statics.findByType = function(workboardType, filter = {}) {
-  return this.find({ ...filter, workboardType, isActive: true })
-    .populate('serverId', 'name serverType serverUrl outputType isActive')
-    .populate('createdBy', 'email nickname');
-};
-
 workboardSchema.methods.validateWorkflowData = function() {
   try {
     if (!this.workflowData || this.workflowData.trim().length === 0) {

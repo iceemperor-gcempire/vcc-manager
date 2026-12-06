@@ -12,7 +12,7 @@ const Tag = require('../models/Tag');
 const openAIChatService = require('./openAIChatService');
 const geminiService = require('./geminiService');
 const { getFieldValueByRole } = require('../utils/customFieldHelpers');
-const { userHasWorkboardAccess, userHasSequenceAccess } = require('../middleware/auth');
+const { userHasSequenceAccess } = require('../middleware/auth');
 const { serverApiKey } = require('../utils/serverSecrets');
 const { parseRedisUrl } = require('../utils/connectionTarget');
 const { FIELD_ROLES } = require('../constants/fieldRoles');
@@ -28,6 +28,7 @@ const { IMAGE_ONLY_REQUEST, isPromptEnhanceOn, findPromptEnhanceProblem } = requ
 const { findLoraFolderViolation, findLoraFieldViolation } = require('./loraFolderGuard');
 const { findFieldValueViolation } = require('./fieldValueGuard');
 const { buildSequenceStepInput } = require('../utils/sequenceInputs');
+const { loadWorkboard, wasJudgedRunnable, describeBlock } = require('./workboardUse');
 const queueService = require('./queueService');
 
 // 파이프라인·작업 절차 실행 background worker (#407, #952).
@@ -162,9 +163,11 @@ const { loadGuidesForWorkboard } = require('./promptGuideService');
 async function callTextWorkboard({ userId, run, textWorkboard, inputData, definitionStep, targetWorkboard, userContent, images, ctx = {} }) {
   const viewer = ctx.runner || { _id: userId };
   const docs = ctx.docs || createProjectDocSource({ viewer, project: ctx.project });
+  // 글 모델을 부르는 자리 (#1431) — 판정 파일이 실행 판정('run')으로 읽어 통과시킨 바로 그 문서만 받는다.
+  // 판정을 거치지 않은 문서를 넘기는 길이 새로 생겨도 여기서 멈춘다. 문서의 내용을 여기서 다시 판정하지 않는다
+  if (!wasJudgedRunnable(textWorkboard)) throw new Error('실행 판정을 거치지 않은 작업판으로는 글 모델을 부르지 않는다');
   const workboard = textWorkboard;
   const server = workboard.serverId;
-  if (!server || !server.isActive) throw new Error('서버가 비활성');
 
   const systemPrompt = extractOpt(getFieldValueByRole(workboard, inputData, FIELD_ROLES.SYSTEM_PROMPT)) || '';
   const resolvedModel = extractOpt(getFieldValueByRole(workboard, inputData, FIELD_ROLES.MODEL));
@@ -265,12 +268,25 @@ async function loadStepVisionImages(workboard, inputData, docs) {
   return loaded.map((im) => ({ base64: im.base64, mimeType: im.mimeType }));
 }
 
-// 텍스트 단계 실행
-async function runTextStep(userId, run, step, definitionStep, inputData, prevOutput, ctx = {}) {
+// 판이 판정에 막혔을 때 실행 기록에 남기는 말 — 이유마다 한 줄, 읽힌 판이면 이름을 붙인다.
+// 표에 없는 이유는 판정 파일의 말을 쓴다
+const STEP_BLOCK_TEXT = { no_access: '작업판 접근 권한이 없습니다' };
+const ENHANCER_BLOCK_TEXT = {
+  missing: 'AI 프롬프트에 쓸 텍스트 판을 찾을 수 없습니다',
+  no_access: 'AI 프롬프트 판 접근 권한이 없습니다',
+  inactive: 'AI 프롬프트 판이 비활성',
+  server_missing: 'AI 프롬프트 판에 연결된 서버가 없음',
+  server_inactive: 'AI 프롬프트 판의 서버가 비활성',
+};
+function blockedBoardMessage(block, workboard, own = {}) {
+  const text = Object.prototype.hasOwnProperty.call(own, block) ? own[block] : describeBlock(block);
+  return workboard ? `${text}: ${workboard.name}` : text;
+}
+
+// 텍스트 단계 실행. workboard 는 단계 루프가 실행 판정을 마치고 넘긴 문서다 (#1431)
+async function runTextStep(userId, run, workboard, definitionStep, inputData, ctx = {}) {
   const viewer = ctx.runner || { _id: userId };
   const docs = ctx.docs || createProjectDocSource({ viewer, project: ctx.project });
-  const workboard = await Workboard.findById(step.workboardId).populate('serverId');
-  if (!workboard) throw new Error('작업판이 삭제됨');
 
   // 이미지 입력(vision) — image 타입 필드 값(앞 이미지 단계 산출물 또는 사전 첨부)을 LLM 에 전달.
   const stepImages = await loadStepVisionImages(workboard, inputData, docs);
@@ -333,13 +349,12 @@ async function enhanceStepPrompt({ userId, run, stepWorkboard, definitionStep, i
   const viewer = ctx.runner || { _id: userId };
   const docs = ctx.docs || createProjectDocSource({ viewer, project: ctx.project });
   const pe = definitionStep.promptEnhance || {};
-  const enhancer = await Workboard.findById(pe.workboardId).populate('serverId');
+  // 실행 직전 판정 (#802 · #1431) — 단계 판과 같은 최종 방어선. 저장 이후 그룹 · 판 권한 · 활성 상태가 바뀔 수 있다.
+  // 판의 종류를 따지는 것은 판정 뒤다 — 쓸 수 없는 판의 종류를 먼저 알려 주지 않는다.
+  const { workboard: enhancer, block } = await loadWorkboard(ctx.runner || null, pe.workboardId, 'run');
+  if (block) throw new Error(blockedBoardMessage(block, enhancer, ENHANCER_BLOCK_TEXT));
   const problem = findPromptEnhanceProblem({ stepWorkboard, enhancerWorkboard: enhancer, stepNumber: stepIndex + 1 });
   if (problem) throw new Error(problem);
-  // 실행 직전 접근 검사 (#802) — 단계 판과 같은 최종 방어선. 저장 이후 그룹·판 권한이 바뀔 수 있다.
-  if (!ctx.runner || !userHasWorkboardAccess(ctx.runner, enhancer)) {
-    throw new Error(`AI 프롬프트 판 접근 권한이 없습니다: ${enhancer.name}`);
-  }
 
   const original = resolveStepPrompt(inputData);
   const { entries, orderedIds } = describeStepImages(stepWorkboard, inputData);
@@ -374,11 +389,9 @@ async function enhanceStepPrompt({ userId, run, stepWorkboard, definitionStep, i
   return { conversationJobId, prompt: fallback ? original : enhanced, fallback };
 }
 
-// 이미지 단계 실행 — ImageGenerationJob 생성 후 폴링
-async function runImageStep(userId, run, step, inputData, ctx = {}) {
+// 이미지 단계 실행 — ImageGenerationJob 생성 후 폴링. workboard 는 단계 루프가 실행 판정을 마치고 넘긴 문서다 (#1431)
+async function runImageStep(userId, run, workboard, inputData, ctx = {}) {
   const viewer = ctx.runner || { _id: userId };
-  const workboard = await Workboard.findById(step.workboardId);
-  if (!workboard) throw new Error('작업판이 삭제됨');
 
   // 결과가 귀속되는 프로젝트의 태그를 단계의 태그 뒤에 붙여 넘긴다 (#923). 원소의 꼴 · 겹치는지 · 달 수 있는 태그인지는 여기서
   // 보지 않는다 — 대기열 입구가 작업 주인 기준으로 전부 푼다 (#1428, services/tagAccess). 목록이 아닌 값은 "태그 없음"이다
@@ -407,7 +420,7 @@ async function runImageStep(userId, run, step, inputData, ctx = {}) {
     const docs = ctx.docs || createProjectDocSource({ viewer, project: ctx.project });
     attachmentOwnerIds = docs.attachmentOwnerIds();
     const unusable = await findUnusableAttachments({
-      workboard, inputData: jobInput, ownerIds: attachmentOwnerIds, label: `step${step.workboardId}`,
+      workboard, inputData: jobInput, ownerIds: attachmentOwnerIds, label: `step${workboard._id}`,
     });
     if (unusable.length > 0) throw new Error(describeUnusableAttachments(unusable));
   }
@@ -507,17 +520,13 @@ async function executeRunSteps({ run, definition, fromStep = 0, ctx }) {
     await run.save();
 
     try {
-      const workboard = await Workboard.findById(runStep.workboardId);
-      if (!workboard) throw new Error('작업판이 삭제됨');
-
-      // 실행 시점 접근 검사 (#802) — **최종 방어선**.
-      // 정의 저장·실행 요청 시에도 검사하지만, 그 이후에 실행자가 그룹에서 빠지거나
-      // 작업판의 allowedGroupIds 가 바뀔 수 있다. 실행 직전에 다시 보지 않으면
-      // 그 창으로 권한 없는 실행이 통과한다. 작업 절차 권한은 작업판 권한을 열지 않는다.
+      // 실행 시점 판정 (#802 · #1431) — **최종 방어선**.
+      // 정의 저장·실행 요청 시에도 검사하지만, 그 이후에 실행자가 그룹에서 빠지거나 작업판의 접근 그룹 · 활성 상태 ·
+      // 서버가 바뀔 수 있다. 실행 직전에 다시 보지 않으면 그 창으로 쓸 수 없는 판의 실행이 통과한다.
+      // 작업 절차 권한은 작업판 권한을 열지 않는다. 판정한 그 문서를 단계 실행에 넘긴다 — 다시 읽은 다른 문서로 실행하지 않는다.
       if (!runner) throw new Error('실행자를 찾을 수 없음');
-      if (!userHasWorkboardAccess(runner, workboard)) {
-        throw new Error(`작업판 접근 권한이 없습니다: ${workboard.name}`);
-      }
+      const { workboard, block } = await loadWorkboard(runner, runStep.workboardId, 'run');
+      if (block) throw new Error(blockedBoardMessage(block, workboard, STEP_BLOCK_TEXT));
 
       let inputData;
       if (ctx.resolveStepInput) {
@@ -529,7 +538,7 @@ async function executeRunSteps({ run, definition, fromStep = 0, ctx }) {
 
       let stepResult;
       if (workboard.outputFormat === 'text') {
-        stepResult = await runTextStep(run.userId, run, runStep, definitionStep, inputData, prevOutput, ctx);
+        stepResult = await runTextStep(run.userId, run, workboard, definitionStep, inputData, ctx);
         runStep.conversationJobId = stepResult.conversationJobId;
       } else {
         // AI 프롬프트로 먼저 늘려 쓰기 (#1212). 대화는 생성 전에 기록해 둔다 — 생성이 실패해도 무엇으로 늘려 썼는지 남는다.
@@ -544,7 +553,7 @@ async function executeRunSteps({ run, definition, fromStep = 0, ctx }) {
           applyStepPrompt(workboard, inputData, enh.prompt);
           enhancement = { enhancedPrompt: enh.prompt, ...(enh.fallback ? { promptEnhanceFallback: true } : {}) };
         }
-        stepResult = await runImageStep(run.userId, run, runStep, inputData, ctx);
+        stepResult = await runImageStep(run.userId, run, workboard, inputData, ctx);
         runStep.imageGenerationJobId = stepResult.imageGenerationJobId;
         if (enhancement) stepResult.output = { ...stepResult.output, ...enhancement };
       }
@@ -682,6 +691,7 @@ module.exports = {
   closePipelineRunQueue,
   clearPipelineRunQueue,
   // 테스트용 내부 헬퍼
+  callTextWorkboard,
   collectImageIds,
   applyStepFieldDefaults,
   resolveStepPrompt,

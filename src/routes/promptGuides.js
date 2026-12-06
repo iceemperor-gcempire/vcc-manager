@@ -4,6 +4,7 @@ const router = express.Router();
 const PromptGuide = require('../models/PromptGuide');
 const Workboard = require('../models/Workboard');
 const { requireAdmin, requireAuth } = require('../middleware/auth');
+const { inactiveIncluded, INACTIVE_LIST_REFUSAL } = require('../services/workboardUse');
 
 // 프롬프트 가이드 (#766) — 모델별 프롬프트 작성 가이드를 작업판에 연결한다.
 //
@@ -11,10 +12,14 @@ const { requireAdmin, requireAuth } = require('../middleware/auth');
 // (작업판 편집기 · 생성 화면의 "가이드 적용됨" 표시가 제목을 필요로 한다. 본문은 목록에서
 //  제외하므로 41K 자가 통째로 실려 나가지 않는다.)
 
-// 목록 — 본문 제외 (길이만). ?includeInactive=true 면 비활성 포함 (admin UI 용)
+// 목록 — 본문 제외 (길이만). ?includeInactive=true 면 비활성 포함 (관리자만 — 관리 화면)
 router.get('/', requireAuth, async (req, res) => {
   try {
-    const filter = req.query.includeInactive === 'true' ? {} : { isActive: true };
+    const includeInactive = inactiveIncluded(req.user, req.query.includeInactive);
+    if (includeInactive === null) {
+      return res.status(INACTIVE_LIST_REFUSAL.status).json({ success: false, message: INACTIVE_LIST_REFUSAL.message });
+    }
+    const filter = includeInactive ? {} : { isActive: true };
     const guides = await PromptGuide.find(filter, { content: 0 })
       .sort({ updatedAt: -1 })
       .populate('createdBy', 'nickname email')

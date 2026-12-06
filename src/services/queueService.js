@@ -28,6 +28,7 @@ const { jsonErrorPlace } = require('../utils/outsideText');
 const { describeConnectionTarget, parseRedisUrl } = require('../utils/connectionTarget');
 const { errorMessage, logError, logFields, val } = require('../utils/logError');
 const { usableTagIdsForUserId } = require('./tagAccess');
+const { loadWorkboardForQueue, describeBlock } = require('./workboardUse');
 const { incrementTagCounts } = require('../utils/tagUsage');
 
 let imageGenerationQueue;
@@ -1391,12 +1392,11 @@ const updateJobProgress = async (jobId, progress) => {
 // marker — 작업이 속한 상위 실행 표시 ({ sequenceRunId }, #952). 일반 히스토리 제외에 쓰인다.
 const addImageGenerationJob = async (userId, workboardId, inputData, marker = {}) => {
   try {
-    const Workboard = require('../models/Workboard');
-    const workboard = await Workboard.findById(workboardId).populate('serverId');
-    
-    if (!workboard || !workboard.isActive) {
-      throw new Error('Workboard not found or inactive');
-    }
+    // 대기열에 넣기 직전의 판정 (#1431) — 판이 있고 켜져 있으며, 연결된 서버가 있고 켜져 있어야 한다. 작업을 만드는 길이 여럿이라
+    // (생성 · 재시도 · 파이프라인 · 작업 절차 · 채팅 도구) 모두가 지나는 이 자리에서 본다. 접근 그룹은 여기서 보지 않는다 — 넣는 쪽의 일이다.
+    // 아래에서 작업에 적는 판의 식별자는 받은 값(workboardId)이 아니라 **여기서 읽은 문서의 `_id`** 다 — 판정한 판과 적히는 판이 같다
+    const { workboard, block } = await loadWorkboardForQueue(workboardId);
+    if (block) throw new Error(describeBlock(block));
 
     // 첨부를 쓸 수 있는 소유자 (#1422). 작업을 만드는 길이 여럿이라(생성 · 재시도 · 파이프라인 · 작업 절차 · 채팅 도구) 각자 확인하고 오지만,
     // 모두가 지나는 이 자리에서 **대기열에 들어갈 그 입력으로** 한 번 더 확인한다 — 확인을 빠뜨린 길이 생겨도 남의 미디어가 실행되지 않는다.
@@ -1410,7 +1410,7 @@ const addImageGenerationJob = async (userId, workboardId, inputData, marker = {}
     // 저장될 값과 견준다 (#1422). 작업 입력은 저장될 때 스키마에 맞춰 꼴이 바뀐다 — 워커는 여기서 넣는 값을, 재시도 · 계속하기는 저장된 값을 읽으므로
     // 두 값에서 읽히는 첨부가 다르면 위에서 확인한 것과 다른 것이 나중에 실행된다. 꼴마다 규칙을 두지 않고, 실제 스키마로 바꿔 본 값과 견주어
     // 다르면 받지 않는다. 소유가 아니라 꼴의 문제라 관리자가 넣는 작업도 같다
-    const storedInputData = require('./historyService').storedFormOf(ImageGenerationJob, { userId, workboardId, inputData }).inputData;
+    const storedInputData = require('./historyService').storedFormOf(ImageGenerationJob, { userId, workboardId: workboard._id, inputData }).inputData;
     const mismatched = findStoredAttachmentMismatch({ workboard, inputData, storedInputData, label: 'enqueue-shape' });
     if (mismatched.length > 0) throw new AttachmentRefusedError(mismatched);
 
@@ -1425,7 +1425,7 @@ const addImageGenerationJob = async (userId, workboardId, inputData, marker = {}
     const job = await require('./historyService').create(ImageGenerationJob, {
       _id: jobId,
       userId,
-      workboardId,
+      workboardId: workboard._id,
       inputData,
       // 입력의 태그 칸만 풀어 낸 값으로 덮는다 (#1428)
       'inputData.tags': usableTags,

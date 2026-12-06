@@ -39,16 +39,13 @@ export function retryStartIndex(run) {
   return (run.steps || []).findIndex((s) => s.status !== 'completed');
 }
 
-export const BLOCK_REASON_LABEL = {
-  missing: '작업판이 삭제됨',
-  inactive: '작업판 비활성',
-  no_access: '작업판 접근 권한 없음',
-};
-
-/** 사용자 목록 항목이 실행 불가일 때 보여줄 한 줄 */
+/**
+ * 사용자 목록 항목이 실행 불가일 때 보여줄 한 줄.
+ * 막힌 이유의 말은 서버가 단계마다 실어 보낸다 (`blockedText`) — 이유마다의 말을 화면이 따로 갖지 않는다.
+ */
 export function blockedSummary(sequence) {
   const blocked = (sequence?.steps || [])
-    .map((s, i) => (s.blocked ? `${i + 1}단계 ${BLOCK_REASON_LABEL[s.blocked] || s.blocked}` : null))
+    .map((s, i) => (s.blocked ? `${i + 1}단계 ${s.blockedText || s.blocked}` : null))
     .filter(Boolean);
   if (blocked.length > 0) return blocked.join(', ');
   if ((sequence?.steps || []).length === 0) return '단계가 없습니다';

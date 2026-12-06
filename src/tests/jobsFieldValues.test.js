@@ -39,7 +39,7 @@ const { addImageGenerationJob } = require('../services/queueService');
 
 // 길이를 한 가지로 줄인 영상 판 (#1303 과 같은 모양)
 const wb = {
-  _id: 'wb-1',
+  _id: 'b1b1b1b1b1b1b1b1b1b1b1b1',
   isActive: true,
   outputFormat: 'video',
   additionalInputFields: [
@@ -49,7 +49,15 @@ const wb = {
     { name: 'cfg', label: 'CFG', type: 'number', defaultValue: 1, validation: { min: 1, max: 5 } },
   ],
 };
-const wbQuery = (doc) => ({ lean: async () => doc, then: (resolve, reject) => Promise.resolve(doc).then(resolve, reject) });
+// 실행 판정은 서버를 붙여 읽는다 (#1431) — 판에 서버 문서가 없으면(식별자만 있거나 적지 않았으면) 켜진 서버를 붙여 준다
+const withServer = (doc) => (doc && typeof doc.serverId !== 'object'
+  ? { ...doc, serverId: { _id: doc.serverId || 'srv-1', isActive: true } }
+  : doc);
+const wbQuery = (doc) => ({
+  populate: async () => withServer(doc),
+  lean: async () => doc,
+  then: (resolve, reject) => Promise.resolve(doc).then(resolve, reject),
+});
 
 let app;
 let logSpy;
@@ -66,7 +74,7 @@ beforeEach(() => {
 });
 afterEach(() => logSpy.mockRestore());
 
-const generate = (body) => request(app).post('/api/jobs/generate').send({ workboardId: 'wb-1', prompt: '고양이', ...body });
+const generate = (body) => request(app).post('/api/jobs/generate').send({ workboardId: 'b1b1b1b1b1b1b1b1b1b1b1b1', prompt: '고양이', ...body });
 const model = { base_model: 'video/model.safetensors' };
 
 describe('POST /api/jobs/generate — 칸 값 (#1163)', () => {
@@ -112,7 +120,7 @@ describe('POST /api/jobs/:id/retry — 칸 값 (#1163)', () => {
   const failedJob = (inputData) => ({
     _id: 'job-1',
     userId: 'user-1',
-    workboardId: 'wb-1',
+    workboardId: 'b1b1b1b1b1b1b1b1b1b1b1b1',
     status: 'failed',
     inputData,
     canRetry: () => true,

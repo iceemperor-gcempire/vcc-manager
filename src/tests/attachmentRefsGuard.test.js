@@ -151,7 +151,7 @@ describe('허용 소유자는 서버가 정한다', () => {
     expect(callers).toEqual([RETRY, REQUEST, 'src/services/pipelineRunService.js']);
     // 세 곳 모두 범위를 정해 넘긴다: 생성은 요청자(관리자만 가리지 않음), 재시도는 작업 주인, 파이프라인 · 작업 절차는 실행 종류가 정한 범위
     expect(read(REQUEST)).toMatch(/const attachmentOwners = user\.isAdmin \? ANY_OWNER : \[user\._id\];/);
-    expect(read(REQUEST)).toMatch(/addImageGenerationJob\(user\._id, workboardId, queued, \{ attachmentOwnerIds: attachmentOwners \}\);/);
+    expect(read(REQUEST)).toMatch(/addImageGenerationJob\(user\._id, wb\._id, queued, \{ attachmentOwnerIds: attachmentOwners \}\);/);
     expect(read(RETRY)).toMatch(/const retryOwners = \[job\.userId\];/);
     expect(read(RETRY)).toMatch(/\{ attachmentOwnerIds: retryOwners \}/);
     expect(read('src/services/pipelineRunService.js')).toMatch(/addImageGenerationJob\(userId, workboard\._id, jobInput, \{ \.\.\.\(ctx\.jobMarker \|\| \{\}\), attachmentOwnerIds \}\);/);
@@ -192,7 +192,7 @@ describe('값은 하나다 — 한 요청 안에서 검사와 대기열에 넘�
       "findUnusableAttachments({ workboard: wb, inputData: queued, ownerIds: attachmentOwners, label: 'generate' })",
       'findSilentVideoViolation(wb, queued, attachmentOwners)',
       'findOrientationViolation(wb, queued, attachmentOwners)',
-      'addImageGenerationJob(user._id, workboardId, queued, { attachmentOwnerIds: attachmentOwners })',
+      'addImageGenerationJob(user._id, wb._id, queued, { attachmentOwnerIds: attachmentOwners })',
       'recordReferenceImages({ inputData: queued, ownerIds: attachmentOwners, jobId: job._id })',
     ];
     for (const call of calls) expect(`${call} × ${countOf(source, call)}`).toBe(`${call} × 1`);
@@ -223,7 +223,7 @@ describe('값은 하나다 — 한 요청 안에서 검사와 대기열에 넘�
       return at < 0 ? -1 : at - worker.lastIndexOf('\n', at) - 1;
     };
     const OWNER_BLOCK = 'if (attachmentOwners !== ANY_OWNER) {';
-    const CAST = "const storedInputData = require('./historyService').storedFormOf(ImageGenerationJob, { userId, workboardId, inputData }).inputData;";
+    const CAST = "const storedInputData = require('./historyService').storedFormOf(ImageGenerationJob, { userId, workboardId: workboard._id, inputData }).inputData;";
     const COMPARE = "const mismatched = findStoredAttachmentMismatch({ workboard, inputData, storedInputData, label: 'enqueue-shape' });";
     const REFUSE = 'if (mismatched.length > 0) throw new AttachmentRefusedError(mismatched);';
 

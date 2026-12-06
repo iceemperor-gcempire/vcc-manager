@@ -1,5 +1,6 @@
 const express = require('express');
-const { requireAuth, userHasWorkboardAccess, userHasProjectAccess } = require('../middleware/auth');
+const { requireAuth, userHasProjectAccess } = require('../middleware/auth');
+const { loadWorkboard, refusalOf } = require('../services/workboardUse');
 const { loadRequesterContextDocs, loadRequesterSystemPromptDoc } = require('../services/containerDocAccess');
 const { usableTagIds } = require('../services/tagAccess');
 const { loadTargetWorkboardInstructions } = require('../services/targetWorkboardInstructions');
@@ -66,6 +67,13 @@ async function getProjectWorldview(viewer, project) {
   return texts;
 }
 const router = express.Router();
+
+// 글 판을 실행할 수 없을 때의 답 — 이 길이 예전부터 쓰던 문구다. 나머지는 판정 파일의 기본값을 쓴다
+const PROMPT_RUN_REFUSALS = {
+  missing: { message: 'Workboard not found' },
+  server_missing: { message: 'Server is not available' },
+  server_inactive: { message: 'Server is not available' },
+};
 
 router.post('/generate', requireAuth, async (req, res) => {
   try {
@@ -393,14 +401,11 @@ router.post('/generate-prompt', requireAuth, async (req, res) => {
       });
     }
 
-    const workboard = await Workboard.findById(workboardId).populate('serverId');
-    if (!workboard) {
-      return res.status(404).json({ message: 'Workboard not found' });
-    }
-
-    // 작업판 접근 권한 검사 (#198)
-    if (!userHasWorkboardAccess(req.user, workboard)) {
-      return res.status(403).json({ message: '이 작업판에 접근할 권한이 없습니다.' });
+    // 실행할 수 있는 판인가 (#198 · #1431) — 있는가 · 접근 그룹 · 판의 활성 · 서버의 활성을 한 번에 판정한다
+    const { workboard, block } = await loadWorkboard(req.user, workboardId, 'run');
+    if (block) {
+      const refusal = refusalOf(block, PROMPT_RUN_REFUSALS);
+      return res.status(refusal.status).json({ message: refusal.message });
     }
 
     if (workboard.outputFormat !== 'text' && workboard.workboardType !== 'prompt') {
@@ -408,9 +413,6 @@ router.post('/generate-prompt', requireAuth, async (req, res) => {
     }
 
     const server = workboard.serverId;
-    if (!server || !server.isActive) {
-      return res.status(400).json({ message: 'Server is not available' });
-    }
 
     // 대상 작업판 지침 (#1109) — 프롬프트를 받을 이미지·영상 판이 가진 AI 프롬프트 생성 지침.
     // 새 대화의 시스템 메시지에만 들어간다. 이어가기는 저장된 시스템 메시지를 그대로 쓰므로 다시 읽지 않는다.
@@ -438,7 +440,7 @@ router.post('/generate-prompt', requireAuth, async (req, res) => {
     let model = resolvedModel;
 
     console.log(`Prompt generation request: ${logFields({
-      workboardId,
+      workboardId: workboard._id,
       model,
       temperature,
       serverId: server._id,
@@ -536,7 +538,7 @@ router.post('/generate-prompt', requireAuth, async (req, res) => {
         ? joinDocs(worldviewTexts)
         : '';
       // 작업판에 연결된 프롬프트 가이드 (#766) — 전역 문서라 요청자 필터 없음.
-      // 접근 통제는 위의 userHasWorkboardAccess 검사가 이미 끝냈다.
+      // 접근 통제는 위의 작업판 판정이 이미 끝냈다.
       const guides = await loadGuidesForWorkboard(workboard);
       const composedSystem = composeSystemPrompt({
         guides,

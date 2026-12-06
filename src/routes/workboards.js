@@ -1,11 +1,10 @@
 const express = require('express');
 const mongoose = require('mongoose');
-const { requireAuth, requireAdmin, buildWorkboardAccessFilter, userHasWorkboardAccess } = require('../middleware/auth');
+const { requireAuth, requireAdmin } = require('../middleware/auth');
 const { getOmitConditionedFieldNames, getSupportedBuiltinInputs } = require('../utils/workflowDirectives');
 const Workboard = require('../models/Workboard');
 const Server = require('../models/Server');
 const Group = require('../models/Group');
-const User = require('../models/User');
 const ServerLoraCache = require('../models/ServerLoraCache');
 const loraMetadataService = require('../services/loraMetadataService');
 const comfyUIService = require('../services/comfyUIService');
@@ -23,6 +22,14 @@ const { WORKBOARD_EXPORT_VERSION: EXPORT_VERSION, APP_VERSION, buildWorkboardExp
 const { diffWorkboard, UPDATABLE_FIELDS } = require('../utils/workboardDiff');
 const { normalizeModelFolders } = require('../utils/modelFolders');
 const { checkWorkboardReadiness } = require('../services/workboardReadiness');
+const { loadWorkboard, refusalOf, listedWorkboardFilter, inactiveIncluded, INACTIVE_LIST_REFUSAL } = require('../services/workboardUse');
+const { listFavorites, toggleFavorite, forgetFavorite } = require('../services/favorites');
+
+// 판을 열 수 없을 때의 답 — 이 파일이 예전부터 쓰던 문구다. 상태 코드와 나머지 문구는 판정 파일의 기본값을 쓴다
+const OPEN_REFUSALS = {
+  missing: { message: 'Workboard not found' },
+  inactive: { message: 'Workboard is not active' },
+};
 
 // 옛 환경에서 export 한 작업판 백업의 server.serverType 을 신규 enum 으로 폴백 매핑.
 // Phase 2 (#181, #182) 마이그레이션과 동일 매핑. import 자동 매칭 1차 실패 시 시도.
@@ -32,7 +39,13 @@ const { findWorkboardUsers, describeUsers } = require('../services/deletionGuard
 
 router.get('/', requireAuth, async (req, res) => {
   try {
-    const { search = '', workboardType, serverType, outputFormat, includeAll, includeInactive } = req.query;
+    const { search = '', workboardType, serverType, outputFormat, includeAll } = req.query;
+
+    // 꺼진 판까지 싣는 목록은 관리자의 것이다 — 다른 사용자가 청하면 조용히 좁히지 않고 거절한다
+    const includeInactive = inactiveIncluded(req.user, req.query.includeInactive);
+    if (includeInactive === null) {
+      return res.status(INACTIVE_LIST_REFUSAL.status).json({ message: INACTIVE_LIST_REFUSAL.message });
+    }
 
     const parsedPage = Number.parseInt(req.query.page, 10);
     const parsedLimit = Number.parseInt(req.query.limit, 10);
@@ -40,15 +53,8 @@ router.get('/', requireAuth, async (req, res) => {
     const limit = Number.isFinite(parsedLimit) && parsedLimit > 0 ? Math.min(parsedLimit, 50) : 10;
     const skip = (page - 1) * limit;
 
-    const filter = {};
-
-    // 비활성 작업판 포함 여부 (관리자용)
-    if (includeInactive !== 'true') {
-      filter.isActive = true;
-    }
-
-    // 접근 권한 필터 (#198) — admin 은 모든 작업판, 일반 사용자는 자기 그룹 작업판만
-    Object.assign(filter, buildWorkboardAccessFilter(req.user));
+    // 누구에게 어떤 판을 싣는가(접근 그룹 · 활성)는 판정 파일이 정한다 (#198 · #1431)
+    const filter = listedWorkboardFilter(req.user, includeInactive);
 
     if (outputFormat) filter.outputFormat = outputFormat;
 
@@ -60,7 +66,7 @@ router.get('/', requireAuth, async (req, res) => {
 
     if (!serverType && !outputFormat) {
       if (includeAll === 'true') {
-        // 관리자용: 모든 타입 조회
+        // 모든 타입 조회 — 옛 workboardType 거름을 끌 뿐이다. 접근 그룹 · 활성 조건은 넓히지 않는다
       } else if (workboardType) {
         // 하위호환: 기존 workboardType 파라미터 지원
         filter.workboardType = workboardType;
@@ -105,46 +111,20 @@ router.get('/', requireAuth, async (req, res) => {
 });
 
 // ── 작업판 즐겨찾기 (#1216) ─────────────────────────────────
-// 대시보드 "즐겨찾기 작업판" 칸과 목록·생성 화면의 별 버튼. 프로젝트 즐겨찾기(User.favoriteProjects,
-// POST /api/projects/:id/favorite)와 같은 모양이다. 응답 형식도 그쪽을 따라 { success, data } 로 둔다.
-const MAX_WORKBOARD_FAVORITES = 12;
+// 대시보드 "즐겨찾기 작업판" 칸과 목록·생성 화면의 별 버튼. 규칙(보이는 것만 싣는다 · 빼기는 늘 된다 · 개수는 보이는
+// 것으로 센다)은 프로젝트 즐겨찾기와 같고 services/favorites.js 한 곳에 있다. 볼 수 있는 판은 생성 화면(GET /:id)과
+// 같은 조건이다 — 활성 + 접근 권한. 응답 형식은 프로젝트 쪽을 따라 { success, data } 로 둔다.
 const FAVORITE_WORKBOARD_FIELDS = 'name description outputFormat workboardType serverId version usageCount isActive allowedGroupIds updatedAt';
-
-// 지금 이 사용자에게 보여 줄 수 있는 판인가 — 생성 화면(GET /:id)과 같은 조건: 활성 + 접근 권한
-function isFavoriteVisible(user, workboard) {
-  return !!workboard && workboard.isActive && userHasWorkboardAccess(user, workboard);
-}
 
 // GET /favorites — /:id 보다 위에 둔다
 router.get('/favorites', requireAuth, async (req, res) => {
   try {
-    const user = await User.findById(req.user._id).select('favoriteWorkboards');
-    const ids = (user?.favoriteWorkboards || []).map(String);
-    if (ids.length === 0) {
-      return res.json({ success: true, data: { workboards: [], favoriteIds: [] } });
-    }
-
-    const found = await Workboard.find({ _id: { $in: ids } })
-      .populate('serverId', 'name serverType isActive')
-      .select(FAVORITE_WORKBOARD_FIELDS);
-    const byId = new Map(found.map((wb) => [String(wb._id), wb]));
-
-    // 지워진 판은 저장 목록에서도 뺀다 — 남겨 두면 개수 제한을 보이지 않는 칸이 차지한다
-    const missing = ids.filter((id) => !byId.has(id));
-    if (missing.length > 0) {
-      await User.updateOne({ _id: req.user._id }, { $pull: { favoriteWorkboards: { $in: missing } } });
-      console.log(`⭐ 즐겨찾기 작업판 정리 (#1216): 저장 ${val(ids.length)} · 지워진 판 ${val(missing.length)} 뺌`);
-    }
-
-    // 즐겨찾기한 순서를 지킨다. 비활성·권한 없는 판은 감추기만 한다
-    const workboards = ids.map((id) => byId.get(id)).filter((wb) => isFavoriteVisible(req.user, wb));
-    res.json({
-      success: true,
-      data: {
-        workboards,
-        favoriteIds: workboards.map((wb) => String(wb._id)),
-      },
+    // 즐겨찾기한 순서를 지킨다. 비활성·권한 없는 판은 감추기만 하고, 지워진 판은 저장 목록에서도 뺀다
+    const { items, ids } = await listFavorites(req.user, 'workboard', {
+      fields: FAVORITE_WORKBOARD_FIELDS,
+      serverFields: 'name serverType isActive',
     });
+    res.json({ success: true, data: { workboards: items, favoriteIds: ids } });
   } catch (error) {
     logError(`Get favorite workboards error:`, error);
     res.status(500).json({ success: false, message: '즐겨찾기 작업판 목록 조회 실패' });
@@ -154,40 +134,14 @@ router.get('/favorites', requireAuth, async (req, res) => {
 // POST /:id/favorite — 즐겨찾기 토글
 router.post('/:id/favorite', requireAuth, async (req, res) => {
   try {
-    const workboardId = String(req.params.id);
-    if (!mongoose.isValidObjectId(workboardId)) {
-      return res.status(404).json({ success: false, message: '작업판을 찾을 수 없습니다' });
+    // 빼기는 판 상태와 상관없이 된다. 넣는 것은 볼 수 있는 판만, 개수 제한은 지금 보이는 즐겨찾기로 센다
+    const result = await toggleFavorite(req.user, 'workboard', req.params.id);
+    if (result.outcome === 'no_user') return res.status(404).json({ success: false, message: '사용자를 찾을 수 없습니다' });
+    if (result.outcome === 'not_found') return res.status(404).json({ success: false, message: '작업판을 찾을 수 없습니다' });
+    if (result.outcome === 'full') {
+      return res.status(400).json({ success: false, message: `즐겨찾기는 최대 ${result.max}개까지 가능합니다` });
     }
-
-    const user = await User.findById(req.user._id).select('favoriteWorkboards');
-    if (!user) return res.status(404).json({ success: false, message: '사용자를 찾을 수 없습니다' });
-    const ids = (user.favoriteWorkboards || []).map(String);
-
-    if (ids.includes(workboardId)) {
-      // 빼기는 판 상태와 상관없이 된다 — 비활성·권한 회수된 판도 지울 수 있어야 한다
-      await User.updateOne({ _id: req.user._id }, { $pull: { favoriteWorkboards: workboardId } });
-      return res.json({ success: true, data: { isFavorite: false, favoriteCount: ids.length - 1 } });
-    }
-
-    const workboard = await Workboard.findById(workboardId).select('isActive allowedGroupIds');
-    if (!isFavoriteVisible(req.user, workboard)) {
-      return res.status(404).json({ success: false, message: '작업판을 찾을 수 없습니다' });
-    }
-
-    // 개수 제한은 지금 보이는 즐겨찾기로 센다 — 감춰진 판이 칸을 막아 더 못 넣는 일이 없게
-    if (ids.length >= MAX_WORKBOARD_FAVORITES) {
-      const saved = await Workboard.find({ _id: { $in: ids } }).select('isActive allowedGroupIds');
-      const visibleCount = saved.filter((wb) => isFavoriteVisible(req.user, wb)).length;
-      if (visibleCount >= MAX_WORKBOARD_FAVORITES) {
-        return res.status(400).json({
-          success: false,
-          message: `즐겨찾기는 최대 ${MAX_WORKBOARD_FAVORITES}개까지 가능합니다`,
-        });
-      }
-    }
-
-    await User.updateOne({ _id: req.user._id }, { $addToSet: { favoriteWorkboards: workboard._id } });
-    res.json({ success: true, data: { isFavorite: true, favoriteCount: ids.length + 1 } });
+    res.json({ success: true, data: { isFavorite: result.outcome === 'added', favoriteCount: result.favoriteCount } });
   } catch (error) {
     logError(`Toggle favorite workboard error:`, error);
     res.status(500).json({ success: false, message: '즐겨찾기 토글 실패' });
@@ -669,24 +623,19 @@ router.post('/import', requireAdmin, async (req, res) => {
 
 router.get('/:id', requireAuth, async (req, res) => {
   try {
-    const workboard = await Workboard.findById(req.params.id)
-      .populate('createdBy', 'nickname email')
-      .populate('serverId', 'name serverType serverUrl isActive')
+    // 열 수 있는 판인가 (#198 · #1431) — 꺼진 판은 관리자에게도 이 길로 열리지 않는다 (관리 화면은 /admin/:id)
+    const { workboard, block } = await loadWorkboard(req.user, req.params.id, 'open', {
+      serverFields: 'name serverType serverUrl isActive',
+    });
+    if (block) {
+      const refusal = refusalOf(block, OPEN_REFUSALS);
+      return res.status(refusal.status).json({ message: refusal.message });
+    }
+    await workboard.populate([
+      { path: 'createdBy', select: 'nickname email' },
       // 생성 화면의 "가이드 적용됨" 표시용 — 본문은 싣지 않는다 (#766)
-      .populate('promptGuideIds', 'title isActive');
-    
-    if (!workboard) {
-      return res.status(404).json({ message: 'Workboard not found' });
-    }
-
-    if (!workboard.isActive) {
-      return res.status(403).json({ message: 'Workboard is not active' });
-    }
-
-    // 권한 검사 (#198) — admin 은 implicit all-access
-    if (!userHasWorkboardAccess(req.user, workboard)) {
-      return res.status(403).json({ message: '이 작업판에 접근할 권한이 없습니다.' });
-    }
+      { path: 'promptGuideIds', select: 'title isActive' },
+    ]);
 
     // 조건부 생략 대상 필드 (#774) — 생성 화면의 미첨부 안내 문구 분기용.
     // 프론트가 workflowData 를 파싱하지 않도록 백엔드가 계산해 내려준다.
@@ -1048,11 +997,8 @@ router.delete('/:id', requireAdmin, async (req, res) => {
 
     await Workboard.findByIdAndDelete(req.params.id);
 
-    // 즐겨찾기에서도 뺀다 (#1216) — 프로젝트 삭제가 favoriteProjects 를 비우는 것과 같다
-    await User.updateMany(
-      { favoriteWorkboards: workboard._id },
-      { $pull: { favoriteWorkboards: workboard._id } }
-    );
+    // 즐겨찾기에서도 뺀다 (#1216) — 프로젝트 삭제와 같다
+    await forgetFavorite('workboard', workboard._id);
 
     res.json({
       message: 'Workboard deleted permanently',
@@ -1185,20 +1131,13 @@ router.get('/:id/stats', requireAdmin, async (req, res) => {
 // LoRA 모델 목록 조회 (서버 단위 캐시 사용)
 router.get('/:id/lora-models', requireAuth, async (req, res) => {
   try {
-    const workboard = await Workboard.findById(req.params.id)
-      .populate('serverId', 'name serverType serverUrl');
-
-    if (!workboard) {
-      return res.status(404).json({ message: 'Workboard not found' });
-    }
-
-    if (!workboard.isActive) {
-      return res.status(403).json({ message: 'Workboard is not active' });
-    }
-
-    // 그룹 접근 권한 검사 — LoRA 직접 목록 제거 후, 사용자는 권한 있는 작업판의 LoRA 만 조회 가능 (admin 은 bypass)
-    if (!userHasWorkboardAccess(req.user, workboard)) {
-      return res.status(403).json({ message: '이 작업판에 접근할 권한이 없습니다.' });
+    // 사용자는 열 수 있는 작업판의 LoRA 만 본다 — 서버의 LoRA 를 직접 읽는 길은 없다
+    const { workboard, block } = await loadWorkboard(req.user, req.params.id, 'open', {
+      serverFields: 'name serverType serverUrl',
+    });
+    if (block) {
+      const refusal = refusalOf(block, OPEN_REFUSALS);
+      return res.status(refusal.status).json({ message: refusal.message });
     }
 
     // 서버 정보 확인
@@ -1256,18 +1195,15 @@ router.get('/:id/lora-models', requireAuth, async (req, res) => {
   }
 });
 
-// LoRA 모델 캐시 갱신 (서버 단위 동기화 트리거)
-router.post('/:id/lora-models/refresh', requireAuth, async (req, res) => {
+// LoRA 모델 캐시 갱신 (서버 단위 동기화 트리거) — 서버 동기화(POST /servers/:id/loras/sync)와 같은 일이라 관리자만 한다
+router.post('/:id/lora-models/refresh', requireAdmin, async (req, res) => {
   try {
-    const workboard = await Workboard.findById(req.params.id)
-      .populate('serverId', 'name serverType serverUrl');
-
-    if (!workboard) {
-      return res.status(404).json({ message: 'Workboard not found' });
-    }
-
-    if (!workboard.isActive) {
-      return res.status(403).json({ message: 'Workboard is not active' });
+    const { workboard, block } = await loadWorkboard(req.user, req.params.id, 'open', {
+      serverFields: 'name serverType serverUrl',
+    });
+    if (block) {
+      const refusal = refusalOf(block, OPEN_REFUSALS);
+      return res.status(refusal.status).json({ message: refusal.message });
     }
 
     if (!workboard.serverId) {

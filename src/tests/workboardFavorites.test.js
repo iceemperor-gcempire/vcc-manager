@@ -10,17 +10,11 @@ const request = require('supertest');
 let mockCurrentUser;
 
 jest.mock('../middleware/auth', () => ({
+  // 접근 판정은 실물을 쓴다 — 여기서 흉내 내면 라우트가 실제 규칙으로 가리는지 알 수 없다 (#1431)
+  ...jest.requireActual('../middleware/auth'),
   requireNonApiKeyAuth: (req, res, next) => next(),
   requireAuth: (req, res, next) => { req.user = mockCurrentUser; next(); },
   requireAdmin: (req, res, next) => { req.user = mockCurrentUser; next(); },
-  buildWorkboardAccessFilter: jest.fn(() => ({})),
-  // 실제 규칙과 같다: admin 은 전부, 그 외는 allowedGroupIds ∩ groupIds
-  userHasWorkboardAccess: (user, wb) => {
-    if (!user || !wb) return false;
-    if (user.isAdmin) return true;
-    const allowed = (wb.allowedGroupIds || []).map(String);
-    return (user.groupIds || []).map(String).some((g) => allowed.includes(g));
-  },
 }));
 jest.mock('../models/Workboard', () => ({ find: jest.fn(), findById: jest.fn(), findByIdAndDelete: jest.fn() }));
 jest.mock('../models/User', () => ({ findById: jest.fn(), updateOne: jest.fn(), updateMany: jest.fn() }));
@@ -39,11 +33,11 @@ jest.mock('../services/workflowConverterService', () => ({}));
 const Workboard = require('../models/Workboard');
 const User = require('../models/User');
 
-// mongoose 쿼리 체인 흉내 — await 하면 result
+// mongoose 쿼리 체인 흉내 — await 하면 result. 무엇을 골라 읽고 무엇을 붙였는지 적어 둔다
 const chainable = (result) => {
-  const chain = {};
-  chain.populate = () => chain;
-  chain.select = () => chain;
+  const chain = { selected: [], populated: [] };
+  chain.populate = (...args) => { chain.populated.push(args); return chain; };
+  chain.select = (arg) => { chain.selected.push(arg); return chain; };
   chain.lean = () => chain;
   chain.then = (res, rej) => Promise.resolve(result).then(res, rej);
   return chain;
@@ -102,6 +96,17 @@ describe('작업판 즐겨찾기 (#1216)', () => {
       User.findById.mockReturnValue(chainable({ favoriteWorkboards: [ID.c, ID.a, ID.b] }));
       res = await request(app).get('/api/workboards/favorites');
       expect(res.body.data.favoriteIds).toEqual([ID.c, ID.a]);
+    });
+
+    test('목록에 실을 칸만 읽고, 서버는 이름 · 종류 · 활성만 붙인다', async () => {
+      User.findById.mockReturnValue(chainable({ favoriteWorkboards: [ID.a] }));
+      const query = chainable([board(ID.a)]);
+      Workboard.find.mockReturnValue(query);
+      const res = await request(app).get('/api/workboards/favorites');
+      expect(res.body.data.favoriteIds).toEqual([ID.a]);
+      expect(Workboard.find.mock.calls).toEqual([[{ _id: { $in: [ID.a] } }]]);
+      expect(query.selected).toEqual(['name description outputFormat workboardType serverId version usageCount isActive allowedGroupIds updatedAt']);
+      expect(query.populated).toEqual([['serverId', 'name serverType isActive']]);
     });
 
     test('지워진 판이 없으면 저장 목록을 건드리지 않는다', async () => {

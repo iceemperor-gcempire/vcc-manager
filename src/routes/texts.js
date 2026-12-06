@@ -5,8 +5,9 @@ const Project = require('../models/Project');
 const GeneratedText = require('../models/GeneratedText');
 const ConversationJob = require('../models/ConversationJob');
 const { findUploadedTextUsers, describeUsers } = require('../services/deletionGuards');
-const { logError } = require('../utils/logError');
+const { logError, val } = require('../utils/logError');
 const { usableTagIds, resolveTagChangeForUserId, TagShapeError } = require('../services/tagAccess');
+const { loadWorkboard } = require('../services/workboardUse');
 const { MAX_CONTENT_LENGTH } = UploadedText;
 
 const router = express.Router();
@@ -234,6 +235,18 @@ router.get('/generated/:id', requireAuth, async (req, res) => {
   }
 });
 
+// 저장하는 글에 적는 작업판 (#1431) — 요청이 고른 판은 적어도 되는지 판정하고, 판정이 읽은 문서의 식별자를 적는다.
+// 적을 수 없는 판(없다 · 접근할 수 없다 · 식별자 꼴이 아니다)은 적지 않는다 — 글은 그대로 저장한다
+async function referableWorkboardId(user, raw) {
+  if (raw === undefined || raw === null || raw === '') return undefined;
+  const { workboard, block } = await loadWorkboard(user, raw, 'reference', { fields: '_id', lean: true });
+  if (block) {
+    console.log(`📝 저장하는 글의 작업판 참조를 뺐다 — ${val(block)}`);
+    return undefined;
+  }
+  return workboard._id;
+}
+
 // 대화 메시지를 명시적으로 저장 → GeneratedText 생성.
 // body: { conversationJobId, messageIndex } 또는 { content, model, ... } 직접 지정.
 router.post('/generated', requireAuth, async (req, res) => {
@@ -262,7 +275,7 @@ router.post('/generated', requireAuth, async (req, res) => {
     } else if (typeof req.body.content === 'string' && req.body.content.trim()) {
       content = req.body.content;
       model = req.body.model;
-      workboardId = req.body.workboardId;
+      workboardId = await referableWorkboardId(req.user, req.body.workboardId);
       sourcePrompt = req.body.sourcePrompt;
     } else {
       return res.status(400).json({ message: 'conversationJobId+messageIndex 또는 content 가 필요합니다.' });

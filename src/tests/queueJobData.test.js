@@ -102,12 +102,32 @@ describe('넣을 때 — 식별자만 싣는다', () => {
     expect(JSON.stringify(mockQueue.added[0])).not.toContain(SECRET);
   });
 
-  test('서버가 연결되지 않은 작업판은 서버 식별자 없이 들어가고, 실행할 때 고정 문구로 멈춘다 (넣기에서 실행까지 이어서 본다)', async () => {
-    Workboard.findById.mockReturnValue({ populate: async () => workboardDoc({ serverId: null }) });
+  // 서버가 없는 판 · 서버가 꺼진 판은 대기열 입구에서 막는다 (#1431) — 넣고 나서 실행할 때 멈추게 두지 않는다
+  test.each([
+    ['서버가 연결되지 않은 작업판', { serverId: null }, '작업판에 연결된 서버가 없음'],
+    ['서버가 꺼진 작업판', { serverId: { _id: SERVER_ID, serverType: 'Gemini', isActive: false } }, '작업판의 서버가 비활성'],
+    ['꺼진 작업판', { isActive: false }, '작업판이 비활성'],
+  ])('%s 은 대기열에 넣지 않는다', async (_name, over, message) => {
+    Workboard.findById.mockReturnValue({ populate: async () => workboardDoc(over) });
+    await expect(queueService.addImageGenerationJob('user-1', BOARD_ID, { prompt: 'p' })).rejects.toThrow(message);
+    expect(mockQueue.added).toHaveLength(0);
+  });
+
+  test('없는 작업판 · 식별자 꼴이 아닌 값도 넣지 않는다', async () => {
+    Workboard.findById.mockReturnValue({ populate: async () => null });
+    await expect(queueService.addImageGenerationJob('user-1', BOARD_ID, { prompt: 'p' })).rejects.toThrow('작업판이 삭제됨');
+    Workboard.findById.mockClear();
+    await expect(queueService.addImageGenerationJob('user-1', { $ne: null }, { prompt: 'p' })).rejects.toThrow('작업판이 삭제됨');
+    expect(Workboard.findById).not.toHaveBeenCalled();
+    expect(mockQueue.added).toHaveLength(0);
+  });
+
+  test('서버 식별자가 없는 대기열 데이터(넣은 뒤 서버가 떼인 작업)는 실행할 때 고정 문구로 멈춘다', async () => {
+    Workboard.findById.mockReturnValue({ populate: async () => workboardDoc() });
     await queueService.addImageGenerationJob('user-1', BOARD_ID, { prompt: 'p' });
     // 대기열 저장소를 거친 꼴(JSON)로 워커에 넘긴다
     const queuedData = JSON.parse(JSON.stringify(mockQueue.added[0].data));
-    expect(queuedData.workboardData.serverId).toBeUndefined();
+    delete queuedData.workboardData.serverId;
     expect(JSON.stringify(queuedData)).not.toContain(OLD_URL);
     await expect(queueService.processImageGeneration({ id: '7', data: queuedData, progress: jest.fn() }))
       .rejects.toThrow('작업을 실행할 서버 정보를 찾을 수 없습니다');

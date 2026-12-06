@@ -92,7 +92,7 @@ function workboardDoc(id) {
       _id: WB_TEXT, name: '글 판', outputFormat: 'text', allowedGroupIds: [BOARD_GROUP], additionalInputFields: [],
       serverId: { isActive: true, serverType: 'OpenAI', serverUrl: 'http://llm', configuration: {} },
     }
-    : { _id: WB_IMAGE, name: '이미지 판', outputFormat: 'image', allowedGroupIds: [BOARD_GROUP], additionalInputFields: [{ name: 'prompt', type: 'string' }] };
+    : { _id: WB_IMAGE, name: '이미지 판', outputFormat: 'image', allowedGroupIds: [BOARD_GROUP], serverId: { isActive: true, serverType: 'ComfyUI' }, additionalInputFields: [{ name: 'prompt', type: 'string' }] };
   return { ...base, isActive: true, incrementUsage: jest.fn() };
 }
 

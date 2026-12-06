@@ -83,12 +83,14 @@ describe('servers 라우트 admin 게이트 (#691)', () => {
     expect(chain.select).toHaveBeenCalledWith('-configuration.apiKey');
   });
 
-  test('GET / — 기본은 활성 서버만, includeInactive=true 면 필터 해제', async () => {
+  // 꺼진 서버까지 싣는 목록은 관리자의 것이다 (#1431) — 일반 사용자가 청했을 때는 listInactiveOption.test.js 가 본다
+  test('GET / — 기본은 활성 서버만, 관리자의 includeInactive=true 면 필터 해제', async () => {
     Server.find.mockReturnValue(chainable([]));
 
     await request(app).get('/api/servers');
     expect(Server.find).toHaveBeenCalledWith(expect.objectContaining({ isActive: true }));
 
+    mockCurrentUser = { _id: 'admin-1', isAdmin: true };
     await request(app).get('/api/servers').query({ includeInactive: 'true' });
     expect(Server.find).toHaveBeenLastCalledWith(
       expect.not.objectContaining({ isActive: true })

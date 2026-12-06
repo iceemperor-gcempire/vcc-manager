@@ -81,7 +81,7 @@ function workboardDoc(id, overrides = {}) {
       _id: WB_TEXT, name: '프롬프트 LLM', outputFormat: 'text', allowedGroupIds: ['g1'], additionalInputFields: [],
       serverId: { isActive: true, serverType: 'OpenAI', serverUrl: 'http://llm', configuration: {} },
     }
-    : { _id: WB_IMAGE, name: '이미지', outputFormat: 'image', allowedGroupIds: ['g1'], additionalInputFields: [{ name: 'prompt', type: 'string' }] };
+    : { _id: WB_IMAGE, name: '이미지', outputFormat: 'image', allowedGroupIds: ['g1'], serverId: { isActive: true, serverType: 'ComfyUI' }, additionalInputFields: [{ name: 'prompt', type: 'string' }] };
   return { ...base, incrementUsage: jest.fn(), ...overrides };
 }
 

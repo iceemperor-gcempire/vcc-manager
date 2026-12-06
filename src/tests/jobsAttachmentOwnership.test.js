@@ -61,11 +61,19 @@ const USER_1 = '1a'.repeat(12);
 const ADMIN_1 = '3c'.repeat(12);
 
 const wb = {
-  _id: 'wb-1',
+  _id: 'b1b1b1b1b1b1b1b1b1b1b1b1',
   isActive: true,
   additionalInputFields: [{ name: 'start_image', label: '시작 이미지', type: 'image' }],
 };
-const wbQuery = (doc) => ({ lean: async () => doc, then: (resolve, reject) => Promise.resolve(doc).then(resolve, reject) });
+// 실행 판정은 서버를 붙여 읽는다 (#1431) — 판에 서버 문서가 없으면(식별자만 있거나 적지 않았으면) 켜진 서버를 붙여 준다
+const withServer = (doc) => (doc && typeof doc.serverId !== 'object'
+  ? { ...doc, serverId: { _id: doc.serverId || 'srv-1', isActive: true } }
+  : doc);
+const wbQuery = (doc) => ({
+  populate: async () => withServer(doc),
+  lean: async () => doc,
+  then: (resolve, reject) => Promise.resolve(doc).then(resolve, reject),
+});
 
 function createApp() {
   const app = express();
@@ -85,7 +93,7 @@ beforeEach(() => {
 });
 afterEach(() => logSpy.mockRestore());
 
-const generate = (body) => request(app).post('/api/jobs/generate').send({ workboardId: 'wb-1', prompt: '고양이', ...body });
+const generate = (body) => request(app).post('/api/jobs/generate').send({ workboardId: 'b1b1b1b1b1b1b1b1b1b1b1b1', prompt: '고양이', ...body });
 
 describe('POST /api/jobs/generate — 첨부 참조 (#959)', () => {
   test('남의 첨부 → 400, 작업을 만들지 않고 첨부 메타데이터 검사도 하지 않는다', async () => {
@@ -277,7 +285,7 @@ describe('POST /api/jobs/:id/retry — 첨부 참조 (#959)', () => {
   const failedJob = (inputData) => ({
     _id: 'job-1',
     userId: USER_1,
-    workboardId: 'wb-1',
+    workboardId: 'b1b1b1b1b1b1b1b1b1b1b1b1',
     status: 'failed',
     inputData,
     canRetry: () => true,
@@ -363,21 +371,21 @@ describe('POST /api/jobs/generate — 텍스트 작업판 (#1015)', () => {
 describe('POST /api/jobs/generate — 프롬프트를 쓰지 않는 판 (#1035)', () => {
   test('워크플로가 {{##prompt##}} 를 쓰지 않는 ComfyUI 판은 프롬프트 없이 생성된다', async () => {
     Workboard.findById.mockImplementation(() => wbQuery({ ...wb, workflowData: JSON.stringify({ 1: { class_type: 'LoadVideo', inputs: {} } }) }));
-    const res = await request(app).post('/api/jobs/generate').send({ workboardId: 'wb-1' });
+    const res = await request(app).post('/api/jobs/generate').send({ workboardId: 'b1b1b1b1b1b1b1b1b1b1b1b1' });
     expect(res.status).toBe(201);
     expect(addImageGenerationJob).toHaveBeenCalledTimes(1);
   });
 
   test('프롬프트를 쓰는 판은 여전히 프롬프트가 필수', async () => {
     Workboard.findById.mockImplementation(() => wbQuery({ ...wb, workflowData: '{"1":{"inputs":{"text":"{{##prompt##}}"}}}' }));
-    const res = await request(app).post('/api/jobs/generate').send({ workboardId: 'wb-1' });
+    const res = await request(app).post('/api/jobs/generate').send({ workboardId: 'b1b1b1b1b1b1b1b1b1b1b1b1' });
     expect(res.status).toBe(400);
     expect(addImageGenerationJob).not.toHaveBeenCalled();
   });
 
   test('워크플로가 없는 API 판(OpenAI·Gemini)도 프롬프트 필수', async () => {
     Workboard.findById.mockImplementation(() => wbQuery({ ...wb, workflowData: '' }));
-    const res = await request(app).post('/api/jobs/generate').send({ workboardId: 'wb-1' });
+    const res = await request(app).post('/api/jobs/generate').send({ workboardId: 'b1b1b1b1b1b1b1b1b1b1b1b1' });
     expect(res.status).toBe(400);
   });
 });

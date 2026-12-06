@@ -47,14 +47,22 @@ const ImageGenerationJob = require('../models/ImageGenerationJob');
 const { addImageGenerationJob } = require('../services/queueService');
 
 const wb = {
-  _id: 'wb-1',
+  _id: 'b1b1b1b1b1b1b1b1b1b1b1b1',
   isActive: true,
   outputFormat: 'image',
   serverId: 'srv-1',
   allowedLoraFolders: ['style/openmoss/'],
   additionalInputFields: [],
 };
-const wbQuery = (doc) => ({ lean: async () => doc, then: (resolve, reject) => Promise.resolve(doc).then(resolve, reject) });
+// 실행 판정은 서버를 붙여 읽는다 (#1431) — 판에 서버 문서가 없으면(식별자만 있거나 적지 않았으면) 켜진 서버를 붙여 준다
+const withServer = (doc) => (doc && typeof doc.serverId !== 'object'
+  ? { ...doc, serverId: { _id: doc.serverId || 'srv-1', isActive: true } }
+  : doc);
+const wbQuery = (doc) => ({
+  populate: async () => withServer(doc),
+  lean: async () => doc,
+  then: (resolve, reject) => Promise.resolve(doc).then(resolve, reject),
+});
 const LORAS = [
   'style\\ZImage\\AnimeLora3.safetensors',
   'style\\openmoss\\MOSS-Image-Anime-LoRA-ComfyUI.safetensors',
@@ -81,7 +89,7 @@ beforeEach(() => {
 });
 afterEach(() => logSpy.mockRestore());
 
-const generate = (prompt) => request(app).post('/api/jobs/generate').send({ workboardId: 'wb-1', prompt });
+const generate = (prompt) => request(app).post('/api/jobs/generate').send({ workboardId: 'b1b1b1b1b1b1b1b1b1b1b1b1', prompt });
 
 describe('POST /api/jobs/generate — LoRA 폴더 (#1099)', () => {
   test('폴더 밖 LoRA 태그 → 400, 허용 폴더를 알려 주고 작업을 만들지 않는다', async () => {
@@ -109,7 +117,7 @@ describe('POST /api/jobs/:id/retry — LoRA 폴더 (#1099)', () => {
   const failedJob = (inputData) => ({
     _id: 'job-1',
     userId: 'user-1',
-    workboardId: 'wb-1',
+    workboardId: 'b1b1b1b1b1b1b1b1b1b1b1b1',
     status: 'failed',
     inputData,
     canRetry: () => true,
@@ -143,7 +151,7 @@ describe('LoRA 선택 칸 값 — 폴더 (#1157)', () => {
   beforeEach(() => { Workboard.findById.mockImplementation(() => wbQuery(fieldWb)); });
 
   const generateWith = (style_lora) => request(app).post('/api/jobs/generate')
-    .send({ workboardId: 'wb-1', prompt: 'x', additionalParams: { style_lora } });
+    .send({ workboardId: 'b1b1b1b1b1b1b1b1b1b1b1b1', prompt: 'x', additionalParams: { style_lora } });
 
   test('폴더 밖 칸 값 → 400, 작업을 만들지 않는다', async () => {
     const res = await generateWith(REF);
@@ -161,7 +169,7 @@ describe('LoRA 선택 칸 값 — 폴더 (#1157)', () => {
 
   test('나중에 바뀐 폴더 밖의 예전 작업은 재시도로도 통과하지 않는다', async () => {
     const job = {
-      _id: 'job-2', userId: 'user-1', workboardId: 'wb-1', status: 'failed',
+      _id: 'job-2', userId: 'user-1', workboardId: 'b1b1b1b1b1b1b1b1b1b1b1b1', status: 'failed',
       inputData: { prompt: 'x', additionalParams: { style_lora: REF } },
       canRetry: () => true, incrementRetry: jest.fn(async () => {}),
     };
