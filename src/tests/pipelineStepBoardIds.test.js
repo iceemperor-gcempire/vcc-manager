@@ -131,12 +131,21 @@ describe('파이프라인 정의에 적는 작업판 — 저장되는 식별자'
     saved = [];
     mockCurrentUser = { _id: oid(USER_ID), isAdmin: false, groupIds: [oid(GROUP)] };
     mockProject = { _id: oid(PROJECT_ID), userId: oid(USER_ID) };
-    Workboard.find.mockImplementation(({ _id: { $in: ids } }) => {
-      const wanted = ids.map(hexOf);
+    // 조회 흉내는 아는 조건만 받는다 — 판을 찾는 조건에 다른 것(활성 등)이 끼면 접근할 수 없는 판이 "없는 판"으로 읽혀
+    // 판정을 지나지 않는다. 그런 조건이 생기면 여기서 던져 요청이 500 이 된다
+    Workboard.find.mockImplementation((filter) => {
+      if (Object.keys(filter).join() !== '_id' || Object.keys(filter._id).join() !== '$in') {
+        throw new Error(`조회 흉내: 모르는 조건 ${Object.keys(filter).join()}`);
+      }
+      const wanted = filter._id.$in.map(hexOf);
       return { lean: async () => BOARDS.filter((board) => wanted.includes(String(board._id))) };
     });
     Pipeline.create.mockImplementation(async (fields) => persist(new Pipeline.Real(fields)));
-    Pipeline.findOne.mockImplementation(async () => existingPipeline());
+    // 고칠 파이프라인은 그 프로젝트의 것만 찾는다
+    Pipeline.findOne.mockImplementation(async (filter) => {
+      if (Object.keys(filter).sort().join() !== '_id,projectId') throw new Error(`조회 흉내: 모르는 조건 ${Object.keys(filter).join()}`);
+      return hexOf(filter._id) === PIPELINE_ID && hexOf(filter.projectId) === PROJECT_ID ? existingPipeline() : null;
+    });
   });
 
   describe.each(VERBS)('%s', (_verb, send, okStatus) => {
@@ -274,10 +283,24 @@ describe('파이프라인 정의에 적는 작업판 — 저장되는 식별자'
         }
       }
       saved = [];
-      for (const steps of attempts) await send(app, steps);
+      const statuses = [];
+      for (const steps of attempts) statuses.push((await send(app, steps)).status);
       expect(attempts.length).toBe(HIDDEN_IDS.length * SPELLINGS.length * 5);
+      // 접근할 수 없는 판이 든 요청은 모두 거절(400)이다 — 오류(500)로 끝나 저장되지 않은 것을 "남지 않았다"로 읽지 않는다
+      expect([...new Set(statuses)]).toEqual([400]);
+      expect(saved).toEqual([]);
+
+      // 같은 길로 보낸 열린 판은 저장된다 — 위의 거절이 "무엇을 보내도 거절"이어서가 아니다
+      const readable = SPELLINGS.filter(([, , isReadable]) => isReadable);
+      for (const [, spell] of readable) {
+        const res = await send(app, [{ workboardId: spell(OPEN_VIDEO), promptEnhance: { enabled: true, workboardId: spell(OPEN_TEXT) } }, { workboardId: GONE }]);
+        expect(res.status).toBe(okStatus);
+      }
+      expect(saved.length).toBe(readable.length);
       expect(storedBoardIds().filter((id) => HIDDEN_IDS.includes(id))).toEqual([]);
       expect(storedEnhancerIds().filter((id) => HIDDEN_IDS.includes(id))).toEqual([]);
+      expect([...new Set(storedBoardIds())].sort()).toEqual([GONE, OPEN_VIDEO].sort());
+      expect([...new Set(storedEnhancerIds())]).toEqual([OPEN_TEXT]);
     });
   });
 
