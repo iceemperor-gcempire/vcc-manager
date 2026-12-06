@@ -215,9 +215,9 @@ describe('GET /api/projects/:id/workboards — 이미 걸린 판을 알아본다
 
   test('판정에만 쓴 칸(접근 그룹)은 싣지 않는다', async () => {
     const res = await list();
-    for (const wb of res.body.data.workboards) {
-      expect(Object.keys(wb).sort()).toEqual(['_id', 'additionalInputFields', 'description', 'isActive', 'name', 'outputFormat', 'serverId', 'workboardType']);
-    }
+    const listed = ['_id', 'additionalInputFields', 'description', 'isActive', 'name', 'outputFormat', 'serverId', 'workboardType'];
+    // 실린 판마다 본다 — 목록이 비면 아무것도 확인하지 않은 것이므로 개수까지 견준다
+    expect(res.body.data.workboards.map((wb) => Object.keys(wb).sort())).toEqual([listed, listed]);
   });
 
   test('판은 판정 파일이 읽는다 — 싣는 칸에 판정에 쓰는 칸을 더해 읽고, 서버는 이름 · 종류만 붙인다', async () => {

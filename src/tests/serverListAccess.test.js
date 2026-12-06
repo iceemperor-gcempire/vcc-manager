@@ -68,7 +68,10 @@ beforeEach(() => {
   Workboard.exists.mockReset();
   mockCurrentUser = member;
   jest.spyOn(console, 'error').mockImplementation(() => {});
-  Server.findById.mockResolvedValue({ _id: SERVER, serverType: 'ComfyUI', serverUrl: 'http://comfy.invalid' });
+  // 서버 문서는 물은 그 식별자의 것만 준다 — 주소에 적힌 서버가 아닌 값으로 찾으면 없는 서버다
+  Server.findById.mockImplementation(async (id) => (
+    String(id).toLowerCase() === SERVER ? { _id: SERVER, serverType: 'ComfyUI', serverUrl: 'http://comfy.invalid' } : null
+  ));
   ModelLicense.find.mockReturnValue({ lean: async () => [] });
   modelMetadataService.searchServerModels.mockResolvedValue({ models: [], pagination: { current: 1, pages: 0, total: 0 } });
   loraMetadataService.searchServerLoras.mockResolvedValue({ loraModels: [], pagination: { current: 1, pages: 0, total: 0 } });
@@ -132,6 +135,8 @@ describe.each(LISTS)('%s', (_title, list, search, noBoardMessage) => {
     const res = await list({ workboardId: WB });
     expect(res.status).toBe(200);
     expect(Workboard.findById).toHaveBeenCalledWith(WB);
+    // 서버 문서는 주소에 적힌 서버로 읽는다
+    expect(Server.findById.mock.calls).toEqual([[SERVER]]);
     expect(search).toHaveBeenCalledTimes(1);
     expect(search.mock.calls[0][0]).toBe(SERVER);
   });
@@ -146,6 +151,7 @@ describe.each(LISTS)('%s', (_title, list, search, noBoardMessage) => {
     const res = await list({});
     expect(res.status).toBe(200);
     expect(Workboard.findById).not.toHaveBeenCalled();
+    expect(Server.findById.mock.calls).toEqual([[SERVER]]);
     expect(search).toHaveBeenCalledTimes(1);
   });
 
@@ -204,6 +210,7 @@ describe.each([
     expect(res.body).toEqual({ success: true, data: synced() });
     expect(Workboard.exists).toHaveBeenCalledTimes(1);
     expect(Workboard.exists).toHaveBeenCalledWith({ serverId: SERVER, isActive: { $ne: false }, allowedGroupIds: { $in: ['g1'] } });
+    expect(Server.findById.mock.calls).toEqual([[SERVER]]);
     expect(getSyncStatus).toHaveBeenCalledWith(SERVER);
   });
 
@@ -235,6 +242,7 @@ describe.each([
     mockCurrentUser = admin;
     expect((await status()).status).toBe(200);
     expect(Workboard.exists).not.toHaveBeenCalled();
+    expect(Server.findById.mock.calls).toEqual([[SERVER]]);
 
     Server.findById.mockResolvedValue(null);
     const missing = await status();
