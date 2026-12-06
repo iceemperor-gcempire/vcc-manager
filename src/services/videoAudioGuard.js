@@ -9,7 +9,7 @@
  * 결과는 metadata 에 backfill) → 둘 다 불가하면 미상으로 허용 (막을 근거가 없다).
  *
  * 영상 문서는 attachmentOwnership 의 loadAttachmentDoc 으로만 받는다 (#1422) — 이 요청이 쓸 수 있는 소유자의 영상일 때만 나온다.
- * 여기서 미디어 모델을 직접 찾지 않는다: 소유를 가리지 않고 찾으면 남의 영상의 정보로 사유가 달라지고 그 파일을 열게 된다.
+ * 여기서 미디어 모델을 직접 찾지 않는다.
  */
 const { probeVideoMetadata } = require('../utils/videoUpload');
 const fs = require('fs');

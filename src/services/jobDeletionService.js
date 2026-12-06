@@ -1,7 +1,7 @@
 // 작업 삭제 공통 로직 (#902). DELETE /jobs/:id 와 POST /jobs/bulk-delete 가 같은 규칙을 쓴다.
 //
 // - 라우트는 먼저 claimPendingForDeletion 으로 대기 중인 작업을 취소로 잡는다 (#1325, #1333)
-// - 참조 이미지의 referencedBy 에서 이 작업을 뺀다
+// - 참조 이미지에 적어 둔 "이 작업이 참조함" 기록을 거둔다 (attachmentOwnership — 이 작업의 기록이 적힌 문서에만 손댄다)
 // - deleteContent=true 면 결과 이미지·영상·오디오의 파일과 레코드를 지우고, 아니면 jobId 만 끊는다
 //   (히스토리 삭제 시 콘텐츠 보존 — GeneratedImage/Video/Audio 의 jobId 가 required:false 인 이유)
 // - 마지막에 작업 레코드 삭제
@@ -9,7 +9,6 @@
 // 예전 단건 라우트는 오디오를 빠뜨려 오디오 작업을 지우면 GeneratedAudio.jobId 가 사라진 작업을
 // 가리킨 채 남았다. 여기로 모으면서 세 종류를 같은 방식으로 다룬다.
 
-const UploadedImage = require('../models/UploadedImage');
 const GeneratedImage = require('../models/GeneratedImage');
 const GeneratedVideo = require('../models/GeneratedVideo');
 const GeneratedAudio = require('../models/GeneratedAudio');
@@ -18,6 +17,7 @@ const { deleteFile } = require('../utils/fileUpload');
 const { deleteMediaFilesFor } = require('./mediaFileCleanup');
 const { decrementTagCounts } = require('../utils/tagUsage');
 const { errorMessage, val } = require('../utils/logError');
+const { releaseReferenceImages } = require('./attachmentOwnership');
 
 const CONTENT_KINDS = [
   { field: 'resultImages', Model: GeneratedImage, label: 'image', countKey: 'deletedImagesCount' },
@@ -252,17 +252,9 @@ async function cancelActiveJobsOf(userId) {
  * @returns {Promise<{deletedImagesCount:number, deletedVideosCount:number, deletedAudiosCount:number}>}
  */
 async function deleteJobRecord(job, { deleteContent = false } = {}) {
-  // 참조 이미지 연결 해제
-  const refs = (job.inputData && job.inputData.referenceImages) || [];
-  for (const refImg of refs) {
-    if (!refImg || !refImg.imageId) continue;
-    await UploadedImage.findByIdAndUpdate(refImg.imageId, { $pull: { referencedBy: { jobId: job._id } } });
-    const updated = await UploadedImage.findById(refImg.imageId);
-    if (updated) {
-      updated.isReferenced = (updated.referencedBy || []).length > 0;
-      await updated.save();
-    }
-  }
+  // 참조 이미지에 적어 둔 기록을 거둔다 — 입력의 id 로 미디어 문서를 여기서 직접 찾거나 고치지 않는다 (#1422).
+  // 실패하면 던진다: 기록을 남긴 채 작업만 지우지 않는다
+  await releaseReferenceImages(job);
 
   const counts = { deletedImagesCount: 0, deletedVideosCount: 0, deletedAudiosCount: 0 };
   for (const kind of CONTENT_KINDS) {

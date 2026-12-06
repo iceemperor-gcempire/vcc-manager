@@ -22,7 +22,6 @@ jest.mock('../services/queueService', () => ({
 }));
 jest.mock('../models/Workboard', () => ({ findById: jest.fn() }));
 jest.mock('../models/ImageGenerationJob', () => ({ findById: jest.fn(), find: jest.fn(), countDocuments: jest.fn() }));
-jest.mock('../models/UploadedImage', () => ({ findById: jest.fn(), findByIdAndUpdate: jest.fn() }));
 jest.mock('../services/videoAudioGuard', () => ({ findSilentVideoViolation: jest.fn(async () => null) }));
 jest.mock('../services/imageOrientationGuard', () => ({ findOrientationViolation: jest.fn(async () => null) }));
 jest.mock('../models/mediaModels', () => {
@@ -37,10 +36,11 @@ jest.mock('../models/mediaModels', () => {
       const owner = owners[query._id];
       if (!owner) return null;
       if (query.userId && !query.userId.$in.includes(owner)) return null;
-      return { _id: query._id, userId: owner };
+      return { _id: query._id, userId: owner, constructor: model };   // 문서는 자기가 나온 모델을 안다 (실제 문서처럼)
     },
+    updateOne: jest.fn(async () => ({ matchedCount: 1, modifiedCount: 1 })),
   };
-  const empty = { findById: () => ({ select: () => ({ lean: async () => null }) }), findOne: async () => null };
+  const empty = { findById: () => ({ select: () => ({ lean: async () => null }) }), findOne: async () => null, updateOne: jest.fn() };
   return {
     UPLOADED_MEDIA_MODELS_BY_TYPE: { image: model, video: model, audio: model },
     GENERATED_MEDIA_MODELS_BY_TYPE: { image: empty, video: empty, audio: empty },
@@ -49,7 +49,7 @@ jest.mock('../models/mediaModels', () => {
 
 const Workboard = require('../models/Workboard');
 const ImageGenerationJob = require('../models/ImageGenerationJob');
-const UploadedImage = require('../models/UploadedImage');
+const { UPLOADED_MEDIA_MODELS_BY_TYPE, GENERATED_MEDIA_MODELS_BY_TYPE } = require('../models/mediaModels');
 const { addImageGenerationJob } = require('../services/queueService');
 const { findSilentVideoViolation } = require('../services/videoAudioGuard');
 const { findOrientationViolation } = require('../services/imageOrientationGuard');
@@ -139,6 +139,32 @@ describe('POST /api/jobs/generate — 첨부 참조 (#959)', () => {
     expect(addImageGenerationJob.mock.calls[0][3]).toEqual({ attachmentOwnerIds: ANY_OWNER });
   });
 
+  // #1422 — 검사가 읽는 값과 대기열에 들어가는 값이 따로면, 검사한 것과 다른 것이 실행된다
+  test('사전 검사가 받는 입력은 대기열에 넣는 그 객체다 — 요청 본문이 아니다', async () => {
+    await generate({ additionalParams: { start_image: [{ imageId: MINE }] } });
+    const queued = addImageGenerationJob.mock.calls[0][2];
+    expect(findSilentVideoViolation.mock.calls[0][1]).toBe(queued);
+    expect(findOrientationViolation.mock.calls[0][1]).toBe(queued);
+  });
+
+  // 본문 최상위의 임의 칸은 작업 입력에 실리지 않는다. 실리지 않는 값은 검사도 읽지 않는다 — 읽으면 실행되지 않을 값을 검사하게 된다
+  test('본문 최상위에만 적은 첨부 값은 작업 입력에 없다 — 소유 확인 · 사전 검사가 읽지 않고, 대기열에도 실리지 않는다', async () => {
+    const res = await generate({ start_image: [{ imageId: OTHERS }], use_audio: true });
+    expect(res.status).toBe(201);
+    const queued = addImageGenerationJob.mock.calls[0][2];
+    expect(queued.start_image).toBeUndefined();
+    expect(queued.use_audio).toBeUndefined();
+    expect(queued.additionalParams).toEqual({});
+    expect(findSilentVideoViolation.mock.calls[0][1].start_image).toBeUndefined();
+    expect(findSilentVideoViolation.mock.calls[0][1].use_audio).toBeUndefined();
+  });
+
+  test('같은 값을 additionalParams 로 보내면 소유 확인에 걸린다', async () => {
+    const res = await generate({ additionalParams: { start_image: [{ imageId: OTHERS }] } });
+    expect(res.status).toBe(400);
+    expect(addImageGenerationJob).not.toHaveBeenCalled();
+  });
+
   test('요청 본문에 허용 소유자를 적어 보내도 쓰이지 않는다', async () => {
     const res = await generate({ attachmentOwnerIds: ANY_OWNER, additionalParams: { start_image: [OTHERS], attachmentOwnerIds: ANY_OWNER } });
     expect(res.status).toBe(400);
@@ -192,6 +218,19 @@ describe('POST /api/jobs/generate — 필수 첨부 (#758 · #1422)', () => {
     expect(addImageGenerationJob.mock.calls[0][2].additionalParams.start_image).toEqual(value);
   });
 
+  // 판의 칸 이름이 작업 입력의 최상위 칸과 같으면 그 값은 작업 입력에 실리고 워커가 읽는다 — 필수 검사 · 소유 확인도 같은 값을 읽는다
+  test('필수 칸 이름이 작업 입력의 최상위 칸(stylePreset)과 같으면 그 값으로 채운다 — 소유 확인도 그 값을 본다', async () => {
+    Workboard.findById.mockImplementation(() => wbQuery({ ...wb, additionalInputFields: [{ name: 'stylePreset', label: '스타일 이미지', type: 'image', required: true }] }));
+    expect((await generate({})).body.message).toBe('필수 첨부가 누락되었습니다: 스타일 이미지');
+    const theirs = await generate({ stylePreset: [{ imageId: OTHERS }] });
+    expect(theirs.status).toBe(400);
+    expect(theirs.body.message).toContain('쓸 수 없는 첨부가 있습니다: 스타일 이미지');
+    const mine = await generate({ stylePreset: [{ imageId: MINE }] });
+    expect(mine.status).toBe(201);
+    expect(addImageGenerationJob).toHaveBeenCalledTimes(1);
+    expect(addImageGenerationJob.mock.calls[0][2].stylePreset).toEqual([{ imageId: MINE }]);
+  });
+
   test('필수 칸이 참조 이미지 칸(referenceImages)이면 최상위 참조 이미지로 채운다 — 그 값은 작업 입력에 실린다', async () => {
     Workboard.findById.mockImplementation(() => wbQuery({ ...wb, additionalInputFields: [{ name: 'referenceImages', label: '참조 이미지', type: 'image', required: true }] }));
     expect((await generate({})).status).toBe(400);
@@ -201,12 +240,36 @@ describe('POST /api/jobs/generate — 필수 첨부 (#758 · #1422)', () => {
   });
 });
 
+// 참조 기록은 첨부 모듈이 확인 · 워커와 같은 조회로 받은 문서에만 적는다 (#1422). 규칙 자체는 attachmentReferenceMarks.test.js
 describe('POST /api/jobs/generate — 참조 이미지에 참조 기록 남기기', () => {
-  test('id 가 있는 항목만 적는다 — 빈 항목 · id 없는 항목이 섞여도 작업을 만든 뒤에 실패하지 않는다', async () => {
-    mockCurrentUser = { _id: ADMIN_1, isAdmin: true };   // 관리자는 확인을 거치지 않아 이런 입력이 여기까지 온다
-    const res = await generate({ referenceImages: [null, {}, { imageId: MINE }, { id: OTHERS }, OTHERS] });
+  const uploaded = UPLOADED_MEDIA_MODELS_BY_TYPE.image;
+  const MARK = { $push: { referencedBy: { jobId: 'job-new' } }, $set: { isReferenced: true } };
+
+  test('내 업로드 참조 이미지에 이 작업의 기록을 남긴다 — id 없는 항목이 섞여도 작업을 만든 뒤에 실패하지 않는다', async () => {
+    const res = await generate({ referenceImages: [null, {}, { imageId: MINE }, { id: OTHERS }] });
     expect(res.status).toBe(201);
-    expect(UploadedImage.findByIdAndUpdate.mock.calls.map((call) => call[0])).toEqual([MINE]);
+    expect(uploaded.updateOne.mock.calls).toEqual([[{ _id: MINE }, MARK]]);
+    expect(GENERATED_MEDIA_MODELS_BY_TYPE.image.updateOne).not.toHaveBeenCalled();
+  });
+
+  test('남의 참조 이미지는 확인에서 걸린다 — 작업도 기록도 없다', async () => {
+    const res = await generate({ referenceImages: [{ imageId: MINE }, { imageId: OTHERS }] });
+    expect(res.status).toBe(400);
+    expect(uploaded.updateOne).not.toHaveBeenCalled();
+  });
+
+  test('작업을 만들지 못하면 기록도 남기지 않는다', async () => {
+    addImageGenerationJob.mockRejectedValueOnce(new Error('queue down'));
+    const res = await generate({ referenceImages: [{ imageId: MINE }] });
+    expect(res.status).toBe(400);
+    expect(uploaded.updateOne).not.toHaveBeenCalled();
+  });
+
+  test("관리자의 요청은 가리지 않는 범위('any')로 적는다 — 남의 업로드 이미지를 참조하면 그 이미지에 기록이 남는다", async () => {
+    mockCurrentUser = { _id: ADMIN_1, isAdmin: true };
+    const res = await generate({ referenceImages: [{ imageId: OTHERS }, { imageId: 'd'.repeat(24) }] });
+    expect(res.status).toBe(201);
+    expect(uploaded.updateOne.mock.calls).toEqual([[{ _id: OTHERS }, MARK]]);
   });
 });
 

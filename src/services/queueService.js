@@ -22,7 +22,7 @@ const { FIELD_ROLES, WELL_KNOWN_FIELD_NAME_TO_ROLE } = require('../constants/fie
 const { resolveJobConnection } = require('./jobConnection');
 const {
   ANY_OWNER, attachmentIdsOf, referenceImageIdsOf, loadAttachmentDoc,
-  findUnusableAttachments, resolveAttachmentOwners, AttachmentRefusedError,
+  findUnusableAttachments, findStoredAttachmentMismatch, resolveAttachmentOwners, AttachmentRefusedError,
 } = require('./attachmentOwnership');
 const { jsonErrorPlace } = require('../utils/outsideText');
 const { describeConnectionTarget, parseRedisUrl } = require('../utils/connectionTarget');
@@ -609,7 +609,7 @@ const buildGeminiPrompt = (inputData, workboard) => {
 };
 
 // 첨부 문서는 attachmentOwnership 의 loadAttachmentDoc 으로만 찾는다 (#1422) — 허용된 소유자의 미디어일 때만 문서가 나온다.
-// 값에서 id 를 꺼내는 것도 그쪽 함수로만 한다. 여기서 따로 꺼내면 확인하는 쪽과 어긋난 자리로 남의 파일이 읽힌다
+// 값에서 id 를 꺼내는 것도 그쪽 함수로만 한다 — 여기서 따로 꺼내면 확인한 것과 읽는 것이 어긋난다
 const loadImageInput = async (imageId, owners) => {
   if (!imageId) return null;
 
@@ -1402,6 +1402,13 @@ const addImageGenerationJob = async (userId, workboardId, inputData, marker = {}
       const unusable = await findUnusableAttachments({ workboard, inputData, ownerIds: attachmentOwners, label: 'enqueue' });
       if (unusable.length > 0) throw new AttachmentRefusedError(unusable);
     }
+
+    // 저장될 값과 견준다 (#1422). 작업 입력은 저장될 때 스키마에 맞춰 꼴이 바뀐다 — 워커는 여기서 넣는 값을, 재시도 · 계속하기는 저장된 값을 읽으므로
+    // 두 값에서 읽히는 첨부가 다르면 위에서 확인한 것과 다른 것이 나중에 실행된다. 꼴마다 규칙을 두지 않고, 실제 스키마로 바꿔 본 값과 견주어
+    // 다르면 받지 않는다. 소유가 아니라 꼴의 문제라 관리자가 넣는 작업도 같다
+    const storedInputData = require('./historyService').storedFormOf(ImageGenerationJob, { userId, workboardId, inputData }).inputData;
+    const mismatched = findStoredAttachmentMismatch({ workboard, inputData, storedInputData, label: 'enqueue-shape' });
+    if (mismatched.length > 0) throw new AttachmentRefusedError(mismatched);
     
     // 대기열 항목의 id 를 작업 id 로 정해 **등록 전에** 적어 둔다 (#1333).
     // 등록한 뒤에 받아 적으면, 그 사이 워커가 가져간 작업을 "대기열 번호 없는 대기 작업"으로 보고 지울 수 있다

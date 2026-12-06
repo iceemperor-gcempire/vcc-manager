@@ -9,13 +9,18 @@ const { logFields, val } = require('../utils/logError');
 // 작업 절차 단계가 모두 거친다. 한 경로만 검사하면 나머지가 우회로가 된다.
 //
 // **값에서 id 를 꺼내는 규칙도 여기 하나다** (attachmentIdOf). 확인하는 쪽 · 사전 검사 · 실제로 읽는 워커가 각자 꺼내면
-// 규칙이 어긋난 자리로 확인을 지나친 id 가 읽힌다 — 영상 칸에 `{ imageId: 남의 영상 }` 을 넣으면 확인은 "첨부 없음"으로 보고
-// 워커는 그 id 의 파일을 읽어 보내던 것이 그 사례다 (#1422). 다른 파일에서 id 를 따로 꺼내지 않는다 (검사: attachmentRefsGuard.test.js).
+// 규칙이 서로 달라져 확인한 것과 읽는 것이 어긋난다 (#1422). 다른 파일에서 id 를 따로 꺼내지 않는다 (검사: attachmentRefsGuard.test.js).
 //
-// 읽는 쪽은 읽기 직전에 한 번 더 소유를 확인한다 (loadAttachmentDoc) — 확인과 읽기 사이에 다른 길로 들어온 입력이 있어도
-// 남의 파일을 읽지 않는다. **미디어 문서를 찾는 조회도 이것 하나다**: 확인(findUnusableAttachments)은 "읽는 쪽이 그 문서를 받는가"로
+// 읽는 쪽은 읽기 직전에 한 번 더 소유를 확인한다 (loadAttachmentDoc) — 확인을 거치지 않은 입력이 있어도 허용된 소유자의
+// 미디어만 읽는다. **미디어 문서를 찾는 조회도 이것 하나다**: 확인(findUnusableAttachments)은 "읽는 쪽이 그 문서를 받는가"로
 // 판정하고, 첨부의 내용을 보는 사전 검사(무음 영상 · 이미지 방향)도 이 조회로만 문서를 받는다. 따로 찾는 자리를 두면
 // 한쪽이 쓸 수 있다고 본 것과 다른 쪽이 읽는 것이 어긋난다.
+//
+// **읽는 것만이 아니라 쓰는 것도 같다.** 입력의 첨부 id 로 미디어 문서를 고쳐 쓰는 자리(참조 이미지의 "이 작업이 참조함" 기록)도
+// 이 파일에 있고, 같은 조회가 준 문서에만 쓴다 (recordReferenceImages · releaseReferenceImages).
+//
+// **확인하는 값과 실행되는 값도 하나다.** 작업 입력은 저장될 때 스키마에 맞춰 꼴이 바뀌고, 워커는 보낸 값을, 재시도 · 계속하기는 저장된 값을
+// 읽는다. 두 값에서 읽히는 첨부가 다르면 받지 않는다 (findStoredAttachmentMismatch) — 꼴마다 규칙을 따로 두지 않고 실제로 저장될 값과 견준다.
 //
 // 쓸 수 있는 미디어 = 허용된 소유자(ownerIds)의 업로드본 또는 생성물.
 // 없는 id 와 남의 id 는 호출자에게 같은 결과로 돌려준다 — 메시지로 존재 여부를 흘리지 않는다.
@@ -80,9 +85,8 @@ function attachmentIdsOf(inputData, field) {
 
 /**
  * 참조 이미지(inputData.referenceImages)의 id 들 — **저장되는 꼴 `{ imageId }` 만** 읽는다.
- * 작업 문서의 referenceImages 는 `{ imageId, method, strength }` 하위 문서 배열이다. 글이나 `{ id }` · `{ _id }` 로 보낸 값은
- * 저장될 때 사라지거나 다른 값(자동으로 붙는 하위 문서 _id)이 되어, 보낼 때 읽힌 id 와 재시도 때 읽히는 id 가 달라진다.
- * 저장되는 칸만 읽으면 보낸 입력과 저장된 입력에서 같은 id 가 나온다 (검사: attachmentReferenceCast.test.js)
+ * 작업 문서의 referenceImages 는 `{ imageId, method, strength }` 하위 문서 배열이고, 저장할 때 그 꼴에 맞춰진다.
+ * 저장되는 칸만 읽어, 보낸 입력과 저장된 입력에서 같은 id 가 나오게 한다 (검사: attachmentReferenceCast.test.js)
  */
 function referenceImageIdsOf(inputData) {
   const list = Array.isArray(inputData?.referenceImages) ? inputData.referenceImages : [];
@@ -174,6 +178,76 @@ async function loadAttachmentDoc(type, id, ownerIds) {
   return null;
 }
 
+/**
+ * 보낸 입력과 저장될 입력에서 읽히는 첨부가 서로 다른 것들 — 같으면 [].
+ *
+ * 작업 입력은 저장될 때 스키마에 맞춰 꼴이 바뀔 수 있다. 워커는 대기열에 넣은 값을, 재시도 · 계속하기는 저장된 값을 읽으므로
+ * **두 값에서 읽히는 첨부는 같아야 한다.**
+ * 꼴마다 "이 꼴은 이렇게 저장된다"를 흉내 내지 않는다 — 호출자가 실제 스키마로 바꿔 본 값(storedInputData)을 주면 그것과 견준다.
+ * 소유가 아니라 꼴의 문제라 허용 소유자와 무관하다 (관리자가 넣는 작업에도 적용한다).
+ * @param {{ workboard: Object, inputData: Object, storedInputData: Object, label?: string }} args
+ * @returns {Array<{ field, label, type, id }>}
+ */
+function findStoredAttachmentMismatch({ workboard, inputData, storedInputData, label = 'stored-shape' }) {
+  // id 는 대소문자를 가리지 않는다 (저장하면 소문자가 된다)
+  const keyOf = (ref) => `${ref.type}:${ref.id.toLowerCase()}`;
+  const sent = collectAttachmentRefs(workboard, inputData || {});
+  const stored = collectAttachmentRefs(workboard, storedInputData || {});
+  const sentKeys = new Set(sent.map(keyOf));
+  const storedKeys = new Set(stored.map(keyOf));
+  const onlySent = sent.filter((ref) => !storedKeys.has(keyOf(ref)));
+  const onlyStored = stored.filter((ref) => !sentKeys.has(keyOf(ref)));
+  const detail = onlySent.length + onlyStored.length > 0
+    ? ` ${[...onlySent.map((ref) => ({ ...ref, side: 'sent' })), ...onlyStored.map((ref) => ({ ...ref, side: 'stored' }))]
+      .slice(0, 20).map(({ field, type, side }) => logFields({ field, type, side })).join(' | ')}`
+    : '';
+  console.log(`[attachmentOwnership] ${val(label)}: sent=${val(sent.length)} stored=${val(stored.length)} differ=${val(onlySent.length + onlyStored.length)}${val(detail)}`);
+  return [...onlySent, ...onlyStored];
+}
+
+/**
+ * 참조 이미지에 "이 작업이 참조함"을 적는다 — 업로드 이미지를 지울 때 쓰는 중인지 보는 기록이다.
+ * **확인 · 워커와 같은 조회(loadAttachmentDoc)가 준 그 문서에만** 적는다 — 고칠 문서를 id 로 따로 고르지 않는다.
+ * 참조 기록은 업로드 이미지에만 둔다 — 조회가 준 문서가 생성 이미지면 적지 않는다.
+ * @param {{ inputData: Object, ownerIds: 'any'|Array, jobId: unknown }} args
+ * @returns {Promise<number>} 기록을 적은 횟수
+ */
+async function recordReferenceImages({ inputData, ownerIds, jobId }) {
+  const UploadedImage = UPLOADED_MEDIA_MODELS_BY_TYPE.image;
+  const ids = referenceImageIdsOf(inputData);
+  let recorded = 0;
+  for (const id of ids) {
+    const doc = await loadAttachmentDoc('image', id, ownerIds);
+    if (!doc || doc.constructor !== UploadedImage) continue;
+    await UploadedImage.updateOne({ _id: doc._id }, { $push: { referencedBy: { jobId } }, $set: { isReferenced: true } });
+    recorded += 1;
+  }
+  console.log(`[attachmentOwnership] reference-marks: asked=${val(ids.length)} recorded=${val(recorded)}`);
+  return recorded;
+}
+
+/**
+ * 작업을 지울 때 그 작업이 적어 둔 참조 기록을 거둔다 — **이 작업의 기록이 적힌 문서에만** 손댄다.
+ * id 는 저장된 입력에서 같은 함수로 꺼내고, 조건에 이 작업의 기록(referencedBy.jobId)을 건다. 기록이 없는 문서는 누구 것이든 고치지 않는다.
+ * 표시(isReferenced)는 읽고 다시 쓰지 않고, 남은 기록이 없다는 조건으로 내린다.
+ * 실패하면 던진다 — 호출자(작업 삭제)가 기록을 남긴 채 작업만 지우지 않게.
+ * @param {{ _id: unknown, inputData?: Object }} job
+ * @returns {Promise<number>} 기록을 거둔 문서 수
+ */
+async function releaseReferenceImages(job) {
+  const UploadedImage = UPLOADED_MEDIA_MODELS_BY_TYPE.image;
+  const ids = [...new Set(referenceImageIdsOf(job?.inputData).filter((id) => OBJECT_ID_RE.test(id)))];
+  let released = 0;
+  for (const id of ids) {
+    const pulled = await UploadedImage.updateOne({ _id: id, 'referencedBy.jobId': job._id }, { $pull: { referencedBy: { jobId: job._id } } });
+    if (!pulled?.modifiedCount) continue;
+    released += 1;
+    await UploadedImage.updateOne({ _id: id, referencedBy: { $size: 0 } }, { $set: { isReferenced: false } });
+  }
+  console.log(`[attachmentOwnership] reference-marks-release: asked=${val(ids.length)} released=${val(released)}`);
+  return released;
+}
+
 /** 사용자에게 보일 메시지 — 사유는 싣지 않는다 */
 function describeUnusableAttachments(unusable) {
   const labels = [...new Set(unusable.map((u) => u.label))];
@@ -202,8 +276,11 @@ module.exports = {
   referenceImageIdsOf,
   collectAttachmentRefs,
   findUnusableAttachments,
+  findStoredAttachmentMismatch,
   resolveAttachmentOwners,
   loadAttachmentDoc,
+  recordReferenceImages,
+  releaseReferenceImages,
   describeUnusableAttachments,
   AttachmentRefusedError,
 };

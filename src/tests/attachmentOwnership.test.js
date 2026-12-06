@@ -93,7 +93,7 @@ describe('attachmentIdOf — 값에서 id 를 꺼내는 한 가지 규칙', () =
     expect(attachmentIdOf(entry, type)).toBe(expected);
   });
 
-  // 워커는 영상 · 오디오 칸에서 imageId 도 받았고, 확인하는 쪽은 그 칸을 몰라 "첨부 없음"으로 보았다 — 그 자리로 남의 파일이 읽혔다
+  // 확인하는 쪽과 읽는 쪽이 같은 칸 목록으로 id 를 꺼낸다 (#1422)
   test.each(['video', 'audio'])('%s 칸에 imageId 로 넣어 보낸 값도 id 로 읽는다 (옛 화면이 보내던 꼴)', (type) => {
     expect(attachmentIdOf({ imageId: X }, type)).toBe(X);
   });
@@ -206,7 +206,7 @@ describe('findUnusableAttachments', () => {
     expect(out).toEqual([]);
   });
 
-  // #1422 — 영상 · 오디오 칸에 `{ imageId: 남의 미디어 }` 를 넣으면 확인을 지나쳤다
+  // 칸의 종류와 id 칸 이름이 어긋난 값도 같은 규칙으로 읽어 확인한다 (#1422)
   test.each([
     ['ref_video', 'video', { imageId: OTHERS }],
     ['ref_video', 'video', [{ imageId: OTHERS }]],

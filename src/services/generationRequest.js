@@ -12,7 +12,6 @@ const { userHasWorkboardAccess } = require('../middleware/auth');
 const { ATTACHMENT_FIELD_TYPES } = require('../constants/mediaTypes');
 const { addImageGenerationJob } = require('./queueService');
 const { reverseUploadUrls } = require('../utils/signedUrl');
-const UploadedImage = require('../models/UploadedImage');
 const Workboard = require('../models/Workboard');
 const { getImageSizeValue, getModelValue } = require('../utils/customFieldHelpers');
 const { findSilentVideoViolation } = require('./videoAudioGuard');
@@ -21,7 +20,7 @@ const { findModelFolderViolation } = require('./modelFolderGuard');
 const { findLoraFolderViolation, findLoraFieldViolation } = require('./loraFolderGuard');
 const { findFieldValueViolation } = require('./fieldValueGuard');
 const {
-  ANY_OWNER, attachmentIdsOf, referenceImageIdsOf, findUnusableAttachments, describeUnusableAttachments, AttachmentRefusedError,
+  ANY_OWNER, attachmentIdsOf, findUnusableAttachments, recordReferenceImages, describeUnusableAttachments, AttachmentRefusedError,
 } = require('./attachmentOwnership');
 const { logFields, val } = require('../utils/logError');
 
@@ -84,45 +83,6 @@ async function submitGenerationRequest({ user, body }) {
     throw new GenerationRequestError(400, '텍스트 작업판은 이 경로로 실행할 수 없습니다. POST /api/jobs/generate-prompt 를 쓰세요 (MCP 는 generate_text).');
   }
 
-  // required 이미지/비디오/오디오 필드 검증 (#758, #772) — 프론트 rules 를 우회하는 API/MCP 경로 커버.
-  // (일반 필드의 required 는 프론트 CustomFieldControl 이 강제 — 여기서는 첨부형만 본다)
-  // **대기열에 들어갈 입력으로** 본다 (#1422): 첨부 칸은 additionalParams 로만 실리고(본문 최상위의 임의 칸은 아래에서 버린다) 참조 이미지만
-  // 최상위로 실린다. "첨부했는가"도 값이 있는지가 아니라 id 가 나오는지로 본다 — 읽는 쪽(워커)이 쓰는 그 함수로
-  const ap0 = additionalParams || {};
-  const queuedAttachments = { referenceImages: referenceImages || [], additionalParams: ap0 };
-  for (const field of (wb.additionalInputFields || [])) {
-    if (!field.required || !ATTACHMENT_FIELD_TYPES.includes(field.type)) continue;
-    if (attachmentIdsOf(queuedAttachments, field).length === 0) {
-      throw new GenerationRequestError(400, `필수 첨부가 누락되었습니다: ${field.label || field.name}`);
-    }
-  }
-
-  // 이 요청이 첨부로 쓸 수 있는 미디어의 소유자 (#1422) — 아래 확인 · 첨부의 내용을 읽는 사전 검사 · 대기열이 **같은 값**을 쓴다.
-  // 관리자만 가리지 않는다
-  const attachmentOwners = user.isAdmin ? ANY_OWNER : [user._id];
-
-  // 첨부 참조 검증 (#959) — 첨부 메타데이터를 읽는 아래 사전 검사들보다 먼저 한다
-  if (attachmentOwners !== ANY_OWNER) {
-    const unusable = await findUnusableAttachments({
-      workboard: wb, inputData: { ...body, additionalParams: ap0 }, ownerIds: attachmentOwners, label: 'generate',
-    });
-    if (unusable.length > 0) {
-      throw new GenerationRequestError(400, `${describeUnusableAttachments(unusable)} — ${OWN_MEDIA_ONLY}`);
-    }
-  }
-
-  // 무음 영상 + "소리도 참조" 차단 (#859) — 통과시키면 ComfyUI 에서 원인불명 실패가 된다
-  const silentViolation = await findSilentVideoViolation(wb, { ...body, additionalParams: ap0 }, attachmentOwners);
-  if (silentViolation) {
-    throw new GenerationRequestError(400, silentViolation);
-  }
-
-  // 이미지·영상 방향 불일치 차단 (#862) — 늘리기 모드의 세로↔가로 조합은 시작 프레임을 뭉갠다
-  const orientationViolation = await findOrientationViolation(wb, { ...body, additionalParams: ap0 }, attachmentOwners);
-  if (orientationViolation) {
-    throw new GenerationRequestError(400, orientationViolation);
-  }
-
   // 모델 / 이미지 크기 추출 — customField 이름이 임의일 수 있어 schema-aware lookup.
   // 작업판의 additionalInputFields 에서 type='baseModel' 인 필드 (없으면 well-known name fallback) 의
   // name 으로 inputData (top-level 또는 additionalParams) 에서 값 조회.
@@ -131,6 +91,62 @@ async function submitGenerationRequest({ user, body }) {
   // 칸 값이 먼저, 비었으면 top-level aiModel·imageSize (#1174) — 실행(queueService)·폴더 검사와 같은 값을 기록한다
   const aiModel = getModelValue(wb, lookupInput);
   const imageSize = getImageSizeValue(wb, lookupInput);   // 빠지면 판 기본값 — 실행과 같은 값을 기록한다 (#1221)
+
+  // 대기열에 넣을 작업 입력 (#1422) — 여기서 한 번 만든다. 아래의 첨부 검사들(필수 · 소유 · 무음 영상 · 방향)과 대기열 · 참조 기록이
+  // **이 값 하나**를 읽는다. 요청 본문을 따로 읽는 검사를 두면 검사한 값과 실행되는 값이 어긋난다 (본문 최상위의 임의 칸은 여기에 실리지 않는다).
+  // 첨부 주소는 서명을 떼고 /uploads 경로로 저장한다 (#966) — 응답에서 다시 서명하므로 만료가 남지 않는다
+  const queued = reverseUploadUrls({
+    prompt: prompt.trim(),
+    // 안 보냈으면 판의 기본 부정 프롬프트 (#1262) — 실행(queueService)과 같은 값을 기록해 계속하기가 그대로 이어받는다.
+    // 빈 문자열은 "없음" 으로 보낸 것이라 그대로 둔다
+    negativePrompt: (negativePrompt === undefined || negativePrompt === null)
+      ? (wb.defaultNegativePrompt || undefined)
+      : negativePrompt.trim(),
+    aiModel,
+    imageSize,
+    referenceImages: referenceImages || [],
+    referenceImageMethod,
+    stylePreset,
+    upscaleMethod,
+    additionalParams: ap,
+    seed,
+    randomSeed,
+    tags: Array.isArray(tags) ? tags : []
+  });
+
+  // required 이미지/비디오/오디오 필드 검증 (#758, #772) — 프론트 rules 를 우회하는 API/MCP 경로 커버.
+  // (일반 필드의 required 는 프론트 CustomFieldControl 이 강제 — 여기서는 첨부형만 본다)
+  // "첨부했는가"는 값이 있는지가 아니라 id 가 나오는지로 본다 — 읽는 쪽(워커)이 쓰는 그 함수로 (#1422)
+  for (const field of (wb.additionalInputFields || [])) {
+    if (!field.required || !ATTACHMENT_FIELD_TYPES.includes(field.type)) continue;
+    if (attachmentIdsOf(queued, field).length === 0) {
+      throw new GenerationRequestError(400, `필수 첨부가 누락되었습니다: ${field.label || field.name}`);
+    }
+  }
+
+  // 이 요청이 첨부로 쓸 수 있는 미디어의 소유자 (#1422) — 아래 확인 · 첨부의 내용을 읽는 사전 검사 · 대기열 · 참조 기록이 **같은 값**을 쓴다.
+  // 관리자만 가리지 않는다
+  const attachmentOwners = user.isAdmin ? ANY_OWNER : [user._id];
+
+  // 첨부 참조 검증 (#959) — 첨부 메타데이터를 읽는 아래 사전 검사들보다 먼저 한다
+  if (attachmentOwners !== ANY_OWNER) {
+    const unusable = await findUnusableAttachments({ workboard: wb, inputData: queued, ownerIds: attachmentOwners, label: 'generate' });
+    if (unusable.length > 0) {
+      throw new GenerationRequestError(400, `${describeUnusableAttachments(unusable)} — ${OWN_MEDIA_ONLY}`);
+    }
+  }
+
+  // 무음 영상 + "소리도 참조" 차단 (#859) — 통과시키면 ComfyUI 에서 원인불명 실패가 된다
+  const silentViolation = await findSilentVideoViolation(wb, queued, attachmentOwners);
+  if (silentViolation) {
+    throw new GenerationRequestError(400, silentViolation);
+  }
+
+  // 이미지·영상 방향 불일치 차단 (#862) — 늘리기 모드의 세로↔가로 조합은 시작 프레임을 뭉갠다
+  const orientationViolation = await findOrientationViolation(wb, queued, attachmentOwners);
+  if (orientationViolation) {
+    throw new GenerationRequestError(400, orientationViolation);
+  }
 
   console.log(`🔍 Extracted fields: ${logFields({
     workboardId,
@@ -167,32 +183,12 @@ async function submitGenerationRequest({ user, body }) {
     throw new GenerationRequestError(400, valueViolation);
   }
 
-  const inputData = {
-    prompt: prompt.trim(),
-    // 안 보냈으면 판의 기본 부정 프롬프트 (#1262) — 실행(queueService)과 같은 값을 기록해 계속하기가 그대로 이어받는다.
-    // 빈 문자열은 "없음" 으로 보낸 것이라 그대로 둔다
-    negativePrompt: (negativePrompt === undefined || negativePrompt === null)
-      ? (wb.defaultNegativePrompt || undefined)
-      : negativePrompt.trim(),
-    aiModel,
-    imageSize,
-    referenceImages: queuedAttachments.referenceImages,
-    referenceImageMethod,
-    stylePreset,
-    upscaleMethod,
-    additionalParams: queuedAttachments.additionalParams,
-    seed,
-    randomSeed,
-    tags: Array.isArray(tags) ? tags : []
-  };
-  
-  console.log(`📦 Prepared inputData for job creation: keys=${val(Object.keys(inputData || {}).join(','))}`);
-  
-  // 첨부 주소는 서명을 떼고 /uploads 경로로 저장한다 (#966) — 응답에서 다시 서명하므로 만료가 남지 않는다.
+  console.log(`📦 Prepared inputData for job creation: keys=${val(Object.keys(queued || {}).join(','))}`);
+
   // 허용 소유자도 함께 넘긴다 (#1422) — 대기열에 넣는 자리와 워커가 같은 범위로 다시 확인한다
   let job;
   try {
-    job = await addImageGenerationJob(user._id, workboardId, reverseUploadUrls(inputData), { attachmentOwnerIds: attachmentOwners });
+    job = await addImageGenerationJob(user._id, workboardId, queued, { attachmentOwnerIds: attachmentOwners });
   } catch (error) {
     // 대기열에 넣는 자리의 첨부 거절도 검증 실패다 (위의 확인 뒤에 첨부가 지워진 경우 등) — 호출자(라우트 · 채팅 도구)가 검증 실패로 다루게 한다
     if (error instanceof AttachmentRefusedError) {
@@ -200,20 +196,15 @@ async function submitGenerationRequest({ user, body }) {
     }
     throw error;
   }
-  
+
   console.log(`✅ Job created successfully: ${logFields({
     jobId: job._id,
     status: job.status,
     createdAt: job.createdAt
   })}`);
-  
-  // 참조 이미지에 "이 작업이 참조함" 을 적는다 — id 는 확인 · 워커와 같은 함수로 꺼낸다 (빈 항목 · id 없는 항목은 건너뛴다)
-  for (const imageId of referenceImageIdsOf(inputData)) {
-    await UploadedImage.findByIdAndUpdate(imageId, {
-      $push: { referencedBy: { jobId: job._id } },
-      isReferenced: true
-    });
-  }
+
+  // 참조 이미지에 "이 작업이 참조함" 을 적는다 — 확인 · 워커와 같은 조회가 준 문서에만 적는다 (attachmentOwnership)
+  await recordReferenceImages({ inputData: queued, ownerIds: attachmentOwners, jobId: job._id });
 
   return job;
 }

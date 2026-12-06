@@ -12,7 +12,6 @@ jest.mock('../services/queueService', () => ({
   addImageGenerationJob: jest.fn(async () => ({ _id: 'job-new', status: 'pending', progress: 0, createdAt: new Date() })),
 }));
 jest.mock('../models/Workboard', () => ({ findById: jest.fn() }));
-jest.mock('../models/UploadedImage', () => ({ findByIdAndUpdate: jest.fn() }));
 jest.mock('../services/videoAudioGuard', () => ({ findSilentVideoViolation: jest.fn(async () => null) }));
 jest.mock('../services/imageOrientationGuard', () => ({ findOrientationViolation: jest.fn(async () => null) }));
 jest.mock('../services/loraFolderGuard', () => ({
@@ -23,13 +22,15 @@ jest.mock('../services/attachmentOwnership', () => ({
   // 소유 확인만 흉내 낸다 — 값에서 id 를 꺼내는 함수 등 나머지는 실제 것을 쓴다 (#1422)
   ...jest.requireActual('../services/attachmentOwnership'),
   findUnusableAttachments: jest.fn(async () => []),
+  recordReferenceImages: jest.fn(async () => 0),
   describeUnusableAttachments: jest.fn(() => ''),
 }));
 
 const Workboard = require('../models/Workboard');
-const UploadedImage = require('../models/UploadedImage');
 const { addImageGenerationJob } = require('../services/queueService');
 const { findSilentVideoViolation } = require('../services/videoAudioGuard');
+const { findOrientationViolation } = require('../services/imageOrientationGuard');
+const { findUnusableAttachments, recordReferenceImages, ANY_OWNER } = require('../services/attachmentOwnership');
 const { submitGenerationRequest, GenerationRequestError } = require('../services/generationRequest');
 
 const user = { _id: 'user-1', isAdmin: false };
@@ -95,12 +96,47 @@ describe('submitGenerationRequest — 통과', () => {
     expect(inputData).toMatchObject({ prompt: '고양이', negativePrompt: 'blurry', referenceImages: [], additionalParams: {}, tags: [] });
   });
 
-  test('참조 이미지에는 이 작업이 참조했다고 표시한다', async () => {
+  // #1422 — 검사하는 값과 실행되는 값이 따로면 검사한 것과 다른 것이 실행된다. 대기열에 넣을 입력을 한 번 만들고 모두가 그 객체를 읽는다
+  test('소유 확인 · 사전 검사 · 대기열 · 참조 기록이 같은 객체 하나와 같은 허용 소유자를 받는다', async () => {
     await submitGenerationRequest({
-      user, body: { workboardId: 'wb-1', prompt: 'p', referenceImages: [{ imageId: 'img-1' }, { imageId: 'img-2' }] },
+      user, body: { workboardId: 'wb-1', prompt: 'p', referenceImages: [{ imageId: 'img-1' }], additionalParams: { start: [{ imageId: 'img-2' }] }, start: 'top-level-only' },
     });
-    expect(UploadedImage.findByIdAndUpdate.mock.calls.map((c) => c[0])).toEqual(['img-1', 'img-2']);
-    expect(UploadedImage.findByIdAndUpdate.mock.calls[0][1]).toEqual({ $push: { referencedBy: { jobId: 'job-new' } }, isReferenced: true });
+    const queued = addImageGenerationJob.mock.calls[0][2];
+    expect(findUnusableAttachments.mock.calls[0][0].inputData).toBe(queued);
+    expect(findSilentVideoViolation.mock.calls[0][1]).toBe(queued);
+    expect(findOrientationViolation.mock.calls[0][1]).toBe(queued);
+    expect(recordReferenceImages.mock.calls[0][0].inputData).toBe(queued);
+    // 본문 최상위의 임의 칸은 그 객체에 없다
+    expect(Object.keys(queued).sort()).toEqual([
+      'additionalParams', 'aiModel', 'imageSize', 'negativePrompt', 'prompt', 'randomSeed', 'referenceImageMethod', 'referenceImages',
+      'seed', 'stylePreset', 'tags', 'upscaleMethod',
+    ]);
+    const owners = ['user-1'];
+    expect(findUnusableAttachments.mock.calls[0][0].ownerIds).toEqual(owners);
+    expect(findSilentVideoViolation.mock.calls[0][2]).toEqual(owners);
+    expect(findOrientationViolation.mock.calls[0][2]).toEqual(owners);
+    expect(addImageGenerationJob.mock.calls[0][3]).toEqual({ attachmentOwnerIds: owners });
+    expect(recordReferenceImages.mock.calls[0][0].ownerIds).toEqual(owners);
+  });
+
+  test('참조 기록은 작업을 만든 뒤에, 그 작업의 id 로 맡긴다', async () => {
+    await submitGenerationRequest({ user, body: { workboardId: 'wb-1', prompt: 'p', referenceImages: [{ imageId: 'img-1' }, { imageId: 'img-2' }] } });
+    expect(recordReferenceImages).toHaveBeenCalledTimes(1);
+    expect(recordReferenceImages.mock.calls[0][0].jobId).toBe('job-new');
+    expect(addImageGenerationJob.mock.invocationCallOrder[0]).toBeLessThan(recordReferenceImages.mock.invocationCallOrder[0]);
+  });
+
+  test("관리자의 요청은 참조 기록도 가리지 않는 범위('any')로 맡긴다 (소유 확인은 하지 않는다)", async () => {
+    await submitGenerationRequest({ user: { _id: 'admin-1', isAdmin: true }, body: { workboardId: 'wb-1', prompt: 'p', referenceImages: [{ imageId: 'img-1' }] } });
+    expect(findUnusableAttachments).not.toHaveBeenCalled();
+    expect(recordReferenceImages.mock.calls[0][0].ownerIds).toBe(ANY_OWNER);
+    expect(addImageGenerationJob.mock.calls[0][3]).toEqual({ attachmentOwnerIds: ANY_OWNER });
+  });
+
+  test('작업을 만들지 못하면 참조 기록을 맡기지 않는다', async () => {
+    addImageGenerationJob.mockRejectedValueOnce(new Error('queue down'));
+    await expect(submitGenerationRequest({ user, body: { workboardId: 'wb-1', prompt: 'p', referenceImages: [{ imageId: 'img-1' }] } })).rejects.toThrow('queue down');
+    expect(recordReferenceImages).not.toHaveBeenCalled();
   });
 
   test('큐 등록 실패 같은 그 밖의 오류는 GenerationRequestError 가 아니다 (라우트가 예전처럼 400 으로 답한다)', async () => {

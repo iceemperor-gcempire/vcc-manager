@@ -385,13 +385,15 @@ pnpm run test:e2e:headed
 
 ### 9. 첨부 참조 (#959 · #1422)
 - 작업에 첨부한 이미지 · 영상 · 오디오는 미디어 id 로 들어오고, 워커가 그 id 로 파일을 읽어 ComfyUI · 모델 서버로 보낸다
-- **첨부 값에서 id 를 꺼내는 코드는 `src/services/attachmentOwnership.js` 한 곳에만 둔다** (`attachmentIdOf` · `attachmentIdsOf`). 확인하는 쪽 · 사전 검사 · 워커가 각자 꺼내면 규칙이 어긋난 자리로 남의 파일이 읽힌다. 다른 파일에 `x.videoId || x.imageId || x` 같은 코드를 쓰면 `attachmentRefsGuard.test.js` 가 깨진다
-- 작업을 만드는 길은 여럿이지만 모두 `addImageGenerationJob` 을 지난다. 거기서 대기열에 들어갈 입력으로 한 번 더 확인하고(거절은 `AttachmentRefusedError`), 워커는 파일을 읽기 직전에 허용된 소유자 범위로 다시 찾는다 (`loadAttachmentDoc`)
-- **첨부로 넘어온 id 의 미디어 문서를 찾는 조회도 `loadAttachmentDoc` 하나다.** 확인(`findUnusableAttachments`)은 "그 조회가 문서를 주는가"로 판정하고, 첨부의 내용을 보는 사전 검사(`videoAudioGuard` · `imageOrientationGuard`)도 그 조회로만 문서를 받는다. 워커 · 사전 검사에서 미디어 모델을 직접 찾지 않는다 — 소유를 가리지 않고 찾으면 확인이 막은 것을 다른 자리가 읽는다
-- 허용 소유자(`attachmentOwnerIds`)는 서버가 정해 넘긴다: 생성은 요청자 한 사람(관리자가 넣는 작업만 가리지 않는다), 재시도는 누가 누르든 작업 주인 한 사람, 공유 프로젝트의 파이프라인은 실행자 + 프로젝트 주인. **한 요청 안에서 확인 · 사전 검사 · 대기열이 같은 값을 받는다.** 새로 작업을 대기열에 넣는 길을 만들면 이 범위를 어떻게 넘길지 정한다
+- 규칙은 `src/services/attachmentOwnership.js` 한 곳에 있고, 지키는 것은 둘이다 — **조회는 하나, 값은 하나.** `attachmentRefsGuard.test.js` 가 소스를 읽어 이 구조를 확인한다. 깨지면 목록에 한 줄 더하기 전에 이 둘을 지키는지부터 본다
+- **첨부 값에서 id 를 꺼내는 코드는 그 파일에만 둔다** (`attachmentIdOf` · `attachmentIdsOf` · `referenceImageIdsOf`). 확인하는 쪽 · 사전 검사 · 워커가 각자 꺼내면 확인한 것과 읽는 것이 어긋난다. 다른 파일에 `x.videoId || x.imageId || x` 같은 코드를 쓰면 검사가 깨진다
+- **조회는 하나다 — 첨부로 넘어온 id 의 미디어 문서를 찾는 조회는 `loadAttachmentDoc` 뿐이다.** 확인(`findUnusableAttachments`)은 "그 조회가 문서를 주는가"로 판정하고, 첨부의 내용을 보는 사전 검사(`videoAudioGuard` · `imageOrientationGuard`)와 워커도 그 조회로만 문서를 받는다. **쓰는 것도 같다**: 참조 이미지의 "이 작업이 참조함" 기록은 그 조회가 준 문서에만 적고(`recordReferenceImages`), 작업을 지울 때는 이 작업의 기록이 적힌 문서에서만 거둔다(`releaseReferenceImages`). 미디어 모델을 손에 넣는 파일은 검사에 쓰임과 함께 적혀 있다 — 새 파일이 생기면 "입력으로 온 id 로 찾는가"를 보고 적는다
+- **값은 하나다 — 확인한 입력이 그대로 대기열에 들어간다.** 생성 요청은 작업 입력을 한 번 만들고(`queued`), 필수 첨부 · 소유 확인 · 사전 검사 · 대기열 · 참조 기록이 모두 그 값을 읽는다. 요청 본문을 따로 읽는 검사를 두지 않는다
+- 작업을 만드는 길은 여럿이지만 모두 `addImageGenerationJob` 을 지난다. 거기서 대기열에 들어갈 입력으로 한 번 더 확인하고, **실제 스키마로 바꿔 본 값(`historyService.storedFormOf`)과 견주어 읽히는 첨부가 다르면 받지 않는다** (`findStoredAttachmentMismatch`). 워커는 대기열의 값을, 재시도 · 계속하기는 저장된 값을 읽기 때문이다 — 꼴마다 규칙을 따로 두지 않고, 관리자가 넣는 작업에도 같다. 거절은 `AttachmentRefusedError` 다. 워커는 파일을 읽기 직전에 허용된 소유자 범위로 다시 찾는다
+- 허용 소유자(`attachmentOwnerIds`)는 서버가 정해 넘긴다: 생성은 요청자 한 사람(관리자가 넣는 작업만 가리지 않는다), 재시도는 누가 누르든 작업 주인 한 사람, 공유 프로젝트의 파이프라인은 실행자 + 프로젝트 주인. **한 요청 안에서 확인 · 사전 검사 · 대기열 · 참조 기록이 같은 값을 받는다.** 새로 작업을 대기열에 넣는 길을 만들면 이 범위를 어떻게 넘길지 정한다
 - 필수 첨부 검사는 **대기열에 들어갈 입력**에서, 값이 있는지가 아니라 id 가 나오는지로 본다 (`attachmentIdsOf(...).length`) — 읽는 쪽이 쓰는 그 함수다
-- 참조 이미지(`inputData.referenceImages`)는 저장되는 꼴 `{ imageId }` 만 읽는다. 다른 꼴은 저장될 때 사라지거나 다른 값이 되어, 보낼 때와 재시도 때 읽히는 id 가 달라진다 (`attachmentReferenceCast.test.js`)
-- 응답을 만들 때 **입력에 적힌 첨부 id 로 미디어 문서를 붙이지 않는다** (`populate('inputData.…')`). 입력의 id 는 요청이 적어 보낸 값이다. 결과물(`result*`)은 서버가 적은 것이라 붙인다
+- 참조 이미지(`inputData.referenceImages`)는 저장되는 꼴 `{ imageId }` 만 읽는다. 꼴마다 실제 스키마가 어떻게 저장하는지는 `attachmentReferenceCast.test.js` 에 표로 적혀 있다 (Mongoose 를 올려 동작이 달라지면 그 표가 깨진다)
+- 응답을 만들 때 **입력에 적힌 첨부 id 로 미디어 문서를 붙이지 않는다** (`populate('inputData.…')`). 입력의 id 는 요청이 적어 보낸 값이다. 결과물(`result*`)은 서버가 적은 것이라 붙인다. populate 경로는 검사가 읽을 수 있게 글로 적는다 (변수로 넘기지 않는다)
 
 ---
 

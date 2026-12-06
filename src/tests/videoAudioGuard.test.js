@@ -113,7 +113,7 @@ describe('#859 videoHasAudioTrack', () => {
   });
 });
 
-// #1422 — 예전에는 소유를 가리지 않고 찾았다. 남의 영상의 정보로 사유가 달라지고, 그 파일을 열어 보고, 그 문서에 기록까지 했다
+// 영상 문서는 허용된 소유자 범위로만 받는다 (#1422)
 describe('쓸 수 있는 소유자의 영상만 읽는다', () => {
   const silent = { additionalParams: { use_video_audio_1: true, ref_video_1: [{ videoId: V1 }] } };
 

@@ -6,6 +6,8 @@
 // 호출을 확인하려면 `require('../services/historyService')` 의 jest.fn 을 본다.
 jest.mock('../../services/historyService', () => ({
   create: jest.fn((Model, fields) => Model.create(fields)),
+  // 저장될 꼴을 만들어 보는 함수는 DB 를 쓰지 않는다 — 진짜를 그대로 부른다 (부를 때 읽어 온다)
+  storedFormOf: (Model, fields) => jest.requireActual('../../services/historyService').storedFormOf(Model, fields),
   record: jest.fn(async () => true),
   forget: jest.fn(async () => 0),
   idsOf: jest.fn(async () => []),
