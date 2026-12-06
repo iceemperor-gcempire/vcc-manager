@@ -131,18 +131,4 @@ serverSchema.methods.checkHealth = async function() {
   }
 };
 
-// 활성화된 서버만 조회하는 static method
-serverSchema.statics.findActive = function(filter = {}) {
-  return this.find({ ...filter, isActive: true });
-};
-
-// 서버 타입별 조회 static method
-serverSchema.statics.findByType = function(serverType, outputType = null) {
-  const filter = { serverType, isActive: true };
-  if (outputType) {
-    filter.outputType = outputType;
-  }
-  return this.find(filter);
-};
-
 module.exports = mongoose.model('Server', serverSchema);

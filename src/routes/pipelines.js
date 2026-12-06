@@ -1,9 +1,9 @@
 const express = require('express');
-const { requireAuth, userHasWorkboardAccess } = require('../middleware/auth');
+const { requireAuth } = require('../middleware/auth');
 const { loadProjectForRead, loadProjectForManage } = require('../middleware/projectAccess');
 const Pipeline = require('../models/Pipeline');
 const Project = require('../models/Project');
-const Workboard = require('../models/Workboard');
+const { loadWorkboards } = require('../services/workboardUse');
 const { normalizePromptEnhance, findPromptEnhanceProblem } = require('../utils/promptEnhance');
 const { logError } = require('../utils/logError');
 
@@ -43,24 +43,24 @@ async function validateSteps(user, steps) {
     }
   }
   const enhancerIds = enhances.map((e) => e?.workboardId).filter(Boolean);
-  const wbs = await Workboard.find({ _id: { $in: [...ids, ...enhancerIds] } }).lean();
-  const wbById = new Map(wbs.map((w) => [String(w._id), w]));
+  // 정의에 적는 판은 "알아보기"로 판정한다 (#802 · #1431) — 있는가 · 접근할 수 있는가. 꺼진 판은 이미 적혀 있던 정의를
+  // 고칠 수 있도록 여기서 막지 않는다 (실행할 때 막힌다).
+  const judged = await loadWorkboards(user, [...ids, ...enhancerIds], 'reference', { lean: true });
+  const boardOf = (id) => judged.get(String(id))?.workboard || null;
   // 단계 판 존재 검사는 예전 그대로다 — 전부 없을 때만 막는다 (늘려 쓰기와 무관한 동작은 바꾸지 않는다)
-  if (!ids.some((id) => wbById.has(String(id)))) {
+  if (!ids.some((id) => boardOf(id))) {
     return { ok: false, message: '존재하지 않는 작업판이 있습니다' };
   }
-  // 작업판 접근 검사 (#802) — 예전에는 "작업판은 공용일 수 있으니 존재만 확인" 했다.
-  // 그룹 접근 통제(#198) 도입으로 그 전제가 깨졌고, 접근 권한 없는 작업판을
-  // 파이프라인 단계로 넣어 실행하는 우회가 가능했다.
-  const denied = wbs.filter((wb) => !userHasWorkboardAccess(user, wb));
+  // 읽힌 판 가운데 판정에 막힌 것 — 알아보기에서 읽힌 판이 막히는 이유는 접근뿐이다
+  const denied = [...judged.values()].filter((entry) => entry.workboard && entry.block).map((entry) => entry.workboard);
   if (denied.length > 0) {
     return { ok: false, message: `접근 권한이 없는 작업판이 포함되어 있습니다: ${denied.map((w) => w.name).join(', ')}` };
   }
   for (let i = 0; i < steps.length; i++) {
     if (!enhances[i]?.workboardId) continue;
     const problem = findPromptEnhanceProblem({
-      stepWorkboard: wbById.get(String(steps[i].workboardId)),
-      enhancerWorkboard: wbById.get(String(enhances[i].workboardId)),
+      stepWorkboard: boardOf(steps[i].workboardId),
+      enhancerWorkboard: boardOf(enhances[i].workboardId),
       stepNumber: i + 1,
     });
     if (problem) return { ok: false, message: problem };

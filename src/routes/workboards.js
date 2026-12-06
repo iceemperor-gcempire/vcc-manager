@@ -23,6 +23,13 @@ const { WORKBOARD_EXPORT_VERSION: EXPORT_VERSION, APP_VERSION, buildWorkboardExp
 const { diffWorkboard, UPDATABLE_FIELDS } = require('../utils/workboardDiff');
 const { normalizeModelFolders } = require('../utils/modelFolders');
 const { checkWorkboardReadiness } = require('../services/workboardReadiness');
+const { loadWorkboard, refusalOf } = require('../services/workboardUse');
+
+// 판을 열 수 없을 때의 답 — 이 파일이 예전부터 쓰던 문구다. 상태 코드와 나머지 문구는 판정 파일의 기본값을 쓴다
+const OPEN_REFUSALS = {
+  missing: { message: 'Workboard not found' },
+  inactive: { message: 'Workboard is not active' },
+};
 
 // 옛 환경에서 export 한 작업판 백업의 server.serverType 을 신규 enum 으로 폴백 매핑.
 // Phase 2 (#181, #182) 마이그레이션과 동일 매핑. import 자동 매칭 1차 실패 시 시도.
@@ -669,24 +676,19 @@ router.post('/import', requireAdmin, async (req, res) => {
 
 router.get('/:id', requireAuth, async (req, res) => {
   try {
-    const workboard = await Workboard.findById(req.params.id)
-      .populate('createdBy', 'nickname email')
-      .populate('serverId', 'name serverType serverUrl isActive')
+    // 열 수 있는 판인가 (#198 · #1431) — 꺼진 판은 관리자에게도 이 길로 열리지 않는다 (관리 화면은 /admin/:id)
+    const { workboard, block } = await loadWorkboard(req.user, req.params.id, 'open', {
+      serverFields: 'name serverType serverUrl isActive',
+    });
+    if (block) {
+      const refusal = refusalOf(block, OPEN_REFUSALS);
+      return res.status(refusal.status).json({ message: refusal.message });
+    }
+    await workboard.populate([
+      { path: 'createdBy', select: 'nickname email' },
       // 생성 화면의 "가이드 적용됨" 표시용 — 본문은 싣지 않는다 (#766)
-      .populate('promptGuideIds', 'title isActive');
-    
-    if (!workboard) {
-      return res.status(404).json({ message: 'Workboard not found' });
-    }
-
-    if (!workboard.isActive) {
-      return res.status(403).json({ message: 'Workboard is not active' });
-    }
-
-    // 권한 검사 (#198) — admin 은 implicit all-access
-    if (!userHasWorkboardAccess(req.user, workboard)) {
-      return res.status(403).json({ message: '이 작업판에 접근할 권한이 없습니다.' });
-    }
+      { path: 'promptGuideIds', select: 'title isActive' },
+    ]);
 
     // 조건부 생략 대상 필드 (#774) — 생성 화면의 미첨부 안내 문구 분기용.
     // 프론트가 workflowData 를 파싱하지 않도록 백엔드가 계산해 내려준다.
@@ -1185,20 +1187,13 @@ router.get('/:id/stats', requireAdmin, async (req, res) => {
 // LoRA 모델 목록 조회 (서버 단위 캐시 사용)
 router.get('/:id/lora-models', requireAuth, async (req, res) => {
   try {
-    const workboard = await Workboard.findById(req.params.id)
-      .populate('serverId', 'name serverType serverUrl');
-
-    if (!workboard) {
-      return res.status(404).json({ message: 'Workboard not found' });
-    }
-
-    if (!workboard.isActive) {
-      return res.status(403).json({ message: 'Workboard is not active' });
-    }
-
-    // 그룹 접근 권한 검사 — LoRA 직접 목록 제거 후, 사용자는 권한 있는 작업판의 LoRA 만 조회 가능 (admin 은 bypass)
-    if (!userHasWorkboardAccess(req.user, workboard)) {
-      return res.status(403).json({ message: '이 작업판에 접근할 권한이 없습니다.' });
+    // 사용자는 열 수 있는 작업판의 LoRA 만 본다 — 서버의 LoRA 를 직접 읽는 길은 없다
+    const { workboard, block } = await loadWorkboard(req.user, req.params.id, 'open', {
+      serverFields: 'name serverType serverUrl',
+    });
+    if (block) {
+      const refusal = refusalOf(block, OPEN_REFUSALS);
+      return res.status(refusal.status).json({ message: refusal.message });
     }
 
     // 서버 정보 확인

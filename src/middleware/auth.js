@@ -122,31 +122,6 @@ function buildSequenceAccessFilter(user) {
   return { isActive: true, allowedGroupIds: { $in: groupIds } };
 }
 
-/**
- * Express 미들웨어 — req.params.id 로 식별된 작업판에 대해 사용자 권한 검사.
- * 통과 시 req.workboard 에 작업판을 attach.
- * (라우트 내부에서 다시 findById 호출할 필요 없도록 캐시)
- */
-const requireWorkboardAccess = async (req, res, next) => {
-  try {
-    const Workboard = require('../models/Workboard');
-    const workboard = await Workboard.findById(req.params.id)
-      .populate('createdBy', 'nickname email')
-      .populate('serverId', 'name serverType serverUrl isActive');
-    if (!workboard) {
-      return res.status(404).json({ message: 'Workboard not found' });
-    }
-    if (!userHasWorkboardAccess(req.user, workboard)) {
-      return res.status(403).json({ message: '이 작업판에 접근할 권한이 없습니다.' });
-    }
-    req.workboard = workboard;
-    return next();
-  } catch (error) {
-    logError(`requireWorkboardAccess error:`, error);
-    return res.status(500).json({ message: error.message });
-  }
-};
-
 const authRateLimit = rateLimit({
   windowMs: 15 * 60 * 1000, // 15 minutes
   max: 5, // limit each IP to 5 requests per windowMs
@@ -436,7 +411,6 @@ module.exports = {
   requireNonApiKeyAuth,
   authRateLimit,
   signupRateLimit,
-  requireWorkboardAccess,
   userHasWorkboardAccess,
   buildWorkboardAccessFilter,
   userHasSequenceAccess,
