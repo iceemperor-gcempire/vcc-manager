@@ -64,7 +64,7 @@ VCC Manager 의 REST API 엔드포인트 목록. 모든 요청의 기본 URL 은
 | `DELETE` | `/servers/:id` | 서버 삭제 | **Admin** |
 | `POST` | `/servers/:id/health-check` | 단일 서버 헬스체크 | **Admin** |
 | `POST` | `/servers/health-check/all` | 전체 서버 헬스체크 | **Admin** |
-| `GET` | `/servers/:id/models` | 서버 모델 목록 (ComfyUI: 체크포인트 + diffusion_models, OpenAI: `/v1/models`). 기본 모드(파일 이름 목록)는 **관리자만** — `?refresh=true` 는 두 폴더의 파일 이름을 다시 읽고 해시·Civitai 정보는 그대로 둔다 (#1150). `?detailed=true` 는 아래 "작업판 맥락" | Yes |
+| `GET` | `/servers/:id/models` | 서버 모델 목록. 기본 모드(파일 이름 목록)는 **관리자만**이고 ComfyUI 서버에서만 된다 (체크포인트 + diffusion_models — 다른 서버 유형은 `400`). `?refresh=true` 는 두 폴더의 파일 이름을 다시 읽고 해시·Civitai 정보는 그대로 둔다 (#1150). `?detailed=true` 는 서버에서 새로 읽지 않고 저장해 둔 목록을 읽는다 (모델 동기화 `POST …/models/sync` 가 채운다) — 아래 "작업판 맥락" | Yes |
 | `GET` | `/servers/:id/loras` | 서버 LoRA 목록 — 아래 "작업판 맥락" | Yes |
 | `POST` | `/servers/:id/models/sync` | 모델 동기화 시작 | **Admin** |
 | `GET` | `/servers/:id/models/status` | 모델 동기화 상태 — 아래 "동기화 상태" | Yes |
@@ -85,11 +85,13 @@ VCC Manager 의 REST API 엔드포인트 목록. 모든 요청의 기본 URL 은
 
 **작업판 맥락** (#1431) — 일반 사용자는 서버의 상세 모델 목록(`?detailed=true`)과 LoRA 목록을 **자기가 열 수 있는 작업판을 통해서만** 읽는다. `workboardId` 를 함께 보낸다.
 - 판 없이 보내면 `403` 이다. 관리자는 관리 화면에서 판 없이 읽는다
-- 판은 접근 그룹에 들고 켜져 있으며 **그 서버에 연결된 판**이어야 한다. 없는 판은 `404`, 접근할 수 없는 판과 꺼진 판은 `403`, 다른 서버의 판은 `400`("이 서버의 작업판이 아닙니다.")
-- 관리자도 `workboardId` 를 주면 같은 판정을 거친다 (꺼진 판 `403`, 다른 서버의 판 `400`)
+- 판은 열 수 있는 판(접근할 수 있고 켜져 있다 — 아래 "작업판을 쓸 수 있는지")이고 **그 서버에 연결된 판**이어야 한다. 없는 판은 `404`, 접근할 수 없는 판과 꺼진 판은 `403`, 다른 서버의 판은 `400`("이 서버의 작업판이 아닙니다.")
+- 서버가 꺼져 있어도 읽힌다 — 이 조회는 서버의 활성 여부를 보지 않는다
+- 관리자도 이 두 목록에 `workboardId` 를 주면 같은 판정을 거친다 (꺼진 판 `403`, 다른 서버의 판 `400`). 기본 모드의 모델 목록은 `workboardId` 를 읽지 않는다
+- LoRA 목록은 ComfyUI 서버에서만 된다 (다른 서버 유형은 `400`)
 - 판정이 서버를 읽는 것보다 먼저다 — 막힌 요청은 그 서버에 대해 아무것도 알 수 없다
 
-**동기화 상태** (`GET /servers/:id/models/status` · `/servers/:id/loras/status`, #1431) — 관리자와, 그 서버에 연결된 판 가운데 열 수 있는 판이 하나라도 있는 사용자가 읽는다 (모델·LoRA 선택기가 진행 표시에 쓴다). 아니면 `403`. 실패 사유(`errorMessage`)의 원문은 관리자에게만 싣고, 다른 사용자에게는 "자세한 내용은 관리자에게 문의하세요." 로 바꿔 싣는다.
+**동기화 상태** (`GET /servers/:id/models/status` · `/servers/:id/loras/status`, #1431) — 관리자와, 그 서버에 연결된 판 가운데 열 수 있는 판이 하나라도 있는 사용자가 읽는다 (모델·LoRA 선택기가 진행 표시에 쓴다). 아니면 `403` — 일반 사용자에게는 없는 서버와 식별자 꼴이 아닌 값도 같은 `403` 이다 (관리자에게 없는 서버는 `404`). 서버가 꺼져 있어도 읽힌다. `data.status` 는 `idle` · `fetching`(진행 중) · `completed` · `failed` 다. 실패 사유(`errorMessage`)의 원문은 관리자에게만 싣고, 다른 사용자에게는 "자세한 내용은 관리자에게 문의하세요." 로 바꿔 싣는다.
 
 ## 모델 라이선스 (Model Licenses, #1073)
 
@@ -115,7 +117,7 @@ VCC Manager 의 REST API 엔드포인트 목록. 모든 요청의 기본 URL 은
 
 | Method | Endpoint | Description | Auth |
 |:---:|---|---|:---:|
-| `GET` | `/workboards` | 열 수 있는 작업판 목록 (페이징·검색) — 접근 그룹에 들고 켜져 있는 판. `includeInactive=true`(꺼진 판까지)는 관리자만 — 다른 사용자가 보내면 `403`. `includeAll=true` 는 종류(`workboardType`) 거름만 끈다 | Yes |
+| `GET` | `/workboards` | 열 수 있는 작업판 목록 (페이징·검색) — 접근할 수 있고 켜져 있는 판 (관리자는 접근 그룹과 무관하다). `includeInactive=true`(꺼진 판까지)는 관리자만 — 다른 사용자가 보내면 `403`. `includeAll=true` 는 종류(`workboardType`) 거름만 끈다 — 누가 보내든 접근 범위는 넓히지 않는다 | Yes |
 | `GET` | `/workboards/favorites` | 내 즐겨찾기 작업판 (#1216) | Yes |
 | `POST` | `/workboards/:id/favorite` | 작업판 즐겨찾기 토글 (#1216) | Yes |
 | `GET` | `/workboards/:id` | 작업판 상세 | Yes |
@@ -129,19 +131,22 @@ VCC Manager 의 REST API 엔드포인트 목록. 모든 요청의 기본 URL 은
 | `GET` | `/workboards/:id/export` | 작업판 내보내기 (JSON) | **Admin** |
 | `POST` | `/workboards/import` | 작업판 가져오기 — `mode: 'update'` 면 같은 이름의 판을 제자리 갱신 (`dryRun`, 위험 변경 시 `acknowledge` 필요 → 409). 응답 `readiness` 에 대상 ComfyUI 와 맞춘 준비 검사 (`{ checked, issues[], unavailable, skipped }`, #1087 — 막지 않음) | **Admin** |
 | `GET` | `/workboards/:id/stats` | 작업판 사용 통계 | **Admin** |
-| `GET` | `/workboards/:id/lora-models` | 작업판 LoRA 모델 | Yes |
-| `POST` | `/workboards/:id/lora-models/refresh` | LoRA 캐시 갱신 — 서버의 LoRA 동기화와 같은 일이다 | **Admin** |
+| `GET` | `/workboards/:id/lora-models` | 작업판 LoRA 모델 — 열 수 있는 판이어야 한다. ComfyUI 가 아닌 서버의 판은 빈 목록(`loraModels: []`)이다 | Yes |
+| `POST` | `/workboards/:id/lora-models/refresh` | 판에 연결된 ComfyUI 서버의 LoRA 동기화를 시작한다 (`POST /servers/:id/loras/sync` 가 시작하는 것과 같은 동기화). 열 수 있는 판이어야 하고(관리자에게도 꺼진 판은 `403`), ComfyUI 가 아닌 서버의 판은 `400` 이다. 응답은 `{ message, serverId, serverName }` | **Admin** |
 
-**작업판을 쓸 수 있는지** (#1431) — 판을 쓰는 요청은 쓰임에 따라 같은 순서로 판정한다: 있는가 → 접근 그룹 → 판이 켜져 있는가 → 연결된 서버가 있고 켜져 있는가. 앞에서 막히면 뒤의 사정은 알려 주지 않는다 (접근할 수 없는 판은 꺼져 있어도 "접근할 권한이 없습니다").
+**작업판을 쓸 수 있는지** (#1431) — 판을 쓰는 요청은 쓰임에 따라 같은 순서로 판정한다: 있는가 → 접근할 수 있는가 → 판이 켜져 있는가 → 연결된 서버가 있고 켜져 있는가. 앞에서 막히면 뒤의 사정은 알려 주지 않는다 (접근할 수 없는 판은 꺼져 있어도 "접근할 권한이 없습니다"). **접근**은 일반 사용자에게는 접근 그룹이고, 관리자는 그룹과 무관하게 지난다. 판이 켜져 있는가와 서버 조건은 관리자에게도 같다 — 꺼진 판은 관리자에게도 `GET /workboards/:id` 가 `403` 이다 (관리 화면은 `GET /workboards/admin/:id` 로 읽는다).
 - **적기** (파이프라인 정의의 단계, 저장하는 글의 작업판 표시, 프로젝트에 걸린 판 목록): 있고 접근할 수 있으면 된다
-- **열기** (`GET /workboards/:id` · LoRA 목록 · 즐겨찾기에 넣기 · 프로젝트에 걸기 · 대상 작업판 지침): 켜져 있기까지
+- **열기** (`GET /workboards/:id` · LoRA 목록 · 즐겨찾기에 넣기 · 프로젝트에 걸기 · 대상 작업판 지침 · 서버에 딸린 목록의 작업판 맥락): 켜져 있기까지
 - **실행** (`POST /jobs/generate` · `POST /jobs/generate-prompt` · 파이프라인과 작업 절차의 단계): 연결된 서버가 있고 켜져 있기까지 — 이미지·영상·글 판 모두 같다
-- 응답: 없는 판 `404`, 접근할 수 없는 판 `403`, 꺼진 판 `403`, 서버를 쓸 수 없는 판 `400`. 문구는 라우트마다 다르니 상태 코드로 가른다. 식별자 꼴(24자리 16진수)이 아닌 값은 없는 판과 같다
-- 생성 요청은 이 판정을 다른 검사(프롬프트 · 첨부 · 모델 폴더)보다 먼저 한다
+- 판 하나를 고르는 요청의 응답: 없는 판 `404`, 접근할 수 없는 판 `403`, 꺼진 판 `403`, 서버를 쓸 수 없는 판 `400`. 문구는 라우트마다 다르니 상태 코드로 가른다. 식별자 꼴(24자리 16진수)이 아닌 값은 없는 판과 같다. 대문자로 적은 식별자는 같은 판으로 읽고, 저장할 때는 서버가 읽은 꼴로 적는다
+- 달리 답하는 곳 (각 절에 적혀 있다): 즐겨찾기에 넣기는 막힌 이유를 가리지 않고 `404`, 파이프라인 정의의 저장은 `400`, 작업 절차의 실행 시작은 `400`(`data.blockedSteps`), 대상 작업판 지침(`targetWorkboardId`)은 식별자 꼴이 아닌 값이 `400`, 저장하는 글은 거절하지 않고 작업판 표시 없이 저장한다
+- `POST /jobs/generate` 는 `workboardId` 가 왔는지만 본 뒤 이 판정을 한다 — 그 뒤의 검사(프롬프트 · 첨부 · 모델 폴더)보다 먼저라, 접근할 수 없는 판에는 프롬프트 없이 보내도 `403` 이다. 글 판을 보내면 `400` 이다
+- `POST /jobs/generate-prompt` 는 `workboardId` 와 `inputData.userPrompt` 가 둘 다 왔는지를 먼저 본다 (빠지면 `400`). 그 다음이 이 판정이고, 이미지 · 영상 판을 보내면 `400` 이다
+- 저장하는 글(`POST /texts/generated`)의 작업판 표시: 본문(`content`)을 직접 보낸 글은 함께 보낸 `workboardId` 를 적기로 판정하고, 막히면 표시 없이 저장한다. 대화의 메시지를 저장하는 글은 요청의 `workboardId` 를 읽지 않고 그 대화의 작업판을 적는다
 
 **작업판 즐겨찾기** (#1216) — 대시보드의 "즐겨찾기 작업판" 칸과 목록·생성 화면의 별 버튼이 쓴다. 프로젝트 즐겨찾기와 같은 `{ success, data }` 형식이다.
-- `GET /workboards/favorites` → `data.workboards`(즐겨찾기한 순서), `data.favoriteIds`. 생성 화면을 열 수 있는 판만 싣는다 — 활성 판이고 접근 권한이 있어야 한다(관리자도 비활성 판은 빠진다). 비활성이 되거나 권한이 회수된 판은 감추기만 하고 저장해 둔다. 다시 켜지면 그대로 보인다. 지워진 판은 이때 저장 목록에서도 빠진다(판을 지울 때도 모든 사용자의 즐겨찾기에서 빠진다).
-- `POST /workboards/:id/favorite` → `data.isFavorite`, `data.favoriteCount`. 이미 즐겨찾기한 판이면 판 상태와 관계없이 뺀다. 새로 넣을 때는 활성 판이고 접근 권한이 있어야 하며, 아니면 `404` 다. 지금 보이는 즐겨찾기가 12개면 `400`("즐겨찾기는 최대 12개까지 가능합니다")이다.
+- `GET /workboards/favorites` → `data.workboards`(즐겨찾기한 순서), `data.favoriteIds`. 둘 다 생성 화면을 열 수 있는 판만 싣는다 — 활성 판이고 접근 권한이 있어야 한다(관리자도 비활성 판은 빠진다). 비활성이 되거나 권한이 회수된 판은 감추기만 하고 저장해 둔다. 다시 켜지면 그대로 보인다. 지워진 판은 이때 저장 목록에서도 빠진다(판을 지울 때도 모든 사용자의 즐겨찾기에서 빠진다).
+- `POST /workboards/:id/favorite` → `data.isFavorite`, `data.favoriteCount`(저장해 둔 개수 — 감춰진 것도 센다). 이미 즐겨찾기한 판이면 판 상태와 관계없이 뺀다. 새로 넣을 때는 활성 판이고 접근 권한이 있어야 하며, 아니면 `404` 다 (없는 판 · 식별자 꼴이 아닌 값도 같다). 지금 보이는 즐겨찾기가 12개면 `400`("즐겨찾기는 최대 12개까지 가능합니다")이다.
 
 **허용 모델 폴더** (`allowedModelFolders`, ComfyUI 작업판, #1086) — 이 폴더(하위 포함) 안의 베이스 모델만 모델 선택 목록에 나오고, 밖의 모델로 들어온 `POST /jobs/generate` · 재시도 · 파이프라인 단계는 `400` 이다(메시지에 허용 폴더가 나온다). 저장 형태는 `qwen/` — `qwen\`·`Qwen` 처럼 보내도 그렇게 정규화되고, 비교할 때 구분자와 대소문자는 가리지 않는다. 빈 배열이면 제한 없음. 허용 모델 타입은 Civitai 분류라 Civitai 정보가 없는 파일을 판단하지 못한다 — 타입 제한이 있으면 그런 파일은 목록에서 빠지고, 실행 거절은 하지 않는다.
 
@@ -196,8 +201,8 @@ VCC Manager 의 REST API 엔드포인트 목록. 모든 요청의 기본 URL 은
 시스템 프롬프트의 `[대상 작업판 지침]` 층으로 들어간다. 텍스트 판의 `system_prompt` 를 덮어쓰지 않는다 — 순서는
 `[프롬프트 가이드]` → `[대상 작업판 지침]` → `[작업 지침]` → `[배경 / 사전 컨텍스트]`.
 
-- 대상 판도 판정을 거친다 — 열 수 있는 판이어야 한다. 없으면 `404`, 비활성이거나 권한이 없으면 `403` (스트리밍 전 JSON 응답)
-- 프롬프트를 쓰는 글 판(`workboardId`)은 실행 판정을 거친다 (#1431) — 꺼진 글 판은 `403`, 연결된 서버가 없거나 꺼져 있으면 `400`
+- 대상 판도 판정을 거친다 — 열 수 있는 판이어야 한다. 없으면 `404`, 비활성이거나 권한이 없으면 `403`, 식별자 꼴이 아닌 값은 `400` (스트리밍 전 JSON 응답)
+- 프롬프트를 쓰는 글 판(`workboardId`)은 실행 판정을 거친다 (#1431) — 꺼진 글 판은 `403`, 연결된 서버가 없거나 꺼져 있으면 `400`. `conversationId` 로 이어갈 때도 다시 판정한다
 - 새 대화에만 적용된다. `conversationId` 로 이어갈 때는 첫 턴의 시스템 메시지를 그대로 쓰고 대상 판을 다시 읽지 않는다
 - 적용된 지침은 대화 기록의 `targetWorkboardId` · `targetWorkboardInstructions` 에 남는다
 
@@ -358,8 +363,8 @@ SSE 이벤트 (`event:` + JSON `data:`):
 | `DELETE` | `/projects/:id` | 프로젝트 삭제 | Yes |
 | `POST` | `/projects/:id/favorite` | 즐겨찾기 토글 | Yes |
 | `GET` | `/projects/:id/workboards` | 프로젝트에 걸린 작업판 — 요청한 사람이 접근할 수 있는 판만 싣는다 (꺼진 판은 `isActive: false` 로 싣는다) | Yes |
-| `POST` | `/projects/:id/workboards/:workboardId` | 작업판을 프로젝트에 건다 — 프로젝트를 관리할 수 있고, 그 판을 열 수 있어야 한다 (없는 판 `404`, 접근할 수 없는 판과 꺼진 판 `403`) | Yes |
-| `DELETE` | `/projects/:id/workboards/:workboardId` | 프로젝트에서 작업판을 뗀다 (판 상태와 무관하다) | Yes |
+| `POST` | `/projects/:id/workboards/:workboardId` | 작업판을 프로젝트에 건다 — 프로젝트를 관리할 수 있고(아니면 `404`), 그 판을 열 수 있어야 한다 (없는 판 `404`, 접근할 수 없는 판과 꺼진 판 `403`) | Yes |
+| `DELETE` | `/projects/:id/workboards/:workboardId` | 프로젝트에서 작업판을 뗀다 — 프로젝트를 관리할 수 있어야 한다(아니면 `404`). 판 상태와는 무관하다 | Yes |
 | `GET` | `/projects/:id/images` | 프로젝트 콘텐츠 — `images` · `videos` · `audios` + 종류별 total (#838) | Yes |
 | `GET` | `/projects/:id/jobs` | 프로젝트 작업 | Yes |
 | `GET` | `/projects/:id/prompt-data` | 프로젝트 프롬프트 데이터 | Yes |
@@ -395,12 +400,12 @@ SSE 이벤트 (`event:` + JSON `data:`):
 ```
 
 - `inputs`: 텍스트 판의 필드 값. 비운 칸은 실행 때 판 기본값으로 채운다
-- 단계의 `workboardId` · `promptEnhance.workboardId` 는 저장하는 사람이 접근할 수 있는 판이어야 한다 (#1431). 식별자로 읽히지 않는 값은 `400`("각 단계에 workboardId 필수")이고, 접근할 수 없는 판이 섞이면 `400` 이다. 꺼진 판은 정의에 남길 수 있고 실행할 때 막힌다. 정의에는 서버가 읽은 식별자가 저장된다
+- 단계의 `workboardId` · `promptEnhance.workboardId` 에 저장하는 사람이 접근할 수 없는 판이 하나라도 섞이면 `400` 이다 (#1431). 단계의 `workboardId` 가 식별자로 읽히지 않는 값(목록 · 수 · 조건 객체 등)이어도 `400`("각 단계에 workboardId 필수")이다. 없는 판의 식별자는 단계의 판이 하나도 읽히지 않을 때만 `400` 이고, 일부만 없으면 저장된다 — 그 단계는 실행할 때 실패한다. 꺼진 판은 정의에 남길 수 있고 실행할 때 막힌다 (실행은 `201` 로 접수되고 그 단계에서 멈춘다). 정의에는 서버가 읽은 식별자가 저장된다
 - `includeImages` (기본 `true`): 그 단계의 이미지 필드 값(첫 프레임·참조 등)을 LLM 에 함께 보낸다
 - 켜면 단계의 `contextDocIds` · `systemPromptDocId` 도 이 LLM 호출에 들어간다 (텍스트 단계와 같은 자리)
 - 요청은 그 단계가 생성에 쓸 프롬프트다 (첫 단계는 `initialPrompt`, 이후는 사전 입력·앞 단계 결과). 요청이 비고 이미지만 있으면 "이미지를 보고 지침대로 써라" 는 고정 요청을 보낸다. 둘 다 없으면 그 단계가 실패한다
 - 결과가 비면 원래 프롬프트로 생성한다
-- 저장 검사(400): 켰는데 텍스트 판이 없음, 고른 판이 텍스트 판이 아님, 텍스트 단계에 켬, 접근할 수 없는 판(꺼져 있어도 고른 판은 검사한다). 실행 직전에도 텍스트 판 접근을 다시 본다
+- 저장 검사(400): 켰는데 텍스트 판이 없음, 고른 판이 텍스트 판이 아님, 텍스트 단계에 켬, 없는 판이거나 식별자로 읽히지 않는 값, 접근할 수 없는 판(늘려 쓰기를 꺼 둬도 고른 판은 검사한다). 실행 직전에도 텍스트 판 접근을 다시 본다
 - 실행 기록(`GET .../pipeline-runs/:runId`)의 그 단계에는 늘려 쓴 대화가 `conversationJobId`, 이미지 작업이 `imageGenerationJobId` 로 함께 남고, `output.enhancedPrompt` 에 생성에 쓴 프롬프트, 원래 프롬프트로 대신했으면 `output.promptEnhanceFallback: true` 가 붙는다
 - 프로젝트 내보내기·가져오기는 텍스트 판을 작업판 목록에 함께 넣고 `promptEnhance.workboardIndex` 로 잇는다
 
@@ -428,7 +433,7 @@ SSE 이벤트 (`event:` + JSON `data:`):
 | GET · PUT · DELETE | `/api/sequence-docs/:id` | 조회 · 수정 · 삭제. 쓰는 작업 절차가 있으면 삭제 400 (`data.linkedSequences`) | admin |
 | GET | `/api/sequence-runs` | 내 실행 기록. query: `sequenceId?`, `status?`, `page`, `limit`(≤100) | 로그인 |
 | GET | `/api/sequence-runs/:runId` | 내 실행 상세(단계 결과 populate). `data.sequence` 는 지금도 그 작업 절차에 접근할 수 있을 때만 채워짐 (단계의 판을 실행할 수 있는지는 실행을 시작할 때 판정한다) | 로그인 |
-| POST | `/api/sequence-runs` | 실행 시작. body: `sequenceId`, `inputs?`(`{ [단계 _id]: { [필드]: 값 } }`), `initialPrompt?`(첫 단계 프롬프트의 호환 별칭), `targetProjectId?` | 로그인 |
+| POST | `/api/sequence-runs` | 실행 시작. body: `sequenceId`, `inputs?`(`{ [단계 _id]: { [필드]: 값 } }`), `initialPrompt?`(첫 단계 프롬프트의 호환 별칭), `targetProjectId?`. 지금 실행할 수 없는 단계가 있으면 시작하지 않고 `400` 이다 — `data.blockedSteps[]` 에 단계(`stepIndex`)와 이유(`reason`, 목록의 `blocked` 와 같은 값)가 실린다. 접근할 수 없는 작업 절차는 `404` | 로그인 |
 | POST | `/api/sequence-runs/:runId/retry` | 멈춘 지점부터 다시 — 처음 넣은 실행 입력으로. body: `fromStep?` | 로그인 |
 | DELETE | `/api/sequence-runs/:runId` | 기록 삭제. 단계 작업 레코드도 함께 지우고 생성 이미지·영상은 남긴다. 진행 중이면 400 | 로그인 |
 
