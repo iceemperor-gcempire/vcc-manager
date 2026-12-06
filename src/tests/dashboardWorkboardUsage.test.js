@@ -65,6 +65,19 @@ describe('GET /api/dashboard/workboard-usage', () => {
     expect(Workboard.find).toHaveBeenCalledWith({ isActive: { $ne: false }, allowedGroupIds: { $in: ['g1', 'g2'] } });
   });
 
+  // 싣는 것은 카드 꼴이다 (#1437) — 조회가 고른 칸에 기대지 않는다
+  test.each([['그룹에 든 사용자', member], ['관리자', admin]])('%s — 조회가 더 넓게 읽혀도 카드 꼴에 적힌 칸만 싣는다', async (_name, user) => {
+    mockCurrentUser = user;
+    Workboard.find.mockImplementation(() => chain([{
+      _id: 'w1', name: '판', usageCount: 3, outputFormat: 'image', workflowData: '{"n":1}', serverUrl: 'http://comfy.invalid', allowedGroupIds: ['g1'],
+      serverId: { _id: 's1', name: '서버', serverType: 'ComfyUI', serverUrl: 'http://comfy.invalid', configuration: { timeout: 1 } },
+    }]));
+    const res = await request(app).get('/api/dashboard/workboard-usage');
+    expect(res.body.data.workboards).toEqual([
+      { _id: 'w1', name: '판', usageCount: 3, outputFormat: 'image', serverId: { _id: 's1', name: '서버', serverType: 'ComfyUI' } },
+    ]);
+  });
+
   test('싣는 칸과 개수 — 많이 쓴 순으로, 기본 4개 · 최대 10개', async () => {
     mockCurrentUser = member;
     await request(app).get('/api/dashboard/workboard-usage');

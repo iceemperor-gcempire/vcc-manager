@@ -5,12 +5,16 @@ const PromptGuide = require('../models/PromptGuide');
 const Workboard = require('../models/Workboard');
 const { requireAdmin, requireAuth } = require('../middleware/auth');
 const { inactiveIncluded, INACTIVE_LIST_REFUSAL } = require('../services/workboardUse');
+const {
+  guideLabel, seesWhole, shownTo, GUIDE_LABEL_FIELDS,
+} = require('../services/workboardView');
 
 // 프롬프트 가이드 (#766) — 모델별 프롬프트 작성 가이드를 작업판에 연결한다.
 //
-// 소유자 개념이 없는 전역 문서다. 작성/수정/삭제는 admin 전용, 조회는 인증 사용자면 가능.
-// (작업판 편집기 · 생성 화면의 "가이드 적용됨" 표시가 제목을 필요로 한다. 본문은 목록에서
-//  제외하므로 41K 자가 통째로 실려 나가지 않는다.)
+// 소유자 개념이 없는 전역 문서다. 작성/수정/삭제는 admin 전용이다.
+// 조회는 로그인한 사용자면 되지만 싣는 것이 다르다 (#1437): 관리자(가이드 관리 화면 · 작업판 편집기)에게는 문서를,
+// 다른 사용자에게는 표시(제목 · 켜짐)만 싣는다 — 본문은 모델에 보내는 글이고, 판을 통해서만 적용된다 (접근은 판의 접근 그룹이 정한다).
+// 관리자의 목록도 본문은 빼고 길이만 싣는다 (41K 자가 통째로 실려 나가지 않게).
 
 // 목록 — 본문 제외 (길이만). ?includeInactive=true 면 비활성 포함 (관리자만 — 관리 화면)
 router.get('/', requireAuth, async (req, res) => {
@@ -20,6 +24,10 @@ router.get('/', requireAuth, async (req, res) => {
       return res.status(INACTIVE_LIST_REFUSAL.status).json({ success: false, message: INACTIVE_LIST_REFUSAL.message });
     }
     const filter = includeInactive ? {} : { isActive: true };
+    if (!seesWhole(req.user)) {
+      const labels = await PromptGuide.find(filter).select(GUIDE_LABEL_FIELDS).sort({ updatedAt: -1 }).lean();
+      return res.json({ success: true, data: { guides: guideLabel(labels) } });
+    }
     const guides = await PromptGuide.find(filter, { content: 0 })
       .sort({ updatedAt: -1 })
       .populate('createdBy', 'nickname email')
@@ -44,16 +52,17 @@ router.get('/', requireAuth, async (req, res) => {
   }
 });
 
-// 단건 조회 (본문 포함)
+// 단건 조회 — 관리자에게는 본문까지, 다른 사용자에게는 표시만
 router.get('/:id', requireAuth, async (req, res) => {
   try {
-    const guide = await PromptGuide.findById(req.params.id)
-      .populate('createdBy', 'nickname email')
-      .lean();
-    if (!guide) {
+    const reading = PromptGuide.findById(req.params.id);
+    const found = seesWhole(req.user)
+      ? await reading.populate('createdBy', 'nickname email').lean()
+      : await reading.select(GUIDE_LABEL_FIELDS).lean();
+    if (!found) {
       return res.status(404).json({ success: false, message: '가이드를 찾을 수 없습니다.' });
     }
-    res.json({ success: true, data: { guide } });
+    res.json({ success: true, data: { guide: shownTo(req.user, found, guideLabel) } });
   } catch (error) {
     logError(`프롬프트 가이드 조회 오류:`, error);
     res.status(500).json({ success: false, message: '가이드를 불러오지 못했습니다.' });

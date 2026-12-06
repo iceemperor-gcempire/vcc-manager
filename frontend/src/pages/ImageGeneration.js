@@ -1180,9 +1180,8 @@ function ImageGeneration() {
     );
   }
 
-  // 서버 표시용 host — serverUrl 이 비정상이어도 렌더가 죽지 않게 가드
-  let serverHost = '-';
-  try { serverHost = new URL(workboardData?.serverUrl || '').host; } catch (_) { serverHost = workboardData?.serverUrl || '-'; }
+  // 서버 표시 — 서버의 이름 (글 생성 화면과 같다). 서버 주소는 작업판 응답에 실리지 않는다 (#1437)
+  const serverName = workboardData?.serverId?.name || '서버 미설정';
 
   return (
     <Container maxWidth="lg" sx={{ mt: 4, mb: 8 }}>
@@ -1225,7 +1224,7 @@ function ImageGeneration() {
               <ContentCopy fontSize="inherit" />
             </IconButton>
             <Typography variant="caption" sx={{ color: 'text.tertiary' }}>
-              {serverHost} · v{workboardData?.version || 1} · 사용횟수 {workboardData?.usageCount || 0}회
+              {serverName} · v{workboardData?.version || 1} · 사용횟수 {workboardData?.usageCount || 0}회
             </Typography>
           </Box>
         </Box>
@@ -1502,14 +1501,14 @@ function ImageGeneration() {
 
               <Box sx={{ mt: 2, mb: 3.5, display: 'flex', flexDirection: 'column', gap: 1.5 }}>
                 {[
-                  ['서버', serverHost, true],
-                  ['버전', `v${workboardData?.version || 1}`, false],
-                  ['사용횟수', `${workboardData?.usageCount || 0}회`, false],
-                  ['대기 큐', queueStatsText, false],
-                ].map(([k, v, mono]) => (
+                  ['서버', serverName],
+                  ['버전', `v${workboardData?.version || 1}`],
+                  ['사용횟수', `${workboardData?.usageCount || 0}회`],
+                  ['대기 큐', queueStatsText],
+                ].map(([k, v]) => (
                   <Box key={k} sx={{ display: 'flex', justifyContent: 'space-between', gap: 2 }}>
                     <Typography variant="body2" sx={{ color: 'text.tertiary' }}>{k}</Typography>
-                    <Typography variant="body2" sx={{ fontFamily: mono ? MONO : undefined, fontSize: mono ? 12 : undefined, textAlign: 'right' }}>
+                    <Typography variant="body2" sx={{ textAlign: 'right' }}>
                       {v}
                     </Typography>
                   </Box>

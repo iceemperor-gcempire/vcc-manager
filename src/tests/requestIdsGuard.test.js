@@ -682,6 +682,9 @@ describe('태그 — 문서에는 풀려 나온 태그만 쓴다', () => {
     'src/services/jobDeletionService.js': [
       'return ← tags: [...new Set((d.tags || []).map(String))]',   // 지운 문서에 달려 있던 태그 — 횟수를 내릴 때
     ],
+    'src/services/workboardView.js': [
+      "BOARD_NOT_SHOWN = ← tags: '읽는 화면이 없다'",           // 일반 사용자용 응답에 싣지 않는 칸과 사유를 적은 표 (#1437)
+    ],
     'src/utils/mediaSearchFilter.js': [
       ...repeat(6, 'SEARCH_SCOPE = ← tags: true'),             // 종류마다 검색이 태그 이름을 보는지 적은 표
       'filter.tags = { $in: ids }',

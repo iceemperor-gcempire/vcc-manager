@@ -1,0 +1,100 @@
+/**
+ * 스키마의 모든 칸에 값을 채운 문서 — 응답에 싣는 꼴의 테스트가 "가장 넓게 읽힌 문서"로 쓴다 (#1437).
+ *
+ * 조회가 칸을 고르지 않고 읽었고, 붙여 읽는 문서(서버 · 가이드 · 만든 사람 · 접근 그룹)까지 통째로 붙었다고 치고 만든다.
+ * 꼴 함수는 이런 문서를 받아도 꼴에 적힌 칸만 내보내야 한다.
+ *
+ * 글 칸에는 그 칸을 알아볼 표식(`§모델:경로§`)을 넣는다 — 응답의 글에서 어느 칸의 값이 실렸는지 찾을 수 있다.
+ * 값이 정해진 칸(enum)에는 표식을 넣지 못한다 — 그런 칸은 경로로 본다 (pathsOf).
+ * 스키마에 칸이 새로 생기면 따로 손대지 않아도 이 문서에 들어간다.
+ */
+const mongoose = require('mongoose');
+
+const mark = (model, path) => `§${model}:${path}§`;
+
+function valueFor(type, model, path) {
+  if (type.$isMongooseDocumentArray) return [filled(type.schema, model, `${path}[]`)];
+  if (type.$isSingleNested) return filled(type.schema, model, path);
+  if (type.$isMongooseArray) return [valueFor(type.embeddedSchemaType || type.caster, model, `${path}[]`)];
+  switch (type.instance) {
+    case 'String': return type.enumValues && type.enumValues.length > 0 ? type.enumValues[0] : mark(model, path);
+    case 'Mixed': return mark(model, path);
+    case 'Number': return 7;
+    case 'Boolean': return true;
+    case 'Date': return new Date(86400000);
+    case 'ObjectId': return new mongoose.Types.ObjectId();
+    default: throw new Error(`fullDocument: 모르는 종류의 칸 — ${model}:${path} (${type.instance})`);
+  }
+}
+
+// 점으로 이은 경로에 값을 놓는다
+function put(target, path, value) {
+  const names = path.split('.');
+  let at = target;
+  for (const name of names.slice(0, -1)) {
+    if (!at[name]) at[name] = {};
+    at = at[name];
+  }
+  at[names[names.length - 1]] = value;
+}
+
+function filled(schema, model, prefix = '') {
+  const out = {};
+  schema.eachPath((path, type) => {
+    if (path === '__v') return;
+    put(out, path, valueFor(type, model, prefix ? `${prefix}.${path}` : path));
+  });
+  return out;
+}
+
+/** 그 모델의 모든 칸을 채운 문서 (저장하지 않는다) */
+function fullDoc(Model) {
+  const doc = new Model(filled(Model.schema, Model.modelName));
+  doc.__v = 3;
+  return doc;
+}
+
+/**
+ * 붙여 읽는 칸마다 통째로 읽힌 문서가 붙은 작업판.
+ * @param {Object} models `{ Workboard, Server, PromptGuide, User, Group }`
+ * @param {Object} [options]
+ * @param {Array} [options.groupIds] 접근 그룹을 붙여 읽지 않은 꼴(식별자)로 둔다 — 판정을 지나는 길에서 쓴다
+ */
+function fullBoard({ Workboard, Server, PromptGuide, User, Group }, { groupIds } = {}) {
+  const person = () => new User({ email: mark('User', 'email'), nickname: mark('User', 'nickname') });
+  const server = fullDoc(Server);
+  server.createdBy = person();
+  const guide = fullDoc(PromptGuide);
+  guide.createdBy = person();
+  const board = fullDoc(Workboard);
+  board.serverId = server;
+  board.promptGuideIds = [guide];
+  board.createdBy = person();
+  board.allowedGroupIds = groupIds || [new Group({ name: mark('Group', 'name'), description: mark('Group', 'description') })];
+  return board;
+}
+
+/** 응답으로 나가는 꼴 — JSON 을 한 번 지난 값 */
+const sent = (value) => JSON.parse(JSON.stringify(value));
+
+/** 값 안의 경로 — 객체는 점으로, 목록은 `[]` 로 잇는다. 응답으로 나가는 꼴(sent)에서 센다 */
+function pathsOf(value, prefix = '') {
+  if (Array.isArray(value)) {
+    if (value.length === 0) return [`${prefix}[]`];
+    return [...new Set(value.flatMap((item) => pathsOf(item, `${prefix}[]`)))];
+  }
+  if (value !== null && typeof value === 'object') {
+    const names = Object.keys(value);
+    if (names.length === 0) return [prefix];
+    return names.flatMap((name) => pathsOf(value[name], prefix ? `${prefix}.${name}` : name));
+  }
+  return [prefix];
+}
+
+/** 글 안의 표식 — `모델:경로` 의 목록 (같은 것은 한 번) */
+function marksIn(value) {
+  const text = typeof value === 'string' ? value : JSON.stringify(value);
+  return [...new Set([...text.matchAll(/§([^§]+)§/g)].map((found) => found[1]))].sort();
+}
+
+module.exports = { mark, fullDoc, fullBoard, sent, pathsOf, marksIn };
