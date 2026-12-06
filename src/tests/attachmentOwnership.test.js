@@ -13,6 +13,13 @@ jest.mock('../models/mediaModels', () => {
         },
       }),
     })),
+    // 읽기 직전 조회(loadAttachmentDoc) — 조건의 _id 와 소유자 범위를 실제로 따진다
+    findOne: jest.fn(async (query) => {
+      const entry = owners[`${kind}:${query._id}`];
+      if (!entry) return null;
+      if (query.userId && !query.userId.$in.includes(entry)) return null;
+      return { _id: query._id, userId: entry, kind };
+    }),
   });
   const models = {
     UPLOADED_MEDIA_MODELS_BY_TYPE: { image: makeModel('uploaded'), video: makeModel('uploaded'), audio: makeModel('uploaded') },
@@ -24,7 +31,9 @@ jest.mock('../models/mediaModels', () => {
 
 const mediaModels = require('../models/mediaModels');
 const {
-  collectAttachmentRefs, findUnusableAttachments, describeUnusableAttachments,
+  ANY_OWNER, attachmentIdOf, attachmentEntriesOf, attachmentIdsOf, referenceImageIdsOf,
+  collectAttachmentRefs, findUnusableAttachments, findStoredAttachmentMismatch, resolveAttachmentOwners, loadAttachmentDoc, describeUnusableAttachments,
+  AttachmentRefusedError,
 } = require('../services/attachmentOwnership');
 
 const MINE_UP = 'a'.repeat(24);
@@ -32,6 +41,13 @@ const MINE_GEN = 'b'.repeat(24);
 const OTHERS = 'c'.repeat(24);
 const MISSING = 'd'.repeat(24);
 const PROJECT_OWNER_IMG = 'e'.repeat(24);
+// 같은 id 가 업로드본(남의 것)과 생성물(내 것) 양쪽에 있는 경우
+const BOTH_SIDES = 'f'.repeat(24);
+
+// 소유자 id — 읽는 쪽의 조회가 id 꼴인 소유자만 받는다
+const ME = '0a'.repeat(12);
+const SOMEONE_ELSE = '0b'.repeat(12);
+const PROJECT_OWNER = '0c'.repeat(12);
 
 const workboard = {
   additionalInputFields: [
@@ -44,16 +60,99 @@ const workboard = {
 
 beforeAll(() => {
   Object.assign(mediaModels.__owners, {
-    [`uploaded:${MINE_UP}`]: 'me',
-    [`generated:${MINE_GEN}`]: 'me',
-    [`uploaded:${OTHERS}`]: 'someone',
-    [`uploaded:${PROJECT_OWNER_IMG}`]: 'owner',
+    [`uploaded:${MINE_UP}`]: ME,
+    [`generated:${MINE_GEN}`]: ME,
+    [`uploaded:${OTHERS}`]: SOMEONE_ELSE,
+    [`uploaded:${PROJECT_OWNER_IMG}`]: PROJECT_OWNER,
+    [`uploaded:${BOTH_SIDES}`]: SOMEONE_ELSE,
+    [`generated:${BOTH_SIDES}`]: ME,
   });
 });
 
 let logSpy;
 beforeEach(() => { logSpy = jest.spyOn(console, 'log').mockImplementation(() => {}); });
 afterEach(() => logSpy.mockRestore());
+
+// 값에서 id 를 꺼내는 규칙은 하나다 (#1422) — 확인하는 쪽 · 사전 검사 · 워커가 모두 이 함수를 쓴다.
+// 워커가 받던 꼴은 전부 여기서도 id 로 읽혀야 한다: 읽히지 않는 꼴을 워커가 따로 받으면 확인을 지나친 id 가 읽힌다
+describe('attachmentIdOf — 값에서 id 를 꺼내는 한 가지 규칙', () => {
+  const X = '1'.repeat(24);
+  const Y = '2'.repeat(24);
+
+  test.each([
+    ['image', X, X],
+    ['image', { imageId: X }, X],
+    ['image', { _id: X }, X],
+    ['image', { id: X }, X],
+    ['image', { imageId: X, _id: Y }, X],
+    ['video', { videoId: X }, X],
+    ['video', { videoId: X, imageId: Y }, X],
+    ['audio', { audioId: X }, X],
+    ['audio', { audioId: X, imageId: Y }, X],
+  ])('%s 칸의 %j → %s', (type, entry, expected) => {
+    expect(attachmentIdOf(entry, type)).toBe(expected);
+  });
+
+  // 확인하는 쪽과 읽는 쪽이 같은 칸 목록으로 id 를 꺼낸다 (#1422)
+  test.each(['video', 'audio'])('%s 칸에 imageId 로 넣어 보낸 값도 id 로 읽는다 (옛 화면이 보내던 꼴)', (type) => {
+    expect(attachmentIdOf({ imageId: X }, type)).toBe(X);
+  });
+
+  test('다른 종류의 칸 이름은 읽지 않는다 — 이미지 칸의 videoId', () => {
+    expect(attachmentIdOf({ videoId: X }, 'image')).toBeNull();
+    expect(attachmentIdOf({ audioId: X }, 'video')).toBeNull();
+  });
+
+  test.each([null, undefined, '', 0, 7, true, [], [X], {}, { imageId: null }, { imageId: '' }, { url: '/uploads/generated/x.png' }, () => X])(
+    '첨부가 아닌 값 %j → null', (entry) => {
+      for (const type of ['image', 'video', 'audio']) expect(attachmentIdOf(entry, type)).toBeNull();
+    });
+
+  test('id 자리에 객체가 들어 있으면 id 꼴이 아닌 글이 된다 — 확인하는 쪽이 거절하고 읽는 쪽은 찾지 못한다', () => {
+    const id = attachmentIdOf({ imageId: { $ne: null } }, 'image');
+    expect(typeof id).toBe('string');
+    expect(id).not.toMatch(/^[a-f0-9]{24}$/i);
+  });
+
+  test('저장된 입력의 ObjectId 도 읽는다', () => {
+    const mongoose = require('mongoose');
+    const oid = new mongoose.Types.ObjectId(X);
+    expect(attachmentIdOf(oid, 'image')).toBe(X);
+    expect(attachmentIdOf({ videoId: oid }, 'video')).toBe(X);
+  });
+});
+
+describe('attachmentEntriesOf · attachmentIdsOf · referenceImageIdsOf', () => {
+  const X = '1'.repeat(24);
+  const Y = '2'.repeat(24);
+
+  test('additionalParams 가 먼저, 비었으면 최상위. 하나만 와도 배열로', () => {
+    expect(attachmentEntriesOf({ additionalParams: { a: X }, a: Y }, 'a')).toEqual([X]);
+    expect(attachmentEntriesOf({ additionalParams: { a: null }, a: Y }, 'a')).toEqual([Y]);
+    expect(attachmentEntriesOf({ additionalParams: { a: [X, Y] } }, 'a')).toEqual([X, Y]);
+    expect(attachmentEntriesOf({}, 'a')).toEqual([]);
+    expect(attachmentEntriesOf(null, 'a')).toEqual([]);
+  });
+
+  test('칸의 종류로 id 를 꺼내고, 첨부가 아닌 값은 뺀다', () => {
+    const field = { name: 'ref_video', type: 'video' };
+    expect(attachmentIdsOf({ additionalParams: { ref_video: [null, { imageId: X }, {}, { videoId: Y }] } }, field)).toEqual([X, Y]);
+  });
+
+  // 작업 문서의 referenceImages 는 `{ imageId, method, strength }` 하위 문서 배열이다. 그 밖의 꼴은 저장될 때 사라지거나 다른 값이 된다
+  test('참조 이미지 — 저장되는 꼴 `{ imageId }` 만 읽는다', () => {
+    expect(referenceImageIdsOf({ referenceImages: [{ imageId: X }, { imageId: Y, method: 'm', strength: 0.5 }] })).toEqual([X, Y]);
+    expect(referenceImageIdsOf({ referenceImages: [Y, { id: Y }, { _id: Y }, { videoId: Y }, null, {}, [X], 7, { imageId: '' }, { imageId: null }] })).toEqual([]);
+    expect(referenceImageIdsOf({ referenceImages: 'not-a-list' })).toEqual([]);
+    expect(referenceImageIdsOf({ referenceImages: { imageId: X } })).toEqual([]);
+    expect(referenceImageIdsOf(null)).toEqual([]);
+  });
+
+  test('참조 이미지 — 저장된 입력의 ObjectId 도 읽는다', () => {
+    const mongoose = require('mongoose');
+    expect(referenceImageIdsOf({ referenceImages: [{ imageId: new mongoose.Types.ObjectId(X) }] })).toEqual([X]);
+  });
+});
 
 describe('collectAttachmentRefs', () => {
   test('참조 이미지 + 첨부 필드, additionalParams 우선·최상위 대체, 모든 값 모양', () => {
@@ -63,12 +162,22 @@ describe('collectAttachmentRefs', () => {
       voice: [{ audioId: MINE_UP }],
       steps: 8,
     });
-    expect(refs.map((r) => [r.field, r.type, r.id])).toEqual([
-      ['referenceImages', 'image', MINE_UP],
-      ['start_image', 'image', MINE_GEN],
-      ['start_image', 'image', OTHERS],
-      ['ref_video', 'video', MISSING],
-      ['voice', 'audio', MINE_UP],
+    expect(refs.map((r) => [r.reader, r.field, r.type, r.id])).toEqual([
+      ['reference', 'referenceImages', 'image', MINE_UP],
+      ['field', 'start_image', 'image', MINE_GEN],
+      ['field', 'start_image', 'image', OTHERS],
+      ['field', 'ref_video', 'video', MISSING],
+      ['field', 'voice', 'audio', MINE_UP],
+    ]);
+  });
+
+  test('읽는 순서 그대로, 줄이지 않는다 — 같은 것이 두 번 읽히면 두 번 나온다. 이름이 referenceImages 인 칸은 참조 이미지와 따로 읽힌다', () => {
+    const wb = { additionalInputFields: [{ name: 'referenceImages', type: 'image' }, { name: 'start_image', type: 'image' }] };
+    const refs = collectAttachmentRefs(wb, { referenceImages: [{ imageId: MINE_UP }, { imageId: MINE_UP }], additionalParams: { start_image: [MINE_GEN, MINE_UP, MINE_GEN] } });
+    expect(refs.map((r) => [r.reader, r.field, r.id])).toEqual([
+      ['reference', 'referenceImages', MINE_UP], ['reference', 'referenceImages', MINE_UP],
+      ['field', 'referenceImages', MINE_UP], ['field', 'referenceImages', MINE_UP],
+      ['field', 'start_image', MINE_GEN], ['field', 'start_image', MINE_UP], ['field', 'start_image', MINE_GEN],
     ]);
   });
 
@@ -81,7 +190,7 @@ describe('collectAttachmentRefs', () => {
 describe('findUnusableAttachments', () => {
   test('내 업로드·생성물은 통과, 로그는 0건도 남긴다', async () => {
     const out = await findUnusableAttachments({
-      workboard, inputData: { additionalParams: { start_image: [MINE_UP, MINE_GEN] } }, ownerIds: ['me'], label: 't',
+      workboard, inputData: { additionalParams: { start_image: [MINE_UP, MINE_GEN] } }, ownerIds: [ME], label: 't',
     });
     expect(out).toEqual([]);
     expect(logSpy).toHaveBeenCalledWith('[attachmentOwnership] t: asked=2 unusable=0');
@@ -91,7 +200,7 @@ describe('findUnusableAttachments', () => {
     const out = await findUnusableAttachments({
       workboard,
       inputData: { additionalParams: { start_image: [OTHERS], ref_video: [MISSING] }, referenceImages: [{ imageId: '../x' }] },
-      ownerIds: ['me'],
+      ownerIds: [ME],
     });
     expect(out.map((u) => [u.field, u.reason])).toEqual([
       ['referenceImages', 'invalid'],
@@ -102,14 +211,199 @@ describe('findUnusableAttachments', () => {
 
   test('허용 소유자가 여럿이면 그중 하나면 통과 — 공유 프로젝트 소유자 첨부 (#923)', async () => {
     const out = await findUnusableAttachments({
-      workboard, inputData: { start_image: [PROJECT_OWNER_IMG] }, ownerIds: ['me', 'owner'],
+      workboard, inputData: { start_image: [PROJECT_OWNER_IMG] }, ownerIds: [ME, PROJECT_OWNER],
     });
     expect(out).toEqual([]);
+  });
+
+  // 칸의 종류와 id 칸 이름이 어긋난 값도 같은 규칙으로 읽어 확인한다 (#1422)
+  test.each([
+    ['ref_video', 'video', { imageId: OTHERS }],
+    ['ref_video', 'video', [{ imageId: OTHERS }]],
+    ['voice', 'audio', { imageId: OTHERS }],
+    ['ref_video', 'video', { _id: OTHERS }],
+    ['ref_video', 'video', { id: OTHERS }],
+    ['ref_video', 'video', OTHERS],
+  ])('%s(%s) 칸에 남의 미디어를 %j 꼴로 넣어도 거절된다', async (name, type, value) => {
+    const out = await findUnusableAttachments({ workboard, inputData: { additionalParams: { [name]: value } }, ownerIds: [ME] });
+    expect(out.map((u) => [u.field, u.type, u.id, u.reason])).toEqual([[name, type, OTHERS, 'not_owned']]);
   });
 
   test('허용 소유자가 없으면 전부 거절', async () => {
     const out = await findUnusableAttachments({ workboard, inputData: { start_image: [MINE_UP] }, ownerIds: [] });
     expect(out).toHaveLength(1);
+  });
+
+  test.each([
+    ['id 꼴이 아닌 소유자', ['me']],
+    ['배열도 any 도 아닌 값', 'everyone'],
+    ['주지 않음', undefined],
+  ])('허용 소유자가 %s 이면 전부 거절 — 읽는 쪽이 못 읽는 것은 확인도 통과시키지 않는다', async (name, ownerIds) => {
+    const out = await findUnusableAttachments({ workboard, inputData: { start_image: [MINE_UP] }, ownerIds });
+    expect(out.map((u) => u.reason)).toEqual(['not_owned']);
+  });
+
+  test("가리지 않는 범위('any')로 물으면 있는 미디어는 누구 것이든 통과, 없는 것만 걸린다", async () => {
+    const out = await findUnusableAttachments({
+      workboard, inputData: { additionalParams: { start_image: [OTHERS, MINE_UP], ref_video: [MISSING] } }, ownerIds: ANY_OWNER,
+    });
+    expect(out.map((u) => [u.field, u.id, u.reason])).toEqual([['ref_video', MISSING, 'not_found']]);
+  });
+});
+
+// #1422 — 확인과 읽기가 따로 판정하면 어긋나는 자리가 생긴다. 확인은 "읽는 쪽의 조회가 문서를 주는가"로만 판정한다
+describe('확인의 판정 = 읽는 쪽의 조회 결과', () => {
+  const field = { name: 'start_image', type: 'image' };
+  const ids = [MINE_UP, MINE_GEN, OTHERS, MISSING, PROJECT_OWNER_IMG, BOTH_SIDES];
+  const scopes = [[ME], [SOMEONE_ELSE], [ME, PROJECT_OWNER], [PROJECT_OWNER], [], ANY_OWNER];
+
+  test.each(scopes.flatMap((ownerIds) => ids.map((id) => [JSON.stringify(ownerIds), id, ownerIds])))(
+    '범위 %s · id %s — 통과 여부가 조회 결과와 같다', async (name, id, ownerIds) => {
+      const readable = (await loadAttachmentDoc('image', id, ownerIds)) !== null;
+      const unusable = await findUnusableAttachments({ workboard: { additionalInputFields: [field] }, inputData: { start_image: [id] }, ownerIds });
+      expect(unusable.length === 0).toBe(readable);
+    });
+
+  test('같은 id 가 남의 업로드본과 내 생성물에 함께 있으면 — 읽는 쪽이 내 생성물을 주므로 확인도 통과한다', async () => {
+    const doc = await loadAttachmentDoc('image', BOTH_SIDES, [ME]);
+    expect(doc).toMatchObject({ kind: 'generated', userId: ME });
+    expect(await findUnusableAttachments({ workboard, inputData: { start_image: [BOTH_SIDES] }, ownerIds: [ME] })).toEqual([]);
+    // 남의 범위로는 그 사람의 업로드본이 나온다
+    expect(await loadAttachmentDoc('image', BOTH_SIDES, [SOMEONE_ELSE])).toMatchObject({ kind: 'uploaded', userId: SOMEONE_ELSE });
+  });
+
+  test('소스 — 확인은 읽는 쪽의 조회 함수를 부르고, 소유자를 따로 견주지 않는다', () => {
+    const source = require('fs').readFileSync(require.resolve('../services/attachmentOwnership'), 'utf8');
+    const check = source.slice(source.indexOf('async function findUnusableAttachments('), source.indexOf('function resolveAttachmentOwners('));
+    expect(check).toMatch(/await loadAttachmentDoc\(ref\.type, ref\.id, ownerIds\)/);
+    expect(check).not.toMatch(/owners\.has\(|userId/);
+  });
+});
+
+describe('findStoredAttachmentMismatch — 보낸 값과 저장될 값에서 읽히는 첨부', () => {
+  const pairs = (refs) => refs.map(({ field, type, id }) => `${field}:${type}:${id}`);
+  const compare = (inputData, storedInputData, wb = workboard) => findStoredAttachmentMismatch({ workboard: wb, inputData, storedInputData });
+
+  test('같은 첨부가 읽히면 []', () => {
+    const input = { referenceImages: [{ imageId: MINE_UP }], additionalParams: { start_image: [{ imageId: MINE_GEN }], ref_video: OTHERS } };
+    expect(compare(input, JSON.parse(JSON.stringify(input)))).toEqual([]);
+    expect(compare({}, {})).toEqual([]);
+  });
+
+  test('id 의 대소문자는 가리지 않는다 — 저장하면 소문자가 된다', () => {
+    expect(compare({ referenceImages: [{ imageId: MINE_UP.toUpperCase() }] }, { referenceImages: [{ imageId: MINE_UP }] })).toEqual([]);
+  });
+
+  test('보낸 값에서만 읽히는 것 · 저장될 값에서만 읽히는 것을 모두 돌려준다', () => {
+    expect(pairs(compare({ start_image: [{ imageId: MINE_UP }] }, {}))).toEqual([`start_image:image:${MINE_UP}`]);
+    expect(pairs(compare({ referenceImages: { imageId: MINE_UP } }, { referenceImages: [{ imageId: MINE_UP }] }))).toEqual([`referenceImages:image:${MINE_UP}`]);
+    expect(pairs(compare({ additionalParams: { voice: MINE_UP } }, { additionalParams: { voice: MINE_GEN } })))
+      .toEqual([`voice:audio:${MINE_UP}`, `voice:audio:${MINE_GEN}`]);
+  });
+
+  test('같은 id 라도 종류가 다르면 다른 첨부다 — 종류마다 찾는 문서가 다르다', () => {
+    // 보낸 값에서는 영상 칸의 id 로, 저장될 값에서는 참조 이미지의 id 로 읽힌다
+    const sent = { ref_video: [{ videoId: MINE_UP }], referenceImages: { imageId: MINE_UP } };
+    const stored = { referenceImages: [{ imageId: MINE_UP }] };
+    expect(pairs(compare(sent, stored))).toEqual([`ref_video:video:${MINE_UP}`, `referenceImages:image:${MINE_UP}`]);
+  });
+
+  // 읽히는 그대로 견준다 — 읽는 쪽 · 칸 · 순서 · 개수. 모음으로 줄여 견주면 아래 넷이 모두 "같다"가 된다
+  const sides = (refs) => refs.map(({ reader, field, id, side }) => `${reader}:${field}:${id}:${side}`);
+  const TWO_IMAGES = { additionalInputFields: [{ name: 'start_image', type: 'image' }, { name: 'end_image', type: 'image' }] };
+
+  test('한 칸에서 읽히는 순서가 다르면 다르다 — 첫 번째 것만 쓰는 쪽이 있다', () => {
+    const differ = compare({ additionalParams: { start_image: [MINE_UP, MINE_GEN] } }, { additionalParams: { start_image: [MINE_GEN, MINE_UP] } });
+    expect(sides(differ)).toEqual([
+      `field:start_image:${MINE_UP}:sent`, `field:start_image:${MINE_GEN}:sent`,
+      `field:start_image:${MINE_GEN}:stored`, `field:start_image:${MINE_UP}:stored`,
+    ]);
+  });
+
+  test('한 칸에서 읽히는 개수가 다르면 다르다 — 같은 것이 한 번 더 읽혀도', () => {
+    const once = { additionalParams: { start_image: [MINE_UP] } };
+    const twice = { additionalParams: { start_image: [MINE_UP, MINE_UP] } };
+    expect(sides(compare(once, twice))).toEqual([`field:start_image:${MINE_UP}:sent`, `field:start_image:${MINE_UP}:stored`, `field:start_image:${MINE_UP}:stored`]);
+    expect(compare(twice, once)).toHaveLength(3);
+    expect(compare(twice, JSON.parse(JSON.stringify(twice)))).toEqual([]);
+  });
+
+  test('같은 것이 같은 순서로 읽혀도 칸이 다르면 다르다', () => {
+    // 두 칸을 이어 놓으면 양쪽 다 [UP, GEN] 이다 — 칸마다 견주어야 드러난다
+    const sent = { additionalParams: { start_image: [MINE_UP, MINE_GEN] } };
+    const stored = { additionalParams: { start_image: [MINE_UP], end_image: [MINE_GEN] } };
+    expect(sides(compare(sent, stored, TWO_IMAGES))).toEqual([
+      `field:start_image:${MINE_UP}:sent`, `field:start_image:${MINE_GEN}:sent`, `field:start_image:${MINE_UP}:stored`,
+      `field:end_image:${MINE_GEN}:stored`,
+    ]);
+    // 같은 이미지가 두 칸에 있다가 한 칸에서 사라진 것도 같다 — 남은 칸에 같은 id 가 있어도 가려지지 않는다
+    const both = { end_image: MINE_UP, additionalParams: { start_image: MINE_UP } };
+    expect(sides(compare(both, { additionalParams: { start_image: MINE_UP } }, TWO_IMAGES))).toEqual([`field:end_image:${MINE_UP}:sent`]);
+  });
+
+  test('참조 이미지로 읽히는 것과 작업판 칸으로 읽히는 것은 따로 견준다 — 칸 이름이 referenceImages 여도', () => {
+    const wb = { additionalInputFields: [{ name: 'referenceImages', type: 'image' }] };
+    // 보낸 값: 칸으로 한 번. 저장될 값: 참조 이미지로 한 번 + 칸으로 한 번
+    const sent = { referenceImages: { imageId: MINE_UP }, additionalParams: { referenceImages: { imageId: MINE_UP } } };
+    const stored = { referenceImages: [{ imageId: MINE_UP }], additionalParams: { referenceImages: { imageId: MINE_UP } } };
+    expect(sides(compare(sent, stored, wb))).toEqual([`reference:referenceImages:${MINE_UP}:stored`]);
+    // 읽는 쪽이 바뀌기만 해도 다르다 (개수는 같다)
+    const asField = { additionalParams: { referenceImages: [{ imageId: MINE_UP }] } };
+    const asReference = { referenceImages: [{ imageId: MINE_UP }], additionalParams: { referenceImages: [] } };
+    expect(sides(compare(asField, asReference, wb))).toEqual([`field:referenceImages:${MINE_UP}:sent`, `reference:referenceImages:${MINE_UP}:stored`]);
+  });
+
+  test('이름이 같은 칸이 종류만 달라도 종류마다 따로 견준다 — 종류마다 찾는 문서가 다르다', () => {
+    const wb = { additionalInputFields: [{ name: 'clip', type: 'video' }, { name: 'clip', type: 'audio' }] };
+    // 보낸 값에서는 영상 칸으로만, 저장될 값에서는 오디오 칸으로만 읽힌다 (칸 이름 · 순서 · 개수는 같다)
+    const differ = compare({ additionalParams: { clip: { videoId: MINE_UP } } }, { additionalParams: { clip: { audioId: MINE_UP } } }, wb);
+    expect(differ.map(({ field, type, side }) => `${field}:${type}:${side}`)).toEqual(['clip:video:sent', 'clip:audio:stored']);
+  });
+
+  test('첨부 칸이 아닌 칸은 견주지 않는다', () => {
+    expect(compare({ additionalParams: { steps: 20 }, note: 'a' }, { additionalParams: { steps: 30 } })).toEqual([]);
+  });
+
+  test('입력이 없어도 던지지 않는다', () => {
+    expect(compare(undefined, undefined)).toEqual([]);
+    expect(compare(null, { referenceImages: [{ imageId: MINE_UP }] })).toHaveLength(1);
+    expect(findStoredAttachmentMismatch({ workboard: null, inputData: {}, storedInputData: {} })).toEqual([]);
+  });
+
+  test('한 줄 남긴다 — 양쪽 개수와 다른 것의 칸 · 종류 · 어느 쪽인지. id 는 싣지 않는다', () => {
+    const log = jest.spyOn(console, 'log').mockImplementation(() => {});
+    try {
+      findStoredAttachmentMismatch({ workboard, inputData: {}, storedInputData: {}, label: 'shape-check' });
+      findStoredAttachmentMismatch({ workboard, inputData: { start_image: MINE_UP }, storedInputData: { referenceImages: [{ imageId: OTHERS }] }, label: 'shape-check' });
+      const lines = log.mock.calls.map((args) => args.join(' ')).filter((line) => line.includes('shape-check'));
+      expect(lines).toHaveLength(2);
+      expect(lines[0]).toMatch(/sent=0 stored=0 differ=0/);
+      expect(lines[1]).toMatch(/sent=1 stored=1 differ=2/);
+      expect(lines[1]).toMatch(/start_image/);
+      expect(lines[1]).toMatch(/sent/);
+      expect(lines[1]).toMatch(/stored/);
+      expect(lines[1]).not.toContain(MINE_UP);
+      expect(lines[1]).not.toContain(OTHERS);
+    } finally {
+      log.mockRestore();
+    }
+  });
+});
+
+describe('AttachmentRefusedError — 대기열에 넣는 자리의 거절', () => {
+  test('검증 실패(400)이고, 문구에 사유를 싣지 않는다', () => {
+    const error = new AttachmentRefusedError([{ label: '시작 이미지', reason: 'not_owned' }]);
+    expect(error).toBeInstanceOf(Error);
+    expect(error.name).toBe('AttachmentRefusedError');
+    expect(error.status).toBe(400);
+    expect(error.message).toBe('쓸 수 없는 첨부가 있습니다: 시작 이미지');
+  });
+
+  test('들고 가는 것은 칸뿐이다 — id 와 사유는 싣지 않는다', () => {
+    const error = new AttachmentRefusedError([{ field: 'start_image', label: '시작 이미지', type: 'image', id: 'c'.repeat(24), reason: 'not_owned' }]);
+    expect(error.unusable).toEqual([{ field: 'start_image', label: '시작 이미지', type: 'image' }]);
+    expect(describeUnusableAttachments(error.unusable)).toBe(error.message);
+    expect(JSON.stringify({ ...error, message: error.message })).not.toMatch(/not_owned|c{24}/);
   });
 });
 
@@ -122,5 +416,74 @@ describe('describeUnusableAttachments', () => {
     ]);
     expect(message).toBe('쓸 수 없는 첨부가 있습니다: 시작 이미지, 참조 영상');
     expect(message).not.toMatch(/not_|invalid|존재|소유|남의/);
+  });
+});
+
+describe('resolveAttachmentOwners — 대기열에 넣는 작업이 들고 갈 허용 소유자', () => {
+  const U = 'a1'.repeat(12);
+  const P = 'b2'.repeat(12);
+
+  test('정해 주지 않으면 작업 주인 한 사람', () => {
+    expect(resolveAttachmentOwners(undefined, U)).toEqual([U]);
+    expect(resolveAttachmentOwners(null, U)).toEqual([U]);
+    expect(resolveAttachmentOwners([], U)).toEqual([U]);
+    expect(resolveAttachmentOwners('everyone', U)).toEqual([U]);
+    expect(resolveAttachmentOwners({ $ne: null }, U)).toEqual([U]);
+  });
+
+  test('정해 준 범위 — id 꼴인 것만, 겹치지 않게', () => {
+    expect(resolveAttachmentOwners([U, P, U, 'x', null, { $ne: 1 }], U)).toEqual([U, P]);
+  });
+
+  test("관리자가 넣는 작업은 가리지 않는다 ('any') — 정확히 그 값일 때만", () => {
+    expect(resolveAttachmentOwners(ANY_OWNER, U)).toBe(ANY_OWNER);
+    expect(resolveAttachmentOwners(['any'], U)).toEqual([U]);
+    expect(resolveAttachmentOwners('ANY', U)).toEqual([U]);
+  });
+});
+
+describe('loadAttachmentDoc — 파일을 읽기 직전의 조회', () => {
+  const ME = 'a1'.repeat(12);
+  const SOMEONE = 'c3'.repeat(12);
+  const MY_VIDEO = '4'.repeat(24);
+  const THEIR_VIDEO = '5'.repeat(24);
+  beforeAll(() => {
+    Object.assign(mediaModels.__owners, { [`uploaded:${MY_VIDEO}`]: ME, [`generated:${THEIR_VIDEO}`]: SOMEONE });
+  });
+  beforeEach(() => {
+    for (const group of [mediaModels.UPLOADED_MEDIA_MODELS_BY_TYPE, mediaModels.GENERATED_MEDIA_MODELS_BY_TYPE]) {
+      for (const model of Object.values(group)) model.findOne.mockClear();
+    }
+  });
+
+  test('허용된 소유자의 미디어면 문서를 준다', async () => {
+    expect((await loadAttachmentDoc('video', MY_VIDEO, [ME]))._id).toBe(MY_VIDEO);
+    expect((await loadAttachmentDoc('video', THEIR_VIDEO, [ME, SOMEONE]))._id).toBe(THEIR_VIDEO);
+  });
+
+  test('남의 미디어는 없는 것과 같다 — 조회 조건에 소유자가 들어간다', async () => {
+    expect(await loadAttachmentDoc('video', THEIR_VIDEO, [ME])).toBeNull();
+    const query = mediaModels.UPLOADED_MEDIA_MODELS_BY_TYPE.video.findOne.mock.calls[0][0];
+    expect(query).toEqual({ _id: THEIR_VIDEO, userId: { $in: [ME] } });
+  });
+
+  test("가리지 않는 작업('any')은 소유자 조건 없이 찾는다", async () => {
+    expect((await loadAttachmentDoc('video', THEIR_VIDEO, ANY_OWNER))._id).toBe(THEIR_VIDEO);
+    expect(mediaModels.GENERATED_MEDIA_MODELS_BY_TYPE.video.findOne.mock.calls[0][0]).toEqual({ _id: THEIR_VIDEO });
+  });
+
+  test.each([
+    ['id 꼴이 아닌 값', 'video', '../x', [ME]],
+    ['객체', 'video', { $ne: null }, [ME]],
+    ['빈 값', 'video', '', [ME]],
+    ['모르는 종류', 'document', MY_VIDEO, [ME]],
+    ['허용 소유자 없음', 'video', MY_VIDEO, []],
+    ['허용 소유자가 id 꼴이 아님', 'video', MY_VIDEO, ['me', { $ne: null }]],
+    ['허용 소유자가 배열도 any 도 아님', 'video', MY_VIDEO, 'everyone'],
+  ])('%s → 조회하지 않고 null', async (name, type, id, owners) => {
+    expect(await loadAttachmentDoc(type, id, owners)).toBeNull();
+    for (const group of [mediaModels.UPLOADED_MEDIA_MODELS_BY_TYPE, mediaModels.GENERATED_MEDIA_MODELS_BY_TYPE]) {
+      for (const model of Object.values(group)) expect(model.findOne).not.toHaveBeenCalled();
+    }
   });
 });

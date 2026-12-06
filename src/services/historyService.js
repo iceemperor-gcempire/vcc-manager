@@ -98,6 +98,15 @@ async function create(Model, fields, ctx) {
 }
 
 /**
+ * 그 값으로 원본을 만들면 저장될 꼴 — 스키마에 맞춰 바꿔 보기만 한다. 저장하지 않고, 히스토리 줄도 쓰지 않는다.
+ * 저장하기 전에 "보낸 값과 저장될 값에서 같은 것이 읽히는가"를 볼 때 쓴다 (#1422). create 와 같은 길(모델의 생성자)로 바꾸므로
+ * 실제로 저장되는 꼴과 같다. 값이 스키마에 맞지 않아도 던지지 않는다 — 받을지 말지는 create 의 검증이 정한다
+ */
+function storedFormOf(Model, fields) {
+  return new Model(fields).toObject();
+}
+
+/**
  * 지우려는 원본의 id 를 미리 읽어 둔다 (조건으로 묶어 지우는 삭제용). 읽지 못해도 던지지 않는다 —
  * 히스토리 때문에 삭제가 실패하지 않는다. 남은 줄은 원본 없는 줄이라 해가 없고 맞추기가 지운다.
  */
@@ -446,4 +455,4 @@ async function ensureBuilt({ log = console.log, now = new Date() } = {}) {
   return { ran: 'recent', complete: isComplete(results), results };
 }
 
-module.exports = { create, record, forget, forgetEntries, refresh, reconcile, rebuild, ensureBuilt, requireFullRebuild, idsOf, ORPHAN_GRACE_MS, RECENT_CHECK_MS, ROW_VERSION };
+module.exports = { create, storedFormOf, record, forget, forgetEntries, refresh, reconcile, rebuild, ensureBuilt, requireFullRebuild, idsOf, ORPHAN_GRACE_MS, RECENT_CHECK_MS, ROW_VERSION };

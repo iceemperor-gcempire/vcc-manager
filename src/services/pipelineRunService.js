@@ -23,7 +23,7 @@ const {
 } = require('./containerDocAccess');
 const { findDefinitionMismatch } = require('../utils/runSteps');
 const { MEDIA_FIELD_TYPES } = require('../utils/sequenceSteps');
-const { findUnusableAttachments, describeUnusableAttachments } = require('./attachmentOwnership');
+const { ANY_OWNER, attachmentIdOf, findUnusableAttachments, describeUnusableAttachments } = require('./attachmentOwnership');
 const { findModelFolderViolation } = require('./modelFolderGuard');
 const { IMAGE_ONLY_REQUEST, isPromptEnhanceOn, findPromptEnhanceProblem } = require('../utils/promptEnhance');
 const { findLoraFolderViolation, findLoraFieldViolation } = require('./loraFolderGuard');
@@ -133,7 +133,7 @@ function extractOpt(v) {
   return v && typeof v === 'object' && v.value !== undefined ? v.value : v;
 }
 
-// image 타입 필드 값에서 imageId 목록 추출 — id 문자열/배열, {imageId} 객체 배열 모두 유연 처리.
+// image 타입 필드 값에서 imageId 목록 추출 — id 문자열/배열, {imageId} 객체 배열 모두 받는다.
 // (buildStepInput 은 {imageId} 객체 배열, 프론트 사전입력은 id 배열일 수 있음)
 function collectImageIds(inputData, imageFieldNames) {
   const ids = [];
@@ -141,9 +141,9 @@ function collectImageIds(inputData, imageFieldNames) {
     const v = inputData?.[fname];
     const arr = Array.isArray(v) ? v : (v ? [v] : []);
     for (const it of arr) {
-      if (!it) continue;
-      const id = typeof it === 'object' ? (it.imageId || it._id || it.id) : it;
-      if (id) ids.push(String(id));
+      // 값에서 id 를 꺼내는 규칙은 attachmentOwnership 한 곳에 있다 (#1422)
+      const id = attachmentIdOf(it, 'image');
+      if (id) ids.push(id);
     }
   }
   return ids;
@@ -403,10 +403,13 @@ async function runImageStep(userId, run, step, inputData, ctx = {}) {
 
   // 첨부 참조 검증 (#959) — 실행 경로는 /jobs/generate 를 거치지 않으므로 같은 규칙을 여기서 적용한다.
   // 허용 소유자는 실행 종류가 정한다: 파이프라인은 실행자 + 프로젝트 소유자(#923), 작업 절차는 실행자.
+  // 같은 범위를 대기열에 넣을 때도 넘긴다 — 워커가 파일을 읽기 직전에 이 범위로 다시 확인한다 (#1422)
+  let attachmentOwnerIds = ANY_OWNER;
   if (!viewer.isAdmin) {
     const docs = ctx.docs || createProjectDocSource({ viewer, project: ctx.project });
+    attachmentOwnerIds = docs.attachmentOwnerIds();
     const unusable = await findUnusableAttachments({
-      workboard, inputData: jobInput, ownerIds: docs.attachmentOwnerIds(), label: `step${step.workboardId}`,
+      workboard, inputData: jobInput, ownerIds: attachmentOwnerIds, label: `step${step.workboardId}`,
     });
     if (unusable.length > 0) throw new Error(describeUnusableAttachments(unusable));
   }
@@ -421,7 +424,7 @@ async function runImageStep(userId, run, step, inputData, ctx = {}) {
   if (valueViolation) throw new Error(valueViolation);
 
   // queueService 의 addImageGenerationJob 재사용
-  const job = await queueService.addImageGenerationJob(userId, workboard._id, jobInput, ctx.jobMarker || {});
+  const job = await queueService.addImageGenerationJob(userId, workboard._id, jobInput, { ...(ctx.jobMarker || {}), attachmentOwnerIds });
 
   // 폴링 — 완료까지 대기 (최대 10분)
   const start = Date.now();

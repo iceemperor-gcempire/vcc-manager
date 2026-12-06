@@ -42,6 +42,8 @@ jest.mock('../services/containerDocAccess', () => {
   };
 });
 jest.mock('../services/attachmentOwnership', () => ({
+  // 소유 확인만 흉내 낸다 — 값에서 id 를 꺼내는 함수 등 나머지는 실제 것을 쓴다 (#1422)
+  ...jest.requireActual('../services/attachmentOwnership'),
   findUnusableAttachments: jest.fn(async () => []),
   describeUnusableAttachments: jest.fn((list) => `쓸 수 없는 첨부가 있습니다: ${list.map((u) => u.label).join(', ')}`),
 }));
@@ -165,7 +167,8 @@ describe('processSequenceRun', () => {
     expect(String(workboardId)).toBe(WB_IMAGE);
     expect(input.prompt).toBe('생성된 프롬프트'); // 앞 단계 결과 자동 주입
     expect(input.seed).toBe(7); // 사전 입력은 정의에서
-    expect(marker).toEqual({ sequenceRunId: 'run1' });
+    // 소속 표시와 함께, 첨부를 쓸 수 있는 소유자(작업 절차는 실행자 한 사람)를 넘긴다 (#1422)
+    expect(marker).toEqual({ sequenceRunId: 'run1', attachmentOwnerIds: ['u1'] });
     expect(run.steps[1].output).toEqual({ type: 'image', imageIds: ['img1'] });
   });
 

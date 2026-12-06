@@ -19,7 +19,8 @@ jest.mock('bull', () => jest.fn(() => mockQueue));
 jest.mock('redis', () => ({ createClient: () => ({ connect: async () => {}, on: () => {} }) }));
 jest.mock('../models/Workboard', () => ({ findById: jest.fn() }));
 jest.mock('../models/ImageGenerationJob', () => {
-  const ctor = jest.fn();
+  // 저장될 꼴은 보낸 그대로라고 친다 — 저장하며 꼴이 바뀌는 경우는 queueAttachmentOwners.test.js 가 실제 스키마로 본다 (#1422)
+  const ctor = jest.fn(function construct(fields) { this.toObject = () => ({ ...fields }); });
   ctor.savedSnapshots = [];
   // 작업은 히스토리 서비스를 거쳐 Model.create 로 만든다 (#1348). id 는 등록하는 쪽이 먼저 정해 넘긴다
   ctor.create = jest.fn(async (fields) => {

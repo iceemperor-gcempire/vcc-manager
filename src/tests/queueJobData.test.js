@@ -17,7 +17,8 @@ jest.mock('redis', () => ({ createClient: () => ({ connect: async () => {}, on: 
 jest.mock('../models/Workboard', () => ({ findById: jest.fn() }));
 jest.mock('../models/Server', () => ({ findById: jest.fn() }));
 jest.mock('../models/ImageGenerationJob', () => {
-  const ctor = jest.fn();
+  // 저장될 꼴은 보낸 그대로라고 친다 — 저장하며 꼴이 바뀌는 경우는 queueAttachmentOwners.test.js 가 실제 스키마로 본다 (#1422)
+  const ctor = jest.fn(function construct(fields) { this.toObject = () => ({ ...fields }); });
   ctor.create = jest.fn(async (fields) => ({ ...fields, status: 'pending', save: jest.fn() }));
   ctor.transitionStatus = jest.fn(async () => ({ status: 'processing' }));
   ctor.updateOne = jest.fn(async () => ({ modifiedCount: 1 }));

@@ -17,12 +17,13 @@ const ImageGenerationJob = require('../models/ImageGenerationJob');
 const GeneratedImage = require('../models/GeneratedImage');
 const GeneratedVideo = require('../models/GeneratedVideo');
 const GeneratedAudio = require('../models/GeneratedAudio');
-const UploadedImage = require('../models/UploadedImage');
-const UploadedVideo = require('../models/UploadedVideo');
-const UploadedAudio = require('../models/UploadedAudio');
 const { DEFAULT_IMAGE_SIZE, getFieldValueByRole, getImageSizeValue, getModelValue, getNegativePromptValue } = require('../utils/customFieldHelpers');
 const { FIELD_ROLES, WELL_KNOWN_FIELD_NAME_TO_ROLE } = require('../constants/fieldRoles');
 const { resolveJobConnection } = require('./jobConnection');
+const {
+  ANY_OWNER, attachmentIdsOf, referenceImageIdsOf, loadAttachmentDoc,
+  findUnusableAttachments, findStoredAttachmentMismatch, resolveAttachmentOwners, AttachmentRefusedError,
+} = require('./attachmentOwnership');
 const { jsonErrorPlace } = require('../utils/outsideText');
 const { describeConnectionTarget, parseRedisUrl } = require('../utils/connectionTarget');
 const { errorMessage, logError, logFields, val } = require('../utils/logError');
@@ -188,10 +189,11 @@ const resolveServiceKey = (workboardData) => {
   return { key: `${serverType}:${outputFormat}`, serverType, outputFormat };
 };
 
-async function handleGeminiImage({ workboardData, inputData, job, signal }) {
+async function handleGeminiImage({ workboardData, inputData, job, signal, attachmentOwners }) {
   const geminiImages = await loadImageInputs(
     workboardData.additionalInputFields || [],
-    inputData
+    inputData,
+    attachmentOwners
   );
   job.progress(20);
 
@@ -324,7 +326,7 @@ async function handleOpenAIImage({ workboardData, inputData, job, signal }) {
   };
 }
 
-async function handleComfyUIWorkflow({ workboardData, inputData, job, jobId, signal }) {
+async function handleComfyUIWorkflow({ workboardData, inputData, job, jobId, signal, attachmentOwners }) {
   // 미첨부 시 입력 슬롯이 통째로 제거되는 필드 (#771 `_vcc.omitInputsUnless`).
   // 이 필드들은 흰 PNG 를 올려도 모델에 도달하지 않으므로 업로드 자체를 건너뛴다 (#786).
   const omitConditionedFields = new Set(getOmitConditionedFieldNames(workboardData.workflowData));
@@ -333,19 +335,22 @@ async function handleComfyUIWorkflow({ workboardData, inputData, job, jobId, sig
     workboardData.serverUrl,
     workboardData.additionalInputFields || [],
     inputData,
+    attachmentOwners,
     omitConditionedFields
   );
   // 비디오 필드도 같은 필드명→ComfyUI 파일명 맵에 합류 (#753)
   const uploadedVideoMap = await uploadVideoFieldsToComfyUI(
     workboardData.serverUrl,
     workboardData.additionalInputFields || [],
-    inputData
+    inputData,
+    attachmentOwners
   );
   // 오디오 필드도 동일 (#772)
   const uploadedAudioMap = await uploadAudioFieldsToComfyUI(
     workboardData.serverUrl,
     workboardData.additionalInputFields || [],
-    inputData
+    inputData,
+    attachmentOwners
   );
   Object.assign(uploadedImageMap, uploadedVideoMap, uploadedAudioMap);
   job.progress(15);
@@ -492,7 +497,11 @@ const processImageGeneration = async (job) => {
     }
     console.log(`[dispatch] job ${val(jobId)} → ${val(key)}`);
 
-    const generationResult = await handler({ workboardData, inputData, job, jobId, signal: aborter.signal });
+    // 첨부를 읽을 수 있는 소유자 — 대기열에 넣을 때 정한 범위다 (#1422). 처리기는 파일을 읽기 직전에 이 범위로 다시 확인한다.
+    // 이 변경 전에 대기열에 들어간 작업에는 이 값이 없다 — 그런 작업은 작업 주인의 미디어만 읽는다
+    const attachmentOwners = resolveAttachmentOwners(job.data.attachmentOwnerIds, inputData?.userId);
+
+    const generationResult = await handler({ workboardData, inputData, job, jobId, signal: aborter.signal, attachmentOwners });
 
     // 취소 체크포인트 2 — 결과 저장 전. 생성은 이미 끝났지만 취소된 잡의 결과는 버린다 (#521)
     if (await isJobCancelled(jobId)) {
@@ -599,36 +608,12 @@ const buildGeminiPrompt = (inputData, workboard) => {
   return segments.filter(Boolean).join('\n\n');
 };
 
-const findImageDocumentById = async (imageId) => {
-  let imageDoc = await GeneratedImage.findById(imageId);
-  if (!imageDoc) {
-    imageDoc = await UploadedImage.findById(imageId);
-  }
-  return imageDoc;
-};
-
-// 비디오 참조 조회 (#753) — 업로드본 우선, 생성물(GeneratedVideo)도 참조로 재활용 가능
-const findVideoDocumentById = async (videoId) => {
-  let videoDoc = await UploadedVideo.findById(videoId);
-  if (!videoDoc) {
-    videoDoc = await GeneratedVideo.findById(videoId);
-  }
-  return videoDoc;
-};
-
-// 오디오 참조 조회 (#841) — 비디오와 같은 순서. 만든 곡(GeneratedAudio)을 R2V 참조 오디오로 재활용
-const findAudioDocumentById = async (audioId) => {
-  let audioDoc = await UploadedAudio.findById(audioId);
-  if (!audioDoc) {
-    audioDoc = await GeneratedAudio.findById(audioId);
-  }
-  return audioDoc;
-};
-
-const loadImageInput = async (imageId) => {
+// 첨부 문서는 attachmentOwnership 의 loadAttachmentDoc 으로만 찾는다 (#1422) — 허용된 소유자의 미디어일 때만 문서가 나온다.
+// 값에서 id 를 꺼내는 것도 그쪽 함수로만 한다 — 여기서 따로 꺼내면 확인한 것과 읽는 것이 어긋난다
+const loadImageInput = async (imageId, owners) => {
   if (!imageId) return null;
 
-  const imageDoc = await findImageDocumentById(imageId);
+  const imageDoc = await loadAttachmentDoc('image', imageId, owners);
   if (!imageDoc?.path || !fs.existsSync(imageDoc.path)) {
     return null;
   }
@@ -641,28 +626,21 @@ const loadImageInput = async (imageId) => {
   };
 };
 
-const loadImageInputs = async (additionalInputFields, inputData) => {
+const loadImageInputs = async (additionalInputFields, inputData, owners) => {
   const loadedImages = [];
 
-  // role 기반 lookup 은 workboard 전체가 필요한데 여기선 fields 만 받음 — 호환성 위해 직접 access.
-  // 모든 호출처가 inputData.referenceImages 를 사용 중이므로 fallback 만 유지.
-  if (Array.isArray(inputData.referenceImages)) {
-    for (const referenceImage of inputData.referenceImages) {
-      const loaded = await loadImageInput(referenceImage?.imageId);
-      if (loaded) {
-        loadedImages.push(loaded);
-      }
+  // 참조 이미지 — 모든 호출처가 inputData.referenceImages 를 쓴다
+  for (const imageId of referenceImageIdsOf(inputData)) {
+    const loaded = await loadImageInput(imageId, owners);
+    if (loaded) {
+      loadedImages.push(loaded);
     }
   }
 
   const imageFields = (additionalInputFields || []).filter((field) => field.type === 'image');
   for (const field of imageFields) {
-    let fieldValue = inputData.additionalParams?.[field.name] || inputData[field.name];
-    if (!fieldValue) continue;
-
-    const values = Array.isArray(fieldValue) ? fieldValue : [fieldValue];
-    for (const entry of values) {
-      const loaded = await loadImageInput(entry?.imageId || entry);
+    for (const imageId of attachmentIdsOf(inputData, field)) {
+      const loaded = await loadImageInput(imageId, owners);
       if (loaded) {
         loadedImages.push(loaded);
       }
@@ -703,7 +681,7 @@ const uploadBlankWhitePngToComfyUI = async (serverUrl, cache) => {
 };
 
 // 이미지 타입 필드들을 ComfyUI에 업로드하고 파일명 맵 반환
-const uploadImageFieldsToComfyUI = async (serverUrl, additionalInputFields, inputData, omitConditionedFields = new Set()) => {
+const uploadImageFieldsToComfyUI = async (serverUrl, additionalInputFields, inputData, owners, omitConditionedFields = new Set()) => {
   const uploadedImageMap = {};
   const blankCache = {};
 
@@ -716,14 +694,8 @@ const uploadImageFieldsToComfyUI = async (serverUrl, additionalInputFields, inpu
 
   for (const field of imageFields) {
     const fieldName = field.name;
-    let fieldValue = inputData.additionalParams?.[fieldName] || inputData[fieldName];
-
-    // 배열인 경우 첫 번째 이미지만 사용 (단일 이미지 필드)
-    if (Array.isArray(fieldValue)) {
-      fieldValue = fieldValue.length > 0 ? fieldValue[0] : null;
-    }
-
-    const imageId = fieldValue ? (fieldValue.imageId || fieldValue) : null;
+    // 여러 개가 와도 첫 번째 이미지만 사용 (단일 이미지 필드)
+    const [imageId] = attachmentIdsOf(inputData, field);
 
     // 미첨부 / imageId 부재 시 흰색 1024x1024 PNG 자동 주입 (#230)
     if (!imageId) {
@@ -749,8 +721,8 @@ const uploadImageFieldsToComfyUI = async (serverUrl, additionalInputFields, inpu
     try {
       console.log(`🔍 Looking up image for field "${val(fieldName)}": ${val(imageId)}`);
 
-      // 이미지 정보 조회 (GeneratedImage 또는 UploadedImage)
-      const imageDoc = await findImageDocumentById(imageId);
+      // 이미지 정보 조회 (업로드본 또는 생성물) — 허용된 소유자의 것일 때만 나온다
+      const imageDoc = await loadAttachmentDoc('image', imageId, owners);
 
       if (!imageDoc) {
         console.warn(`⚠️ Image not found for field "${val(fieldName)}": ${val(imageId)}`);
@@ -784,28 +756,22 @@ const uploadImageFieldsToComfyUI = async (serverUrl, additionalInputFields, inpu
 
 // 비디오 타입 필드를 ComfyUI 에 업로드 (#753) — 이미지와 동일한 필드명→파일명 맵 관례.
 // 빈 필드에 대한 플레이스홀더 주입(흰 PNG 류)은 없음 — 비디오 필드는 required 로 쓰는 것을 전제.
-const uploadVideoFieldsToComfyUI = async (serverUrl, additionalInputFields, inputData) => {
+const uploadVideoFieldsToComfyUI = async (serverUrl, additionalInputFields, inputData, owners) => {
   const uploadedVideoMap = {};
 
   const videoFields = (additionalInputFields || []).filter(field => field.type === 'video');
 
   for (const field of videoFields) {
     const fieldName = field.name;
-    let fieldValue = inputData.additionalParams?.[fieldName] || inputData[fieldName];
-
-    // 배열인 경우 첫 번째 비디오만 사용 (이미지 필드와 동일 관례)
-    if (Array.isArray(fieldValue)) {
-      fieldValue = fieldValue.length > 0 ? fieldValue[0] : null;
-    }
-
-    const videoId = fieldValue ? (fieldValue.videoId || fieldValue.imageId || fieldValue) : null;
+    // 여러 개가 와도 첫 번째 비디오만 사용 (이미지 필드와 동일 관례)
+    const [videoId] = attachmentIdsOf(inputData, field);
     if (!videoId) {
       console.warn(`⚠️ Video field "${val(fieldName)}" has no video attached`);
       continue;
     }
 
     try {
-      const videoDoc = await findVideoDocumentById(videoId);
+      const videoDoc = await loadAttachmentDoc('video', videoId, owners);
       if (!videoDoc?.path || !fs.existsSync(videoDoc.path)) {
         console.warn(`⚠️ Video not found for field "${val(fieldName)}": ${val(videoId)}`);
         continue;
@@ -835,28 +801,22 @@ const uploadVideoFieldsToComfyUI = async (serverUrl, additionalInputFields, inpu
 // ComfyUI `/upload/image` 는 input 디렉토리에 저장하는 범용 엔드포인트라 오디오도 같은 경로를 쓴다.
 // 미첨부 시 대체 파일 주입은 없다 — 빈 오디오를 넣으면 모델이 무음을 참조로 인식하므로,
 // 미첨부는 `_vcc.omitInputsUnless` (#771) 로 입력 키를 제거하는 것이 올바른 처리다.
-const uploadAudioFieldsToComfyUI = async (serverUrl, additionalInputFields, inputData) => {
+const uploadAudioFieldsToComfyUI = async (serverUrl, additionalInputFields, inputData, owners) => {
   const uploadedAudioMap = {};
 
   const audioFields = (additionalInputFields || []).filter(field => field.type === 'audio');
 
   for (const field of audioFields) {
     const fieldName = field.name;
-    let fieldValue = inputData.additionalParams?.[fieldName] || inputData[fieldName];
-
-    // 배열인 경우 첫 번째 오디오만 사용 (이미지·비디오 필드와 동일 관례)
-    if (Array.isArray(fieldValue)) {
-      fieldValue = fieldValue.length > 0 ? fieldValue[0] : null;
-    }
-
-    const audioId = fieldValue ? (fieldValue.audioId || fieldValue.imageId || fieldValue) : null;
+    // 여러 개가 와도 첫 번째 오디오만 사용 (이미지·비디오 필드와 동일 관례)
+    const [audioId] = attachmentIdsOf(inputData, field);
     if (!audioId) {
       console.warn(`⚠️ Audio field "${val(fieldName)}" has no audio attached`);
       continue;
     }
 
     try {
-      const audioDoc = await findAudioDocumentById(audioId);
+      const audioDoc = await loadAttachmentDoc('audio', audioId, owners);
       if (!audioDoc?.path || !fs.existsSync(audioDoc.path)) {
         console.warn(`⚠️ Audio not found for field "${val(fieldName)}": ${val(audioId)}`);
         continue;
@@ -1433,6 +1393,22 @@ const addImageGenerationJob = async (userId, workboardId, inputData, marker = {}
     if (!workboard || !workboard.isActive) {
       throw new Error('Workboard not found or inactive');
     }
+
+    // 첨부를 쓸 수 있는 소유자 (#1422). 작업을 만드는 길이 여럿이라(생성 · 재시도 · 파이프라인 · 작업 절차 · 채팅 도구) 각자 확인하고 오지만,
+    // 모두가 지나는 이 자리에서 **대기열에 들어갈 그 입력으로** 한 번 더 확인한다 — 확인을 빠뜨린 길이 생겨도 남의 미디어가 실행되지 않는다.
+    // 호출하는 쪽이 범위를 정해 주지 않으면 작업 주인 한 사람이다. 관리자가 넣는 작업만 가리지 않는다
+    const attachmentOwners = resolveAttachmentOwners(marker.attachmentOwnerIds, userId);
+    if (attachmentOwners !== ANY_OWNER) {
+      const unusable = await findUnusableAttachments({ workboard, inputData, ownerIds: attachmentOwners, label: 'enqueue' });
+      if (unusable.length > 0) throw new AttachmentRefusedError(unusable);
+    }
+
+    // 저장될 값과 견준다 (#1422). 작업 입력은 저장될 때 스키마에 맞춰 꼴이 바뀐다 — 워커는 여기서 넣는 값을, 재시도 · 계속하기는 저장된 값을 읽으므로
+    // 두 값에서 읽히는 첨부가 다르면 위에서 확인한 것과 다른 것이 나중에 실행된다. 꼴마다 규칙을 두지 않고, 실제 스키마로 바꿔 본 값과 견주어
+    // 다르면 받지 않는다. 소유가 아니라 꼴의 문제라 관리자가 넣는 작업도 같다
+    const storedInputData = require('./historyService').storedFormOf(ImageGenerationJob, { userId, workboardId, inputData }).inputData;
+    const mismatched = findStoredAttachmentMismatch({ workboard, inputData, storedInputData, label: 'enqueue-shape' });
+    if (mismatched.length > 0) throw new AttachmentRefusedError(mismatched);
     
     // 대기열 항목의 id 를 작업 id 로 정해 **등록 전에** 적어 둔다 (#1333).
     // 등록한 뒤에 받아 적으면, 그 사이 워커가 가져간 작업을 "대기열 번호 없는 대기 작업"으로 보고 지울 수 있다
@@ -1463,7 +1439,9 @@ const addImageGenerationJob = async (userId, workboardId, inputData, marker = {}
       inputData: {
         ...inputData,
         userId
-      }
+      },
+      // 워커가 첨부 파일을 읽기 직전에 이 범위로 다시 확인한다 (#1422). 입력(inputData)과 따로 둔다 — 입력은 사용자가 보낸 것이다
+      attachmentOwnerIds: attachmentOwners
     }, {
       priority: inputData.priority || 0,
       jobId: job.queueJobId
@@ -1626,6 +1604,8 @@ module.exports = {
   abortActiveJob,
   claimStart, // 테스트용 (#1333)
   processImageGeneration, // 테스트용 (#1333)
+  // 테스트용 (#1422) — 워커가 첨부 파일을 읽는 자리. 허용된 소유자의 미디어만 읽는지 본다
+  attachmentReaders: { loadImageInputs, uploadImageFieldsToComfyUI, uploadVideoFieldsToComfyUI, uploadAudioFieldsToComfyUI },
   closeQueues,
   clearImageGenerationQueue,
   imageGenerationQueue
