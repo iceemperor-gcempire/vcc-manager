@@ -49,7 +49,7 @@ beforeEach(() => {
 
 test('판이 주어지면 판의 폴더·종류 제한을 쓰고, 클라이언트가 보낸 종류는 무시한다', async () => {
   Workboard.findById.mockResolvedValue({
-    _id: WB, outputFormat: 'image', workflowData: '{}', additionalInputFields: [],
+    _id: WB, serverId: SERVER, outputFormat: 'image', workflowData: '{}', additionalInputFields: [],
     allowedModelTypes: ['Krea 2'], allowedModelFolders: ['Krea2/'], modelExposurePolicy: 'full',
   });
   const res = await request(app()).get(`/api/servers/${SERVER}/models`)
@@ -64,7 +64,7 @@ test('판이 주어지면 판의 폴더·종류 제한을 쓰고, 클라이언�
 
 test('판의 종류 제한이 비면 클라이언트 값이 있어도 종류로 거르지 않는다', async () => {
   Workboard.findById.mockResolvedValue({
-    _id: WB, outputFormat: 'image', workflowData: '{}', additionalInputFields: [],
+    _id: WB, serverId: SERVER, outputFormat: 'image', workflowData: '{}', additionalInputFields: [],
     allowedModelTypes: [], allowedModelFolders: ['qwen/'], modelExposurePolicy: 'full',
   });
   await request(app()).get(`/api/servers/${SERVER}/models`)
@@ -72,7 +72,9 @@ test('판의 종류 제한이 비면 클라이언트 값이 있어도 종류로 
   expect(modelMetadataService.searchServerModels.mock.calls[0][1].allowedBaseModels).toEqual([]);
 });
 
-test('판이 없으면 예전처럼 쿼리의 종류 제한을 쓰고, 폴더 제한은 없다', async () => {
+// 판 없이 읽는 것은 관리자다 (#1431) — 관리 화면 · 작업판 편집기
+test('관리자가 판 없이 읽으면 쿼리의 종류 제한을 쓰고, 폴더 제한은 없다', async () => {
+  mockIsAdmin = true;
   const res = await request(app()).get(`/api/servers/${SERVER}/models`)
     .query({ detailed: 'true', allowedBaseModels: 'Illustrious' });
   const opts = modelMetadataService.searchServerModels.mock.calls[0][1];
@@ -84,7 +86,7 @@ test('판이 없으면 예전처럼 쿼리의 종류 제한을 쓰고, 폴더 �
 // LoRA 선택 목록의 판 제한 (#1099) — GET /api/servers/:id/loras?workboardId=…
 test('LoRA 목록: 판이 주어지면 판의 LoRA 폴더 제한을 적용하고 응답에 싣는다', async () => {
   Workboard.findById.mockResolvedValue({
-    _id: WB, allowedLoraFolders: ['style/openmoss/'], loraExposurePolicy: 'full',
+    _id: WB, serverId: SERVER, allowedLoraFolders: ['style/openmoss/'], loraExposurePolicy: 'full',
   });
   const res = await request(app()).get(`/api/servers/${SERVER}/loras`).query({ workboardId: WB });
   expect(res.status).toBe(200);
@@ -96,7 +98,7 @@ test('LoRA 목록: 판이 주어지면 판의 LoRA 폴더 제한을 적용하고
 
 test('LoRA 목록: 노출 목록과 함께 넘기고, 제한이 없는 판은 빈 폴더 목록', async () => {
   Workboard.findById.mockResolvedValue({
-    _id: WB, loraExposurePolicy: 'whitelist', loraWhitelist: ['style\\openmoss\\a.safetensors'],
+    _id: WB, serverId: SERVER, loraExposurePolicy: 'whitelist', loraWhitelist: ['style\\openmoss\\a.safetensors'],
   });
   const res = await request(app()).get(`/api/servers/${SERVER}/loras`).query({ workboardId: WB });
   const opts = loraMetadataService.searchServerLoras.mock.calls[0][1];
@@ -107,6 +109,7 @@ test('LoRA 목록: 노출 목록과 함께 넘기고, 제한이 없는 판은 �
 
 // 작업판 편집의 기본값 선택기 (#1172) — 판을 저장하기 전에도 편집 중인 허용 폴더로 거른다
 test('판 없이 폴더를 보내면 저장 규칙으로 정규화해 모델 목록을 거른다', async () => {
+  mockIsAdmin = true;
   const res = await request(app()).get(`/api/servers/${SERVER}/models`)
     .query({ detailed: 'true', allowedFolders: ['Qwen\\', 'qwen/', 'krea2'] });
   expect(res.status).toBe(200);
@@ -116,13 +119,14 @@ test('판 없이 폴더를 보내면 저장 규칙으로 정규화해 모델 목
 });
 
 test('폴더 하나만 보내도(배열 아님) 거른다', async () => {
+  mockIsAdmin = true;
   await request(app()).get(`/api/servers/${SERVER}/models`).query({ detailed: 'true', allowedFolders: 'minimax' });
   expect(modelMetadataService.searchServerModels.mock.calls[0][1].allowedFolders).toEqual(['minimax/']);
 });
 
 test('판이 있으면 쿼리 폴더는 무시하고 판의 저장값을 쓴다', async () => {
   Workboard.findById.mockResolvedValue({
-    _id: WB, outputFormat: 'image', workflowData: '{}', additionalInputFields: [],
+    _id: WB, serverId: SERVER, outputFormat: 'image', workflowData: '{}', additionalInputFields: [],
     allowedModelTypes: [], allowedModelFolders: ['Krea2/'], modelExposurePolicy: 'full',
   });
   await request(app()).get(`/api/servers/${SERVER}/models`)
@@ -131,6 +135,7 @@ test('판이 있으면 쿼리 폴더는 무시하고 판의 저장값을 쓴다'
 });
 
 test('형식이 틀린 폴더만 보내면 제한 없이 돌려준다', async () => {
+  mockIsAdmin = true;
   await request(app()).get(`/api/servers/${SERVER}/models`).query({ detailed: 'true', allowedFolders: '../x' });
   expect(modelMetadataService.searchServerModels.mock.calls[0][1].allowedFolders).toBeUndefined();
 });
