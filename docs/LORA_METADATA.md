@@ -164,9 +164,10 @@ Rate limit 초과 시 자동으로 5초 대기 후 최대 2회 재시도합니�
 
 | 메서드 | 경로 | 설명 | 권한 |
 |--------|------|------|------|
-| GET | `/api/servers/:id/loras` | LoRA 목록 조회 | 인증 |
+| GET | `/api/servers/:id/loras` | LoRA 목록 조회 — 일반 사용자는 그 서버에 연결된, 열 수 있는 작업판의 `workboardId` 를 함께 보낸다 (판 없이 읽는 것은 관리자만) | 인증 |
 | POST | `/api/servers/:id/loras/sync` | LoRA 동기화 시작 | 관리자 |
-| GET | `/api/servers/:id/loras/status` | 동기화 상태 조회 | 인증 |
+| GET | `/api/servers/:id/loras/status` | 동기화 상태 조회 — 관리자와, 그 서버에 연결된 작업판을 열 수 있는 사용자. 실패 사유의 원문은 관리자에게만 싣는다 | 인증 |
+| POST | `/api/workboards/:id/lora-models/refresh` | 작업판 경유 LoRA 캐시 갱신 (서버 동기화와 같은 일) | 관리자 |
 
 ### ComfyUI 커스텀 노드 API
 

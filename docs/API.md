@@ -57,17 +57,19 @@ VCC Manager 의 REST API 엔드포인트 목록. 모든 요청의 기본 URL 은
 
 | Method | Endpoint | Description | Auth |
 |:---:|---|---|:---:|
-| `GET` | `/servers` | 활성 서버 목록 | Yes |
+| `GET` | `/servers` | 활성 서버 목록. `includeInactive=true`(꺼진 서버까지)는 관리자만 — 다른 사용자가 보내면 `403` | Yes |
 | `GET` | `/servers/:id` | 서버 상세 | **Admin** |
 | `POST` | `/servers` | 서버 등록 (`serverType`: `OpenAI` / `OpenAI Compatible` / `Gemini` / `ComfyUI`) | **Admin** |
 | `PUT` | `/servers/:id` | 서버 수정 | **Admin** |
 | `DELETE` | `/servers/:id` | 서버 삭제 | **Admin** |
 | `POST` | `/servers/:id/health-check` | 단일 서버 헬스체크 | **Admin** |
 | `POST` | `/servers/health-check/all` | 전체 서버 헬스체크 | **Admin** |
-| `GET` | `/servers/:id/models` | 서버 모델 목록 (ComfyUI: 체크포인트 + diffusion_models, OpenAI: `/v1/models`). `?refresh=true` 는 두 폴더의 파일 이름을 다시 읽고 해시·Civitai 정보는 그대로 둔다 (#1150) | Yes |
-| `GET` | `/servers/:id/loras` | 서버 LoRA 목록 | Yes |
+| `GET` | `/servers/:id/models` | 서버 모델 목록 (ComfyUI: 체크포인트 + diffusion_models, OpenAI: `/v1/models`). 기본 모드(파일 이름 목록)는 **관리자만** — `?refresh=true` 는 두 폴더의 파일 이름을 다시 읽고 해시·Civitai 정보는 그대로 둔다 (#1150). `?detailed=true` 는 아래 "작업판 맥락" | Yes |
+| `GET` | `/servers/:id/loras` | 서버 LoRA 목록 — 아래 "작업판 맥락" | Yes |
+| `POST` | `/servers/:id/models/sync` | 모델 동기화 시작 | **Admin** |
+| `GET` | `/servers/:id/models/status` | 모델 동기화 상태 — 아래 "동기화 상태" | Yes |
 | `POST` | `/servers/:id/loras/sync` | LoRA 동기화 시작 | **Admin** |
-| `GET` | `/servers/:id/loras/status` | LoRA 동기화 상태 | Yes |
+| `GET` | `/servers/:id/loras/status` | LoRA 동기화 상태 — 아래 "동기화 상태" | Yes |
 
 `GET /servers/:id/models?detailed=true` 의 모델 항목마다 `license` 가 붙는다 (#1073) — 아래 모델 라이선스가 붙은 것이 있으면 `{ licenseId, name, url, commercialUse, note, matchedBy, target }`, 없으면 `null` (화면에는 "라이선스 미등록").
 
@@ -79,7 +81,15 @@ VCC Manager 의 REST API 엔드포인트 목록. 모든 요청의 기본 URL 은
 - 판 저장과 같은 규칙으로 정규화한다(`qwen\`·`Qwen` → `qwen/`). 형식이 틀린 항목은 빼고, 남는 게 없으면 거르지 않는다.
 - 응답 `data.restrictions.folders` 에 실제로 적용한 폴더가 실린다.
 - `workboardId` 를 함께 주면 판의 저장값이 우선이다.
-- LoRA 목록을 판 없이 볼 수 있는 것은 여전히 관리자뿐이다.
+- 두 목록을 판 없이 볼 수 있는 것은 관리자뿐이다.
+
+**작업판 맥락** (#1431) — 일반 사용자는 서버의 상세 모델 목록(`?detailed=true`)과 LoRA 목록을 **자기가 열 수 있는 작업판을 통해서만** 읽는다. `workboardId` 를 함께 보낸다.
+- 판 없이 보내면 `403` 이다. 관리자는 관리 화면에서 판 없이 읽는다
+- 판은 접근 그룹에 들고 켜져 있으며 **그 서버에 연결된 판**이어야 한다. 없는 판은 `404`, 접근할 수 없는 판과 꺼진 판은 `403`, 다른 서버의 판은 `400`("이 서버의 작업판이 아닙니다.")
+- 관리자도 `workboardId` 를 주면 같은 판정을 거친다 (꺼진 판 `403`, 다른 서버의 판 `400`)
+- 판정이 서버를 읽는 것보다 먼저다 — 막힌 요청은 그 서버에 대해 아무것도 알 수 없다
+
+**동기화 상태** (`GET /servers/:id/models/status` · `/servers/:id/loras/status`, #1431) — 관리자와, 그 서버에 연결된 판 가운데 열 수 있는 판이 하나라도 있는 사용자가 읽는다 (모델·LoRA 선택기가 진행 표시에 쓴다). 아니면 `403`. 실패 사유(`errorMessage`)의 원문은 관리자에게만 싣고, 다른 사용자에게는 "자세한 내용은 관리자에게 문의하세요." 로 바꿔 싣는다.
 
 ## 모델 라이선스 (Model Licenses, #1073)
 
@@ -105,7 +115,7 @@ VCC Manager 의 REST API 엔드포인트 목록. 모든 요청의 기본 URL 은
 
 | Method | Endpoint | Description | Auth |
 |:---:|---|---|:---:|
-| `GET` | `/workboards` | 활성 작업판 목록 (페이징·검색) | Yes |
+| `GET` | `/workboards` | 열 수 있는 작업판 목록 (페이징·검색) — 접근 그룹에 들고 켜져 있는 판. `includeInactive=true`(꺼진 판까지)는 관리자만 — 다른 사용자가 보내면 `403`. `includeAll=true` 는 종류(`workboardType`) 거름만 끈다 | Yes |
 | `GET` | `/workboards/favorites` | 내 즐겨찾기 작업판 (#1216) | Yes |
 | `POST` | `/workboards/:id/favorite` | 작업판 즐겨찾기 토글 (#1216) | Yes |
 | `GET` | `/workboards/:id` | 작업판 상세 | Yes |
@@ -120,7 +130,14 @@ VCC Manager 의 REST API 엔드포인트 목록. 모든 요청의 기본 URL 은
 | `POST` | `/workboards/import` | 작업판 가져오기 — `mode: 'update'` 면 같은 이름의 판을 제자리 갱신 (`dryRun`, 위험 변경 시 `acknowledge` 필요 → 409). 응답 `readiness` 에 대상 ComfyUI 와 맞춘 준비 검사 (`{ checked, issues[], unavailable, skipped }`, #1087 — 막지 않음) | **Admin** |
 | `GET` | `/workboards/:id/stats` | 작업판 사용 통계 | **Admin** |
 | `GET` | `/workboards/:id/lora-models` | 작업판 LoRA 모델 | Yes |
-| `POST` | `/workboards/:id/lora-models/refresh` | LoRA 캐시 갱신 | Yes |
+| `POST` | `/workboards/:id/lora-models/refresh` | LoRA 캐시 갱신 — 서버의 LoRA 동기화와 같은 일이다 | **Admin** |
+
+**작업판을 쓸 수 있는지** (#1431) — 판을 쓰는 요청은 쓰임에 따라 같은 순서로 판정한다: 있는가 → 접근 그룹 → 판이 켜져 있는가 → 연결된 서버가 있고 켜져 있는가. 앞에서 막히면 뒤의 사정은 알려 주지 않는다 (접근할 수 없는 판은 꺼져 있어도 "접근할 권한이 없습니다").
+- **적기** (파이프라인 정의의 단계, 저장하는 글의 작업판 표시, 프로젝트에 걸린 판 목록): 있고 접근할 수 있으면 된다
+- **열기** (`GET /workboards/:id` · LoRA 목록 · 즐겨찾기에 넣기 · 프로젝트에 걸기 · 대상 작업판 지침): 켜져 있기까지
+- **실행** (`POST /jobs/generate` · `POST /jobs/generate-prompt` · 파이프라인과 작업 절차의 단계): 연결된 서버가 있고 켜져 있기까지 — 이미지·영상·글 판 모두 같다
+- 응답: 없는 판 `404`, 접근할 수 없는 판 `403`, 꺼진 판 `403`, 서버를 쓸 수 없는 판 `400`. 문구는 라우트마다 다르니 상태 코드로 가른다. 식별자 꼴(24자리 16진수)이 아닌 값은 없는 판과 같다
+- 생성 요청은 이 판정을 다른 검사(프롬프트 · 첨부 · 모델 폴더)보다 먼저 한다
 
 **작업판 즐겨찾기** (#1216) — 대시보드의 "즐겨찾기 작업판" 칸과 목록·생성 화면의 별 버튼이 쓴다. 프로젝트 즐겨찾기와 같은 `{ success, data }` 형식이다.
 - `GET /workboards/favorites` → `data.workboards`(즐겨찾기한 순서), `data.favoriteIds`. 생성 화면을 열 수 있는 판만 싣는다 — 활성 판이고 접근 권한이 있어야 한다(관리자도 비활성 판은 빠진다). 비활성이 되거나 권한이 회수된 판은 감추기만 하고 저장해 둔다. 다시 켜지면 그대로 보인다. 지워진 판은 이때 저장 목록에서도 빠진다(판을 지울 때도 모든 사용자의 즐겨찾기에서 빠진다).
@@ -179,7 +196,8 @@ VCC Manager 의 REST API 엔드포인트 목록. 모든 요청의 기본 URL 은
 시스템 프롬프트의 `[대상 작업판 지침]` 층으로 들어간다. 텍스트 판의 `system_prompt` 를 덮어쓰지 않는다 — 순서는
 `[프롬프트 가이드]` → `[대상 작업판 지침]` → `[작업 지침]` → `[배경 / 사전 컨텍스트]`.
 
-- 대상 판도 접근 검사를 거친다. 없으면 `404`, 비활성이거나 권한이 없으면 `403` (스트리밍 전 JSON 응답)
+- 대상 판도 판정을 거친다 — 열 수 있는 판이어야 한다. 없으면 `404`, 비활성이거나 권한이 없으면 `403` (스트리밍 전 JSON 응답)
+- 프롬프트를 쓰는 글 판(`workboardId`)은 실행 판정을 거친다 (#1431) — 꺼진 글 판은 `403`, 연결된 서버가 없거나 꺼져 있으면 `400`
 - 새 대화에만 적용된다. `conversationId` 로 이어갈 때는 첫 턴의 시스템 메시지를 그대로 쓰고 대상 판을 다시 읽지 않는다
 - 적용된 지침은 대화 기록의 `targetWorkboardId` · `targetWorkboardInstructions` 에 남는다
 
@@ -339,9 +357,16 @@ SSE 이벤트 (`event:` + JSON `data:`):
 | `PUT` | `/projects/:id` | 프로젝트 수정 (커버 이미지 포함) | Yes |
 | `DELETE` | `/projects/:id` | 프로젝트 삭제 | Yes |
 | `POST` | `/projects/:id/favorite` | 즐겨찾기 토글 | Yes |
+| `GET` | `/projects/:id/workboards` | 프로젝트에 걸린 작업판 — 요청한 사람이 접근할 수 있는 판만 싣는다 (꺼진 판은 `isActive: false` 로 싣는다) | Yes |
+| `POST` | `/projects/:id/workboards/:workboardId` | 작업판을 프로젝트에 건다 — 프로젝트를 관리할 수 있고, 그 판을 열 수 있어야 한다 (없는 판 `404`, 접근할 수 없는 판과 꺼진 판 `403`) | Yes |
+| `DELETE` | `/projects/:id/workboards/:workboardId` | 프로젝트에서 작업판을 뗀다 (판 상태와 무관하다) | Yes |
 | `GET` | `/projects/:id/images` | 프로젝트 콘텐츠 — `images` · `videos` · `audios` + 종류별 total (#838) | Yes |
 | `GET` | `/projects/:id/jobs` | 프로젝트 작업 | Yes |
 | `GET` | `/projects/:id/prompt-data` | 프로젝트 프롬프트 데이터 | Yes |
+
+**프로젝트 즐겨찾기** (#1431) — 작업판 즐겨찾기와 같은 규칙이다.
+- `GET /projects/favorites` 는 지금 볼 수 있는 프로젝트만 싣는다 (상세 `GET /projects/:id` 와 같은 조건). 공유가 거둬진 프로젝트는 감추기만 하고 저장해 둔다 — 다시 볼 수 있게 되면 그대로 보인다. 지워진 프로젝트는 저장 목록에서도 빠진다
+- `POST /projects/:id/favorite` 는 이미 즐겨찾기한 프로젝트면 볼 수 없게 됐어도 뺀다. 새로 넣는 것은 볼 수 있는 프로젝트만이고(아니면 `404`), 지금 보이는 즐겨찾기가 3개면 `400` 이다 — 감춰진 것은 개수에 들지 않는다
 
 ## 파이프라인 실행 (Pipeline Runs, v4.1.0+)
 
@@ -370,6 +395,7 @@ SSE 이벤트 (`event:` + JSON `data:`):
 ```
 
 - `inputs`: 텍스트 판의 필드 값. 비운 칸은 실행 때 판 기본값으로 채운다
+- 단계의 `workboardId` · `promptEnhance.workboardId` 는 저장하는 사람이 접근할 수 있는 판이어야 한다 (#1431). 식별자로 읽히지 않는 값은 `400`("각 단계에 workboardId 필수")이고, 접근할 수 없는 판이 섞이면 `400` 이다. 꺼진 판은 정의에 남길 수 있고 실행할 때 막힌다. 정의에는 서버가 읽은 식별자가 저장된다
 - `includeImages` (기본 `true`): 그 단계의 이미지 필드 값(첫 프레임·참조 등)을 LLM 에 함께 보낸다
 - 켜면 단계의 `contextDocIds` · `systemPromptDocId` 도 이 LLM 호출에 들어간다 (텍스트 단계와 같은 자리)
 - 요청은 그 단계가 생성에 쓸 프롬프트다 (첫 단계는 `initialPrompt`, 이후는 사전 입력·앞 단계 결과). 요청이 비고 이미지만 있으면 "이미지를 보고 지침대로 써라" 는 고정 요청을 보낸다. 둘 다 없으면 그 단계가 실패한다
@@ -401,7 +427,7 @@ SSE 이벤트 (`event:` + JSON `data:`):
 | GET · POST | `/api/sequence-docs` | 작업 절차 문서 목록(본문 제외, `contentLength`·`usedBy`) · 생성(`title`, `content`, `description?`) | admin |
 | GET · PUT · DELETE | `/api/sequence-docs/:id` | 조회 · 수정 · 삭제. 쓰는 작업 절차가 있으면 삭제 400 (`data.linkedSequences`) | admin |
 | GET | `/api/sequence-runs` | 내 실행 기록. query: `sequenceId?`, `status?`, `page`, `limit`(≤100) | 로그인 |
-| GET | `/api/sequence-runs/:runId` | 내 실행 상세(단계 결과 populate). `data.sequence` 는 지금도 실행할 수 있을 때만 채워짐 | 로그인 |
+| GET | `/api/sequence-runs/:runId` | 내 실행 상세(단계 결과 populate). `data.sequence` 는 지금도 그 작업 절차에 접근할 수 있을 때만 채워짐 (단계의 판을 실행할 수 있는지는 실행을 시작할 때 판정한다) | 로그인 |
 | POST | `/api/sequence-runs` | 실행 시작. body: `sequenceId`, `inputs?`(`{ [단계 _id]: { [필드]: 값 } }`), `initialPrompt?`(첫 단계 프롬프트의 호환 별칭), `targetProjectId?` | 로그인 |
 | POST | `/api/sequence-runs/:runId/retry` | 멈춘 지점부터 다시 — 처음 넣은 실행 입력으로. body: `fromStep?` | 로그인 |
 | DELETE | `/api/sequence-runs/:runId` | 기록 삭제. 단계 작업 레코드도 함께 지우고 생성 이미지·영상은 남긴다. 진행 중이면 400 | 로그인 |
