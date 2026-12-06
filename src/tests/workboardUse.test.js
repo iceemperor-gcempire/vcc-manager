@@ -99,10 +99,13 @@ describe('쓰임마다 보는 것', () => {
     ['꺼진 판 · 그룹이 맞는 사용자', member, board({ isActive: false }), null, 'inactive', 'inactive'],
     ['꺼진 판 · 관리자 — 관리자에게도 열리지 않는다', admin, board({ isActive: false }), null, 'inactive', 'inactive'],
     ['활성 칸이 없는 옛 문서 — 켜져 있는 것이다', member, board({ isActive: undefined }), null, null, null],
+    ['활성 칸이 null 인 문서 — 꺼진 것은 false 뿐이다', member, board({ isActive: null }), null, null, null],
     ['서버가 없는 판', member, board({ serverId: null }), null, null, 'server_missing'],
+    ['서버 칸이 없는 판', member, board({ serverId: undefined }), null, null, 'server_missing'],
     ['서버가 꺼진 판', member, board({ serverId: server({ isActive: false }) }), null, null, 'server_inactive'],
     ['서버가 꺼진 판 · 관리자', admin, board({ serverId: server({ isActive: false }) }), null, null, 'server_inactive'],
     ['서버에 활성 칸이 없는 옛 문서 — 켜져 있는 것이다', member, board({ serverId: server({ isActive: undefined }) }), null, null, null],
+    ['서버의 활성 칸이 null 인 문서 — 꺼진 것은 false 뿐이다', member, board({ serverId: server({ isActive: null }) }), null, null, null],
   ];
 
   test.each(CASES)('%s', async (_name, user, doc, reference, open, run) => {
@@ -499,6 +502,7 @@ describe('대기열에 넣기 직전 — 상태만 다시 본다', () => {
     ['없는 판', null, 'missing'],
     ['꺼진 판', board({ isActive: false }), 'inactive'],
     ['서버가 없는 판', board({ serverId: null }), 'server_missing'],
+    ['서버 칸이 없는 판', board({ serverId: undefined }), 'server_missing'],
     ['서버가 꺼진 판', board({ serverId: server({ isActive: false }) }), 'server_inactive'],
     ['접근 그룹이 빈 판 — 여기서는 접근을 보지 않는다', board({ allowedGroupIds: [] }), null],
   ];

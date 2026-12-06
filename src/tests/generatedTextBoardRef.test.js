@@ -167,6 +167,7 @@ describe('대화의 메시지를 저장할 때 — 그 대화에 적힌 판을 �
     found(conversation());
     const res = await request(app).post('/api/texts/generated').send({ conversationJobId: 'c1', messageIndex: 1, workboardId: ID.closed });
     expect(res.status).toBe(201);
+    expect(ConversationJob.findById.mock.calls).toEqual([['c1']]); // 대화는 요청이 고른 그 식별자로 찾는다
     expect(Workboard.findById).not.toHaveBeenCalled();
     expect(GeneratedText.create.mock.calls[0][0]).toMatchObject({ content: '답', workboardId: ID.fromConversation, sourcePrompt: '질문' });
   });
@@ -175,6 +176,7 @@ describe('대화의 메시지를 저장할 때 — 그 대화에 적힌 판을 �
     found(conversation({ userId: 'u2' }));
     const res = await request(app).post('/api/texts/generated').send({ conversationJobId: 'c1', messageIndex: 1 });
     expect(res.status).toBe(403);
+    expect(ConversationJob.findById.mock.calls).toEqual([['c1']]);
     expect(GeneratedText.create).not.toHaveBeenCalled();
   });
 });
