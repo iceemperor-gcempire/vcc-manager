@@ -162,8 +162,10 @@ describe.each(LISTS)('%s', (_title, list, search, noBoardMessage) => {
     expect(Workboard.findById).toHaveBeenCalledWith(WB);
     expect(Server.findById.mock.calls).toEqual([[SERVER]]);
     expect(search).toHaveBeenCalledTimes(1);
-    // 판의 제한이 실제로 적용된다 — 판 없이 읽은 것과 같은 목록이 아니다
-    expect(res.body.data.restrictions.folders).toEqual(search === modelMetadataService.searchServerModels ? ['Krea2/'] : ['style/']);
+    // 판의 제한이 실제로 적용된다 — 목록을 찾을 때 판의 폴더로 거르고, 응답에도 그 제한을 적는다 (판 없이 읽은 것과 같은 목록이 아니다)
+    const folders = search === modelMetadataService.searchServerModels ? ['Krea2/'] : ['style/'];
+    expect(search.mock.calls[0][1].allowedFolders).toEqual(folders);
+    expect(res.body.data.restrictions.folders).toEqual(folders);
   });
 
   test('관리자는 판 없이 읽는다 (관리 화면)', async () => {
