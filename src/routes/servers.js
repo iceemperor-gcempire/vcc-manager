@@ -7,7 +7,7 @@ const ServerModelCache = require('../models/ServerModelCache');
 const Workboard = require('../models/Workboard');
 const ModelLicense = require('../models/ModelLicense');
 const { requireAuth, requireAdmin } = require('../middleware/auth');
-const { loadWorkboard, refusalOf } = require('../services/workboardUse');
+const { loadWorkboard, refusalOf, hasOpenableWorkboardOn } = require('../services/workboardUse');
 const loraMetadataService = require('../services/loraMetadataService');
 const modelMetadataService = require('../services/modelMetadataService');
 const comfyUIService = require('../services/comfyUIService');
@@ -48,6 +48,16 @@ async function listWorkboardOf(req, noBoardMessage) {
   }
   const { workboard, block } = await loadWorkboard(req.user, workboardId, 'open', { onServer: req.params.id });
   return block ? { workboard: null, refusal: refusalOf(block) } : { workboard };
+}
+
+// 동기화 상태를 읽는 사람 (#1431) — 관리자와, 그 서버에 연결된 판을 열 수 있는 사용자 (모델 · LoRA 선택기가 진행 표시에 쓴다)
+const NO_BOARD_FOR_STATUS = '이 서버의 작업판을 열 수 있는 사용자만 동기화 상태를 조회할 수 있습니다.';
+// 실패 사유의 원문은 관리자에게만 싣는다 — 동기화가 실패하며 남긴 글이다
+const SYNC_FAILURE_FOR_USERS = '자세한 내용은 관리자에게 문의하세요.';
+
+function syncStatusFor(user, status) {
+  if (user?.isAdmin || !status.errorMessage) return status;
+  return { ...status, errorMessage: SYNC_FAILURE_FOR_USERS };
 }
 
 // 서버 목록 조회 (일반 사용자도 접근 가능)
@@ -618,6 +628,11 @@ router.post('/:id/models/sync', requireAdmin, async (req, res) => {
 // Model 동기화 상태 조회
 router.get('/:id/models/status', requireAuth, async (req, res) => {
   try {
+    // 서버 문서를 읽기 전에 본다
+    if (!await hasOpenableWorkboardOn(req.user, req.params.id)) {
+      return res.status(403).json({ success: false, message: NO_BOARD_FOR_STATUS });
+    }
+
     const server = await Server.findById(req.params.id);
 
     if (!server) {
@@ -631,7 +646,7 @@ router.get('/:id/models/status', requireAuth, async (req, res) => {
 
     res.json({
       success: true,
-      data: status
+      data: syncStatusFor(req.user, status)
     });
   } catch (error) {
     logError(`모델 동기화 상태 조회 오류:`, error);
@@ -716,6 +731,11 @@ router.post('/:id/loras/sync', requireAdmin, async (req, res) => {
 // LoRA 동기화 상태 조회
 router.get('/:id/loras/status', requireAuth, async (req, res) => {
   try {
+    // 서버 문서를 읽기 전에 본다
+    if (!await hasOpenableWorkboardOn(req.user, req.params.id)) {
+      return res.status(403).json({ success: false, message: NO_BOARD_FOR_STATUS });
+    }
+
     const server = await Server.findById(req.params.id);
 
     if (!server) {
@@ -729,7 +749,7 @@ router.get('/:id/loras/status', requireAuth, async (req, res) => {
 
     res.json({
       success: true,
-      data: status
+      data: syncStatusFor(req.user, status)
     });
   } catch (error) {
     logError(`LoRA 동기화 상태 조회 오류:`, error);
