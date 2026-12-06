@@ -46,7 +46,11 @@ const BLOCK_HTTP = {
 };
 
 const OBJECT_ID = /^[a-f0-9]{24}$/i;
-const idOf = (value) => String(value && typeof value === 'object' && value._id ? value._id : value);
+// 식별자는 글 · ObjectId · 문서(`_id` 를 가진 것)로만 받는다. 목록은 원소가 하나여도 식별자가 아니다 — 글로 바꾸면 그 원소와 같아 보인다
+const idOf = (value) => {
+  if (Array.isArray(value)) return '';
+  return String(value && typeof value === 'object' && value._id ? value._id : value);
+};
 const isId = (value) => value != null && OBJECT_ID.test(idOf(value));
 
 function ruleOf(use) {
@@ -145,8 +149,11 @@ async function loadWorkboard(user, id, use, options) {
 }
 
 /**
- * 작업판 여럿을 읽어 판정한다. 받은 식별자마다 한 줄씩 돌려준다 (없는 것 · 꼴이 틀린 것도).
- * @returns {Promise<Map<string, { workboard: Object|null, block: string|null }>>} 열쇠는 식별자 글
+ * 작업판 여럿을 읽어 판정한다.
+ * @returns {Promise<{ of: (id: *) => { workboard: Object|null, block: string|null }, all: Array<{ id: string, workboard: Object|null, block: string|null }> }>}
+ *   of(id) — 그 식별자의 판정. 식별자는 받은 꼴 그대로(글 · ObjectId · 문서) 넘긴다 — 열쇠를 호출하는 쪽이 글로 바꿔 찾지 않는다.
+ *            묻지 않은 식별자 · 꼴이 틀린 식별자는 없는 판이다.
+ *   all    — 물은 식별자마다 한 줄 (물은 순서, 같은 것은 한 번. 없는 것 · 꼴이 틀린 것도 싣는다)
  */
 async function loadWorkboards(user, ids, use, options) {
   const rule = ruleOf(use);
@@ -157,10 +164,14 @@ async function loadWorkboards(user, ids, use, options) {
     ? await applyRead(Workboard.find({ _id: { $in: readable } }), rule, read)
     : [];
   const byId = new Map(found.map((workboard) => [String(workboard._id), workboard]));
-  return new Map(asked.map((id) => {
+  const judged = new Map(asked.map((id) => {
     const workboard = byId.get(id) || null;
     return [id, { workboard, block: blockOf(user, workboard, rule, read.onServer) }];
   }));
+  return {
+    of: (id) => (id == null ? null : judged.get(idOf(id))) || { workboard: null, block: 'missing' },
+    all: [...judged.entries()].map(([id, entry]) => ({ id, ...entry })),
+  };
 }
 
 /**

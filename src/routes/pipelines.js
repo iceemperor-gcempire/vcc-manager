@@ -46,13 +46,13 @@ async function validateSteps(user, steps) {
   // 정의에 적는 판은 "알아보기"로 판정한다 (#802 · #1431) — 있는가 · 접근할 수 있는가. 꺼진 판은 이미 적혀 있던 정의를
   // 고칠 수 있도록 여기서 막지 않는다 (실행할 때 막힌다).
   const judged = await loadWorkboards(user, [...ids, ...enhancerIds], 'reference', { lean: true });
-  const boardOf = (id) => judged.get(String(id))?.workboard || null;
+  const boardOf = (id) => judged.of(id).workboard;
   // 단계 판 존재 검사는 예전 그대로다 — 전부 없을 때만 막는다 (늘려 쓰기와 무관한 동작은 바꾸지 않는다)
   if (!ids.some((id) => boardOf(id))) {
     return { ok: false, message: '존재하지 않는 작업판이 있습니다' };
   }
   // 읽힌 판 가운데 판정에 막힌 것 — 알아보기에서 읽힌 판이 막히는 이유는 접근뿐이다
-  const denied = [...judged.values()].filter((entry) => entry.workboard && entry.block).map((entry) => entry.workboard);
+  const denied = judged.all.filter((entry) => entry.workboard && entry.block).map((entry) => entry.workboard);
   if (denied.length > 0) {
     return { ok: false, message: `접근 권한이 없는 작업판이 포함되어 있습니다: ${denied.map((w) => w.name).join(', ')}` };
   }

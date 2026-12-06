@@ -119,7 +119,8 @@ describe('쓰임마다 보는 것', () => {
   });
 
   test('식별자의 꼴이 틀리면 조회하지 않고 없는 것으로 읽는다', async () => {
-    for (const bad of [undefined, null, '', 'abc', '6b00000000000000000000zz', { $ne: null }, ['x'], 12345]) {
+    // 원소가 하나인 목록은 글로 바꾸면 그 원소와 같다 — 식별자로 읽지 않는다
+    for (const bad of [undefined, null, '', 'abc', '6b00000000000000000000zz', { $ne: null }, ['x'], [ID.a], [[ID.a]], 12345]) {
       expect(await loadWorkboard(member, bad, 'open')).toEqual({ workboard: null, block: 'missing' });
       expect(await loadWorkboardForQueue(bad)).toEqual({ workboard: null, block: 'missing' });
     }
@@ -250,7 +251,7 @@ describe('그 서버의 작업판인가', () => {
 });
 
 describe('여럿을 한 번에', () => {
-  test('받은 식별자마다 한 줄 — 없는 것 · 꼴이 틀린 것도, 같은 것은 한 번만', async () => {
+  test('물은 식별자마다 한 줄 — 없는 것 · 꼴이 틀린 것도, 같은 것은 한 번만', async () => {
     const a = board();
     const b = board({ _id: ID.b, isActive: false });
     const chain = findsMany([a, b]);
@@ -258,18 +259,38 @@ describe('여럿을 한 번에', () => {
     expect(Workboard.find).toHaveBeenCalledTimes(1);
     expect(Workboard.find).toHaveBeenCalledWith({ _id: { $in: [ID.a, ID.b, ID.gone] } });
     expect(chain.calls.populate).toEqual([]);
-    expect([...judged.keys()]).toEqual([ID.a, ID.b, ID.gone, 'nope']);
-    expect(judged.get(ID.a)).toEqual({ workboard: a, block: null });
-    expect(judged.get(ID.b)).toEqual({ workboard: b, block: 'inactive' });
-    expect(judged.get(ID.gone)).toEqual({ workboard: null, block: 'missing' });
-    expect(judged.get('nope')).toEqual({ workboard: null, block: 'missing' });
+    expect(judged.all).toEqual([
+      { id: ID.a, workboard: a, block: null },
+      { id: ID.b, workboard: b, block: 'inactive' },
+      { id: ID.gone, workboard: null, block: 'missing' },
+      { id: 'nope', workboard: null, block: 'missing' },
+    ]);
+  });
+
+  test('of — 식별자를 받은 꼴 그대로(글 · ObjectId 꼴 · 문서) 넘겨 찾는다', async () => {
+    const a = board();
+    findsMany([a]);
+    const judged = await loadWorkboards(member, [{ toString: () => ID.a }, ID.gone], 'open');
+    for (const form of [ID.a, { toString: () => ID.a }, { _id: ID.a, name: '붙어 온 문서' }]) {
+      expect(judged.of(form)).toEqual({ workboard: a, block: null });
+    }
+    expect(judged.of(ID.gone)).toEqual({ workboard: null, block: 'missing' });
+  });
+
+  test('of — 묻지 않은 식별자 · 꼴이 틀린 식별자는 없는 판이다 (목록으로 감싼 식별자도)', async () => {
+    findsMany([board()]);
+    const judged = await loadWorkboards(member, [ID.a, [ID.b]], 'open');
+    expect(Workboard.find).toHaveBeenCalledWith({ _id: { $in: [ID.a] } });
+    for (const other of [ID.b, [ID.a], [ID.b], 'nope', '', null, undefined, { $ne: null }, 7]) {
+      expect(judged.of(other)).toEqual({ workboard: null, block: 'missing' });
+    }
   });
 
   test('읽을 식별자가 없으면 조회하지 않는다', async () => {
-    expect((await loadWorkboards(member, [], 'open')).size).toBe(0);
-    expect((await loadWorkboards(member, undefined, 'open')).size).toBe(0);
-    expect((await loadWorkboards(member, 'not-a-list', 'open')).size).toBe(0);
-    expect([...(await loadWorkboards(member, ['x'], 'open')).entries()]).toEqual([['x', { workboard: null, block: 'missing' }]]);
+    expect((await loadWorkboards(member, [], 'open')).all).toEqual([]);
+    expect((await loadWorkboards(member, undefined, 'open')).all).toEqual([]);
+    expect((await loadWorkboards(member, 'not-a-list', 'open')).all).toEqual([]);
+    expect((await loadWorkboards(member, ['x'], 'open')).all).toEqual([{ id: 'x', workboard: null, block: 'missing' }]);
     expect(Workboard.find).not.toHaveBeenCalled();
   });
 
@@ -284,7 +305,7 @@ describe('여럿을 한 번에', () => {
     const blocks = async (user) => {
       findsMany(docs);
       const judged = await loadWorkboards(user, [ID.a, ID.b, ID.c], 'open');
-      return [ID.a, ID.b, ID.c].map((id) => judged.get(id).block);
+      return [ID.a, ID.b, ID.c].map((id) => judged.of(id).block);
     };
     expect(await blocks(member)).toEqual([null, 'no_access', 'no_access']);
     expect(await blocks(stranger)).toEqual(['no_access', null, 'no_access']);
@@ -357,7 +378,7 @@ describe('목록 — 같은 판정을 조회 조건으로', () => {
     const byFilter = names.filter((name) => matches(DOCS[name], filter));
     findsMany(Object.values(DOCS));
     const judged = await loadWorkboards(user, names.map((name) => DOCS[name]._id), 'open');
-    const byJudgment = names.filter((name) => judged.get(DOCS[name]._id).block === null);
+    const byJudgment = names.filter((name) => judged.of(DOCS[name]._id).block === null);
     expect(byFilter).toEqual(OPENABLE[who]);
     expect(byJudgment).toEqual(OPENABLE[who]);
   });
