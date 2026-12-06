@@ -61,4 +61,4 @@ Playwright 는 데스크톱 Chromium 이라 모바일에서만 생기는 깨짐(
 - CI (GitHub Actions) 연동
 - visual regression / screenshot diff
 - AI-augmented (Stagehand 등) 선택적 사용
-- 회원가입 직후 admin 처리 (현재 첫 signup 이 admin 이 됨) — 별도 admin 시나리오 분리 필요 시 fixture 활용
+- 관리자가 필요한 테스트는 가입한 테스트 계정(@example.com)을 백엔드 컨테이너에서 `src/scripts/grantTestAdmin.js` 로 관리자로 만든다 (`helpers/auth.js`). 테스트 대상 서버와 그 명령이 도는 백엔드가 같아야 한다 — 다른 compose 프로젝트나 원격 서버를 대상으로 돌릴 때는 `E2E_BACKEND_EXEC` 를 맞춘다

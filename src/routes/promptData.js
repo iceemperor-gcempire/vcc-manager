@@ -1,4 +1,5 @@
 const express = require('express');
+const { logError } = require('../utils/logError');
 const router = express.Router();
 const { reverseSignedUrl } = require('../utils/signedUrl');
 const PromptData = require('../models/PromptData');
@@ -43,7 +44,7 @@ router.get('/', requireAuth, async (req, res) => {
       }
     });
   } catch (error) {
-    console.error('Get prompt data list error:', error);
+    logError(`Get prompt data list error:`, error);
     res.status(500).json({ success: false, message: '프롬프트 데이터 목록 조회 실패' });
   }
 });
@@ -61,7 +62,7 @@ router.get('/:id', requireAuth, async (req, res) => {
     
     res.json({ success: true, data: { promptData } });
   } catch (error) {
-    console.error('Get prompt data error:', error);
+    logError(`Get prompt data error:`, error);
     res.status(500).json({ success: false, message: '프롬프트 데이터 조회 실패' });
   }
 });
@@ -105,7 +106,7 @@ router.post('/', requireAuth, async (req, res) => {
     
     res.status(201).json({ success: true, data: { promptData } });
   } catch (error) {
-    console.error('Create prompt data error:', error);
+    logError(`Create prompt data error:`, error);
     res.status(500).json({ success: false, message: '프롬프트 데이터 생성 실패' });
   }
 });
@@ -163,7 +164,7 @@ router.put('/:id', requireAuth, async (req, res) => {
     
     res.json({ success: true, data: { promptData } });
   } catch (error) {
-    console.error('Update prompt data error:', error);
+    logError(`Update prompt data error:`, error);
     res.status(500).json({ success: false, message: '프롬프트 데이터 수정 실패' });
   }
 });
@@ -189,7 +190,7 @@ router.delete('/:id', requireAuth, async (req, res) => {
 
     res.json({ success: true, message: '프롬프트 데이터가 삭제되었습니다' });
   } catch (error) {
-    console.error('Delete prompt data error:', error);
+    logError(`Delete prompt data error:`, error);
     res.status(500).json({ success: false, message: '프롬프트 데이터 삭제 실패' });
   }
 });
@@ -209,7 +210,7 @@ router.post('/:id/use', requireAuth, async (req, res) => {
     
     res.json({ success: true, data: { promptData } });
   } catch (error) {
-    console.error('Use prompt data error:', error);
+    logError(`Use prompt data error:`, error);
     res.status(500).json({ success: false, message: '프롬프트 데이터 사용 기록 실패' });
   }
 });

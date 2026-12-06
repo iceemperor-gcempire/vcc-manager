@@ -12,6 +12,7 @@ const UploadedVideo = require('../models/UploadedVideo');
 const GeneratedVideo = require('../models/GeneratedVideo');
 const { probeVideoMetadata } = require('../utils/videoUpload');
 const fs = require('fs');
+const { errorMessage, logFields, val } = require('../utils/logError');
 
 // true/false = 판정, null = 미상 (문서 없음 · 파일 없음 · probe 실패)
 const videoHasAudioTrack = async (videoId) => {
@@ -33,7 +34,7 @@ const videoHasAudioTrack = async (videoId) => {
 
   // 다음 제출부터는 probe 없이 판정하도록 저장 (구 레코드 점진 backfill)
   await Model.updateOne({ _id: doc._id }, { $set: { 'metadata.hasAudio': probed.hasAudio } })
-    .catch((e) => console.warn('⚠️ hasAudio backfill 실패:', e.message));
+    .catch((e) => console.warn(`⚠️ hasAudio backfill 실패: ${errorMessage(e)}`));
 
   return probed.hasAudio;
 };
@@ -73,15 +74,14 @@ const findSilentVideoViolation = async (workboard, inputLike) => {
     if (hasAudio === false) {
       const videoField = fields.find((f) => f.name === field.audioOfVideoField);
       const videoLabel = videoField?.label || field.audioOfVideoField;
-      console.log('🔇 무음 영상 + 소리 참조 차단 (#859):', JSON.stringify(checked));
+      console.log(`🔇 무음 영상 + 소리 참조 차단 (#859): ${val(checked.map((c) => logFields({ field: c.field, videoId: c.videoId, hasAudio: c.hasAudio })).join(' | '))}`);
       return `"${videoLabel}"에 첨부한 영상에는 오디오 트랙이 없습니다. ` +
         `"${field.label}" 옵션을 끄거나 소리가 있는 영상을 첨부해 주세요.`;
     }
   }
 
   // 0건 포함 결과 로그 — "검사 안 함"과 "검사했는데 문제 없음"을 로그로 구분
-  console.log(`🔊 소리 참조 검사 (#859): ${checked.length}건 확인, 위반 없음`,
-    checked.length ? JSON.stringify(checked) : '');
+  console.log(`🔊 소리 참조 검사 (#859): ${val(checked.length)}건 확인, 위반 없음 ${val(checked.map((c) => logFields({ field: c.field, videoId: c.videoId, hasAudio: c.hasAudio })).join(' | '))}`);
   return null;
 };
 

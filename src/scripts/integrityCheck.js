@@ -15,6 +15,7 @@
  */
 require('dotenv').config();
 const mongoose = require('mongoose');
+const { logError, val } = require('../utils/logError');
 const {
   checkOwnerOrphans,
   cleanupOwnerOrphans,
@@ -29,16 +30,15 @@ const FLAG_FIX = args.includes('--fix-owner-orphans');
 const FLAG_APPLY = args.includes('--apply');
 
 function printSection(title) {
-  console.log(`\n═══ ${title} ═══`);
+  console.log(`\n═══ ${val(title)} ═══`);
 }
 
 function printOrphanRows(rows) {
   for (const r of rows) {
     const mark = r.count > 0 ? '⚠️ ' : '  ';
-    console.log(`${mark}${r.collection.padEnd(20)} ${String(r.count).padStart(6)}건` +
-      (r.orphanOwners.length ? `  (orphan 소유자 ${r.orphanOwners.length}명)` : ''));
+    console.log(`${val(mark)}${val(String(r.collection).padEnd(20))} ${val(String(r.count).padStart(6))}건${val(r.orphanOwners.length ? `  (orphan 소유자 ${r.orphanOwners.length}명)` : '')}`);
     for (const s of r.sample || []) {
-      console.log(`     · ${s._id}  owner=${s[r.field]}  ${s.createdAt ? new Date(s.createdAt).toISOString() : s.name || ''}`);
+      console.log(`     · ${val(s._id)}  owner=${val(s[r.field])}  ${val(s.createdAt ? new Date(s.createdAt).toISOString() : s.name || '')}`);
     }
   }
 }
@@ -55,7 +55,7 @@ async function main() {
     printSection('소유자 orphan (개인 콘텐츠 — 정제 대상)');
     const owners = await checkOwnerOrphans();
     printOrphanRows(owners.userContent);
-    console.log(`  합계: ${owners.totalOrphanDocs}건`);
+    console.log(`  합계: ${val(owners.totalOrphanDocs)}건`);
 
     printSection('소유자 orphan (구조 리소스 — 리포트 전용, 소유권 이전 정책 별개)');
     printOrphanRows(owners.structural);
@@ -64,27 +64,27 @@ async function main() {
     const dangling = await checkDanglingJobRefs();
     for (const r of dangling) {
       const mark = r.count > 0 ? '⚠️ ' : '  ';
-      console.log(`${mark}${r.collection.padEnd(20)} ${String(r.count).padStart(6)}건`);
+      console.log(`${val(mark)}${val(r.collection.padEnd(20))} ${val(String(r.count).padStart(6))}건`);
     }
 
     printSection('끊긴 그룹 참조 (리포트 전용 — 정제는 부팅 시 마이그레이션 담당)');
     const groupRefs = await checkDanglingGroupRefs();
     for (const r of groupRefs) {
       const mark = r.count > 0 ? '⚠️ ' : '  ';
-      console.log(`${mark}${`${r.collection}.${r.field}`.padEnd(28)} ${String(r.count).padStart(6)}건`);
-      for (const id of r.danglingGroupIds) console.log(`     · 삭제된 그룹 ${id}`);
+      console.log(`${val(mark)}${val(`${r.collection}.${r.field}`.padEnd(28))} ${val(String(r.count).padStart(6))}건`);
+      for (const id of r.danglingGroupIds) console.log(`     · 삭제된 그룹 ${val(id)}`);
     }
 
     if (FLAG_FILES) {
       printSection('파일↔DB 정합성 (P1)');
       const files = await checkFileIntegrity();
-      console.log(`  DB→디스크 누락(missing): ${files.missingCount}건`);
+      console.log(`  DB→디스크 누락(missing): ${val(files.missingCount)}건`);
       for (const m of files.missing.slice(0, 10)) {
-        console.log(`     · ${m.collection} ${m.id} ${m.field}=${m.url}`);
+        console.log(`     · ${val(m.collection)} ${val(m.id)} ${val(m.field)}=${val(m.url)}`);
       }
-      console.log(`  디스크 고아 파일(DB 참조 없음): ${files.orphanFileCount}건`);
+      console.log(`  디스크 고아 파일(DB 참조 없음): ${val(files.orphanFileCount)}건`);
       for (const f of files.orphanFiles.slice(0, 10)) {
-        console.log(`     · ${f}`);
+        console.log(`     · ${val(f)}`);
       }
     }
 
@@ -92,7 +92,7 @@ async function main() {
       printSection(FLAG_APPLY ? '소유자 orphan 정제 — 실제 삭제 (--apply)' : '소유자 orphan 정제 — dry-run (--apply 없음)');
       const cleanup = await cleanupOwnerOrphans({ apply: FLAG_APPLY });
       for (const r of cleanup.results) {
-        console.log(`  ${r.collection.padEnd(20)} matched ${String(r.matched).padStart(6)}  deleted ${String(r.deleted).padStart(6)}`);
+        console.log(`  ${val(r.collection.padEnd(20))} matched ${val(String(r.matched).padStart(6))}  deleted ${val(String(r.deleted).padStart(6))}`);
       }
       if (!FLAG_APPLY) {
         console.log('\n  실제 삭제하려면 --apply 를 붙이세요. 삭제 전 백업을 권장합니다.');
@@ -104,6 +104,6 @@ async function main() {
 }
 
 main().catch((err) => {
-  console.error('integrity check failed:', err);
+  logError(`integrity check failed:`, err);
   process.exit(1);
 });

@@ -4,6 +4,7 @@ const fs = require('fs');
 const { execFile } = require('child_process');
 const { v4: uuidv4 } = require('uuid');
 const { generateVideoThumbnail } = require('./videoThumbnail');
+const { errorMessage, val } = require('./logError');
 
 // 참조 비디오 업로드 (#753).
 // 이미지(fileUpload.js)와 달리 memoryStorage 를 쓰지 않는다 — 수십~수백 MB 가
@@ -85,7 +86,7 @@ const probeVideoMetadata = (filePath) => {
       filePath
     ], { timeout: 15000 }, (error, stdout) => {
       if (error) {
-        console.warn('⚠️ ffprobe failed, saving video without metadata:', error.message);
+        console.warn(`⚠️ ffprobe failed, saving video without metadata: ${errorMessage(error)}`);
         return resolve({});
       }
       try {
@@ -127,7 +128,7 @@ const remuxMkvToMp4 = (srcPath) =>
           fs.promises.unlink(outPath).catch(() => {});
           const err = new Error('MKV 영상의 코덱을 MP4 로 재포장할 수 없습니다. H.264/AAC 로 인코딩된 파일이거나 MP4·WebM·MOV 형식을 사용해 주세요.');
           err.status = 400;
-          console.warn('⚠️ MKV remux 실패:', (stderr || error.message).slice(-400));
+          console.warn(`⚠️ MKV remux 실패: ${val(String(stderr || errorMessage(error)).slice(-200))}`);
           return reject(err);
         }
         resolve(outPath);
@@ -148,7 +149,7 @@ const processUploadedVideo = async (file) => {
       mimetype: 'video/mp4',
       size: stat.size,
     };
-    console.log(`🔁 MKV → MP4 재포장 완료: ${file.filename} (${(stat.size / 1048576).toFixed(1)}MB)`);
+    console.log(`🔁 MKV → MP4 재포장 완료: ${val(file.filename)} (${val((stat.size / 1048576).toFixed(1))}MB)`);
   }
 
   const metadata = await probeVideoMetadata(file.path);
@@ -160,7 +161,7 @@ const processUploadedVideo = async (file) => {
     await generateVideoThumbnail(file.path, thumbPath);
     thumbnailUrl = `/uploads/${REFERENCE_SUBDIR}/${thumbFilename}`;
   } catch (err) {
-    console.warn('⚠️ Video thumbnail generation failed:', err.message);
+    console.warn(`⚠️ Video thumbnail generation failed: ${errorMessage(err)}`);
   }
 
   return {

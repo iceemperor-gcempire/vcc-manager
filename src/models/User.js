@@ -53,6 +53,19 @@ const userSchema = new mongoose.Schema({
     type: Boolean,
     default: false
   },
+  // 로그인 토큰의 세대 (#1413). 토큰에 이 번호를 싣고, 번호가 다르면 받지 않는다 — 올리면 이 계정에
+  // 그 전에 발급한 토큰이 전부 죽는다 (비밀번호 변경 · 재설정 · 승인 거절). 로그아웃은 여기가 아니라
+  // 그 토큰 하나만 끊는다 (RevokedToken)
+  tokenVersion: {
+    type: Number,
+    default: 0
+  },
+  // 복원 세대 (#1413). 백업을 복원하면 모든 계정에 새 무작위 값을 적는다 — 토큰에 실린 값과 다르면 받지 않는다.
+  // 번호(tokenVersion)는 백업 시점의 값으로 돌아가므로, 복원 전의 토큰을 끊는 데는 이 값을 쓴다
+  sessionEpoch: {
+    type: String,
+    default: ''
+  },
   approvalStatus: {
     type: String,
     enum: ['pending', 'approved', 'rejected'],
@@ -176,9 +189,13 @@ userSchema.pre('save', async function(next) {
   }
 });
 
+// 관리자 지정 (#1413): ADMIN_EMAILS 에 적힌 주소이고 **그 메일의 주인임이 확인된 계정**에만 준다.
+// 주소가 같다는 것만으로는 주지 않는다 — 가입은 누구나 아무 주소로나 할 수 있다.
+// 메일 소유는 Google 로그인, 비밀번호 재설정 완료, 서버에서 실행하는 확인 명령(src/scripts/verifyEmail.js)으로 확인된다.
 userSchema.methods.updateAdminStatus = function() {
-  const adminEmails = (process.env.ADMIN_EMAILS || '').split(',').map(email => email.trim());
-  this.isAdmin = adminEmails.includes(this.email);
+  // 주소는 소문자로 저장한다 — 목록도 소문자로 맞춰 견준다
+  const adminEmails = (process.env.ADMIN_EMAILS || '').split(',').map(email => email.trim().toLowerCase()).filter(Boolean);
+  this.isAdmin = this.isEmailVerified === true && adminEmails.includes(String(this.email || '').toLowerCase());
   // TEST_AUTO_ADMIN_DOMAIN 백도어 제거됨 (#379). dev 환경도 alpha 도메인으로 외부 노출되는 구조라
   // 도메인 기반 자동 admin 승격은 공격 표면이 됨. E2E 테스트는 후속 작업에서 별도 안전 경로로 재설계 필요.
   // 관리자는 자동으로 승인됨
@@ -189,6 +206,16 @@ userSchema.methods.updateAdminStatus = function() {
   return this.save();
 };
 
+/**
+ * 이 계정에 지금까지 발급한 로그인 토큰을 전부 못 쓰게 한다 — **이 문서를 저장할 때 같은 쓰기에서** 번호를 올린다.
+ * 비밀번호나 승인 상태를 바꾸는 저장과 번호 올리기가 따로면, 앞의 것만 되고 뒤의 것이 실패했을 때 옛 토큰이 살아남는다.
+ * 읽어 둔 값을 다시 쓰는 것이 아니라 DB 에서 더하므로($inc) 동시에 두 번 올려도 둘 다 반영된다.
+ * 저장은 호출하는 쪽이 한다.
+ */
+userSchema.methods.revokeAllSessionsOnSave = function() {
+  this.$inc('tokenVersion', 1);
+};
+
 userSchema.methods.approve = function(approvedByUserId) {
   this.approvalStatus = 'approved';
   this.approvedBy = approvedByUserId;
@@ -197,6 +224,8 @@ userSchema.methods.approve = function(approvedByUserId) {
 };
 
 userSchema.methods.reject = function(rejectedByUserId) {
+  // 거절했다가 다시 승인해도 그 전에 발급한 로그인 토큰이 살아나지 않게, 거절과 같은 쓰기에서 끊는다 (#1413)
+  this.revokeAllSessionsOnSave();
   this.approvalStatus = 'rejected';
   this.approvedBy = rejectedByUserId;
   this.approvedAt = new Date();

@@ -50,7 +50,7 @@ cp .env.production.example .env.production
 |---|---|
 | `JWT_SECRET` | JWT 서명 키 (프로덕션은 32자 이상). 미설정 시 부팅 실패 (v1.4.10 fail-fast) |
 | `JWT_EXPIRES_IN` | 토큰 만료 (예: `7d`) |
-| `ADMIN_EMAILS` | 관리자 자동 승격 이메일 (쉼표 구분) |
+| `ADMIN_EMAILS` | 관리자로 지정할 이메일 (쉼표 구분). **메일 소유가 확인된 계정**에만 권한이 붙는다 — [첫 관리자 만들기](INSTALLATION.md#첫-관리자-만들기) |
 | `BACKUP_ENCRYPTION_KEY` | 백업 ZIP 의 API 키 등 민감정보 암호화 키. **64자리 hex** (`openssl rand -hex 32`). 분실 시 백업의 암호화 항목 복구 불가 |
 
 > Signed URL HMAC 키는 `JWT_SECRET` 을 재사용하므로 별도 설정 불필요.
@@ -59,8 +59,10 @@ cp .env.production.example .env.production
 
 | 변수 | 설명 |
 |---|---|
-| `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | GCP OAuth Credentials |
-| `GOOGLE_CALLBACK_URL` | 콜백 URL (개발: `http://localhost:3136/auth/google/callback`, 프로덕션: `https://<domain>/auth/google/callback`) |
+| `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | GCP OAuth Credentials. **비워 두면 Google 로그인을 쓰지 않는다** — 버튼이 보이지 않고 경로도 닫힌다. ID 가 `….apps.googleusercontent.com` 꼴이 아니어도 쓰지 않는 것으로 본다 |
+| `GOOGLE_CALLBACK_URL` | 콜백 URL (개발: `http://localhost:3136/api/auth/google/callback`, 프로덕션: `https://<domain>/api/auth/google/callback`) |
+
+> 콜백 주소는 로그인 화면과 **같은 호스트**여야 한다 — 로그인을 시작한 브라우저에 둔 쿠키를 돌아올 때 대조한다 (호스트가 다르면 쿠키가 실리지 않아 로그인이 거절된다). 경로는 `/api/auth/google/callback` 이고, Google Cloud Console 의 승인된 리디렉션 URI 에도 같은 주소를 등록한다.
 
 ## 파일 / 백업
 
@@ -74,7 +76,11 @@ cp .env.production.example .env.production
 
 | 변수 | 설명 |
 |---|---|
-| `FRONTEND_URL` | CORS 허용 origin (예: `http://localhost:8136`, `https://<domain>`) |
+| `FRONTEND_URL` | 화면의 공개 주소 (예: `http://localhost:8136`, `https://<domain>`). **`https://` 로 적어야 로그인 쿠키가 https 전용 · 보호된 이름(`__Host-`)으로 나간다** — https 로 서비스하면서 `http://` 로 적어 두면 그 보호를 쓰지 못한다. 반대로 http 로만 접속하는 설치본에 `https://` 로 적으면 로그인이 되지 않는다 |
+
+> **화면과 API 는 같은 주소 아래에 둔다** (기본 구성: nginx 가 `/api` 를 백엔드로 넘긴다). 로그인 쿠키는 같은 출처의 요청에만 실리므로, 화면과 API 를 서로 다른 주소에 둔 구성은 로그인이 되지 않는다 — 프록시로 같은 주소 아래에 둔다.
+>
+> **http 설치본(내부망)**: 로그인 쿠키에 `Secure` · `__Host-` 보호가 없다. 네트워크에서 쿠키 · 비밀번호 · API 키를 볼 수 있고, 같은 도메인의 다른 하위 도메인이 쿠키를 대신 심을 수 있다. 믿을 수 있는 내부망에서만 쓰고, 믿지 못하는 서비스와 호스트 · 상위 도메인을 나눠 쓰지 않는다.
 | `VITE_API_URL` | 프론트엔드 빌드 시 API 경로 (Vite build arg). 컨테이너 배포에서는 `/api` (nginx 프록시) |
 
 ## SMTP (비밀번호 재설정 이메일, v1.2.4+)

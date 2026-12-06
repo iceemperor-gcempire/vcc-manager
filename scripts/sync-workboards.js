@@ -177,4 +177,4 @@ async function main() {
   process.exit(failed ? 1 : needAck ? 2 : readinessTrouble ? 3 : 0);
 }
 
-main().catch((e) => { console.error('sync-workboards 실패:', e.message); process.exit(1); });
+main().catch((e) => { console.error(`sync-workboards 실패: ${e.message}`); process.exit(1); });

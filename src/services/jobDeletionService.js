@@ -17,6 +17,7 @@ const ImageGenerationJob = require('../models/ImageGenerationJob');
 const { deleteFile } = require('../utils/fileUpload');
 const { deleteMediaFilesFor } = require('./mediaFileCleanup');
 const { decrementTagCounts } = require('../utils/tagUsage');
+const { errorMessage, val } = require('../utils/logError');
 
 const CONTENT_KINDS = [
   { field: 'resultImages', Model: GeneratedImage, label: 'image', countKey: 'deletedImagesCount' },
@@ -75,12 +76,12 @@ async function claimPendingForDeletion(job) {
         queue = `error: ${error.message}`;
       }
     }
-    console.log(`🗑️  대기 중인 작업 ${job._id} 삭제 — 취소로 잡음 (대기열: ${queue}, 중단 신호: ${aborted})`);
+    console.log(`🗑️  대기 중인 작업 ${val(job._id)} 삭제 — 취소로 잡음 (대기열: ${val(queue)}, 중단 신호: ${val(aborted)})`);
     return { ok: true, job };
   }
 
   const fresh = await ImageGenerationJob.findById(job._id).populate('resultImages').populate('resultVideos').populate('resultAudios');
-  console.log(`🗑️  대기 중이던 작업 ${job._id} — 그 사이 상태가 바뀌었다: ${fresh ? fresh.status : '기록 없음'}`);
+  console.log(`🗑️  대기 중이던 작업 ${val(job._id)} — 그 사이 상태가 바뀌었다: ${val(fresh ? fresh.status : '기록 없음')}`);
   if (!fresh) return { ok: false, status: 404, reason: 'Job not found' };
   if (fresh.status === 'pending' || fresh.status === 'processing') return BUSY;
   return { ok: true, job: fresh };
@@ -155,7 +156,7 @@ async function discardJobResults(jobId, saved = {}, { userId, now = Date.now() }
       .map((d) => ({ tags: [...new Set((d.tags || []).map(String))] })));
   }
   const kept = requested - deleted;
-  console.log(`🧹 취소 · 삭제된 작업 ${jobId} 가 저장해 버린 결과: 요청 ${requested} → 삭제 ${deleted} · 남김 ${kept}${kept ? ' (이 작업의 것이 아니거나, 오래됐거나, 사용자가 손댄 것)' : ''}`);
+  console.log(`🧹 취소 · 삭제된 작업 ${val(jobId)} 가 저장해 버린 결과: 요청 ${val(requested)} → 삭제 ${val(deleted)} · 남김 ${val(kept)}${val(kept ? ' (이 작업의 것이 아니거나, 오래됐거나, 사용자가 손댄 것)' : '')}`);
   return { deleted, kept };
 }
 
@@ -189,10 +190,10 @@ async function deleteFinishedJobRecords(jobIds, { userId } = {}) {
     try {
       kept = await ImageGenerationJob.countDocuments({ _id: { $in: ids }, userId, status: { $nin: FINISHED_STATUSES } });
     } catch (error) {
-      console.error(`⚠️ 남긴 작업 수를 세지 못했다: ${error.message}`);
+      console.error(`⚠️ 남긴 작업 수를 세지 못했다: ${errorMessage(error)}`);
     }
   }
-  console.log(`🗑️  콘텐츠에 딸린 작업 기록: 요청 ${ids.length} → 삭제 ${deleted} · 진행 중이라 남김 ${kept}`);
+  console.log(`🗑️  콘텐츠에 딸린 작업 기록: 요청 ${val(ids.length)} → 삭제 ${val(deleted)} · 진행 중이라 남김 ${val(kept)}`);
   return { deleted, kept };
 }
 
@@ -211,7 +212,7 @@ async function cancelActiveJobsOf(userId) {
   const active = await ImageGenerationJob.find({ userId, status: { $in: ['pending', 'processing'] } }).select('_id queueJobId').lean();
   const result = { found: active.length, cancelled: 0, failed: 0 };
   if (!active.length) {
-    console.log(`🛑 사용자 ${userId} 의 진행 중인 작업 0건 — 취소할 것이 없다`);
+    console.log(`🛑 사용자 ${val(userId)} 의 진행 중인 작업 0건 — 취소할 것이 없다`);
     return result;
   }
   // queueService 는 무거운 모듈이라 쓸 때 불러온다
@@ -229,7 +230,7 @@ async function cancelActiveJobsOf(userId) {
       if (job.queueJobId) toDequeue.push(job);
     } catch (error) {
       result.failed += 1;
-      console.error(`⚠️ 작업 ${job._id} 취소 실패: ${error.message}`);
+      console.error(`⚠️ 작업 ${val(job._id)} 취소 실패: ${errorMessage(error)}`);
     }
   }
 
@@ -239,9 +240,9 @@ async function cancelActiveJobsOf(userId) {
     const timedOut = new Promise((resolve) => { timer = setTimeout(() => resolve('timeout'), QUEUE_CLEANUP_TIMEOUT_MS); timer.unref?.(); });
     const all = Promise.allSettled(toDequeue.map((job) => cancelQueueJob(job.queueJobId, { expectedJobId: job._id })));
     const outcome = await Promise.race([all, timedOut]).finally(() => clearTimeout(timer));
-    if (outcome === 'timeout') console.warn(`⚠️ 대기열 정리가 ${QUEUE_CLEANUP_TIMEOUT_MS}ms 안에 끝나지 않았다 (${toDequeue.length}건) — 취소 상태는 이미 기록됐다`);
+    if (outcome === 'timeout') console.warn(`⚠️ 대기열 정리가 ${val(QUEUE_CLEANUP_TIMEOUT_MS)}ms 안에 끝나지 않았다 (${val(toDequeue.length)}건) — 취소 상태는 이미 기록됐다`);
   }
-  console.log(`🛑 사용자 ${userId} 의 진행 중인 작업: 찾음 ${result.found} · 취소 ${result.cancelled} · 그 사이 끝남 ${result.found - result.cancelled - result.failed} · 실패 ${result.failed}`);
+  console.log(`🛑 사용자 ${val(userId)} 의 진행 중인 작업: 찾음 ${val(result.found)} · 취소 ${val(result.cancelled)} · 그 사이 끝남 ${val(result.found - result.cancelled - result.failed)} · 실패 ${val(result.failed)}`);
   return result;
 }
 
@@ -274,7 +275,7 @@ async function deleteJobRecord(job, { deleteContent = false } = {}) {
           if (item.path) await deleteFile(item.path);
         } catch (fileError) {
           // 파일이 이미 없어도 레코드는 지운다 — 고아 레코드가 남는 쪽이 더 나쁘다
-          console.error(`⚠️  ${kind.label} 파일 삭제 실패 ${id}: ${fileError.message}`);
+          console.error(`⚠️  ${val(kind.label)} 파일 삭제 실패 ${val(id)}: ${errorMessage(fileError)}`);
         }
         await kind.Model.findByIdAndDelete(id);
         counts[kind.countKey]++;

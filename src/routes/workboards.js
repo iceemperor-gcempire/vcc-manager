@@ -12,9 +12,11 @@ const comfyUIService = require('../services/comfyUIService');
 const workflowConverter = require('../services/workflowConverterService');
 const openAIChatService = require('../services/openAIChatService');
 const geminiService = require('../services/geminiService');
-const { decryptSecret } = require('../utils/secretCrypto');
+const { serverApiKey } = require('../utils/serverSecrets');
 const { escapeRegex } = require('../utils/escapeRegex');
 const { validateBody, workboardCreateSchema, workboardUpdateSchema } = require('../utils/validation');
+const { errorMessage, logError, logFields, val } = require('../utils/logError');
+const { jsonErrorPlace, outsideText } = require('../utils/outsideText');
 const router = express.Router();
 
 const { WORKBOARD_EXPORT_VERSION: EXPORT_VERSION, APP_VERSION, buildWorkboardExportEntry } = require('../utils/workboardExport');
@@ -131,7 +133,7 @@ router.get('/favorites', requireAuth, async (req, res) => {
     const missing = ids.filter((id) => !byId.has(id));
     if (missing.length > 0) {
       await User.updateOne({ _id: req.user._id }, { $pull: { favoriteWorkboards: { $in: missing } } });
-      console.log(`⭐ 즐겨찾기 작업판 정리 (#1216): 저장 ${ids.length} · 지워진 판 ${missing.length} 뺌`);
+      console.log(`⭐ 즐겨찾기 작업판 정리 (#1216): 저장 ${val(ids.length)} · 지워진 판 ${val(missing.length)} 뺌`);
     }
 
     // 즐겨찾기한 순서를 지킨다. 비활성·권한 없는 판은 감추기만 한다
@@ -144,7 +146,7 @@ router.get('/favorites', requireAuth, async (req, res) => {
       },
     });
   } catch (error) {
-    console.error('Get favorite workboards error:', error);
+    logError(`Get favorite workboards error:`, error);
     res.status(500).json({ success: false, message: '즐겨찾기 작업판 목록 조회 실패' });
   }
 });
@@ -187,7 +189,7 @@ router.post('/:id/favorite', requireAuth, async (req, res) => {
     await User.updateOne({ _id: req.user._id }, { $addToSet: { favoriteWorkboards: workboard._id } });
     res.json({ success: true, data: { isFavorite: true, favoriteCount: ids.length + 1 } });
   } catch (error) {
-    console.error('Toggle favorite workboard error:', error);
+    logError(`Toggle favorite workboard error:`, error);
     res.status(500).json({ success: false, message: '즐겨찾기 토글 실패' });
   }
 });
@@ -198,7 +200,7 @@ router.post('/:id/favorite', requireAuth, async (req, res) => {
 function prepareWorkflowInput(workflow, objectInfo) {
   let obj = workflow;
   if (typeof workflow === 'string') {
-    try { obj = JSON.parse(workflow); } catch (e) { throw new Error(`워크플로 JSON 파싱 실패: ${e.message}`); }
+    try { obj = JSON.parse(workflow); } catch (e) { throw new Error(`워크플로 JSON 파싱 실패${jsonErrorPlace(e) ? ` (${jsonErrorPlace(e)})` : ''}`); }
   }
   const format = workflowConverter.detectFormat(obj);
   if (format !== 'ui') {
@@ -324,7 +326,7 @@ router.post('/draft-from-workflow', requireAdmin, async (req, res) => {
       const llmServer = await Server.findById(llmServerId);
       if (llmServer) {
         const svc = llmServer.serverType === 'Gemini' ? geminiService : openAIChatService;
-        const apiKey = decryptSecret(llmServer.configuration?.apiKey);
+        const apiKey = serverApiKey(llmServer);
         const llmComplete = async (messages) => {
           const { content } = await svc.complete(llmServer.serverUrl, apiKey, messages, { model: llmModel, temperature: 0.2 });
           return content;
@@ -423,7 +425,7 @@ router.post('/install-node', requireAdmin, async (req, res) => {
     await comfyUIService.managerQueueInstall(server.serverUrl, installId, uiId);
     res.json({ success: true, data: { uiId } });
   } catch (error) {
-    console.error('Node install error:', error);
+    logError(`Node install error:`, error);
     res.status(500).json({ success: false, message: `설치 요청 실패: ${error.message}` });
   }
 });
@@ -460,7 +462,7 @@ router.post('/reboot-comfyui', requireAdmin, async (req, res) => {
     await comfyUIService.managerReboot(server.serverUrl);
     res.json({ success: true, data: { initiated: true } });
   } catch (error) {
-    console.error('ComfyUI reboot error:', error);
+    logError(`ComfyUI reboot error:`, error);
     res.status(500).json({ success: false, message: error.message });
   }
 });
@@ -479,7 +481,7 @@ async function readinessOf(workboardData, server) {
   try {
     return await checkWorkboardReadiness({ workboard: workboardData, server });
   } catch (e) {
-    console.warn(`⚠️ 작업판 준비 검사 실패 (${workboardData && workboardData.name}): ${e.message}`);
+    console.warn(`⚠️ 작업판 준비 검사 실패 (${val(workboardData && workboardData.name)}): ${errorMessage(e)}`);
     return { checked: { nodes: 0, values: 0, defaultModel: false }, issues: [], unavailable: `준비 검사 실패 — ${e.message}`, skipped: null };
   }
 }
@@ -539,7 +541,7 @@ router.post('/import', requireAdmin, async (req, res) => {
         }
         existing.version = (existing.version || 1) + 1;
         await existing.save();
-        console.log(`♻️ 작업판 갱신 (#886): "${existing.name}" v${existing.version} — 변경 ${diff.changes.length}건, 경고 ${diff.warnings.length}건${acknowledge ? ' (승인됨)' : ''}`);
+        console.log(`♻️ 작업판 갱신 (#886): "${val(existing.name)}" v${val(existing.version)} — 변경 ${val(diff.changes.length)}건, 경고 ${val(diff.warnings.length)}건${val(acknowledge ? ' (승인됨)' : '')}`);
         return res.json({ ...base, workboard: { ...base.workboard, version: existing.version }, updated: true, acknowledged: !!acknowledge, message: '작업판을 갱신했습니다.' });
       }
       // 같은 이름이 없으면 생성 경로로 (아래)
@@ -660,7 +662,7 @@ router.post('/import', requireAdmin, async (req, res) => {
       readiness
     });
   } catch (error) {
-    console.error('Workboard import error:', error);
+    logError(`Workboard import error:`, error);
     res.status(400).json({ message: error.message });
   }
 });
@@ -712,16 +714,16 @@ router.get('/admin/:id', requireAdmin, async (req, res) => {
       return res.status(404).json({ message: 'Workboard not found' });
     }
     
-    console.log('Admin fetching workboard:', {
+    console.log(`Admin fetching workboard: ${logFields({
       id: workboard._id,
       name: workboard.name,
       hasWorkflowData: !!workboard.workflowData,
       workflowDataLength: workboard.workflowData ? workboard.workflowData.length : 0
-    });
+    })}`);
     
     res.json({ workboard });
   } catch (error) {
-    console.error('Error fetching workboard for admin:', error);
+    logError(`Error fetching workboard for admin:`, error);
     res.status(500).json({ message: error.message });
   }
 });
@@ -960,7 +962,7 @@ router.put('/:id', requireAdmin, validateBody(workboardUpdateSchema), async (req
       workboard.markModified('llmExtraParams');
     }
 
-    console.log('Before save:', workboard.toObject());
+    console.log(`Before save: ${logFields({ id: workboard._id, name: workboard.name })}`);
     await workboard.save();
     await workboard.populate('createdBy', 'nickname email');
     await workboard.populate('serverId', 'name serverType serverUrl isActive');
@@ -970,7 +972,7 @@ router.put('/:id', requireAdmin, validateBody(workboardUpdateSchema), async (req
       workboard
     });
   } catch (error) {
-    console.error('Workboard update error:', error);
+    logError(`Workboard update error:`, error);
     res.status(400).json({ message: error.message });
   }
 });
@@ -1138,7 +1140,7 @@ router.get('/:id/export', requireAdmin, async (req, res) => {
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
     res.json(exportData);
   } catch (error) {
-    console.error('Workboard export error:', error);
+    logError(`Workboard export error:`, error);
     res.status(500).json({ message: error.message });
   }
 });
@@ -1249,7 +1251,7 @@ router.get('/:id/lora-models', requireAuth, async (req, res) => {
       }
     });
   } catch (error) {
-    console.error('Failed to fetch LoRA models:', error);
+    logError(`Failed to fetch LoRA models:`, error);
     res.status(500).json({ message: error.message });
   }
 });
@@ -1283,10 +1285,10 @@ router.post('/:id/lora-models/refresh', requireAuth, async (req, res) => {
     // 서버 단위 동기화 시작 (비동기)
     loraMetadataService.syncServerLoras(server._id, server.serverUrl)
       .then(() => {
-        console.log(`LoRA sync completed for server ${server.name}`);
+        console.log(`LoRA sync completed for server ${val(server.name)}`);
       })
       .catch((err) => {
-        console.error(`LoRA sync failed for server ${server.name}:`, err);
+        logError(`LoRA sync failed for server ${val(server.name)}:`, err);
       });
 
     res.json({
@@ -1295,7 +1297,7 @@ router.post('/:id/lora-models/refresh', requireAuth, async (req, res) => {
       serverName: server.name
     });
   } catch (error) {
-    console.error('Failed to start LoRA refresh:', error);
+    logError(`Failed to start LoRA refresh:`, error);
     res.status(500).json({ message: error.message });
   }
 });

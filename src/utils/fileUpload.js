@@ -3,6 +3,7 @@ const path = require('path');
 const fs = require('fs');
 const sharp = require('sharp');
 const { v4: uuidv4 } = require('uuid');
+const { logError } = require('./logError');
 
 const ALLOWED_IMAGE_TYPES = ['image/jpeg', 'image/jpg', 'image/png', 'image/webp'];
 // 업로드 크기 상한 — 이미지·비디오·오디오 공통 (#813).
@@ -86,7 +87,7 @@ const deleteFile = async (filepath) => {
     }
     return false;
   } catch (error) {
-    console.error('Error deleting file:', error);
+    logError(`Error deleting file:`, error);
     return false;
   }
 };
@@ -124,7 +125,7 @@ const getImageInfo = async (filepath) => {
       size: stats.size
     };
   } catch (error) {
-    console.error('Error getting image info:', error);
+    logError(`Error getting image info:`, error);
     return null;
   }
 };
@@ -157,7 +158,7 @@ const createThumbnail = async (inputPath, outputPath, size = 256) => {
     
     return true;
   } catch (error) {
-    console.error('Error creating thumbnail:', error);
+    logError(`Error creating thumbnail:`, error);
     return false;
   }
 };

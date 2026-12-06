@@ -6,7 +6,6 @@ import {
   Button,
   Box,
   TextField,
-  Divider,
   Link,
   Alert,
   InputAdornment,
@@ -15,7 +14,6 @@ import {
 } from '@mui/material';
 import { useTheme } from '@mui/material/styles';
 import {
-  Google as GoogleIcon,
   Visibility,
   VisibilityOff,
   Email,
@@ -27,7 +25,9 @@ import { useMutation } from '@tanstack/react-query';
 import toast from 'react-hot-toast';
 import { authAPI } from '../services/api';
 import { useAuth } from '../contexts/AuthContext';
+import GoogleLoginButton from '../components/auth/GoogleLoginButton';
 import AuthLayout, { AuthTitle } from '../components/auth/AuthLayout';
+import { safePath } from '../utils/safePath';
 
 function Login() {
   const theme = useTheme();
@@ -36,7 +36,8 @@ function Login() {
   const location = useLocation();
   const { login } = useAuth();
 
-  const from = location.state?.from?.pathname || '/dashboard';
+  // 우리 화면의 경로만 — 꼴이 이상한 주소로는 돌아가지 않는다
+  const from = safePath(location.state?.from?.pathname);
   
   // URL 파라미터에서 오류 확인 (Google OAuth 리디렉션용)
   React.useEffect(() => {
@@ -69,8 +70,8 @@ function Login() {
   const signinMutation = useMutation({ mutationFn: authAPI.signin,
       onSuccess: async (response) => {
         try {
-          // 토큰을 저장하고 사용자 정보를 가져온 후 리다이렉트
-          await login(response.data.token);
+          // 서버가 로그인 쿠키를 심었다 — 사용자 정보를 가져온 후 리다이렉트
+          await login(from);
 
           toast.success(response.data.message);
           
@@ -105,10 +106,6 @@ function Login() {
           toast.error(errorData?.message || '로그인 실패');
         }
       } });
-
-  const handleGoogleLogin = () => {
-    window.location.href = '/api/auth/google';
-  };
 
   const onSubmit = (data) => {
     signinMutation.mutate(data);
@@ -220,23 +217,7 @@ function Login() {
             </Button>
           </form>
 
-          <Divider sx={{ my: 3 }}>
-            <Typography variant="body2" color="text.secondary" sx={{ whiteSpace: 'nowrap' }}>
-              또는
-            </Typography>
-          </Divider>
-
-          {/* Google Login */}
-          <Button
-            fullWidth
-            variant="outlined"
-            size="large"
-            startIcon={<GoogleIcon />}
-            onClick={handleGoogleLogin}
-            sx={{ mb: 3, py: 1.5 }}
-          >
-            Google로 로그인
-          </Button>
+          <GoogleLoginButton label="Google로 로그인" />
 
           {/* Sign Up Link */}
           <Box textAlign="center">

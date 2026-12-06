@@ -13,10 +13,11 @@ const openAIChatService = require('./openAIChatService');
 const geminiService = require('./geminiService');
 const { getFieldValueByRole } = require('../utils/customFieldHelpers');
 const { userHasWorkboardAccess, userHasSequenceAccess } = require('../middleware/auth');
-const { decryptSecret } = require('../utils/secretCrypto');
+const { serverApiKey } = require('../utils/serverSecrets');
 const { parseRedisUrl } = require('../utils/connectionTarget');
 const { FIELD_ROLES } = require('../constants/fieldRoles');
 const { computeOpenAITextCost, computeGeminiTextCost } = require('../utils/pricing');
+const { errorMessage, val } = require('../utils/logError');
 const {
   createProjectDocSource, createSequenceDocSource, resolveProjectTag,
 } = require('./containerDocAccess');
@@ -55,10 +56,10 @@ async function initPipelineRunQueue() {
   // 작업 절차 실행 (#952) — 같은 큐를 쓴다. Bull 은 이름별 처리기의 동시 실행 수를 합산한다.
   pipelineRunQueue.process('runSequence', 2, processSequenceRun);
   pipelineRunQueue.on('failed', (job, err) => {
-    console.error(`[PipelineRun] job ${job.id} (${job.name}) failed:`, err.message);
+    console.error(`[PipelineRun] job ${val(job.id)} (${val(job.name)}) failed: ${errorMessage(err)}`);
   });
   pipelineRunQueue.on('completed', (job) => {
-    console.log(`[PipelineRun] job ${job.id} (${job.name}) completed`);
+    console.log(`[PipelineRun] job ${val(job.id)} (${val(job.name)}) completed`);
   });
   console.log('[PipelineRun] queue initialized');
   return pipelineRunQueue;
@@ -230,7 +231,7 @@ async function callTextWorkboard({ userId, run, textWorkboard, inputData, defini
   try {
     ({ content: result, usage } = await chatService.complete(
       server.serverUrl,
-      decryptSecret(server.configuration?.apiKey), // at-rest 복호화 (#594)
+      serverApiKey(server), // at-rest 복호화 (#594)
       messages,
       { model: resolvedModel, temperature, timeout: server.configuration?.timeout || 60000, extraParams: workboard.llmExtraParams }
     ));
@@ -370,7 +371,7 @@ async function enhanceStepPrompt({ userId, run, stepWorkboard, definitionStep, i
   const enhanced = (content || '').trim();
   // 빈 결과는 오류 없이 다음 단계로 흘러간다 (#1204) — 원래 프롬프트로 대신하고 남긴다.
   const fallback = !enhanced;
-  console.log(`[${ctx.logLabel || 'Run'}] step ${stepIndex} prompt enhance: board="${enhancer.name}" requestChars=${original.trim().length} imageFields=${entries.length} images=${images.length} resultChars=${enhanced.length} fallback=${fallback}`);
+  console.log(`[${val(ctx.logLabel || 'Run')}] step ${val(stepIndex)} prompt enhance: board="${val(enhancer.name)}" requestChars=${val(original.trim().length)} imageFields=${val(entries.length)} images=${val(images.length)} resultChars=${val(enhanced.length)} fallback=${val(fallback)}`);
   return { conversationJobId, prompt: fallback ? original : enhanced, fallback };
 }
 
@@ -473,7 +474,7 @@ async function executeRunSteps({ run, definition, fromStep = 0, ctx }) {
   // 실행 기록을 만든 뒤 정의가 바뀌었으면 옛 작업판에 새 입력·문서가 섞인다 — 멈춘다.
   const mismatch = findDefinitionMismatch(definition.steps, run.steps);
   if (mismatch) {
-    console.warn(`[${ctx.logLabel}] definition mismatch at step ${mismatch.stepIndex} (${mismatch.reason})`);
+    console.warn(`[${val(ctx.logLabel)}] definition mismatch at step ${val(mismatch.stepIndex)} (${val(mismatch.reason)})`);
     const failStepIndex = run.steps.findIndex((s, i) => i >= fromStep && s.status !== 'completed');
     await failRun(run, `${ctx.kindLabel} 단계 구성이 실행을 만든 뒤 바뀌었습니다 — 새로 실행하세요`, { failStepIndex });
     return;
@@ -555,7 +556,7 @@ async function executeRunSteps({ run, definition, fromStep = 0, ctx }) {
       run.markModified('steps');
       await run.save();
     } catch (err) {
-      console.error(`[${ctx.logLabel}] step ${i} failed:`, err.message);
+      console.error(`[${val(ctx.logLabel)}] step ${val(i)} failed: ${errorMessage(err)}`);
       runStep.status = 'failed';
       runStep.completedAt = new Date();
       runStep.error = { message: err.message };
@@ -642,7 +643,7 @@ async function processSequenceRun(job) {
       const { values, skippedPrevious } = buildSequenceStepInput({
         workboard, step: definitionStep, stepIndex, previousWorkboard, prevOutput, stepRunInputs, initialPrompt: run.initialPrompt,
       });
-      console.log(`[SequenceRun ${runId}] step ${stepIndex} inputs: values=${Object.keys(values).length} provided=${Object.keys(stepRunInputs || {}).length} skippedPrevious=${JSON.stringify(skippedPrevious)}`);
+      console.log(`[SequenceRun ${val(runId)}] step ${val(stepIndex)} inputs: values=${val(Object.keys(values).length)} provided=${val(Object.keys(stepRunInputs || {}).length)} skippedPrevious=${val(Array.isArray(skippedPrevious) ? skippedPrevious.map((name) => String(name).slice(0, 60)).join(',') : '')}`);
       return values;
     },
     kindLabel: '작업 절차',
@@ -666,7 +667,7 @@ const clearPipelineRunQueue = async () => {
     console.log('🧹 pipeline run 큐 정리 완료 (복원 후)');
     return { cleared: true };
   } catch (error) {
-    console.error('pipeline run 큐 정리 실패:', error.message);
+    console.error(`pipeline run 큐 정리 실패: ${errorMessage(error)}`);
     return { cleared: false, error: error.message };
   }
 };

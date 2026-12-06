@@ -1,5 +1,6 @@
 const ConversationJob = require('../models/ConversationJob');
 const Project = require('../models/Project');
+const { val } = require('../utils/logError');
 
 // projectId 가 있고 tags 가 비어 있는 ConversationJob 들에 프로젝트 태그를 backfill (#397 후속).
 // 태그 기반 필터링 통일을 위함. idempotent.
@@ -29,7 +30,7 @@ async function backfillConversationTags() {
     await ConversationJob.updateOne({ _id: conv._id }, { $set: { tags: [tagId] } });
     updated += 1;
   }
-  console.log(`[Migration] ConversationJob tags backfill: ${updated}건 처리`);
+  console.log(`[Migration] ConversationJob tags backfill: ${val(updated)}건 처리`);
 }
 
 module.exports = backfillConversationTags;

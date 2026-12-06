@@ -6,6 +6,7 @@ import {
   buildCrossWorkboardContinue,
   buildWorkboardPickerContinue,
   storeContinueJobData,
+  continueJobOwner,
 } from '../utils/continueJob';
 
 // '계속하기' / '다른 작업판으로 이어가기' 실행 (#808).
@@ -59,6 +60,10 @@ export function useContinueJob() {
   /** 같은 작업판에서 계속하기 */
   const continueSameWorkboard = async (job) => {
     const workboardId = extractWorkboardId(job);
+    // 누른 사람 — 작업판을 조회하는 사이 계정이 바뀌었으면(로그아웃 뒤 다른 계정으로 로그인) 아무것도 하지 않는다.
+    // 그대로 가면 이 사람의 입력이 새 계정의 것으로 저장된다 (#1417)
+    const startedAs = continueJobOwner();
+    const accountChanged = () => continueJobOwner() !== startedAs;
 
     // id 자체가 문제면 API 를 부를 것도 없다
     const pre = checkWorkboardUsable(workboardId, undefined);
@@ -66,6 +71,7 @@ export function useContinueJob() {
 
     try {
       const res = await workboardAPI.getById(workboardId);
+      if (accountChanged()) return;
       const workboard = res.data?.workboard;
 
       const verdict = checkWorkboardUsable(workboardId, workboard);
@@ -75,6 +81,7 @@ export function useContinueJob() {
       navigate(`/generate/${workboardId}`);
       toast.success('작업 설정을 불러왔습니다');
     } catch (error) {
+      if (accountChanged()) return;
       // 403/404 는 권한·삭제 — 어느 쪽이든 선택 페이지로 보내는 결말이 같다
       const status = error.response?.status;
       const message = status === 404

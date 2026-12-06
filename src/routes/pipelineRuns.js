@@ -7,6 +7,7 @@ const Project = require('../models/Project');
 const { startPipelineRun, retryPipelineRun } = require('../services/pipelineRunService');
 const historyService = require('../services/historyService');
 const { deletePipelineRunById } = require('../services/historyDeletion');
+const { logError } = require('../utils/logError');
 
 const router = express.Router({ mergeParams: true });
 
@@ -47,7 +48,7 @@ router.get('/', requireAuth, async (req, res) => {
       },
     });
   } catch (error) {
-    console.error('List pipeline runs error:', error);
+    logError(`List pipeline runs error:`, error);
     res.status(500).json({ success: false, message: error.message });
   }
 });
@@ -74,7 +75,7 @@ router.get('/:runId', requireAuth, async (req, res) => {
     if (!run) return res.status(404).json({ success: false, message: 'Run 을 찾을 수 없습니다' });
     res.json({ success: true, data: { run } });
   } catch (error) {
-    console.error('Get pipeline run error:', error);
+    logError(`Get pipeline run error:`, error);
     res.status(500).json({ success: false, message: error.message });
   }
 });
@@ -121,7 +122,7 @@ router.post('/', requireAuth, async (req, res) => {
 
     res.status(201).json({ success: true, data: { run } });
   } catch (error) {
-    console.error('Create pipeline run error:', error);
+    logError(`Create pipeline run error:`, error);
     res.status(500).json({ success: false, message: error.message });
   }
 });
@@ -166,7 +167,7 @@ router.post('/:runId/retry', requireAuth, async (req, res) => {
 
     res.json({ success: true, data: { run } });
   } catch (error) {
-    console.error('Retry pipeline run error:', error);
+    logError(`Retry pipeline run error:`, error);
     res.status(500).json({ success: false, message: error.message });
   }
 });
@@ -180,7 +181,7 @@ router.delete('/:runId', requireAuth, async (req, res) => {
     if (!out.ok) return res.status(out.status).json({ success: false, message: out.status === 404 ? 'Run 을 찾을 수 없습니다' : out.reason });
     res.json({ success: true });
   } catch (error) {
-    console.error('Delete pipeline run error:', error);
+    logError(`Delete pipeline run error:`, error);
     res.status(500).json({ success: false, message: error.message });
   }
 });

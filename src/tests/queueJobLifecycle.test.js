@@ -414,7 +414,7 @@ describe('워커의 시작 승인 — 생성 전에 작업 기록에서 pending 
     ImageGenerationJob.transitionStatus.mockResolvedValueOnce(null).mockResolvedValueOnce({ status: 'failed' });
     status('processing');
     const bull = { id: '7', data: { jobId: 'job-1', workboardData: { serverType: 'NoSuchServer', outputFormat: 'image' }, inputData: {} }, progress: jest.fn() };
-    // 없는 서버 종류인데도 "지원하지 않는" 오류가 아니라 조용히 끝난다 = 생성 단계에 닿지 않았다
+    // 서버 정보가 없는데도 그 오류가 아니라 조용히 끝난다 = 생성 단계에 닿지 않았다
     await expect(queueService.processImageGeneration(bull)).resolves.toEqual({ cancelled: true });
   });
 
@@ -453,13 +453,13 @@ describe('워커의 시작 승인 — 생성 전에 작업 기록에서 pending 
       await expect(queueService.processImageGeneration(bull())).rejects.toThrow('db down');
     });
 
-    test('승인받으면 생성 단계로 넘어간다 (여기서는 없는 서버 종류라 그 단계에서 실패한다)', async () => {
+    test('승인받으면 생성 단계로 넘어간다 (여기서는 서버 정보가 없어 그 단계의 첫머리에서 실패한다)', async () => {
       ImageGenerationJob.transitionStatus.mockResolvedValueOnce({ status: 'processing' });
-      await expect(queueService.processImageGeneration(bull())).rejects.toThrow(/지원하지 않는 서비스 조합/);
+      await expect(queueService.processImageGeneration(bull())).rejects.toThrow(/작업을 실행할 서버 정보를 찾을 수 없습니다/);
     });
 
     test('승인은 생성 단계보다 먼저다 — 승인 전에는 서버 종류조차 보지 않는다', async () => {
-      // 없는 서버 종류인데도 "지원하지 않는" 오류가 아니라 취소로 끝난다 = 생성 단계에 닿지 않았다
+      // 서버 정보가 없는데도 그 오류가 아니라 취소로 끝난다 = 생성 단계에 닿지 않았다
       ImageGenerationJob.transitionStatus.mockResolvedValueOnce(null);
       status('cancelled');
       const result = await queueService.processImageGeneration(bull());

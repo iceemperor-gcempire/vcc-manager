@@ -1,4 +1,5 @@
 const express = require('express');
+const { logError } = require('../utils/logError');
 const router = express.Router();
 const PromptGuide = require('../models/PromptGuide');
 const Workboard = require('../models/Workboard');
@@ -33,7 +34,7 @@ router.get('/', requireAuth, async (req, res) => {
       },
     });
   } catch (error) {
-    console.error('프롬프트 가이드 목록 오류:', error);
+    logError(`프롬프트 가이드 목록 오류:`, error);
     res.status(500).json({ success: false, message: '가이드 목록을 불러오지 못했습니다.' });
   }
 });
@@ -49,7 +50,7 @@ router.get('/:id', requireAuth, async (req, res) => {
     }
     res.json({ success: true, data: { guide } });
   } catch (error) {
-    console.error('프롬프트 가이드 조회 오류:', error);
+    logError(`프롬프트 가이드 조회 오류:`, error);
     res.status(500).json({ success: false, message: '가이드를 불러오지 못했습니다.' });
   }
 });
@@ -70,7 +71,7 @@ router.post('/', requireAdmin, async (req, res) => {
     });
     res.status(201).json({ success: true, data: { guide }, message: '가이드가 생성되었습니다.' });
   } catch (error) {
-    console.error('프롬프트 가이드 생성 오류:', error);
+    logError(`프롬프트 가이드 생성 오류:`, error);
     res.status(500).json({ success: false, message: '가이드 생성에 실패했습니다.' });
   }
 });
@@ -93,7 +94,7 @@ router.put('/:id', requireAdmin, async (req, res) => {
     await guide.save();
     res.json({ success: true, data: { guide }, message: '가이드가 수정되었습니다.' });
   } catch (error) {
-    console.error('프롬프트 가이드 수정 오류:', error);
+    logError(`프롬프트 가이드 수정 오류:`, error);
     res.status(500).json({ success: false, message: '가이드 수정에 실패했습니다.' });
   }
 });
@@ -119,7 +120,7 @@ router.delete('/:id', requireAdmin, async (req, res) => {
     await PromptGuide.findByIdAndDelete(guide._id);
     res.json({ success: true, message: '가이드가 삭제되었습니다.' });
   } catch (error) {
-    console.error('프롬프트 가이드 삭제 오류:', error);
+    logError(`프롬프트 가이드 삭제 오류:`, error);
     res.status(500).json({ success: false, message: '가이드 삭제에 실패했습니다.' });
   }
 });

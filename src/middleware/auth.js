@@ -1,8 +1,15 @@
 const jwt = require('jsonwebtoken');
+const RevokedToken = require('../models/RevokedToken');
+const crypto = require('crypto');
 const { isMcpKeyAllowed } = require('../constants/apiKeyScopes');
 const rateLimit = require('express-rate-limit');
 const User = require('../models/User');
 const ApiKey = require('../models/ApiKey');
+const { logError } = require('../utils/logError');
+const { readSessionCookie } = require('./sessionCookie');
+
+// 로그인 토큰의 대상 이름 — 쿠키로 옮기기 전(#1417)에 발급한 토큰('vcc-users')은 받지 않는다
+const LOGIN_AUDIENCE = 'vcc-session';
 
 const requireAuth = (req, res, next) => {
   if (!req.user) {
@@ -135,7 +142,7 @@ const requireWorkboardAccess = async (req, res, next) => {
     req.workboard = workboard;
     return next();
   } catch (error) {
-    console.error('requireWorkboardAccess error:', error);
+    logError(`requireWorkboardAccess error:`, error);
     return res.status(500).json({ message: error.message });
   }
 };
@@ -161,6 +168,12 @@ const signupRateLimit = rateLimit({
   legacyHeaders: false,
 });
 
+/**
+ * 로그인의 번호 — 화면이 "내가 아는 그 로그인"을 가리키는 데 쓴다 (middleware/apiAuth 의 requireSameSession).
+ * 토큰의 고유 번호를 한 방향으로 바꾼 것이라, 이 값으로는 로그인할 수 없고 거절 목록의 번호도 알 수 없다.
+ */
+const sessionIdOf = (jti) => crypto.createHash('sha256').update(`vcc-session:${jti}`).digest('hex').slice(0, 32);
+
 const generateJWT = (user) => {
   if (!process.env.JWT_SECRET) {
     throw new Error('JWT_SECRET environment variable is required');
@@ -171,64 +184,84 @@ const generateJWT = (user) => {
       id: user._id, 
       email: user.email,
       isAdmin: user.isAdmin,
-      authProvider: user.authProvider
+      authProvider: user.authProvider,
+      // 계정의 세대(비밀번호 변경 등으로 전부 끊을 때 오른다)와 복원 세대 — 계정의 값과 다르면 받지 않는다
+      tv: Number.isInteger(user.tokenVersion) ? user.tokenVersion : 0,
+      se: typeof user.sessionEpoch === 'string' ? user.sessionEpoch : '',
+      // 이 토큰의 고유 번호 — 로그아웃하면 이 번호만 끊는다
+      jti: crypto.randomUUID()
     },
     process.env.JWT_SECRET,
     { 
       expiresIn: process.env.JWT_EXPIRES_IN || '7d',
       issuer: 'vcc-manager',
-      audience: 'vcc-users'
+      audience: LOGIN_AUDIENCE
     }
   );
 };
 
-const verifyJWT = async (req, res, next) => {
-  const token = req.header('Authorization')?.replace('Bearer ', '');
-  
-  if (!token) {
-    return res.status(401).json({ message: 'No token provided' });
-  }
-  
+/**
+ * 로그인 토큰을 읽는다 — 서명 · 고유 번호 · 계정의 세대 · 로그아웃 여부까지.
+ * 계정의 승인 상태는 보지 않는다 (승인 대기 계정도 로그아웃은 할 수 있어야 한다).
+ * 저장소를 읽지 못하면 던진다 — 확인하지 못한 토큰을 받아 주지 않는다.
+ * @returns {Promise<{ ok: true, user, decoded } | { ok: false, reason: 'expired'|'invalid' }>}
+ */
+async function readLoginToken(token) {
+  if (!process.env.JWT_SECRET) throw new Error('JWT_SECRET environment variable is required');
+  let decoded;
   try {
-    if (!process.env.JWT_SECRET) {
-      throw new Error('JWT_SECRET environment variable is required');
-    }
-    
-    const decoded = jwt.verify(token, process.env.JWT_SECRET, {
-      issuer: 'vcc-manager',
-      audience: 'vcc-users'
-    });
-    
-    const user = await User.findById(decoded.id);
-    
-    if (!user || !user.isActive) {
-      return res.status(401).json({ message: 'Invalid or expired token' });
-    }
-    
-    if (user.approvalStatus !== 'approved') {
-      if (user.approvalStatus === 'pending') {
-        return res.status(403).json({ 
-          message: 'Account pending approval',
-          approvalStatus: 'pending'
-        });
-      } else if (user.approvalStatus === 'rejected') {
-        return res.status(403).json({ 
-          message: 'Account access denied',
-          approvalStatus: 'rejected'
-        });
-      }
-    }
-    
-    req.user = user;
-    next();
+    decoded = jwt.verify(token, process.env.JWT_SECRET, { issuer: 'vcc-manager', audience: LOGIN_AUDIENCE, algorithms: ['HS256'] });
   } catch (error) {
-    if (error.name === 'TokenExpiredError') {
-      return res.status(401).json({ message: 'Token expired' });
-    } else if (error.name === 'JsonWebTokenError') {
-      return res.status(401).json({ message: 'Invalid token format' });
-    }
-    return res.status(401).json({ message: 'Token verification failed' });
+    return { ok: false, reason: error.name === 'TokenExpiredError' ? 'expired' : 'invalid' };
   }
+  // 고유 번호가 없는 토큰은 받지 않는다 — 로그아웃으로 끊을 수 없는 토큰이다 (이 기능 전에 발급한 것은 다시 로그인한다)
+  if (typeof decoded.jti !== 'string' || !/^[0-9a-f-]{36}$/i.test(decoded.jti) || !Number.isInteger(decoded.exp)) {
+    return { ok: false, reason: 'invalid' };
+  }
+  const user = await User.findById(decoded.id);
+  if (!user || !user.isActive) return { ok: false, reason: 'invalid' };
+  const tokenVersion = Number.isInteger(decoded.tv) ? decoded.tv : 0;
+  if (tokenVersion !== (Number.isInteger(user.tokenVersion) ? user.tokenVersion : 0)) return { ok: false, reason: 'invalid' };
+  if ((typeof decoded.se === 'string' ? decoded.se : '') !== (typeof user.sessionEpoch === 'string' ? user.sessionEpoch : '')) return { ok: false, reason: 'invalid' };
+  if (await RevokedToken.exists({ _id: decoded.jti })) return { ok: false, reason: 'invalid' };
+  return { ok: true, user, decoded };
+}
+
+// 브라우저의 로그인 — 서버가 심은 쿠키의 토큰을 확인한다 (#1417). 헤더로 온 토큰은 보지 않는다
+const verifyJWT = async (req, res, next) => {
+  const token = readSessionCookie(req);
+
+  if (!token) {
+    return res.status(401).json({ message: 'Authentication required' });
+  }
+  
+  let read;
+  try {
+    read = await readLoginToken(token);
+  } catch (error) {
+    // 토큰을 확인할 수 없다(저장소 장애 등) — 틀린 토큰이라고 답하지 않는다. 화면이 로그인을 지우지 않게 503
+    logError('로그인 토큰을 확인하지 못했다:', error);
+    return res.status(503).json({ message: '로그인 상태를 확인하지 못했습니다. 잠시 뒤 다시 시도해 주세요.' });
+  }
+  if (!read.ok) {
+    return res.status(401).json({ message: read.reason === 'expired' ? 'Token expired' : 'Invalid or expired token' });
+  }
+  const { user } = read;
+
+  if (user.approvalStatus !== 'approved') {
+    if (user.approvalStatus === 'pending') {
+      return res.status(403).json({ message: 'Account pending approval', approvalStatus: 'pending' });
+    }
+    if (user.approvalStatus === 'rejected') {
+      return res.status(403).json({ message: 'Account access denied', approvalStatus: 'rejected' });
+    }
+  }
+
+  req.user = user;
+  req.authMethod = 'cookie';
+  req.loginToken = read.decoded;
+  req.sessionId = sessionIdOf(read.decoded.jti);
+  next();
 };
 
 const verifyApiKey = async (req, res, next) => {
@@ -387,6 +420,8 @@ module.exports = {
   requireAdmin,
   optionalAuth,
   generateJWT,
+  sessionIdOf,
+  readLoginToken,
   verifyJWT,
   verifyApiKey,
   enforceApiKeyScope,

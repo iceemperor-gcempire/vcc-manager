@@ -1,4 +1,7 @@
 const mongoose = require('mongoose');
+require('../utils/outboundGuard');
+const { outsideText, sentSecrets } = require('../utils/outsideText');
+const { serverApiKey } = require('../utils/serverSecrets');
 const { SERVER_TYPES_WITH_DEPRECATED, getServerTypeSpec } = require('../constants/serverTypes');
 
 const serverSchema = new mongoose.Schema({
@@ -86,8 +89,7 @@ serverSchema.methods.checkHealth = async function() {
       : this.serverUrl;
 
     // at-rest 암호화된 apiKey 복호화 (#594)
-    const { decryptSecret } = require('../utils/secretCrypto');
-    const apiKey = decryptSecret(this.configuration?.apiKey);
+    const apiKey = serverApiKey(this);
 
     const requestConfig = {
       timeout: Math.min(timeout, 10000), // 최대 10초
@@ -96,11 +98,12 @@ serverSchema.methods.checkHealth = async function() {
       } : {}
     };
 
-    if (spec?.healthCheck?.auth === 'query-key' && apiKey) {
-      requestConfig.params = { key: apiKey };
-      requestConfig.headers = {};
+    if (spec?.healthCheck?.auth === 'goog-api-key' && apiKey) {
+      requestConfig.headers = { 'x-goog-api-key': apiKey };
     }
 
+    // 키를 실어 보낼 때는 다른 주소로 넘어가지 않는다
+    if (apiKey) requestConfig.maxRedirects = 0;
     const response = await axios.get(healthEndpoint, requestConfig);
     
     const responseTime = Date.now() - startTime;
@@ -120,7 +123,8 @@ serverSchema.methods.checkHealth = async function() {
       lastChecked: new Date(),
       status: 'unhealthy',
       responseTime,
-      errorMessage: error.message
+      // 문구에 우리가 보낸 값(키 · 주소의 사용자 정보)이 실려 있으면 가린다 — 이 값은 서버 목록으로 화면에 나간다
+      errorMessage: outsideText(error?.message, { secrets: sentSecrets(this.serverUrl, serverApiKey(this)) })
     };
     
     return await this.save();

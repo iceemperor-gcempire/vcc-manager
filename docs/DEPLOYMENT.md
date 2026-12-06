@@ -128,7 +128,7 @@ MONGODB_URI=mongodb://localhost:27017/vcc-manager
 # Google OAuth
 GOOGLE_CLIENT_ID=your_google_client_id
 GOOGLE_CLIENT_SECRET=your_google_client_secret
-GOOGLE_CALLBACK_URL=http://localhost:3136/auth/google/callback
+GOOGLE_CALLBACK_URL=http://localhost:3136/api/auth/google/callback
 
 # JWT
 JWT_SECRET=your_jwt_secret_key
@@ -167,7 +167,7 @@ REDIS_PASSWORD=secure_redis_password_here
 # Google OAuth (프로덕션)
 GOOGLE_CLIENT_ID=production_google_client_id
 GOOGLE_CLIENT_SECRET=production_google_client_secret
-GOOGLE_CALLBACK_URL=https://yourdomain.com/auth/google/callback
+GOOGLE_CALLBACK_URL=https://yourdomain.com/api/auth/google/callback
 
 # 보안 키 (32자 이상)
 JWT_SECRET=production_jwt_secret_min_32_chars

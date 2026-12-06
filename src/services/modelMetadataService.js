@@ -1,10 +1,13 @@
 const axios = require('axios');
+require('../utils/outboundGuard');
 const ServerModelCache = require('../models/ServerModelCache');
 const SystemSettings = require('../models/SystemSettings');
-const { decryptSecret } = require('../utils/secretCrypto');
+const { serverApiKey } = require('../utils/serverSecrets');
 const { getServerTypeSpec } = require('../constants/serverTypes');
 const { foldersOfModels } = require('../utils/modelFolders');
 const { workboardFilterReason } = require('../utils/workboardModelFilters');
+const { errorMessage, logError, val } = require('../utils/logError');
+const { NO_REDIRECT, outsideText, sentSecrets } = require('../utils/outsideText');
 
 // LoRA service 와 동일한 Civitai rate limit / 재시도 정책.
 // 단순 재구현 (Phase B 에서는 두 서비스가 독립으로 진화할 여지를 두기 위해
@@ -26,7 +29,7 @@ const getCivitaiApiKey = async () => {
   try {
     return await SystemSettings.getCivitaiApiKey();
   } catch (error) {
-    console.error('Failed to get Civitai API key from DB:', error.message);
+    console.error(`Failed to get Civitai API key from DB: ${errorMessage(error)}`);
     return process.env.CIVITAI_API_KEY || null;
   }
 };
@@ -48,7 +51,7 @@ const getCheckpointFilenames = async (serverUrl) => {
 
     return [];
   } catch (error) {
-    throw new Error(`Failed to get checkpoint list from ComfyUI: ${error.message}`);
+    throw new Error(`Failed to get checkpoint list from ComfyUI: ${outsideText(error.message)}`);
   }
 };
 
@@ -69,7 +72,7 @@ const getDiffusionModelFilenames = async (serverUrl) => {
     return [];
   } catch (error) {
     if (error.response?.status === 404) return [];
-    console.warn(`[ModelSync] UNETLoader unavailable: ${error.message}`);
+    console.warn(`[ModelSync] UNETLoader unavailable: ${errorMessage(error)}`);
     return [];
   }
 };
@@ -135,13 +138,13 @@ const refreshFolderCache = async (serverUrl, folderType) => {
       { timeout: 10000 }
     );
     if (response.data?.success) {
-      console.log(`[ModelSync] folder_paths cache refreshed for ${folderType} (${response.data.count} files)`);
+      console.log(`[ModelSync] folder_paths cache refreshed for ${val(folderType)} (${val(response.data.count)} files)`);
       return true;
     }
   } catch (error) {
     // 404 (endpoint 없음) 은 정상적인 fallback. 다른 에러는 로깅만.
     if (error.response?.status !== 404) {
-      console.warn(`[ModelSync] folder refresh failed for ${folderType}: ${error.message}`);
+      console.warn(`[ModelSync] folder refresh failed for ${val(folderType)}: ${errorMessage(error)}`);
     }
   }
   return false;
@@ -163,7 +166,7 @@ const getModelHash = async (serverUrl, filename, source = 'checkpoints') => {
     }
     return null;
   } catch (error) {
-    console.error(`Failed to get model hash for ${source}/${filename}:`, error.message);
+    console.error(`Failed to get model hash for ${val(source)}/${val(filename)}: ${errorMessage(error)}`);
     return null;
   }
 };
@@ -190,7 +193,8 @@ const fetchCivitaiMetadataByHash = async (hash, apiKey = null, retryCount = 0) =
       `https://civitai.com/api/v1/model-versions/by-hash/${hash}`,
       {
         timeout: 15000,
-        headers
+        headers,
+        ...NO_REDIRECT
       }
     );
 
@@ -224,12 +228,12 @@ const fetchCivitaiMetadataByHash = async (hash, apiKey = null, retryCount = 0) =
     if (error.response?.status === 404) return { found: false };
 
     if (error.response?.status === 429 && retryCount < CIVITAI_MAX_RETRIES) {
-      console.warn(`Civitai rate limit hit, waiting ${CIVITAI_RETRY_DELAY_MS}ms before retry ${retryCount + 1}/${CIVITAI_MAX_RETRIES}`);
+      console.warn(`Civitai rate limit hit, waiting ${val(CIVITAI_RETRY_DELAY_MS)}ms before retry ${val(retryCount + 1)}/${val(CIVITAI_MAX_RETRIES)}`);
       await delay(CIVITAI_RETRY_DELAY_MS);
       return fetchCivitaiMetadataByHash(hash, apiKey, retryCount + 1);
     }
 
-    console.error(`Civitai API error for hash ${hash}:`, error.message);
+    console.error(`Civitai API error for hash ${val(hash)}: ${errorMessage(error)}`);
     return {
       found: false,
       error: error.response?.status === 429 ? 'Rate limit exceeded' : error.message
@@ -316,7 +320,8 @@ const getOpenAIProviderModels = async (serverUrl, apiKey) => {
   try {
     const response = await axios.get(`${serverUrl}/v1/models`, {
       timeout: 30000,
-      headers
+      headers,
+      ...NO_REDIRECT
     });
     const list = response.data?.data || [];
     return list.map(m => ({
@@ -329,7 +334,7 @@ const getOpenAIProviderModels = async (serverUrl, apiKey) => {
       ownedBy: m.owned_by || null
     }));
   } catch (error) {
-    throw new Error(`Failed to fetch OpenAI models: ${error.message}`);
+    throw new Error(`Failed to fetch OpenAI models: ${outsideText(error.message, { secrets: sentSecrets(serverUrl, apiKey) })}`);
   }
 };
 
@@ -341,7 +346,9 @@ const getGeminiProviderModels = async (serverUrl, apiKey) => {
   try {
     const response = await axios.get(`${serverUrl}/v1beta/models`, {
       timeout: 30000,
-      params: apiKey ? { key: apiKey } : undefined
+      // 키는 주소가 아니라 헤더로 (#1412). 다른 주소로 넘어가지 않는다
+      headers: apiKey ? { 'x-goog-api-key': apiKey } : undefined,
+      ...NO_REDIRECT
     });
     const list = response.data?.models || [];
     return list.map(m => ({
@@ -354,7 +361,7 @@ const getGeminiProviderModels = async (serverUrl, apiKey) => {
       contextWindow: m.inputTokenLimit || null
     }));
   } catch (error) {
-    throw new Error(`Failed to fetch Gemini models: ${error.message}`);
+    throw new Error(`Failed to fetch Gemini models: ${outsideText(error.message, { secrets: sentSecrets(serverUrl, apiKey) })}`);
   }
 };
 
@@ -370,7 +377,7 @@ const syncServerProviderModels = async (server, { progressCallback = null } = {}
     throw new Error('Sync already in progress');
   }
 
-  const apiKey = decryptSecret(server.configuration?.apiKey); // at-rest 복호화 (#594)
+  const apiKey = serverApiKey(server); // at-rest 복호화 (#594)
 
   try {
     await cache.startSync();
@@ -389,7 +396,7 @@ const syncServerProviderModels = async (server, { progressCallback = null } = {}
       throw new Error(`Unsupported serverType for provider sync: ${server.serverType}`);
     }
 
-    console.log(`[ModelSync] ${server.serverType}: ${providerModels.length} models from /models endpoint`);
+    console.log(`[ModelSync] ${val(server.serverType)}: ${val(providerModels.length)} models from /models endpoint`);
 
     const totalSteps = providerModels.length;
     if (progressCallback) progressCallback('fetching_metadata', totalSteps, totalSteps);
@@ -417,7 +424,7 @@ const syncServerProviderModels = async (server, { progressCallback = null } = {}
 
     return cache;
   } catch (error) {
-    console.error('[ModelSync] Provider sync error:', error);
+    logError(`[ModelSync] Provider sync error:`, error);
     await cache.failSync(error.message);
     throw error;
   }
@@ -451,7 +458,7 @@ const syncServerCheckpoints = async (serverId, serverUrl, { progressCallback = n
 
   const apiKey = await getCivitaiApiKey();
   const rateLimit = apiKey ? CIVITAI_RATE_LIMIT_MS_WITH_KEY : CIVITAI_RATE_LIMIT_MS_NO_KEY;
-  console.log(`[ModelSync] Civitai rate limit: ${rateLimit}ms (API key: ${apiKey ? 'present' : 'absent'})`);
+  console.log(`[ModelSync] Civitai rate limit: ${val(rateLimit)}ms (API key: ${val(apiKey ? 'present' : 'absent')})`);
   if (forceRefresh) {
     console.log('[ModelSync] Force refresh enabled');
   }
@@ -464,7 +471,7 @@ const syncServerCheckpoints = async (serverId, serverUrl, { progressCallback = n
 
     const hashNodeAvailable = await checkVccFileHashNodeAvailable(serverUrl);
     cache.hashNodeAvailable = hashNodeAvailable;
-    console.log(`[ModelSync] VCC File Hash node available: ${hashNodeAvailable}`);
+    console.log(`[ModelSync] VCC File Hash node available: ${val(hashNodeAvailable)}`);
 
     if (progressCallback) progressCallback('fetching_list', 0, 0);
     await cache.updateProgress(0, 0, 'fetching_list');
@@ -475,7 +482,7 @@ const syncServerCheckpoints = async (serverId, serverUrl, { progressCallback = n
 
     const checkpointFilenames = await getCheckpointFilenames(serverUrl);
     const diffusionFilenames = await getDiffusionModelFilenames(serverUrl);
-    console.log(`[ModelSync] Got ${checkpointFilenames.length} checkpoints + ${diffusionFilenames.length} diffusion_models from ComfyUI`);
+    console.log(`[ModelSync] Got ${val(checkpointFilenames.length)} checkpoints + ${val(diffusionFilenames.length)} diffusion_models from ComfyUI`);
 
     // 두 폴더 항목을 합쳐 처리. source 로 구분.
     const sourceTaggedFiles = [
@@ -556,10 +563,10 @@ const syncServerCheckpoints = async (serverId, serverUrl, { progressCallback = n
     cache.lastMetadataSync = new Date();
     await cache.completeSync();
 
-    console.log(`[ModelSync] Completed: ${filenames.length} checkpoints, ${civitaiCount} with Civitai metadata`);
+    console.log(`[ModelSync] Completed: ${val(filenames.length)} checkpoints, ${val(civitaiCount)} with Civitai metadata`);
     return cache;
   } catch (error) {
-    console.error('[ModelSync] Error:', error);
+    logError(`[ModelSync] Error:`, error);
     await cache.failSync(error.message);
     throw error;
   }
@@ -588,7 +595,7 @@ const getServerCheckpoints = async (serverId, serverUrl) => {
 
       await cache.save();
     } catch (error) {
-      throw new Error(`Failed to get model list: ${error.message}`);
+      throw new Error(`Failed to get model list: ${outsideText(error.message)}`);
     }
   }
 
@@ -617,7 +624,7 @@ const getSyncStatus = async (serverId) => {
       try {
         await cache.save();
       } catch (e) {
-        console.error('[Model stale cleanup] save error:', e.message);
+        console.error(`[Model stale cleanup] save error: ${errorMessage(e)}`);
       }
     }
   }

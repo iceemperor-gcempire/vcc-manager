@@ -21,7 +21,7 @@ const Project = require('../models/Project');
 const Tag = require('../models/Tag');
 const UploadedText = require('../models/UploadedText');
 const { loadVisionImages } = require('../utils/visionImages');
-const { decryptSecret } = require('../utils/secretCrypto');
+const { serverApiKey } = require('../utils/serverSecrets');
 const { findSilentVideoViolation } = require('../services/videoAudioGuard');
 const { findOrientationViolation } = require('../services/imageOrientationGuard');
 const { findModelFolderViolation } = require('../services/modelFolderGuard');
@@ -48,6 +48,7 @@ const { withJobListFields } = require('../services/historyItems');
 // 프로젝트의 세계관 UploadedText 들 로드 (#396 → #400 일반화).
 // 더 이상 flag (isWorldviewTag) 가 아닌 name 으로 세계관 태그를 조회 — 일반화된 태그 시스템.
 const { BUILTIN_TAG_NAMES } = require('../constants/builtinTags');
+const { logError, logFields, logKeys, val } = require('../utils/logError');
 // 세계관 문서는 **프로젝트 소유자**의 문서다 (#923) — 공유 프로젝트의 독자가 실행해도
 // 소유자의 세계관이 주입된다. 접근은 프로젝트가 판정한다 (userHasProjectAccess).
 async function getProjectWorldview(viewer, project) {
@@ -60,7 +61,7 @@ async function getProjectWorldview(viewer, project) {
     userId: ownerId,
     tags: { $all: [project.tagId, worldviewTag._id] },
   }).sort({ createdAt: 1 }).lean();
-  console.log(`[containerDocAccess] worldview(project ${project._id}): found=${texts.length}`);
+  console.log(`[containerDocAccess] worldview(project ${val(project._id)}): found=${val(texts.length)}`);
   return texts;
 }
 const router = express.Router();
@@ -68,7 +69,7 @@ const router = express.Router();
 router.post('/generate', requireAuth, async (req, res) => {
   try {
     console.log('🎯 Image generation request received');
-    console.log('📋 Request body:', JSON.stringify(req.body, null, 2));
+    console.log(`📋 Request body keys: ${logKeys(req.body)}`);
 
     // 검증과 작업 등록은 서비스에 있다 (#1269) — 채팅 도구도 같은 함수를 쓴다
     const job = await submitGenerationRequest({ user: req.user, body: req.body });
@@ -172,7 +173,7 @@ router.delete('/:id', requireAuth, async (req, res) => {
 
     res.json({ message, deletedImagesCount, deletedVideosCount, deletedAudiosCount });
   } catch (error) {
-    console.error('Job deletion error:', error);
+    logError(`Job deletion error:`, error);
     res.status(500).json({ message: error.message });
   }
 });
@@ -216,10 +217,10 @@ router.post('/bulk-delete', requireAuth, async (req, res) => {
       totals.deletedAudiosCount += counts.deletedAudiosCount;
     }
 
-    console.log(`🗑️  bulk-delete (#902): 요청 ${ids.length} → 삭제 ${totals.deleted} · 건너뜀 ${totals.skipped}` + (deleteContent ? ` · 콘텐츠 ${totals.deletedImagesCount}/${totals.deletedVideosCount}/${totals.deletedAudiosCount}` : ' · 콘텐츠 보존'));
+    console.log(`🗑️  bulk-delete (#902): 요청 ${val(ids.length)} → 삭제 ${val(totals.deleted)} · 건너뜀 ${val(totals.skipped)} · 콘텐츠 ${val(deleteContent ? `${totals.deletedImagesCount}/${totals.deletedVideosCount}/${totals.deletedAudiosCount}` : '보존')}`);
     res.json({ message: `${totals.deleted}개 삭제${totals.skipped ? `, ${totals.skipped}개 건너뜀` : ''}`, ...totals, results });
   } catch (error) {
-    console.error('Bulk job deletion error:', error);
+    logError(`Bulk job deletion error:`, error);
     res.status(500).json({ message: error.message });
   }
 });
@@ -367,7 +368,7 @@ router.post('/:id/cancel', requireAuth, async (req, res) => {
     // 큐에서 제거 (waiting/delayed 면 실행 자체를 차단). 그 대기열 항목이 이 작업의 것일 때만 뺀다 (#1325).
     // 대기열 번호는 전이 결과에서 읽는다 — 처음 읽은 문서보다 새 값이다
     const { removed, state } = await cancelQueueJob(cancelled.queueJobId || job.queueJobId, { expectedJobId: job._id });
-    console.log(`🚫 Job ${job._id} cancelled (queue: ${removed ? 'removed' : state || 'not found'}, http aborted: ${aborted})`);
+    console.log(`🚫 Job ${val(job._id)} cancelled (queue: ${val(removed ? 'removed' : state || 'not found')}, http aborted: ${val(aborted)})`);
 
     res.json({ message: 'Job cancelled successfully', queueRemoved: removed, httpAborted: aborted });
   } catch (error) {
@@ -430,14 +431,14 @@ router.post('/generate-prompt', requireAuth, async (req, res) => {
     // 멀티턴 시 model 은 기존 대화에 저장된 값을 우선 (작업판 변경에도 일관성 유지)
     let model = resolvedModel;
 
-    console.log('Prompt generation request:', {
+    console.log(`Prompt generation request: ${logFields({
       workboardId,
       model,
       temperature,
-      serverUrl: server.serverUrl,
+      serverId: server._id,
       hasApiKey: !!server.configuration?.apiKey,
       isContinuation: !!conversationId,
-    });
+    })}`);
 
     // 비전 첨부 (#517 → #519 통합): 작업판의 image 타입 customField 값(imageId)을 비전 입력으로.
     // 별도 토글 없이 image 필드가 있으면 동작하고, 첨부가 없으면 그냥 일반 채팅으로 진행.
@@ -595,14 +596,14 @@ router.post('/generate-prompt', requireAuth, async (req, res) => {
     }, 15000);
 
     let result, usage;
-    const serverApiKey = decryptSecret(server.configuration?.apiKey); // at-rest 복호화 (#594)
+    const apiKeyOfServer = serverApiKey(server); // 쓰는 자리에서만 평문 (#594, #1411)
     try {
       if (server.serverType === 'Gemini') {
         // Gemini 는 스트리밍 미구현 — 헤더는 이미 flush 됐으니 TTFB 는 확보됨.
         // 결과를 단일 token 이벤트로 전송해 프론트 SSE 처리 경로를 통일.
         ({ content: result, usage } = await geminiService.complete(
           server.serverUrl,
-          serverApiKey,
+          apiKeyOfServer,
           messages,
           { model, temperature, timeout: server.configuration?.timeout || 60000, extraParams: workboard.llmExtraParams }
         ));
@@ -610,7 +611,7 @@ router.post('/generate-prompt', requireAuth, async (req, res) => {
       } else {
         ({ content: result, usage } = await openAIChatService.completeStream(
           server.serverUrl,
-          serverApiKey,
+          apiKeyOfServer,
           messages,
           { model, temperature, timeout: server.configuration?.timeout || 60000, extraParams: workboard.llmExtraParams },
           (delta) => sse('token', { delta })
@@ -686,7 +687,7 @@ router.post('/generate-prompt', requireAuth, async (req, res) => {
     finished = true;
     res.end();
   } catch (error) {
-    console.error('Prompt generation error:', error);
+    logError(`Prompt generation error:`, error);
     if (heartbeat) clearInterval(heartbeat);
     // 헤더가 이미 나갔으면(스트리밍 시작 후) error 이벤트로, 아니면 JSON 으로.
     if (res.headersSent) {

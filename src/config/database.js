@@ -1,4 +1,5 @@
 const mongoose = require('mongoose');
+const { errorMessage, logError, val } = require('../utils/logError');
 
 const connectDB = async (retries = 5) => {
   try {
@@ -15,11 +16,11 @@ const connectDB = async (retries = 5) => {
       options
     );
     
-    console.log(`MongoDB Connected: ${conn.connection.host}`);
+    console.log(`MongoDB Connected: ${val(conn.connection.host)}`);
     
     // Handle MongoDB connection events
     mongoose.connection.on('error', (err) => {
-      console.error('MongoDB connection error:', err);
+      logError(`MongoDB connection error:`, err);
     });
     
     mongoose.connection.on('disconnected', () => {
@@ -31,10 +32,10 @@ const connectDB = async (retries = 5) => {
     });
     
   } catch (error) {
-    console.error(`Error connecting to MongoDB (attempt ${6 - retries}/5):`, error.message);
+    console.error(`Error connecting to MongoDB (attempt ${val(6 - retries)}/5): ${errorMessage(error)}`);
     
     if (retries > 0) {
-      console.log(`Retrying in 5 seconds... (${retries} attempts left)`);
+      console.log(`Retrying in 5 seconds... (${val(retries)} attempts left)`);
       await new Promise(resolve => setTimeout(resolve, 5000));
       return connectDB(retries - 1);
     } else {

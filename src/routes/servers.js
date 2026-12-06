@@ -1,4 +1,5 @@
 const express = require('express');
+const { errorMessage, logError, val } = require('../utils/logError');
 const router = express.Router();
 const Server = require('../models/Server');
 const ServerLoraCache = require('../models/ServerLoraCache');
@@ -51,7 +52,7 @@ router.get('/', requireAuth, async (req, res) => {
       data: { servers }
     });
   } catch (error) {
-    console.error('서버 목록 조회 오류:', error);
+    logError(`서버 목록 조회 오류:`, error);
     res.status(500).json({
       success: false,
       message: '서버 목록을 불러오는데 실패했습니다.'
@@ -79,7 +80,7 @@ router.get('/:id', requireAdmin, async (req, res) => {
       data: { server }
     });
   } catch (error) {
-    console.error('서버 상세 조회 오류:', error);
+    logError(`서버 상세 조회 오류:`, error);
     res.status(500).json({
       success: false,
       message: '서버 정보를 불러오는데 실패했습니다.'
@@ -143,7 +144,7 @@ router.post('/', requireAdmin, validateBody(serverCreateSchema), async (req, res
     try {
       await server.checkHealth();
     } catch (error) {
-      console.warn('서버 생성 후 헬스체크 실패:', error.message);
+      console.warn(`서버 생성 후 헬스체크 실패: ${errorMessage(error)}`);
     }
     
     await server.populate('createdBy', 'email nickname');
@@ -154,7 +155,7 @@ router.post('/', requireAdmin, validateBody(serverCreateSchema), async (req, res
       message: '서버가 성공적으로 생성되었습니다.'
     });
   } catch (error) {
-    console.error('서버 생성 오류:', error);
+    logError(`서버 생성 오류:`, error);
     
     if (error.name === 'ValidationError') {
       return res.status(400).json({
@@ -233,7 +234,7 @@ router.put('/:id', requireAdmin, validateBody(serverUpdateSchema), async (req, r
       try {
         await server.checkHealth();
       } catch (error) {
-        console.warn('서버 수정 후 헬스체크 실패:', error.message);
+        console.warn(`서버 수정 후 헬스체크 실패: ${errorMessage(error)}`);
       }
       healthCheck = server.healthCheck || null;
     }
@@ -246,7 +247,7 @@ router.put('/:id', requireAdmin, validateBody(serverUpdateSchema), async (req, r
       message: '서버가 성공적으로 수정되었습니다.'
     });
   } catch (error) {
-    console.error('서버 수정 오류:', error);
+    logError(`서버 수정 오류:`, error);
     
     if (error.name === 'ValidationError') {
       return res.status(400).json({
@@ -285,7 +286,7 @@ router.post('/:id/health-check', requireAdmin, async (req, res) => {
       message: '헬스체크가 완료되었습니다.'
     });
   } catch (error) {
-    console.error('서버 헬스체크 오류:', error);
+    logError(`서버 헬스체크 오류:`, error);
     res.status(500).json({
       success: false,
       message: '헬스체크에 실패했습니다.'
@@ -315,7 +316,7 @@ router.post('/health-check/all', requireAdmin, async (req, res) => {
       message: `${servers.length}개 서버의 헬스체크가 완료되었습니다.`
     });
   } catch (error) {
-    console.error('전체 서버 헬스체크 오류:', error);
+    logError(`전체 서버 헬스체크 오류:`, error);
     res.status(500).json({
       success: false,
       message: '헬스체크에 실패했습니다.'
@@ -460,7 +461,7 @@ router.get('/:id/models', requireAuth, async (req, res) => {
       }
     });
   } catch (error) {
-    console.error('모델 목록 조회 오류:', error);
+    logError(`모델 목록 조회 오류:`, error);
     res.status(500).json({
       success: false,
       message: '모델 목록을 불러오는데 실패했습니다.',
@@ -540,7 +541,7 @@ router.get('/:id/loras', requireAuth, async (req, res) => {
       data: result
     });
   } catch (error) {
-    console.error('LoRA 목록 조회 오류:', error);
+    logError(`LoRA 목록 조회 오류:`, error);
     res.status(500).json({
       success: false,
       message: 'LoRA 목록을 불러오는데 실패했습니다.',
@@ -573,10 +574,10 @@ router.post('/:id/models/sync', requireAdmin, async (req, res) => {
 
     modelMetadataService.syncServerModels(server, { forceRefresh })
       .then(() => {
-        console.log(`Model sync completed for server ${server.name} (${server.serverType})`);
+        console.log(`Model sync completed for server ${val(server.name)} (${val(server.serverType)})`);
       })
       .catch((err) => {
-        console.error(`Model sync failed for server ${server.name}:`, err);
+        logError(`Model sync failed for server ${val(server.name)}:`, err);
       });
 
     res.json({
@@ -584,7 +585,7 @@ router.post('/:id/models/sync', requireAdmin, async (req, res) => {
       message: '모델 동기화가 시작되었습니다. 상태는 /models/status 에서 확인하세요.'
     });
   } catch (error) {
-    console.error('모델 동기화 시작 오류:', error);
+    logError(`모델 동기화 시작 오류:`, error);
     res.status(500).json({
       success: false,
       message: '모델 동기화를 시작하는데 실패했습니다.',
@@ -612,7 +613,7 @@ router.get('/:id/models/status', requireAuth, async (req, res) => {
       data: status
     });
   } catch (error) {
-    console.error('모델 동기화 상태 조회 오류:', error);
+    logError(`모델 동기화 상태 조회 오류:`, error);
     res.status(500).json({
       success: false,
       message: '동기화 상태를 조회하는데 실패했습니다.',
@@ -638,7 +639,7 @@ router.delete('/:id/models/cache', requireAdmin, async (req, res) => {
     await cache.save();
     res.json({ success: true, message: '모델 캐시를 비웠습니다.' });
   } catch (error) {
-    console.error('모델 캐시 삭제 오류:', error);
+    logError(`모델 캐시 삭제 오류:`, error);
     res.status(500).json({
       success: false,
       message: '모델 캐시 삭제에 실패했습니다.',
@@ -671,10 +672,10 @@ router.post('/:id/loras/sync', requireAdmin, async (req, res) => {
     // 비동기로 동기화 시작 (응답은 즉시 반환)
     loraMetadataService.syncServerLoras(server._id, server.serverUrl, { forceRefresh })
       .then(() => {
-        console.log(`LoRA sync completed for server ${server.name}`);
+        console.log(`LoRA sync completed for server ${val(server.name)}`);
       })
       .catch((err) => {
-        console.error(`LoRA sync failed for server ${server.name}:`, err);
+        logError(`LoRA sync failed for server ${val(server.name)}:`, err);
       });
 
     res.json({
@@ -682,7 +683,7 @@ router.post('/:id/loras/sync', requireAdmin, async (req, res) => {
       message: 'LoRA 동기화가 시작되었습니다. 상태는 /loras/status에서 확인하세요.'
     });
   } catch (error) {
-    console.error('LoRA 동기화 시작 오류:', error);
+    logError(`LoRA 동기화 시작 오류:`, error);
     res.status(500).json({
       success: false,
       message: 'LoRA 동기화를 시작하는데 실패했습니다.',
@@ -710,7 +711,7 @@ router.get('/:id/loras/status', requireAuth, async (req, res) => {
       data: status
     });
   } catch (error) {
-    console.error('LoRA 동기화 상태 조회 오류:', error);
+    logError(`LoRA 동기화 상태 조회 오류:`, error);
     res.status(500).json({
       success: false,
       message: '동기화 상태를 조회하는데 실패했습니다.',
@@ -735,7 +736,7 @@ router.delete('/:id/loras/cache', requireAdmin, async (req, res) => {
     await cache.save();
     res.json({ success: true, message: 'LoRA 캐시를 비웠습니다.' });
   } catch (error) {
-    console.error('LoRA 캐시 삭제 오류:', error);
+    logError(`LoRA 캐시 삭제 오류:`, error);
     res.status(500).json({
       success: false,
       message: 'LoRA 캐시 삭제에 실패했습니다.',
@@ -758,7 +759,7 @@ router.post('/:id/loras/sync/reset', requireAdmin, async (req, res) => {
       message: 'LoRA 동기화 상태가 초기화되었습니다.'
     });
   } catch (error) {
-    console.error('LoRA 동기화 reset 오류:', error);
+    logError(`LoRA 동기화 reset 오류:`, error);
     res.status(500).json({ success: false, message: 'reset 실패', error: error.message });
   }
 });
@@ -777,7 +778,7 @@ router.post('/:id/models/sync/reset', requireAdmin, async (req, res) => {
       message: '모델 동기화 상태가 초기화되었습니다.'
     });
   } catch (error) {
-    console.error('모델 동기화 reset 오류:', error);
+    logError(`모델 동기화 reset 오류:`, error);
     res.status(500).json({ success: false, message: 'reset 실패', error: error.message });
   }
 });
@@ -816,7 +817,7 @@ router.delete('/:id', requireAdmin, async (req, res) => {
       message: '서버가 성공적으로 삭제되었습니다.'
     });
   } catch (error) {
-    console.error('서버 삭제 오류:', error);
+    logError(`서버 삭제 오류:`, error);
     res.status(500).json({
       success: false,
       message: '서버 삭제에 실패했습니다.'

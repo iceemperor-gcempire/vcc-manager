@@ -21,6 +21,7 @@ const { findModelFolderViolation } = require('./modelFolderGuard');
 const { findLoraFolderViolation, findLoraFieldViolation } = require('./loraFolderGuard');
 const { findFieldValueViolation } = require('./fieldValueGuard');
 const { findUnusableAttachments, describeUnusableAttachments } = require('./attachmentOwnership');
+const { logFields, val } = require('../utils/logError');
 
 class GenerationRequestError extends Error {
   constructor(status, message) {
@@ -121,15 +122,15 @@ async function submitGenerationRequest({ user, body }) {
   const aiModel = getModelValue(wb, lookupInput);
   const imageSize = getImageSizeValue(wb, lookupInput);   // 빠지면 판 기본값 — 실행과 같은 값을 기록한다 (#1221)
 
-  console.log('🔍 Extracted fields:', {
+  console.log(`🔍 Extracted fields: ${logFields({
     workboardId,
-    prompt: prompt?.substring(0, 50) + '...',
+    promptLength: prompt?.length,
     aiModel,
     imageSize,
     seed,
     randomSeed,
-    additionalParamsKeys: Object.keys(ap)
-  });
+    additionalParamsKeys: Object.keys(ap).join(',')
+  })}`);
 
   // 베이스 모델 필드가 없는 유틸리티 작업판(픽셀 업스케일 등, #871)은 aiModel 없이 허용.
   // 필드가 있는데 값이 없는 경우만 사용자 실수로 본다.
@@ -175,16 +176,16 @@ async function submitGenerationRequest({ user, body }) {
     tags: Array.isArray(tags) ? tags : []
   };
   
-  console.log('📦 Prepared inputData for job creation:', JSON.stringify(inputData, null, 2));
+  console.log(`📦 Prepared inputData for job creation: keys=${val(Object.keys(inputData || {}).join(','))}`);
   
   // 첨부 주소는 서명을 떼고 /uploads 경로로 저장한다 (#966) — 응답에서 다시 서명하므로 만료가 남지 않는다.
   const job = await addImageGenerationJob(user._id, workboardId, reverseUploadUrls(inputData));
   
-  console.log('✅ Job created successfully:', {
+  console.log(`✅ Job created successfully: ${logFields({
     jobId: job._id,
     status: job.status,
     createdAt: job.createdAt
-  });
+  })}`);
   
   if (referenceImages && referenceImages.length > 0) {
     for (const refImg of referenceImages) {

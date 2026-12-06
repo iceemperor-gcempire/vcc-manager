@@ -1,5 +1,6 @@
 const { GENERATED_MEDIA_MODELS_BY_TYPE, UPLOADED_MEDIA_MODELS_BY_TYPE } = require('../models/mediaModels');
 const { ATTACHMENT_FIELD_TYPES } = require('../constants/mediaTypes');
+const { logFields, val } = require('../utils/logError');
 
 // 작업 입력의 첨부 참조 검증 (#959).
 //
@@ -70,9 +71,9 @@ async function findUnusableAttachments({ workboard, inputData, ownerIds, label =
     else if (!owners.has(owner)) unusable.push({ ...ref, reason: 'not_owned' });
   }
   const detail = unusable.length
-    ? ` ${JSON.stringify(unusable.map(({ field, type, id, reason }) => ({ field, type, id, reason })))}`
+    ? ` ${unusable.slice(0, 20).map(({ field, type, id, reason }) => logFields({ field, type, id: OBJECT_ID_RE.test(id) ? id : '(형식 아님)', reason })).join(' | ')}`
     : '';
-  console.log(`[attachmentOwnership] ${label}: asked=${refs.length} unusable=${unusable.length}${detail}`);
+  console.log(`[attachmentOwnership] ${val(label)}: asked=${val(refs.length)} unusable=${val(unusable.length)}${val(detail)}`);
   return unusable;
 }
 

@@ -10,6 +10,7 @@
  */
 const UploadedImage = require('../models/UploadedImage');
 const GeneratedImage = require('../models/GeneratedImage');
+const { logFields, val } = require('../utils/logError');
 
 // 'WxH' → { w, h } (파싱 불가 시 null)
 const parseSize = (value) => {
@@ -80,7 +81,7 @@ const findOrientationViolation = async (workboard, inputLike) => {
 
     if (imgOri && canvasOri && imgOri !== canvasOri) {
       const sizeField = fields.find((f) => f.name === field.anchorSizeField);
-      console.log('📐 방향 불일치 차단 (#862):', JSON.stringify(checked));
+      console.log(`📐 방향 불일치 차단 (#862): ${val(checked.map((c) => logFields({ field: c.field, image: c.image, canvas: c.canvas, verdict: c.verdict })).join(' | '))}`);
       const dir = imgOri === 'portrait' ? '세로' : '가로';
       const canvasDir = canvasOri === 'portrait' ? '세로' : '가로';
       return `"${field.label}"의 이미지(${dims.w}x${dims.h}, ${dir})와 ` +
@@ -89,8 +90,7 @@ const findOrientationViolation = async (workboard, inputLike) => {
     }
   }
 
-  console.log(`📐 방향 검사 (#862): ${checked.length}건 확인, 위반 없음`,
-    checked.length ? JSON.stringify(checked) : '');
+  console.log(`📐 방향 검사 (#862): ${val(checked.length)}건 확인, 위반 없음 ${val(checked.map((c) => logFields({ field: c.field, image: c.image, canvas: c.canvas, verdict: c.verdict })).join(' | '))}`);
   return null;
 };
 

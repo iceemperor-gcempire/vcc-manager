@@ -5,6 +5,7 @@ const GeneratedImage = require('../models/GeneratedImage');
 const UploadedImage = require('../models/UploadedImage');
 const PromptData = require('../models/PromptData');
 const { escapeRegex } = require('../utils/escapeRegex');
+const { logError } = require('../utils/logError');
 const router = express.Router();
 
 // Builtin (well-known name) 태그 조회 / 자동 생성 헬퍼 (#400 — flag-free).
@@ -34,7 +35,7 @@ router.get('/worldview', requireAuth, async (req, res) => {
     const tag = await ensureBuiltinTag(req.user._id, BUILTIN_TAG_NAMES.WORLDVIEW, meta.color);
     res.json({ tag });
   } catch (error) {
-    console.error('Worldview tag fetch error:', error);
+    logError(`Worldview tag fetch error:`, error);
     res.status(500).json({ message: error.message });
   }
 });
@@ -46,7 +47,7 @@ router.get('/system-prompt', requireAuth, async (req, res) => {
     const tag = await ensureBuiltinTag(req.user._id, BUILTIN_TAG_NAMES.SYSTEM_PROMPT, meta.color);
     res.json({ tag });
   } catch (error) {
-    console.error('System prompt tag fetch error:', error);
+    logError(`System prompt tag fetch error:`, error);
     res.status(500).json({ message: error.message });
   }
 });
@@ -59,7 +60,7 @@ router.get('/by-name/:name', requireAuth, async (req, res) => {
     const tag = await ensureBuiltinTag(req.user._id, name);
     res.json({ tag });
   } catch (error) {
-    console.error('Tag by-name fetch error:', error);
+    logError(`Tag by-name fetch error:`, error);
     res.status(500).json({ message: error.message });
   }
 });
