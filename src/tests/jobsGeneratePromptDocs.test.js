@@ -54,11 +54,12 @@ const GROUP_A = hex('e1');
 const GROUP_SHARED = hex('e2');
 const OWNER = hex('b1');
 const READER = hex('c1');
+const ADMIN = hex('c9');
 const PROJECT_ID = hex('f1');
 const PROJECT_TAG = hex('0a');
 const OWNER_WORLDVIEW_TAG = hex('0b');
 const DOC = {
-  ownerPrivate: hex('d1'), ownerPrivateSp: hex('d2'), ownerLinked: hex('d3'), readerOwn: hex('d4'), readerOwnSp: hex('d5'), gone: hex('d9'),
+  ownerPrivate: hex('d1'), ownerPrivateSp: hex('d2'), ownerLinked: hex('d3'), readerOwn: hex('d4'), readerOwnSp: hex('d5'), adminOwn: hex('d6'), gone: hex('d9'),
 };
 
 // 표식 — 본문이 어디까지 갔는지 이것으로 센다
@@ -67,6 +68,7 @@ const OWNER_PRIVATE_SP = 'CANARY_OWNER_PRIVATE_SYSTEM_PROMPT';
 const OWNER_LINKED = 'CANARY_OWNER_PROJECT_WORLDVIEW';
 const READER_OWN = 'CANARY_READER_OWN_DOC';
 const READER_OWN_SP = 'CANARY_READER_OWN_SYSTEM_PROMPT';
+const ADMIN_OWN = 'CANARY_ADMIN_OWN_DOC';
 
 const textWorkboard = () => ({
   _id: TEXT_WB_ID,
@@ -183,6 +185,26 @@ describe('요청이 식별자로 고른 문서 — 요청한 사람의 문서로
       .map((c) => c[0]).filter((f) => f.userId !== undefined);
     expect(bodyReads.length).toBe(2);
     for (const filter of bodyReads) expect(filter.userId).toEqual({ $in: [READER] });
+  });
+
+  // 관리자는 프로젝트를 다 읽는다. 그래도 식별자로 고른 문서의 범위는 넓어지지 않는다 — 요청한 사람이 누구든 그 사람의 문서다
+  test('관리자가 요청해도 같다 — 프로젝트 주인의 문서로 넓어지지 않고, 관리자 자신의 문서는 들어간다', async () => {
+    mockCurrentUser = { _id: ADMIN, isAdmin: true, groupIds: [] };
+    UploadedText.docs.push({ _id: DOC.adminOwn, userId: ADMIN, title: '관리자 메모', content: ADMIN_OWN, tags: [] });
+    const res = await generatePrompt({ projectId: PROJECT_ID, contextDocIds: [DOC.ownerPrivate, DOC.adminOwn], systemPromptDocId: DOC.ownerPrivateSp });
+    expect(res.status).toBe(200);
+    expect(sentText()).toContain(ADMIN_OWN);
+    for (const text of [sentText(), savedText()]) {
+      expect(text).not.toContain(OWNER_PRIVATE);
+      expect(text).not.toContain(OWNER_PRIVATE_SP);
+    }
+    expect(ConversationJob.create.mock.calls[0][0].workboardSystemPrompt).toBe('판의 기본 지침');
+    const bodyReads = [...UploadedText.find.mock.calls, ...UploadedText.findOne.mock.calls]
+      .map((c) => c[0]).filter((f) => f.userId !== undefined);
+    expect(bodyReads.length).toBe(2);
+    for (const filter of bodyReads) expect(filter.userId).toEqual({ $in: [ADMIN] });
+    // 대화의 주인도 관리자 자신이다
+    expect(String(ConversationJob.create.mock.calls[0][0].userId)).toBe(ADMIN);
   });
 });
 

@@ -313,7 +313,7 @@ describe('태그 — 문서에는 풀려 나온 태그만 쓴다', () => {
   // 대기열 입구에 넘긴다 — 문서에 쓰지 않는다. 입구가 작업 주인 기준으로 전부 푼다 (QUEUE 의 세 자리)
   const HANDED = {
     'src/services/generationRequest.js': ['reverseUploadUrls(…) ← tags: Array.isArray(tags) ? tags : []'],   // 생성 요청의 태그
-    [RUNS]: ['jobInput = ← tags: mergedTags'],                  // 단계에 적힌 태그 + 결과가 귀속되는 프로젝트의 태그
+    [RUNS]: ['jobInput = ← tags: handedTags'],                  // 단계에 적힌 태그 뒤에 결과가 귀속되는 프로젝트의 태그 — 단계는 붙이기만 한다
   };
   // 문서에 쓰지 않는 자리 — 조회 조건 · 응답 · 표
   const NOT_WRITES = {

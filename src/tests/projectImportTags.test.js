@@ -138,6 +138,19 @@ describe('가져온 문서의 태그 — 가져오는 사람의 태그이고, �
     expect(owners).toEqual([IMPORTER, IMPORTER, IMPORTER, IMPORTER]);
   });
 
+  // "읽을 수 있는 프로젝트의 태그"는 프로젝트가 가리키는 태그다. 분류 태그에 프로젝트 태그 표시가 붙거나 남의 것으로 만들어지면 그 전제가 흔들린다
+  test('만드는 태그는 전부 가져오는 사람의 것이고, 프로젝트 태그 표시는 프로젝트의 태그 하나에만 붙는다', async () => {
+    const res = await importProject([{ title: '설정', content: '본문', tagNames: [BUILTIN_TAG_NAMES.WORLDVIEW, '메모', '새 분류'] }]);
+    expect(res.status).toBe(201);
+    const made = Tag.create.mock.calls.map((call) => call[0]);
+    expect(made.map((fields) => fields.name).sort()).toEqual([BUILTIN_TAG_NAMES.WORLDVIEW, '가져온 것', '새 분류'].sort());
+    expect(made.map((fields) => String(fields.userId))).toEqual([IMPORTER, IMPORTER, IMPORTER]);
+    expect(made.filter((fields) => fields.isProjectTag).map((fields) => fields.name)).toEqual(['가져온 것']);
+    // 저장된 태그로 봐도 같다 — 있던 태그(메모)에도 표시가 붙지 않는다
+    expect(Tag.docs.filter((tag) => tag.isProjectTag).map((tag) => tag.name)).toEqual(['가져온 것']);
+    expect(String(Project.docs[0].tagId)).toBe(idOf(tagNamed('가져온 것')));
+  });
+
   // 이름으로 찾은 태그가 가져오는 사람의 것이 아니게 되더라도(찾는 조건이 달라지는 등) 문서에는 달리지 않는다 — 정하는 곳은 푸는 곳이다
   test('찾아 온 태그가 남의 개인 태그면 달리지 않고, 걸러진 수가 로그에 남는다', async () => {
     Tag.findOne.mockImplementation((filter) => (filter.name === '남의 분류'

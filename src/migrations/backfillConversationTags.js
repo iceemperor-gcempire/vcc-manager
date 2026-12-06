@@ -17,21 +17,22 @@ const untagged = () => ({
  * 그것만으로는 주인이 그 프로젝트의 태그를 달 수 있다는 뜻이 아니다.
  *
  * 기동할 때마다 돈다. 달지 못한 대화는 대상으로 남고 다음 기동 때 다시 본다.
- * **이 이관은 기동을 멈추지 않는다** — 채우지 못해도 서비스는 떠야 한다. 대상을 읽지 못하면 한 줄 남기고 끝내고,
- * 한 묶음이 실패하면 세고 다음 묶음으로 넘어간다.
+ * **이 이관은 기동을 멈추지 않는다** — 채우지 못해도 서비스는 떠야 한다. 어디서 실패하든 던지지 않는다: 한 묶음이 실패하면
+ * 세고 다음 묶음으로 넘어가고, 그 밖의 실패(대상을 읽지 못한다 · 읽은 값을 다루지 못한다)는 한 줄 남기고 끝낸다.
  */
 async function backfillConversationTags() {
-  let targets;
-  let tagByProject;
   try {
-    targets = await ConversationJob.find(untagged()).select('_id userId projectId').lean();
-    const projectIds = [...new Set(targets.map((conv) => String(conv.projectId)))];
-    const projects = projectIds.length > 0 ? await Project.find({ _id: { $in: projectIds } }).select('_id tagId').lean() : [];
-    tagByProject = new Map(projects.filter((project) => project.tagId).map((project) => [String(project._id), project.tagId]));
+    await fillUntagged();
   } catch (error) {
-    console.error(`[Migration] ConversationJob tags backfill: 대상을 읽지 못해 건너뛴다 — 다음 기동 때 다시 본다: ${errorMessage(error)}`);
-    return;
+    console.error(`[Migration] ConversationJob tags backfill: 끝까지 돌지 못했다 — 다음 기동 때 다시 본다: ${errorMessage(error)}`);
   }
+}
+
+async function fillUntagged() {
+  const targets = await ConversationJob.find(untagged()).select('_id userId projectId').lean();
+  const projectIds = [...new Set(targets.map((conv) => String(conv.projectId)))];
+  const projects = projectIds.length > 0 ? await Project.find({ _id: { $in: projectIds } }).select('_id tagId').lean() : [];
+  const tagByProject = new Map(projects.filter((project) => project.tagId).map((project) => [String(project._id), project.tagId]));
 
   // 주인과 프로젝트가 같은 대화는 한 번만 푼다
   const groups = new Map();

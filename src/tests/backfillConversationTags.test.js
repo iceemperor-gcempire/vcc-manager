@@ -205,7 +205,7 @@ describe('찾은 뒤에 달라진 대화는 건드리지 않는다', () => {
   });
 });
 
-describe('이 이관은 기동을 멈추지 않는다 — 대상을 읽지 못하면 한 줄 남기고 끝낸다', () => {
+describe('이 이관은 기동을 멈추지 않는다 — 어디서 실패하든 던지지 않고 한 줄 남긴다', () => {
   test.each([
     ['대화를 읽지 못한다', () => ConversationJob.find],
     ['프로젝트를 읽지 못한다 (저장된 식별자의 꼴이 틀려 조건을 만들지 못하는 경우 등)', () => Project.find],
@@ -217,8 +217,19 @@ describe('이 이관은 기동을 멈추지 않는다 — 대상을 읽지 못�
     expect(ConversationJob.updateMany).not.toHaveBeenCalled();
     expect(lines('[Migration]')).toEqual([]);
     expect(errorSpy.mock.calls.map((call) => String(call[0]))).toEqual([
-      '[Migration] ConversationJob tags backfill: 대상을 읽지 못해 건너뛴다 — 다음 기동 때 다시 본다: Error: 읽기 실패',
+      '[Migration] ConversationJob tags backfill: 끝까지 돌지 못했다 — 다음 기동 때 다시 본다: Error: 읽기 실패',
     ]);
+  });
+
+  // 조회가 아닌 자리의 실패 — 읽어 온 값을 묶다가 던진다 (묶음마다 받는 자리의 밖이다). 글자로 바꿀 수 없는 값이 주인 칸에 든 대화
+  test('읽어 온 값을 다루다 던져도 같다 — 던지지 않고, 아무것도 쓰지 않는다', async () => {
+    ConversationJob.docs = [conv('11', READER, P.shared), { ...conv('12', OWNER, P.priv), userId: Object.create(null) }];
+    await expect(backfillConversationTags()).resolves.toBeUndefined();
+    expect(ConversationJob.docs.map((doc) => doc.tags)).toEqual([[], []]);
+    expect(ConversationJob.updateMany).not.toHaveBeenCalled();
+    expect(lines('[Migration]')).toEqual([]);
+    expect(errorSpy).toHaveBeenCalledTimes(1);
+    expect(String(errorSpy.mock.calls[0][0])).toMatch(/^\[Migration\] ConversationJob tags backfill: 끝까지 돌지 못했다 — 다음 기동 때 다시 본다: TypeError: /);
   });
 
   test('다음 기동에서는 다시 본다', async () => {
@@ -260,6 +271,17 @@ describe('한 묶음이 실패해도 멈추지 않는다 — 세고 넘어간다
     expect(ConversationJob.docs.map((doc) => doc.tags)).toEqual([[], [T.priv]]);
     expect(lines('[Migration]')).toEqual([summary({ candidates: 2, tagged: 1, failed: 1 })]);
     expect(errorSpy).toHaveBeenCalledTimes(1);
+  });
+
+  test('실패한 묶음이 여럿이어도 끝까지 본다 — 뒤의 묶음은 그대로 달리고, 오류 줄은 첫 오류 한 줄이다', async () => {
+    ConversationJob.docs = [conv('11', READER, P.shared), conv('12', OUTSIDER, P.pub), conv('13', ADMIN, P.priv), conv('14', OWNER, P.priv), conv('15', OWNER, P.pub)];
+    const original = User.findById.getMockImplementation();
+    let calls = 0;
+    User.findById.mockImplementation((id) => { calls += 1; if (String(id) !== OWNER) throw new Error(`조회 실패 ${calls}`); return original(id); });
+    await expect(backfillConversationTags()).resolves.toBeUndefined();
+    expect(ConversationJob.docs.map((doc) => doc.tags)).toEqual([[], [], [], [T.priv], [T.pub]]);
+    expect(lines('[Migration]')).toEqual([summary({ candidates: 5, tagged: 2, failed: 3 })]);
+    expect(errorSpy.mock.calls.map((call) => String(call[0]))).toEqual(['[Migration] ConversationJob tags backfill: 실패한 묶음이 있다 — 첫 오류: Error: 조회 실패 1']);
   });
 
   test('실패가 없으면 오류 줄이 없다', async () => {

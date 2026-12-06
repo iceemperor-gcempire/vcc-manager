@@ -6,8 +6,8 @@
  * **실행한 사람이 달 수 있는 태그일 때만** 달린다. 판정은 다른 자리와 같은 곳이 한다 (services/tagAccess).
  *
  *   - 대화: 여기서 저장되는 값을 본다
- *   - 생성 작업: 대기열 입구(addImageGenerationJob)에 넘기는 값을 본다. 저장되는 값은 입구가 작업 주인 기준으로 풀어 정한다
- *     (queueTagAccess.test.js)
+ *   - 생성 작업: 대기열 입구(addImageGenerationJob)에 넘기는 값을 본다. 단계는 단계의 태그 뒤에 프로젝트의 태그를 붙여 넘길 뿐,
+ *     원소의 꼴 · 겹치는지 · 달 수 있는지를 보지 않는다. 저장되는 값은 입구가 작업 주인 기준으로 풀어 정한다 (queueTagAccess.test.js)
  *
  * 사용자 · 프로젝트 · 태그는 조회 조건을 평가하는 메모리 모델이고, 프로젝트를 읽을 수 있는지는 실제 규칙(middleware/auth)이 정한다.
  */
@@ -64,6 +64,7 @@ const User = require('../models/User');
 const openAIChatService = require('../services/openAIChatService');
 const queueService = require('../services/queueService');
 const { processPipelineRun, processSequenceRun } = require('../services/pipelineRunService');
+const { usableTagIdsForUserId } = require('../services/tagAccess');
 
 const hex = (pair) => pair.repeat(12);
 const oid = (pair) => new mongoose.Types.ObjectId(hex(pair));
@@ -203,6 +204,18 @@ describe('글 단계가 남기는 대화 — 실행한 사람이 달 수 있을 
     expect(conversationTags()).toEqual([T.priv]);
   });
 
+  // 태그는 대화 주인 기준으로 푼다 — 그 주인은 실행한 사람이다. 프로젝트의 주인 · 귀속되는 프로젝트의 주인으로 바뀌지 않는다
+  test.each([
+    ['공유 그룹의 독자', READER, P.shared, undefined],
+    ['결과를 다른 프로젝트에 귀속하는 독자', READER, P.shared, P.target],
+    ['관리자', ADMIN, P.priv, undefined],
+  ])('대화의 주인은 실행한 사람이다 — %s', async (name, userId, projectId, targetProjectId) => {
+    await runPipeline({ userId, projectId, targetProjectId, steps: [WB_TEXT] });
+    expect(ConversationJob.create).toHaveBeenCalledTimes(1);
+    expect(String(ConversationJob.create.mock.calls[0][0].userId)).toBe(userId);
+    expect(String(ConversationJob.create.mock.calls[0][0].userId)).not.toBe(OWNER);
+  });
+
   test('달리는 값은 푸는 곳이 돌려준 값이다 — 프로젝트에서 읽은 값을 그대로 쓰지 않는다', async () => {
     await runPipeline({ userId: READER, projectId: P.shared, steps: [WB_TEXT] });
     // 프로젝트 문서의 tagId 는 ObjectId 이고 푸는 곳이 돌려주는 값은 글자다
@@ -243,11 +256,12 @@ describe('글 단계가 남기는 대화 — 실행한 사람이 달 수 있을 
   });
 });
 
-describe('이미지 단계가 대기열 입구에 넘기는 태그 — 결과가 귀속되는 프로젝트의 태그가 한 번 들어 있다', () => {
-  const handedTags = () => {
+describe('이미지 단계가 대기열 입구에 넘기는 태그 — 단계의 태그 뒤에 결과가 귀속되는 프로젝트의 태그를 붙인다', () => {
+  const handed = () => {
     expect(queueService.addImageGenerationJob).toHaveBeenCalledTimes(1);
-    return strings(queueService.addImageGenerationJob.mock.calls[0][2].tags);
+    return queueService.addImageGenerationJob.mock.calls[0][2].tags;
   };
+  const handedTags = () => strings(handed());
 
   test('공유 그룹의 독자가 실행하면 프로젝트 태그가 들어간다', async () => {
     const run = await runPipeline({ userId: READER, projectId: P.shared, steps: [WB_IMAGE] });
@@ -255,12 +269,36 @@ describe('이미지 단계가 대기열 입구에 넘기는 태그 — 결과가
     expect(handedTags()).toEqual([T.shared]);
   });
 
-  test('단계에 적힌 태그 뒤에 붙고, 이미 들어 있으면 두 번 넣지 않는다', async () => {
+  test('단계에 적힌 태그 뒤에 붙는다. 이미 들어 있어도 가리지 않고 붙인다 — 겹치는 것은 입구가 부르는 푸는 곳에서 하나가 된다', async () => {
     await runPipeline({ userId: READER, projectId: P.shared, steps: [WB_IMAGE], stepInputs: { tags: [T.readerOwn] } });
     expect(handedTags()).toEqual([T.readerOwn, T.shared]);
     jest.clearAllMocks();
     await runPipeline({ userId: READER, projectId: P.shared, steps: [WB_IMAGE], stepInputs: { tags: [T.shared, T.readerOwn] } });
-    expect(handedTags()).toEqual([T.shared, T.readerOwn]);
+    expect(handedTags()).toEqual([T.shared, T.readerOwn, T.shared]);
+    // 입구가 부르는 함수 (queueService 의 입구는 이 파일에서 흉내다 — 입구가 그 함수를 부르는 것은 queueTagAccess.test.js 가 본다)
+    expect(await usableTagIdsForUserId(READER, handed(), 'test')).toEqual([T.shared, T.readerOwn]);
+  });
+
+  // 단계가 원소를 들여다보면 판정하는 곳이 둘이 된다. 식별자 글자가 아닌 원소가 섞여 있어도 손대지 않고 넘긴다 — 꼴이 틀린 원소로
+  // 작업을 받지 않는 것도 입구의 일이다
+  test('원소의 꼴은 단계가 보지 않는다 — ObjectId · 태그 문서 · 빈 원소 · 꼴이 틀린 값도 온 그대로, 온 순서대로 넘어간다', async () => {
+    const stepTags = [oid('0e'), { _id: T.shared, name: '프로젝트' }, null, 'not-an-id', Object.create(null)];
+    const run = await runPipeline({ userId: READER, projectId: P.shared, steps: [WB_IMAGE], stepInputs: { tags: stepTags } });
+    expect(run.status).toBe('completed');
+    expect(handed()).toHaveLength(6);
+    stepTags.forEach((element, at) => expect(handed()[at]).toBe(element));
+    expect(String(handed()[5])).toBe(T.shared);
+    // 넘기는 목록은 새 목록이다 — 정의에서 읽은 단계의 목록을 고치지 않는다
+    expect(handed()).not.toBe(stepTags);
+    expect(stepTags).toHaveLength(5);
+  });
+
+  test('공개 프로젝트의 태그도, 결과를 귀속하는 프로젝트가 공개 프로젝트일 때도 같다', async () => {
+    await runPipeline({ userId: OUTSIDER, projectId: P.pub, steps: [WB_IMAGE] });
+    expect(handedTags()).toEqual([T.pub]);
+    jest.clearAllMocks();
+    await runPipeline({ userId: READER, projectId: P.shared, targetProjectId: P.pub, steps: [WB_IMAGE], stepInputs: { tags: [T.readerOwn] } });
+    expect(handedTags()).toEqual([T.readerOwn, T.pub]);
   });
 
   // 단계는 달 수 있는 태그인지 가리지 않는다 — 판정하는 곳을 둘로 두지 않는다. 넘긴 목록은 입구가 작업 주인 기준으로 전부 푼다

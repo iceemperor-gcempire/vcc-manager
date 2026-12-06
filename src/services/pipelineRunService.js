@@ -380,13 +380,11 @@ async function runImageStep(userId, run, step, inputData, ctx = {}) {
   const workboard = await Workboard.findById(step.workboardId);
   if (!workboard) throw new Error('작업판이 삭제됨');
 
-  // 결과가 귀속되는 프로젝트의 태그를 단계의 태그에 더한다 (#923). 달 수 있는 태그인지는 여기서 가리지 않는다 —
-  // 대기열 입구가 작업 주인 기준으로 전부 푼다 (#1428, services/tagAccess)
-  const mergedTags = Array.isArray(inputData.tags) ? [...inputData.tags] : [];
+  // 결과가 귀속되는 프로젝트의 태그를 단계의 태그 뒤에 붙여 넘긴다 (#923). 원소의 꼴 · 겹치는지 · 달 수 있는 태그인지는 여기서
+  // 보지 않는다 — 대기열 입구가 작업 주인 기준으로 전부 푼다 (#1428, services/tagAccess). 목록이 아닌 값은 "태그 없음"이다
+  const stepTags = Array.isArray(inputData.tags) ? inputData.tags : [];
   const destTagId = (ctx.destProject || ctx.project || null)?.tagId;
-  if (destTagId && !mergedTags.some((t) => String(t) === String(destTagId))) {
-    mergedTags.push(destTagId);
-  }
+  const handedTags = destTagId ? [...stepTags, destTagId] : [...stepTags];
 
   const jobInput = {
     prompt: (inputData.prompt || inputData.userPrompt || '').toString(),
@@ -398,7 +396,7 @@ async function runImageStep(userId, run, step, inputData, ctx = {}) {
     additionalParams: inputData,
     seed: inputData.seed,
     randomSeed: inputData.randomSeed,
-    tags: mergedTags,
+    tags: handedTags,
   };
 
   // 첨부 참조 검증 (#959) — 실행 경로는 /jobs/generate 를 거치지 않으므로 같은 규칙을 여기서 적용한다.
