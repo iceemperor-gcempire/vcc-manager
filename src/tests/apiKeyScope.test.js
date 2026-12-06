@@ -216,8 +216,9 @@ describe('MCP 키로 닿는 라우트는 허용 목록에 적힌 것과 정확�
       .filter((r) => loose.some((l) => l.m === r.method && l.regex.test(r.pattern)))
       .map((r) => `${r.method} ${r.pattern}`)
       .sort();
-    expect(shadowed).toEqual(['GET /workboards/favorites', 'GET /workboards/install-status']);
-    for (const r of shadowed) { const [m, p] = r.split(' '); expect(isMcpKeyAllowed(m, p)).toBe(false); }
+    // 목록을 고정하지 않는다 — 고정 경로는 앞으로도 생긴다. 지금 그런 라우트가 있고(빈 것을 보고 있지 않다), 하나도 열리지 않는다는 것만 본다
+    expect(shadowed).toEqual(expect.arrayContaining(['GET /workboards/favorites', 'GET /workboards/install-status']));
+    for (const r of shadowed) { const [m, p] = r.split(' '); expect(`${r}: ${isMcpKeyAllowed(m, p)}`).toBe(`${r}: false`); }
   });
 });
 

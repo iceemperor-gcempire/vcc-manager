@@ -79,6 +79,13 @@ const generatedAudioSchema = new mongoose.Schema({
   timestamps: true
 });
 
+// 내려받기 라우트(POST /images/audios/:id/download)가 부른다 — 이미지 · 영상 모델과 같은 메서드.
+// 이 메서드가 없어서 오디오 내려받기는 소유자에게도 500 이었다 (#1420)
+generatedAudioSchema.methods.incrementDownloadCount = function() {
+  this.downloadCount += 1;
+  return this.save();
+};
+
 generatedAudioSchema.index({ userId: 1, createdAt: -1 });
 generatedAudioSchema.index({ jobId: 1 });
 generatedAudioSchema.index({ tags: 1 });
