@@ -36,10 +36,19 @@ describe('retryStartIndex', () => {
 });
 
 describe('blockedSummary', () => {
-  test('막힌 단계를 번호와 사유로', () => {
-    expect(blockedSummary({ steps: [{ blocked: null }, { blocked: 'no_access' }] })).toBe('2단계 작업판 접근 권한 없음');
+  test('막힌 단계를 번호와 사유로 — 사유의 말은 서버가 실어 보낸 것을 그대로 쓴다', () => {
+    const steps = [
+      { blocked: null, blockedText: null },
+      { blocked: 'no_access', blockedText: '작업판 접근 권한 없음' },
+      { blocked: 'server_inactive', blockedText: '작업판의 서버가 비활성' },
+    ];
+    expect(blockedSummary({ steps })).toBe('2단계 작업판 접근 권한 없음, 3단계 작업판의 서버가 비활성');
     expect(blockedSummary({ steps: [] })).toBe('단계가 없습니다');
     expect(blockedSummary({ steps: [{ blocked: null }] })).toBe('');
+  });
+
+  test('말이 없는 응답이면 이유 값을 그대로 보여 준다 (빈칸으로 두지 않는다)', () => {
+    expect(blockedSummary({ steps: [{ blocked: 'inactive' }] })).toBe('1단계 inactive');
   });
 });
 

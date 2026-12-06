@@ -1,14 +1,14 @@
 const express = require('express');
 const { logError } = require('../utils/logError');
 const {
-  requireAuth, userHasProjectAccess, userHasSequenceAccess, userHasWorkboardAccess,
+  requireAuth, userHasProjectAccess, userHasSequenceAccess,
 } = require('../middleware/auth');
 const Sequence = require('../models/Sequence');
 const SequenceRun = require('../models/SequenceRun');
-const Workboard = require('../models/Workboard');
 const Project = require('../models/Project');
 const { startSequenceRun, retrySequenceRun } = require('../services/pipelineRunService');
 const { findUnusableAttachments, describeUnusableAttachments } = require('../services/attachmentOwnership');
+const { loadWorkboards } = require('../services/workboardUse');
 const { checkRunnable, describeBlockedSteps } = require('../utils/sequenceSteps');
 const { validateRunInputs, firstPromptOf, stepFields } = require('../utils/sequenceInputs');
 const { reverseUploadUrls } = require('../utils/signedUrl');
@@ -108,15 +108,18 @@ router.post('/', requireAuth, async (req, res) => {
       return res.status(400).json({ success: false, message: '단계가 비어 있는 작업 절차입니다' });
     }
 
-    // 작업판 접근은 작업 절차 권한과 따로 판정한다 (#802). 실행 중에도 단계마다 다시 본다.
-    const workboards = await Workboard.find({ _id: { $in: sequence.steps.map((s) => s.workboardId) } })
-      .select('name isActive allowedGroupIds outputFormat additionalInputFields')
-      .lean();
-    const workboardsById = new Map(workboards.map((w) => [String(w._id), w]));
-    const { runnable, blockedSteps } = checkRunnable(req.user, sequence, workboardsById, userHasWorkboardAccess);
+    // 작업판은 작업 절차 권한과 따로, 실행 판정으로 본다 (#802 · #1431) — 접근 · 활성 · 서버. 실행 중에도 단계마다 다시 본다.
+    const judged = await loadWorkboards(req.user, sequence.steps.map((s) => s.workboardId), 'run', {
+      fields: 'name outputFormat additionalInputFields',
+      serverFields: '_id',
+      lean: true,
+    });
+    const { runnable, blockedSteps } = checkRunnable(sequence, judged);
     if (!runnable) {
       return res.status(400).json({ success: false, message: describeBlockedSteps(blockedSteps), data: { blockedSteps } });
     }
+    // 여기부터 쓰는 판은 모두 위 판정을 지난 것이다
+    const workboardsById = new Map(judged.all.map(({ id, workboard }) => [id, workboard]));
 
     // 실행 입력 (#953) — 노출된 필드만, 필수·형식 검사. initialPrompt 는 첫 단계 프롬프트의 호환 별칭
     const legacyPrompt = typeof initialPrompt === 'string' ? initialPrompt : '';
