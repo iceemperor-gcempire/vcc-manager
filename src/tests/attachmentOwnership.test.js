@@ -32,7 +32,7 @@ jest.mock('../models/mediaModels', () => {
 const mediaModels = require('../models/mediaModels');
 const {
   ANY_OWNER, attachmentIdOf, attachmentEntriesOf, attachmentIdsOf, referenceImageIdsOf,
-  collectAttachmentRefs, findUnusableAttachments, resolveAttachmentOwners, loadAttachmentDoc, describeUnusableAttachments,
+  collectAttachmentRefs, findUnusableAttachments, findStoredAttachmentMismatch, resolveAttachmentOwners, loadAttachmentDoc, describeUnusableAttachments,
   AttachmentRefusedError,
 } = require('../services/attachmentOwnership');
 
@@ -162,12 +162,22 @@ describe('collectAttachmentRefs', () => {
       voice: [{ audioId: MINE_UP }],
       steps: 8,
     });
-    expect(refs.map((r) => [r.field, r.type, r.id])).toEqual([
-      ['referenceImages', 'image', MINE_UP],
-      ['start_image', 'image', MINE_GEN],
-      ['start_image', 'image', OTHERS],
-      ['ref_video', 'video', MISSING],
-      ['voice', 'audio', MINE_UP],
+    expect(refs.map((r) => [r.reader, r.field, r.type, r.id])).toEqual([
+      ['reference', 'referenceImages', 'image', MINE_UP],
+      ['field', 'start_image', 'image', MINE_GEN],
+      ['field', 'start_image', 'image', OTHERS],
+      ['field', 'ref_video', 'video', MISSING],
+      ['field', 'voice', 'audio', MINE_UP],
+    ]);
+  });
+
+  test('읽는 순서 그대로, 줄이지 않는다 — 같은 것이 두 번 읽히면 두 번 나온다. 이름이 referenceImages 인 칸은 참조 이미지와 따로 읽힌다', () => {
+    const wb = { additionalInputFields: [{ name: 'referenceImages', type: 'image' }, { name: 'start_image', type: 'image' }] };
+    const refs = collectAttachmentRefs(wb, { referenceImages: [{ imageId: MINE_UP }, { imageId: MINE_UP }], additionalParams: { start_image: [MINE_GEN, MINE_UP, MINE_GEN] } });
+    expect(refs.map((r) => [r.reader, r.field, r.id])).toEqual([
+      ['reference', 'referenceImages', MINE_UP], ['reference', 'referenceImages', MINE_UP],
+      ['field', 'referenceImages', MINE_UP], ['field', 'referenceImages', MINE_UP],
+      ['field', 'start_image', MINE_GEN], ['field', 'start_image', MINE_UP], ['field', 'start_image', MINE_GEN],
     ]);
   });
 
@@ -267,6 +277,109 @@ describe('확인의 판정 = 읽는 쪽의 조회 결과', () => {
     const check = source.slice(source.indexOf('async function findUnusableAttachments('), source.indexOf('function resolveAttachmentOwners('));
     expect(check).toMatch(/await loadAttachmentDoc\(ref\.type, ref\.id, ownerIds\)/);
     expect(check).not.toMatch(/owners\.has\(|userId/);
+  });
+});
+
+describe('findStoredAttachmentMismatch — 보낸 값과 저장될 값에서 읽히는 첨부', () => {
+  const pairs = (refs) => refs.map(({ field, type, id }) => `${field}:${type}:${id}`);
+  const compare = (inputData, storedInputData, wb = workboard) => findStoredAttachmentMismatch({ workboard: wb, inputData, storedInputData });
+
+  test('같은 첨부가 읽히면 []', () => {
+    const input = { referenceImages: [{ imageId: MINE_UP }], additionalParams: { start_image: [{ imageId: MINE_GEN }], ref_video: OTHERS } };
+    expect(compare(input, JSON.parse(JSON.stringify(input)))).toEqual([]);
+    expect(compare({}, {})).toEqual([]);
+  });
+
+  test('id 의 대소문자는 가리지 않는다 — 저장하면 소문자가 된다', () => {
+    expect(compare({ referenceImages: [{ imageId: MINE_UP.toUpperCase() }] }, { referenceImages: [{ imageId: MINE_UP }] })).toEqual([]);
+  });
+
+  test('보낸 값에서만 읽히는 것 · 저장될 값에서만 읽히는 것을 모두 돌려준다', () => {
+    expect(pairs(compare({ start_image: [{ imageId: MINE_UP }] }, {}))).toEqual([`start_image:image:${MINE_UP}`]);
+    expect(pairs(compare({ referenceImages: { imageId: MINE_UP } }, { referenceImages: [{ imageId: MINE_UP }] }))).toEqual([`referenceImages:image:${MINE_UP}`]);
+    expect(pairs(compare({ additionalParams: { voice: MINE_UP } }, { additionalParams: { voice: MINE_GEN } })))
+      .toEqual([`voice:audio:${MINE_UP}`, `voice:audio:${MINE_GEN}`]);
+  });
+
+  test('같은 id 라도 종류가 다르면 다른 첨부다 — 종류마다 찾는 문서가 다르다', () => {
+    // 보낸 값에서는 영상 칸의 id 로, 저장될 값에서는 참조 이미지의 id 로 읽힌다
+    const sent = { ref_video: [{ videoId: MINE_UP }], referenceImages: { imageId: MINE_UP } };
+    const stored = { referenceImages: [{ imageId: MINE_UP }] };
+    expect(pairs(compare(sent, stored))).toEqual([`ref_video:video:${MINE_UP}`, `referenceImages:image:${MINE_UP}`]);
+  });
+
+  // 읽히는 그대로 견준다 — 읽는 쪽 · 칸 · 순서 · 개수. 모음으로 줄여 견주면 아래 넷이 모두 "같다"가 된다
+  const sides = (refs) => refs.map(({ reader, field, id, side }) => `${reader}:${field}:${id}:${side}`);
+  const TWO_IMAGES = { additionalInputFields: [{ name: 'start_image', type: 'image' }, { name: 'end_image', type: 'image' }] };
+
+  test('한 칸에서 읽히는 순서가 다르면 다르다 — 첫 번째 것만 쓰는 쪽이 있다', () => {
+    const differ = compare({ additionalParams: { start_image: [MINE_UP, MINE_GEN] } }, { additionalParams: { start_image: [MINE_GEN, MINE_UP] } });
+    expect(sides(differ)).toEqual([
+      `field:start_image:${MINE_UP}:sent`, `field:start_image:${MINE_GEN}:sent`,
+      `field:start_image:${MINE_GEN}:stored`, `field:start_image:${MINE_UP}:stored`,
+    ]);
+  });
+
+  test('한 칸에서 읽히는 개수가 다르면 다르다 — 같은 것이 한 번 더 읽혀도', () => {
+    const once = { additionalParams: { start_image: [MINE_UP] } };
+    const twice = { additionalParams: { start_image: [MINE_UP, MINE_UP] } };
+    expect(sides(compare(once, twice))).toEqual([`field:start_image:${MINE_UP}:sent`, `field:start_image:${MINE_UP}:stored`, `field:start_image:${MINE_UP}:stored`]);
+    expect(compare(twice, once)).toHaveLength(3);
+    expect(compare(twice, JSON.parse(JSON.stringify(twice)))).toEqual([]);
+  });
+
+  test('같은 것이 같은 순서로 읽혀도 칸이 다르면 다르다', () => {
+    // 두 칸을 이어 놓으면 양쪽 다 [UP, GEN] 이다 — 칸마다 견주어야 드러난다
+    const sent = { additionalParams: { start_image: [MINE_UP, MINE_GEN] } };
+    const stored = { additionalParams: { start_image: [MINE_UP], end_image: [MINE_GEN] } };
+    expect(sides(compare(sent, stored, TWO_IMAGES))).toEqual([
+      `field:start_image:${MINE_UP}:sent`, `field:start_image:${MINE_GEN}:sent`, `field:start_image:${MINE_UP}:stored`,
+      `field:end_image:${MINE_GEN}:stored`,
+    ]);
+    // 같은 이미지가 두 칸에 있다가 한 칸에서 사라진 것도 같다 — 남은 칸에 같은 id 가 있어도 가려지지 않는다
+    const both = { end_image: MINE_UP, additionalParams: { start_image: MINE_UP } };
+    expect(sides(compare(both, { additionalParams: { start_image: MINE_UP } }, TWO_IMAGES))).toEqual([`field:end_image:${MINE_UP}:sent`]);
+  });
+
+  test('참조 이미지로 읽히는 것과 작업판 칸으로 읽히는 것은 따로 견준다 — 칸 이름이 referenceImages 여도', () => {
+    const wb = { additionalInputFields: [{ name: 'referenceImages', type: 'image' }] };
+    // 보낸 값: 칸으로 한 번. 저장될 값: 참조 이미지로 한 번 + 칸으로 한 번
+    const sent = { referenceImages: { imageId: MINE_UP }, additionalParams: { referenceImages: { imageId: MINE_UP } } };
+    const stored = { referenceImages: [{ imageId: MINE_UP }], additionalParams: { referenceImages: { imageId: MINE_UP } } };
+    expect(sides(compare(sent, stored, wb))).toEqual([`reference:referenceImages:${MINE_UP}:stored`]);
+    // 읽는 쪽이 바뀌기만 해도 다르다 (개수는 같다)
+    const asField = { additionalParams: { referenceImages: [{ imageId: MINE_UP }] } };
+    const asReference = { referenceImages: [{ imageId: MINE_UP }], additionalParams: { referenceImages: [] } };
+    expect(sides(compare(asField, asReference, wb))).toEqual([`field:referenceImages:${MINE_UP}:sent`, `reference:referenceImages:${MINE_UP}:stored`]);
+  });
+
+  test('첨부 칸이 아닌 칸은 견주지 않는다', () => {
+    expect(compare({ additionalParams: { steps: 20 }, note: 'a' }, { additionalParams: { steps: 30 } })).toEqual([]);
+  });
+
+  test('입력이 없어도 던지지 않는다', () => {
+    expect(compare(undefined, undefined)).toEqual([]);
+    expect(compare(null, { referenceImages: [{ imageId: MINE_UP }] })).toHaveLength(1);
+    expect(findStoredAttachmentMismatch({ workboard: null, inputData: {}, storedInputData: {} })).toEqual([]);
+  });
+
+  test('한 줄 남긴다 — 양쪽 개수와 다른 것의 칸 · 종류 · 어느 쪽인지. id 는 싣지 않는다', () => {
+    const log = jest.spyOn(console, 'log').mockImplementation(() => {});
+    try {
+      findStoredAttachmentMismatch({ workboard, inputData: {}, storedInputData: {}, label: 'shape-check' });
+      findStoredAttachmentMismatch({ workboard, inputData: { start_image: MINE_UP }, storedInputData: { referenceImages: [{ imageId: OTHERS }] }, label: 'shape-check' });
+      const lines = log.mock.calls.map((args) => args.join(' ')).filter((line) => line.includes('shape-check'));
+      expect(lines).toHaveLength(2);
+      expect(lines[0]).toMatch(/sent=0 stored=0 differ=0/);
+      expect(lines[1]).toMatch(/sent=1 stored=1 differ=2/);
+      expect(lines[1]).toMatch(/start_image/);
+      expect(lines[1]).toMatch(/sent/);
+      expect(lines[1]).toMatch(/stored/);
+      expect(lines[1]).not.toContain(MINE_UP);
+      expect(lines[1]).not.toContain(OTHERS);
+    } finally {
+      log.mockRestore();
+    }
   });
 });
 

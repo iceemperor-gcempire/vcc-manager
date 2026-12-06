@@ -1,9 +1,13 @@
 /**
- * 첨부로 넘어온 미디어 id 는 한 곳에서 꺼내고, 읽기 직전에 소유를 확인한다 (#1422) — 소스를 읽어 그 구조를 고정한다.
+ * 작업에 첨부된 미디어 id 는 한 곳에서 읽고, 읽기 직전에 소유를 확인한다 (#1422) — 소스를 읽어 그 구조를 고정한다.
  *
  * 규칙은 src/services/attachmentOwnership.js 한 곳에 둔다. 지키는 것은 둘이다:
- *   - 조회는 하나다 — 첨부로 온 id 로 미디어 문서를 찾는 일(읽기 · 참조 기록 쓰기 · 거두기)은 그 파일의 함수로만 한다
- *   - 값은 하나다 — 확인한 입력이 그대로 대기열에 들어가고, 저장될 꼴에서 읽히는 첨부도 그와 같다
+ *   - 조회는 하나다 — 작업 입력에 첨부로 적힌 id 로 미디어 문서를 찾는 일(읽기 · 참조 기록 쓰기 · 거두기)은 그 파일의 함수로만 한다
+ *   - 값은 하나다 — 확인한 입력이 그대로 대기열에 들어가고, 저장될 꼴에서 읽히는 첨부도 그와 같다 (읽는 쪽 · 칸 · 순서 · 개수까지)
+ *
+ * 범위는 **생성 작업의 입력**이다. 그 밖에 있는 것 둘은 아래에 이름으로 적혀 있다:
+ *   - 받은 값을 정해 둔 꼴로 다듬는 곳(채팅 도구 · 작업 절차의 실행 입력) — 다듬은 값을 생성 작업에 넘기고, 읽는 것은 다시 그 파일이다
+ *   - 대화에 붙인 이미지를 읽는 길(loadVisionImages) — 작업 입력이 아니고, 소유자를 받아 따로 찾는다
  *
  * 동작은 각 기능의 테스트가 본다. 여기는 **새 길이 생겼을 때 알리는 자리**다 — 같은 일을 하는 코드가 다른 파일에 생기거나,
  * 미디어 문서에 닿는 파일이 늘면 깨진다. 깨지면 목록에 한 줄 더하기 전에 위의 두 가지를 지키는지부터 본다.
@@ -33,7 +37,7 @@ test('검사할 파일을 찾았다', () => {
   for (const file of [HOME, WORKER, REQUEST, RETRY, DELETION]) expect(fs.existsSync(path.join(ROOT, file))).toBe(true);
 });
 
-describe('값에서 id 를 꺼내는 코드는 한 곳에만 있다', () => {
+describe('작업 입력의 첨부 값에서 id 를 읽는 코드는 한 곳에만 있다', () => {
   const PICK_ID = /\.\??(imageId|videoId|audioId)\s*(\|\||\?\?)|(\|\||\?\?)\s*[\w.?[\]]+\.\??(imageId|videoId|audioId)\b/;
 
   test('여러 칸을 차례로 읽어 id 를 고르는 코드가 다른 파일에 없다 (`x.videoId || x.imageId || x` 같은 꼴)', () => {
@@ -49,6 +53,16 @@ describe('값에서 id 를 꺼내는 코드는 한 곳에만 있다', () => {
       "const id = typeof it === 'object' ? (it._id || it.imageId) : it;",
     ]) expect(PICK_ID.test(bad)).toBe(true);
     for (const fine of ['turnAttachments = loaded.map((v) => ({ imageId: v.imageId, url: v.url }));', 'const ids = attachments.map((a) => a.imageId).filter(Boolean);']) expect(PICK_ID.test(fine)).toBe(false);
+  });
+
+  // 칸 이름을 글 값으로 들고 있으면 `entry[key]` 꼴로 읽을 수 있다 — 위의 꼴 검사에는 걸리지 않는다. 그래서 그런 파일을 이름으로 적어 둔다.
+  // 새 파일이 여기 걸리면: 작업 입력에서 읽어 쓰는 쪽이면 HOME 의 함수를 쓰고, 받은 값을 다듬는 쪽이면 `{ [칸]: id }` 로 내보내는지 본다
+  test('id 칸 이름을 표로 들고 있는 파일은 정해져 있다 — 읽는 곳 하나와, 받은 값을 다듬는 곳 둘', () => {
+    expect(filesWith(/['"`](imageId|videoId|audioId)['"`]/)).toEqual([
+      HOME,                                 // 읽는 곳 — 확인 · 사전 검사 · 워커가 쓰는 id 는 여기서만 나온다
+      'src/services/generationParams.js',   // 채팅 도구가 준 값을 다듬어 생성 요청에 넘긴다 (꼴은 generationParams.test.js 가 본다)
+      'src/utils/sequenceInputs.js',        // 작업 절차의 실행 입력을 다듬어 저장한다 (꼴은 sequenceInputs.test.js 가 본다)
+    ]);
   });
 
   test('첨부를 읽는 파일들은 id 칸 이름을 직접 읽지 않는다', () => {
@@ -69,12 +83,24 @@ describe('값에서 id 를 꺼내는 코드는 한 곳에만 있다', () => {
       WORKER,                                         // 주석 한 줄 — id 는 아래 함수로 꺼낸다
     ]);
     expect(filesWith(/\breferenceImageIdsOf\(/)).toEqual([HOME, WORKER]);
-    // 그 칸의 안쪽을 직접 읽는 코드가 없다 (`x.referenceImages[0]` · `.referenceImages.map(` …)
-    const INSIDE = /\breferenceImages\??\s*(?:\[|\.\s*(?:map|forEach|filter|find|some|every|reduce|flatMap|length|at)\b)/;
+    // 그 칸의 안쪽을 직접 읽는 코드가 없다 — 항목 꺼내기 · 배열 함수 · 돌기 · 펼치기
+    const INSIDE = new RegExp([
+      /\breferenceImages\??\s*(?:\[|\.\s*(?:map|forEach|filter|find|some|every|reduce|flatMap|length|at|entries|values|slice)\b)/,
+      /\bof\s+\(?[\w.?]*\breferenceImages\b/,
+      /\breferenceImages\s*(?:\|\||\?\?)\s*\[\s*\]\s*\)\s*(?:\.|\[)/,
+      /\.\.\.\s*\(?[\w.?]*\breferenceImages\b/,
+    ].map((part) => part.source).join('|'));
     expect(files.filter((file) => rel(file) !== HOME && !rel(file).startsWith('src/models/') && INSIDE.test(read(file))).map(rel)).toEqual([]);
-    for (const bad of ['for (const r of inputData.referenceImages.map((x) => x))', 'const first = input.referenceImages[0];', 'if (job.inputData.referenceImages?.length) {']) {
-      expect(INSIDE.test(bad)).toBe(true);
-    }
+    for (const bad of [
+      'const ids = inputData.referenceImages.map((x) => x);',
+      'const first = input.referenceImages[0];',
+      'if (job.inputData.referenceImages?.length) {',
+      'for (const ref of job.inputData.referenceImages) {',
+      'for (const ref of (inputData.referenceImages || [])) {',
+      '(inputData.referenceImages || []).forEach((ref) => use(ref));',
+      'const first = (inputData.referenceImages ?? [])[0];',
+      'const all = [...inputData.referenceImages];',
+    ]) expect(`${bad} → ${INSIDE.test(bad)}`).toBe(`${bad} → true`);
     for (const fine of ['referenceImages: referenceImages || [],', 'referenceImages: inputData.referenceImages || [],', "referenceImages: '참조 이미지',"]) expect(INSIDE.test(fine)).toBe(false);
   });
 });

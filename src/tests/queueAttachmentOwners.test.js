@@ -75,7 +75,6 @@ const MINE = { image: id(1), video: id(2), audio: id(3) };
 const THEIRS = { image: id(4), video: id(5), audio: id(6) };
 const OWNERS_IMAGE = id(7);
 const MINE_LETTERS = 'ab'.repeat(12);   // 글자가 든 id — 대문자로 보내도 같은 문서다
-const MINE_SECOND = 'cd'.repeat(12);
 
 const FIELDS = [
   { name: 'start_image', label: '시작 이미지', type: 'image' },
@@ -99,7 +98,6 @@ beforeAll(async () => {
   put('up-audio', THEIRS.audio, SOMEONE, 'their-audio');
   put('up-image', OWNERS_IMAGE, PROJECT_OWNER, 'owner-image');
   put('up-image', MINE_LETTERS, ME, 'my-image-letters');
-  put('up-image', MINE_SECOND, ME, 'my-image-second');
   jest.spyOn(console, 'log').mockImplementation(() => {});
   await queueService.initializeQueues();
 });
@@ -202,7 +200,23 @@ describe('넣을 때 — 대기열에 들어갈 그 입력으로 다시 확인�
 // 두 값에서 읽히는 첨부가 다르면 확인한 것과 다른 것이 나중에 실행된다. 꼴마다 규칙을 두지 않고, 실제로 저장될 값과 견주어 다르면 받지 않는다
 describe('넣을 때 — 저장될 값에서 읽히는 첨부가 보낸 값과 같아야 한다', () => {
   const REF_FIELD = { name: 'referenceImages', label: '참조 이미지 칸', type: 'image' };
-  const keysOf = (fields, input) => [...new Set(collectAttachmentRefs({ additionalInputFields: fields }, input).map((ref) => `${ref.type}:${ref.id.toLowerCase()}`))].sort();
+  const END_FIELD = { name: 'end_image', label: '끝 이미지', type: 'image' };
+  // 읽히는 그대로 — 읽는 쪽 · 칸 · 종류 · id 를 읽는 순서대로. 줄이거나 다시 세우지 않는다 (같은 것이 두 번 읽히면 두 번 나온다)
+  const readsOf = (fields, input) => collectAttachmentRefs({ additionalInputFields: fields }, input).map((ref) => [ref.reader, ref.field, ref.type, ref.id.toLowerCase()].join(':'));
+  // 실제로 읽는 쪽에 넣어 본다 — 모델 서버로 가는 이미지 입력(참조 이미지 + 이미지 칸 전부)과 ComfyUI 로 올리는 칸별 파일
+  const consumedFrom = async (fields, input, owners) => {
+    const { loadImageInputs, uploadImageFieldsToComfyUI, uploadVideoFieldsToComfyUI, uploadAudioFieldsToComfyUI } = queueService.attachmentReaders;
+    const modelImages = (await loadImageInputs(fields, input, owners)).map((image) => image.buffer.toString());
+    comfyUIService.uploadImage.mockClear();
+    const uploadedFields = {
+      image: Object.keys(await uploadImageFieldsToComfyUI('http://comfy.example.com', fields, input, owners)),
+      video: Object.keys(await uploadVideoFieldsToComfyUI('http://comfy.example.com', fields, input, owners)),
+      audio: Object.keys(await uploadAudioFieldsToComfyUI('http://comfy.example.com', fields, input, owners)),
+    };
+    const uploadedBodies = comfyUIService.uploadImage.mock.calls.map((call) => call[1].toString());
+    return { modelImages, uploadedFields, uploadedBodies };
+  };
+  const queuedOwners = () => mockQueue.added[0].data.attachmentOwnerIds;
   // 워커가 받는 값(대기열 직렬화를 지난 것)과 다시 읽어 온 작업 문서(저장 직렬화를 지난 것)
   const workerInput = () => JSON.parse(JSON.stringify(mockQueue.added[0].data.inputData));
   const reloadedInput = () => {
@@ -233,6 +247,16 @@ describe('넣을 때 — 저장될 값에서 읽히는 첨부가 보낸 값과 �
     expect(ImageGenerationJob.create).not.toHaveBeenCalled();
   });
 
+  // 같은 id 라도 종류가 다르면 찾는 문서가 다르다 — 보낸 값에서는 영상 칸으로, 저장될 값에서는 참조 이미지로 읽히는 꼴
+  test('같은 id 가 보낸 값과 저장될 값에서 다른 종류로 읽히면 받지 않는다', async () => {
+    for (const marker of [undefined, { attachmentOwnerIds: ANY_OWNER }]) {
+      const refused = await enqueue({ prompt: 'p', ref_video: { videoId: MINE.video }, referenceImages: { imageId: MINE.video } }, marker).catch((error) => error);
+      expect(refused).toBeInstanceOf(AttachmentRefusedError);
+    }
+    expect(mockQueue.added).toHaveLength(0);
+    expect(ImageGenerationJob.create).not.toHaveBeenCalled();
+  });
+
   // 판에 이름이 referenceImages 인 이미지 칸이 있으면 그 칸은 `id` · `_id` 도 읽는다. 저장하면 `id` 는 사라지고 항목마다 `_id` 가 새로 붙는다
   test('참조 이미지 칸이 있는 판에 `{ id }` 로 보내면 받지 않는다 — 저장된 뒤에는 다른 값이 읽힌다', async () => {
     const fields = [...FIELDS, REF_FIELD];
@@ -242,10 +266,43 @@ describe('넣을 때 — 저장될 값에서 읽히는 첨부가 보낸 값과 �
     expect(mockQueue.added).toHaveLength(0);
   });
 
+  // 판에 이름이 referenceImages 인 이미지 칸이 있고 그 값이 객체 하나일 때, 파이프라인은 그 값을 최상위와 additionalParams 에 함께 싣는다.
+  // 보낸 값에서는 칸으로 한 번 읽히는데, 저장하면 최상위 값이 배열이 되어 참조 이미지로도 한 번 더 읽힌다 — 같은 id 라 모음으로 견주면 같아 보인다
+  test('같은 이미지가 저장된 뒤에 한 번 더 읽히게 되면 받지 않는다 — 내 것이어도, 관리자가 넣어도', async () => {
+    const fields = [...FIELDS, REF_FIELD];
+    const lines = [];
+    console.log.mockImplementation((line) => { lines.push(String(line)); });
+    for (const marker of [undefined, { attachmentOwnerIds: ANY_OWNER }]) {
+      const step = { prompt: 'p', referenceImages: { imageId: MINE.image } };
+      const refused = await enqueue({ prompt: 'p', referenceImages: step.referenceImages, additionalParams: step, tags: [] }, marker, fields).catch((error) => error);
+      expect(refused).toBeInstanceOf(AttachmentRefusedError);
+      expect(refused.message).toBe('쓸 수 없는 첨부가 있습니다: 참조 이미지');
+    }
+    expect(mockQueue.added).toHaveLength(0);
+    expect(ImageGenerationJob.create).not.toHaveBeenCalled();
+    const line = '[attachmentOwnership] enqueue-shape: sent=1 stored=2 differ=1 reader=reference field=referenceImages type=image side=stored';
+    expect(lines.filter((text) => text.includes('enqueue-shape:'))).toEqual([line, line]);
+  });
+
+  test('같은 이미지가 두 칸에 있고 한 칸이 저장되지 않는 자리(최상위)에 있으면 받지 않는다 — 남은 칸에 같은 id 가 있어도', async () => {
+    const fields = [...FIELDS, END_FIELD];
+    for (const marker of [undefined, { attachmentOwnerIds: ANY_OWNER }]) {
+      const refused = await enqueue({ prompt: 'p', end_image: { imageId: MINE.image }, additionalParams: { start_image: { imageId: MINE.image } } }, marker, fields).catch((error) => error);
+      expect(refused).toBeInstanceOf(AttachmentRefusedError);
+      expect(refused.message).toBe('쓸 수 없는 첨부가 있습니다: 끝 이미지');
+    }
+    expect(mockQueue.added).toHaveLength(0);
+    expect(ImageGenerationJob.create).not.toHaveBeenCalled();
+    // 두 칸 모두 저장되는 자리에 있으면 받는다 — 같은 이미지를 두 칸에 쓰는 것 자체는 막지 않는다
+    await enqueue({ prompt: 'p', additionalParams: { start_image: { imageId: MINE.image }, end_image: { imageId: MINE.image } } }, undefined, fields);
+    expect(readsOf(fields, reloadedInput())).toEqual([`field:start_image:image:${MINE.image}`, `field:end_image:image:${MINE.image}`]);
+  });
+
   test('id 를 대문자로 보내도 같은 첨부다 — 받는다', async () => {
     await enqueue({ prompt: 'p', referenceImages: [{ imageId: MINE_LETTERS.toUpperCase() }], additionalParams: { start_image: MINE_LETTERS.toUpperCase() } });
     expect(mockQueue.added).toHaveLength(1);
-    expect(keysOf(FIELDS, reloadedInput())).toEqual([`image:${MINE_LETTERS}`]);
+    expect(readsOf(FIELDS, reloadedInput())).toEqual([`reference:referenceImages:image:${MINE_LETTERS}`, `field:start_image:image:${MINE_LETTERS}`]);
+    expect(readsOf(FIELDS, workerInput())).toEqual(readsOf(FIELDS, reloadedInput()));
   });
 
   test('견준 결과를 한 줄 남긴다 — 다를 때는 어느 칸의 어느 쪽인지 (id 는 싣지 않는다)', async () => {
@@ -256,7 +313,7 @@ describe('넣을 때 — 저장될 값에서 읽히는 첨부가 보낸 값과 �
     const shape = lines.filter((line) => line.includes('enqueue-shape:'));
     expect(shape).toEqual([
       '[attachmentOwnership] enqueue-shape: sent=1 stored=1 differ=0',
-      '[attachmentOwnership] enqueue-shape: sent=0 stored=1 differ=1 field=referenceImages type=image side=stored',
+      '[attachmentOwnership] enqueue-shape: sent=0 stored=1 differ=1 reader=reference field=referenceImages type=image side=stored',
     ]);
     expect(shape.join('\n')).not.toContain(MINE.image);
   });
@@ -275,19 +332,39 @@ describe('넣을 때 — 저장될 값에서 읽히는 첨부가 보낸 값과 �
       const step = { prompt: 'p', referenceImages: [{ imageId: MINE.image }], start_image: [{ imageId: MINE_LETTERS }] };
       return { prompt: 'p', referenceImages: step.referenceImages, additionalParams: step, tags: [] };
     }, [...FIELDS, REF_FIELD]],
-    ['파이프라인: 참조 이미지 칸의 값이 객체 하나', () => {
-      const step = { prompt: 'p', referenceImages: { imageId: MINE.image } };
-      return { prompt: 'p', referenceImages: step.referenceImages, additionalParams: step, tags: [] };
-    }, [...FIELDS, REF_FIELD]],
     ['재시도: 저장된 작업 문서의 입력 그대로', stored, FIELDS],
+    ['같은 이미지를 참조 이미지와 두 칸에 (모두 저장되는 자리)', () => ({ prompt: 'p', referenceImages: [{ imageId: MINE.image }, { imageId: MINE.image }], additionalParams: { start_image: [{ imageId: MINE.image }], end_image: MINE.image } }), [...FIELDS, END_FIELD]],
     ['첨부 없음', () => ({ prompt: 'p' }), FIELDS],
-  ])('%s → 받는다. 워커가 받는 값과 저장된 값에서 같은 첨부가 읽힌다', async (name, make, fields) => {
+  ])('%s → 받는다. 워커가 받는 값과 저장된 값에서 같은 첨부가 같은 순서로 읽힌다', async (name, make, fields) => {
     const input = make();
-    const sent = keysOf(fields, input);
+    const sent = readsOf(fields, input);
     await enqueue(input, undefined, fields);
     expect(mockQueue.added).toHaveLength(1);
-    expect(keysOf(fields, workerInput())).toEqual(sent);
-    expect(keysOf(fields, reloadedInput())).toEqual(sent);
+    expect(readsOf(fields, workerInput())).toEqual(sent);
+    expect(readsOf(fields, reloadedInput())).toEqual(sent);
+    // 읽는 쪽에 실제로 넣어도 같다 — 나가는 파일과 그 순서
+    const consumed = await consumedFrom(fields, workerInput(), queuedOwners());
+    expect(await consumedFrom(fields, reloadedInput(), queuedOwners())).toEqual(consumed);
+
+    // 재시도는 저장된 작업 문서의 입력을 그대로 다시 넣는다 — 그것도 받고, 같은 것이 읽힌다
+    const again = reloadedInput();
+    mockQueue.added.length = 0;
+    ImageGenerationJob.created.length = 0;
+    await enqueue(again, undefined, fields);
+    expect(mockQueue.added).toHaveLength(1);
+    expect(readsOf(fields, workerInput())).toEqual(sent);
+    expect(readsOf(fields, reloadedInput())).toEqual(sent);
+    expect(await consumedFrom(fields, workerInput(), queuedOwners())).toEqual(consumed);
+  });
+
+  test('위에서 "같다"고 본 것이 헛돌지 않는다 — 내 파일이 실제로 나간다', async () => {
+    const fields = [...FIELDS, END_FIELD];
+    await enqueue({ prompt: 'p', referenceImages: [{ imageId: MINE.image }], additionalParams: { start_image: [{ imageId: MINE_LETTERS }], end_image: MINE.image, ref_video: MINE.video, ref_audio: MINE.audio } }, undefined, fields);
+    expect(await consumedFrom(fields, reloadedInput(), queuedOwners())).toEqual({
+      modelImages: ['my-image', 'my-image-letters', 'my-image'],
+      uploadedFields: { image: ['start_image', 'end_image'], video: ['ref_video'], audio: ['ref_audio'] },
+      uploadedBodies: ['my-image-letters', 'my-image', 'my-video', 'my-audio'],
+    });
   });
 
   // 어떤 꼴을 보내든: 받지 않거나(거절 · 스키마가 저장을 거부), 받았다면 워커가 받는 값과 저장된 값에서 같은 첨부가 읽힌다.
@@ -308,8 +385,8 @@ describe('넣을 때 — 저장될 값에서 읽히는 첨부가 보낸 값과 �
   let accepted = 0;
   let refusedCount = 0;
   test.each(cases)('%s', async (name, fields, marker, referenceImages) => {
-    // 다른 칸의 첨부는 다른 id 로 둔다 — 같은 id 면 참조 이미지 쪽의 차이가 가려진다
-    const outcome = await enqueue({ prompt: 'p', referenceImages, additionalParams: { start_image: [{ imageId: MINE_SECOND }] } }, marker, fields).then(() => 'accepted', (error) => error);
+    // 다른 칸에도 같은 id 를 둔다 — 같은 id 가 다른 자리에 있다고 참조 이미지 쪽의 차이가 가려지면 안 된다
+    const outcome = await enqueue({ prompt: 'p', referenceImages, additionalParams: { start_image: [{ imageId: A }] } }, marker, fields).then(() => 'accepted', (error) => error);
     if (outcome !== 'accepted') {
       // 받지 않았다 — 정해 둔 거절이거나 스키마의 저장 거부다. 대기열에는 아무것도 없다
       expect(outcome instanceof AttachmentRefusedError || outcome.name === 'ValidationError').toBe(true);
@@ -318,10 +395,12 @@ describe('넣을 때 — 저장될 값에서 읽히는 첨부가 보낸 값과 �
       return;
     }
     accepted += 1;
-    const worker = keysOf(fields, workerInput());
-    expect(keysOf(fields, reloadedInput())).toEqual(worker);
+    const worker = readsOf(fields, workerInput());
+    expect(readsOf(fields, reloadedInput())).toEqual(worker);
     // 받았다면 읽히는 것은 전부 id 꼴이다
-    for (const key of worker) expect(key).toMatch(/^image:[a-f0-9]{24}$/);
+    for (const read of worker) expect(read).toMatch(/^(reference|field):[A-Za-z_]+:image:[a-f0-9]{24}$/);
+    // 읽는 쪽에 실제로 넣어도 같다
+    expect(await consumedFrom(fields, reloadedInput(), queuedOwners())).toEqual(await consumedFrom(fields, workerInput(), queuedOwners()));
   });
 
   test('위 꼴들 가운데 받은 것도, 받지 않은 것도 있다 — 한쪽으로만 도는 검사가 되지 않게', () => {

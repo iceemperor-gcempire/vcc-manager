@@ -96,18 +96,19 @@ function referenceImageIdsOf(inputData) {
 }
 
 /**
- * 입력의 첨부 참조를 모은다.
- * @returns {Array<{ field: string, label: string, type: 'image'|'video'|'audio', id: string }>}
+ * 입력의 첨부 참조를 모은다 — 읽는 쪽이 읽는 순서 그대로 (참조 이미지 먼저, 그다음 작업판 칸 순서대로. 같은 것이 두 번 읽히면 두 번 나온다).
+ * `reader` 는 어느 쪽이 읽는가다: 참조 이미지(`reference`)와 작업판 칸(`field`). 판에 이름이 referenceImages 인 칸이 있어도 둘은 따로 읽힌다.
+ * @returns {Array<{ reader: 'reference'|'field', field: string, label: string, type: 'image'|'video'|'audio', id: string }>}
  */
 function collectAttachmentRefs(workboard, inputData = {}) {
   const refs = [];
   for (const id of referenceImageIdsOf(inputData)) {
-    refs.push({ field: 'referenceImages', label: '참조 이미지', type: 'image', id });
+    refs.push({ reader: 'reference', field: 'referenceImages', label: '참조 이미지', type: 'image', id });
   }
   for (const field of workboard?.additionalInputFields || []) {
     if (!ATTACHMENT_FIELD_TYPES.includes(field.type)) continue;
     for (const id of attachmentIdsOf(inputData, field)) {
-      refs.push({ field: field.name, label: field.label || field.name, type: field.type, id });
+      refs.push({ reader: 'field', field: field.name, label: field.label || field.name, type: field.type, id });
     }
   }
   return refs;
@@ -184,25 +185,32 @@ async function loadAttachmentDoc(type, id, ownerIds) {
  * 작업 입력은 저장될 때 스키마에 맞춰 꼴이 바뀔 수 있다. 워커는 대기열에 넣은 값을, 재시도 · 계속하기는 저장된 값을 읽으므로
  * **두 값에서 읽히는 첨부는 같아야 한다.**
  * 꼴마다 "이 꼴은 이렇게 저장된다"를 흉내 내지 않는다 — 호출자가 실제 스키마로 바꿔 본 값(storedInputData)을 주면 그것과 견준다.
+ * **읽히는 그대로 견준다**: 읽는 쪽 · 칸 · 종류마다 id 가 순서와 개수까지 같아야 한다. 모음으로 줄여 견주지 않는다 —
+ * 같은 첨부가 다른 자리에서 한 번 더 읽히는 것도 다른 것이다. id 의 대소문자만 가리지 않는다 (저장하면 소문자가 된다).
  * 소유가 아니라 꼴의 문제라 허용 소유자와 무관하다 (관리자가 넣는 작업에도 적용한다).
  * @param {{ workboard: Object, inputData: Object, storedInputData: Object, label?: string }} args
- * @returns {Array<{ field, label, type, id }>}
+ * @returns {Array<{ reader, field, label, type, id, side: 'sent'|'stored' }>} 다르게 읽히는 자리의 첨부들 (양쪽 것 모두)
  */
 function findStoredAttachmentMismatch({ workboard, inputData, storedInputData, label = 'stored-shape' }) {
-  // id 는 대소문자를 가리지 않는다 (저장하면 소문자가 된다)
-  const keyOf = (ref) => `${ref.type}:${ref.id.toLowerCase()}`;
   const sent = collectAttachmentRefs(workboard, inputData || {});
   const stored = collectAttachmentRefs(workboard, storedInputData || {});
-  const sentKeys = new Set(sent.map(keyOf));
-  const storedKeys = new Set(stored.map(keyOf));
-  const onlySent = sent.filter((ref) => !storedKeys.has(keyOf(ref)));
-  const onlyStored = stored.filter((ref) => !sentKeys.has(keyOf(ref)));
-  const detail = onlySent.length + onlyStored.length > 0
-    ? ` ${[...onlySent.map((ref) => ({ ...ref, side: 'sent' })), ...onlyStored.map((ref) => ({ ...ref, side: 'stored' }))]
-      .slice(0, 20).map(({ field, type, side }) => logFields({ field, type, side })).join(' | ')}`
+  // 읽는 자리(읽는 쪽 · 칸 · 종류)마다 읽히는 id 를 순서대로
+  const placeOf = (ref) => [ref.reader, ref.field, ref.type].join('\u0000');
+  const byPlace = (refs) => refs.reduce((places, ref) => places.set(placeOf(ref), [...(places.get(placeOf(ref)) || []), ref]), new Map());
+  const sentPlaces = byPlace(sent);
+  const storedPlaces = byPlace(stored);
+  const differing = [];
+  for (const place of new Set([...sentPlaces.keys(), ...storedPlaces.keys()])) {
+    const a = sentPlaces.get(place) || [];
+    const b = storedPlaces.get(place) || [];
+    if (a.length === b.length && a.every((ref, index) => ref.id.toLowerCase() === b[index].id.toLowerCase())) continue;
+    differing.push(...a.map((ref) => ({ ...ref, side: 'sent' })), ...b.map((ref) => ({ ...ref, side: 'stored' })));
+  }
+  const detail = differing.length > 0
+    ? ` ${differing.slice(0, 20).map(({ reader, field, type, side }) => logFields({ reader, field, type, side })).join(' | ')}`
     : '';
-  console.log(`[attachmentOwnership] ${val(label)}: sent=${val(sent.length)} stored=${val(stored.length)} differ=${val(onlySent.length + onlyStored.length)}${val(detail)}`);
-  return [...onlySent, ...onlyStored];
+  console.log(`[attachmentOwnership] ${val(label)}: sent=${val(sent.length)} stored=${val(stored.length)} differ=${val(differing.length)}${val(detail)}`);
+  return differing;
 }
 
 /**
