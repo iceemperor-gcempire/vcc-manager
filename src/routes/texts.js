@@ -6,6 +6,7 @@ const GeneratedText = require('../models/GeneratedText');
 const ConversationJob = require('../models/ConversationJob');
 const { findUploadedTextUsers, describeUsers } = require('../services/deletionGuards');
 const { logError } = require('../utils/logError');
+const { usableTagIds, resolveTagChangeForUserId, TagShapeError } = require('../services/tagAccess');
 const { MAX_CONTENT_LENGTH } = UploadedText;
 
 const router = express.Router();
@@ -121,10 +122,12 @@ router.post('/uploaded', requireAuth, async (req, res) => {
       userId: req.user._id,
       title: typeof title === 'string' ? title.trim() : '',
       content,
-      tags: Array.isArray(tags) ? tags : [],
+      // 달 수 있는 태그만 단다 (#1428)
+      tags: await usableTagIds(req.user, tags, 'uploaded text'),
     });
     res.status(201).json({ success: true, data: item });
   } catch (error) {
+    if (error instanceof TagShapeError) return res.status(400).json({ message: error.message });
     logError(`UploadedText create error:`, error);
     res.status(500).json({ message: error.message });
   }
@@ -146,11 +149,13 @@ router.patch('/uploaded/:id', requireAuth, async (req, res) => {
       }
       item.content = content;
     }
-    if (Array.isArray(tags)) item.tags = tags;
+    // 새로 다는 태그만 확인하고, 풀려 나온 값만 문서에 쓴다 (#1428). 문서 주인 기준이다 — 관리자가 남의 문서를 고칠 수 있다
+    if (Array.isArray(tags)) item.tags = (await resolveTagChangeForUserId(item.userId, item.tags, tags, 'uploaded text tags')).next;
     await item.save();
     const populated = await item.populate('tags', 'name color isProjectTag');
     res.json({ success: true, data: populated });
   } catch (error) {
+    if (error instanceof TagShapeError) return res.status(400).json({ message: error.message });
     logError(`UploadedText update error:`, error);
     res.status(500).json({ message: error.message });
   }
@@ -271,10 +276,12 @@ router.post('/generated', requireAuth, async (req, res) => {
       model,
       workboardId: workboardId || undefined,
       sourcePrompt,
-      tags: Array.isArray(tags) ? tags : [],
+      // 달 수 있는 태그만 단다 (#1428)
+      tags: await usableTagIds(req.user, tags, 'generated text'),
     });
     res.status(201).json({ success: true, data: item });
   } catch (error) {
+    if (error instanceof TagShapeError) return res.status(400).json({ message: error.message });
     logError(`GeneratedText create error:`, error);
     res.status(500).json({ message: error.message });
   }
@@ -288,11 +295,13 @@ router.patch('/generated/:id', requireAuth, async (req, res) => {
       return res.status(403).json({ message: '수정 권한이 없습니다.' });
     }
     const { tags } = req.body;
-    if (Array.isArray(tags)) item.tags = tags;
+    // 새로 다는 태그만 확인하고, 풀려 나온 값만 문서에 쓴다 (#1428). 문서 주인 기준이다 — 관리자가 남의 문서를 고칠 수 있다
+    if (Array.isArray(tags)) item.tags = (await resolveTagChangeForUserId(item.userId, item.tags, tags, 'generated text tags')).next;
     await item.save();
     const populated = await item.populate('tags', 'name color isProjectTag');
     res.json({ success: true, data: populated });
   } catch (error) {
+    if (error instanceof TagShapeError) return res.status(400).json({ message: error.message });
     logError(`GeneratedText update error:`, error);
     res.status(500).json({ message: error.message });
   }

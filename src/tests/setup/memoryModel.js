@@ -42,11 +42,24 @@ const matches = (doc, filter = {}) => Object.entries(filter).every(([path, cond]
   ? cond.some((alt) => matches(doc, alt))
   : matchValue(getPath(doc, path), cond)));
 
+// select 에 적은 칸만 남기는 함수 — 'a b' · '-a' · ['a'] · { a: 1 }. 점으로 이은 경로는 맨 위 칸을 통째로 남긴다
+function projector(spec) {
+  const names = typeof spec === 'string' ? spec.split(/\s+/).filter(Boolean)
+    : Array.isArray(spec) ? spec
+    : Object.entries(spec || {}).map(([key, on]) => (on ? key : `-${key}`));
+  const dropped = names.filter((name) => name.startsWith('-')).map((name) => name.slice(1));
+  const kept = names.filter((name) => !name.startsWith('-')).map((name) => name.replace(/^\+/, '').split('.')[0]);
+  if (kept.length === 0) return (doc) => Object.fromEntries(Object.entries(doc).filter(([key]) => !dropped.includes(key)));
+  return (doc) => Object.fromEntries(Object.entries(doc).filter(([key]) => (key === '_id' ? !dropped.includes('_id') : kept.includes(key))));
+}
+
 function query(run) {
-  const state = { sort: null, limit: null };
+  const state = { sort: null, limit: null, lean: false, project: null };
   const q = {
-    select: () => q,
-    lean: () => q,
+    // lean() 과 함께 쓰인 select 는 실제처럼 고른 칸만 돌려준다 (#1428) — 고르지 않은 칸을 읽는 코드를 테스트가 놓치지 않게.
+    // lean 이 아니면 저장된 문서 객체를 그대로 준다: 받은 문서를 고쳐 저장하는 코드가 같은 객체를 써야 한다
+    select: (spec) => { state.project = spec ? projector(spec) : null; return q; },
+    lean: () => { state.lean = true; return q; },
     populate: () => q,
     sort: (spec) => { state.sort = spec; return q; },
     limit: (n) => { state.limit = n; return q; },
@@ -62,7 +75,8 @@ function query(run) {
           return 0;
         });
       }
-      return state.limit ? rows.slice(0, state.limit) : rows;
+      if (state.limit) rows = rows.slice(0, state.limit);
+      return state.lean && state.project ? rows.map(state.project) : rows;
     },
     distinct: async (field) => [...new Set((await q.exec()).map((d) => getPath(d, field)))],
     then: (ok, fail) => q.exec().then(ok, fail),

@@ -139,6 +139,16 @@ describe('submitGenerationRequest — 통과', () => {
     expect(recordReferenceImages).not.toHaveBeenCalled();
   });
 
+  test('대기열에 넣는 자리가 태그 값의 꼴을 받지 않으면 검증 실패(400)로 돌려준다 (#1428) — 채팅 도구도 검증 실패로 다룬다', async () => {
+    const { TagShapeError } = require('../services/tagAccess');
+    addImageGenerationJob.mockRejectedValueOnce(new TagShapeError());
+    const e = await rejection({ workboardId: 'wb-1', prompt: 'p', tags: ['not-a-tag-id'] });
+    expect(e).toBeInstanceOf(GenerationRequestError);
+    expect(e.status).toBe(400);
+    expect(e.message).toBe('태그 값의 형식이 올바르지 않습니다');
+    expect(recordReferenceImages).not.toHaveBeenCalled();
+  });
+
   test('큐 등록 실패 같은 그 밖의 오류는 GenerationRequestError 가 아니다 (라우트가 예전처럼 400 으로 답한다)', async () => {
     addImageGenerationJob.mockRejectedValueOnce(new Error('queue down'));
     const e = await rejection({ workboardId: 'wb-1', prompt: 'p' });

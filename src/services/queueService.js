@@ -27,6 +27,8 @@ const {
 const { jsonErrorPlace } = require('../utils/outsideText');
 const { describeConnectionTarget, parseRedisUrl } = require('../utils/connectionTarget');
 const { errorMessage, logError, logFields, val } = require('../utils/logError');
+const { usableTagIdsForUserId } = require('./tagAccess');
+const { incrementTagCounts } = require('../utils/tagUsage');
 
 let imageGenerationQueue;
 let redisClient;
@@ -1184,6 +1186,15 @@ const saveGeneratedMedia = async (jobId, mediaItems, inputData, mediaType, workb
   
   const savedItems = [];
   const subDir = GENERATED_MEDIA_DIRS[mediaType] || GENERATED_MEDIA_DIRS.image;
+
+  // 결과물에 다는 태그는 쓰기 직전에 작업 주인 기준으로 다시 푼다 (#1428) — 대기열에서 기다리는 사이 태그가 지워지거나
+  // 프로젝트 공유가 풀렸을 수 있다. 풀지 못하면 태그 없이 저장한다 (결과물을 잃지 않는다)
+  let mediaTags = [];
+  try {
+    mediaTags = await usableTagIdsForUserId(inputData.userId, inputData.tags, 'job result');
+  } catch (tagError) {
+    console.error(`결과물 태그를 풀지 못해 태그 없이 저장한다: ${errorMessage(tagError)}`);
+  }
   
   for (let i = 0; i < mediaItems.length; i++) {
     try {
@@ -1284,8 +1295,6 @@ const saveGeneratedMedia = async (jobId, mediaItems, inputData, mediaType, workb
         }
       }
 
-      const mediaTags = inputData.tags || [];
-
       const generatedData = {
         filename,
         originalName: itemData.filename || filename,
@@ -1334,14 +1343,9 @@ const saveGeneratedMedia = async (jobId, mediaItems, inputData, mediaType, workb
   }
   
   // 태그 usageCount 증가 (미디어가 실제로 저장된 경우에만)
-  const mediaTags = inputData.tags || [];
   if (savedItems.length > 0 && mediaTags.length > 0) {
     try {
-      const Tag = require('../models/Tag');
-      await Tag.updateMany(
-        { _id: { $in: mediaTags } },
-        { $inc: { usageCount: savedItems.length } }
-      );
+      await incrementTagCounts(mediaTags, savedItems.length);
       console.log(`📊 Incremented usageCount by ${val(savedItems.length)} for ${val(mediaTags.length)} tags`);
     } catch (tagError) {
       console.error(`Failed to update tag usage counts: ${errorMessage(tagError)}`);
@@ -1409,6 +1413,10 @@ const addImageGenerationJob = async (userId, workboardId, inputData, marker = {}
     const storedInputData = require('./historyService').storedFormOf(ImageGenerationJob, { userId, workboardId, inputData }).inputData;
     const mismatched = findStoredAttachmentMismatch({ workboard, inputData, storedInputData, label: 'enqueue-shape' });
     if (mismatched.length > 0) throw new AttachmentRefusedError(mismatched);
+
+    // 달 수 있는 태그만 싣는다 (#1428) — 작업 주인 기준이다 (재시도는 누가 누르든 주인). 작업 문서와 대기열에 이 값을 쓰고,
+    // 결과물을 저장할 때 한 번 더 푼다. 받은 입력(inputData)은 고치지 않는다 — 위의 첨부 확인이 받은 값 그대로를 본다
+    const usableTags = await usableTagIdsForUserId(userId, inputData.tags, 'enqueue');
     
     // 대기열 항목의 id 를 작업 id 로 정해 **등록 전에** 적어 둔다 (#1333).
     // 등록한 뒤에 받아 적으면, 그 사이 워커가 가져간 작업을 "대기열 번호 없는 대기 작업"으로 보고 지울 수 있다
@@ -1419,6 +1427,8 @@ const addImageGenerationJob = async (userId, workboardId, inputData, marker = {}
       userId,
       workboardId,
       inputData,
+      // 입력의 태그 칸만 풀어 낸 값으로 덮는다 (#1428)
+      'inputData.tags': usableTags,
       workflowData: workboard.workflowData,
       queueJobId: jobId.toString(),
       ...(marker.sequenceRunId ? { sequenceRunId: marker.sequenceRunId } : {})
@@ -1438,7 +1448,8 @@ const addImageGenerationJob = async (userId, workboardId, inputData, marker = {}
       },
       inputData: {
         ...inputData,
-        userId
+        userId,
+        tags: usableTags
       },
       // 워커가 첨부 파일을 읽기 직전에 이 범위로 다시 확인한다 (#1422). 입력(inputData)과 따로 둔다 — 입력은 사용자가 보낸 것이다
       attachmentOwnerIds: attachmentOwners
@@ -1606,6 +1617,7 @@ module.exports = {
   processImageGeneration, // 테스트용 (#1333)
   // 테스트용 (#1422) — 워커가 첨부 파일을 읽는 자리. 허용된 소유자의 미디어만 읽는지 본다
   attachmentReaders: { loadImageInputs, uploadImageFieldsToComfyUI, uploadVideoFieldsToComfyUI, uploadAudioFieldsToComfyUI },
+  saveGeneratedMedia, // 테스트용 (#1428) — 결과물에 다는 태그를 쓰기 직전에 다시 푸는지 본다
   closeQueues,
   clearImageGenerationQueue,
   imageGenerationQueue

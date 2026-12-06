@@ -23,6 +23,7 @@ const {
   ANY_OWNER, attachmentIdsOf, findUnusableAttachments, recordReferenceImages, describeUnusableAttachments, AttachmentRefusedError,
 } = require('./attachmentOwnership');
 const { logFields, val } = require('../utils/logError');
+const { TagShapeError, TAG_SHAPE_MESSAGE } = require('./tagAccess');
 
 // 첨부 거절 문구의 뒷부분 — 확인하는 자리가 둘(아래 확인 · 대기열에 넣는 자리)이라 한 곳에 둔다
 const OWN_MEDIA_ONLY = '내가 올리거나 만든 미디어만 첨부할 수 있습니다';
@@ -194,6 +195,8 @@ async function submitGenerationRequest({ user, body }) {
     if (error instanceof AttachmentRefusedError) {
       throw new GenerationRequestError(400, `${describeUnusableAttachments(error.unusable)} — ${OWN_MEDIA_ONLY}`);
     }
+    // 태그 값의 꼴이 틀린 것도 검증 실패다 (#1428)
+    if (error instanceof TagShapeError) throw new GenerationRequestError(400, TAG_SHAPE_MESSAGE);
     throw error;
   }
 

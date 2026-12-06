@@ -11,10 +11,10 @@ const GeneratedImage = require('../models/GeneratedImage');
 const GeneratedVideo = require('../models/GeneratedVideo');
 const GeneratedAudio = require('../models/GeneratedAudio');
 const ImageGenerationJob = require('../models/ImageGenerationJob');
-const Tag = require('../models/Tag');
 const { readQueryFlag, misplacedFlag } = require('../utils/booleanFlag');
 const { deleteFinishedJobRecords } = require('../services/jobDeletionService');
-const { decrementTagCounts } = require('../utils/tagUsage');
+const { incrementTagCounts, applyTagCountChange, decrementTagCounts } = require('../utils/tagUsage');
+const { usableTagIds, resolveTagChange } = require('../services/tagAccess');
 const { logError, val } = require('../utils/logError');
 const {
   buildMediaListFilter, parseTagIds, isObjectIdString, digestOfIds, validateListCondition, MEDIA_TYPES,
@@ -271,18 +271,23 @@ router.post('/bulk-delete-by-filter', requireAuth, async (req, res) => {
 });
 
 router.post('/upload', requireAuth, upload.single('image'), async (req, res) => {
+  // 디스크에 쓴 파일 — 문서를 만들기 전에 실패하면 지운다. 이미지는 메모리로 받으므로 그 전에는 지울 파일이 없다
+  let savedPath = null;
   try {
     if (!req.file) {
       return res.status(400).json({ message: 'No image file provided' });
     }
     
     const { tags } = req.body;
+    // 달 수 있는 태그만 단다 (#1428) — 파일을 처리하기 전에 푼다
+    const parsedTags = await usableTagIds(req.user, tags ? tags.split(',').map(tag => tag.trim()).filter(tag => tag) : [], 'image upload');
     
     const result = await processAndSaveImage(
       req.file.buffer,
       req.file.originalname,
       req.user._id
     );
+    savedPath = result.filepath;
     
     const validation = validateImageDimensions(result.metadata);
     if (!validation.valid) {
@@ -290,8 +295,6 @@ router.post('/upload', requireAuth, upload.single('image'), async (req, res) => 
       return res.status(400).json({ message: validation.error });
     }
     
-    const parsedTags = tags ? tags.split(',').map(tag => tag.trim()).filter(tag => tag) : [];
-
     const uploadedImage = new UploadedImage({
       filename: result.filename,
       originalName: req.file.originalname,
@@ -305,13 +308,11 @@ router.post('/upload', requireAuth, upload.single('image'), async (req, res) => 
     });
 
     await uploadedImage.save();
+    savedPath = null;   // 문서가 생겼다 — 이제 파일은 그 문서의 것이다
 
     // 태그 사용 카운트 증가
     if (parsedTags.length > 0) {
-      await Tag.updateMany(
-        { _id: { $in: parsedTags } },
-        { $inc: { usageCount: 1 } }
-      );
+      await incrementTagCounts(parsedTags);
     }
     
     res.status(201).json({
@@ -319,11 +320,7 @@ router.post('/upload', requireAuth, upload.single('image'), async (req, res) => 
       image: uploadedImage
     });
   } catch (error) {
-    if (req.file) {
-      const tempPath = path.join(process.env.UPLOAD_PATH || './uploads', 'reference', req.file.filename);
-      await deleteFile(tempPath);
-    }
-    
+    if (savedPath) await deleteFile(savedPath);
     res.status(400).json({ message: error.message });
   }
 });
@@ -337,8 +334,9 @@ router.post('/upload-video', requireAuth, videoUpload.single('video'), async (re
     }
 
     const { tags } = req.body;
+    // 달 수 있는 태그만 단다 (#1428) — 파일을 처리하기 전에 푼다
+    const parsedTags = await usableTagIds(req.user, tags ? tags.split(',').map(tag => tag.trim()).filter(tag => tag) : [], 'video upload');
     const result = await processUploadedVideo(req.file);
-    const parsedTags = tags ? tags.split(',').map(tag => tag.trim()).filter(tag => tag) : [];
 
     const uploadedVideo = new UploadedVideo({
       ...result,
@@ -349,10 +347,7 @@ router.post('/upload-video', requireAuth, videoUpload.single('video'), async (re
     await uploadedVideo.save();
 
     if (parsedTags.length > 0) {
-      await Tag.updateMany(
-        { _id: { $in: parsedTags } },
-        { $inc: { usageCount: 1 } }
-      );
+      await incrementTagCounts(parsedTags);
     }
 
     res.status(201).json({
@@ -419,8 +414,9 @@ router.post('/upload-audio', requireAuth, audioUpload.single('audio'), async (re
     }
 
     const { tags } = req.body;
+    // 달 수 있는 태그만 단다 (#1428) — 파일을 처리하기 전에 푼다
+    const parsedTags = await usableTagIds(req.user, tags ? tags.split(',').map(tag => tag.trim()).filter(tag => tag) : [], 'audio upload');
     const result = await processUploadedAudio(req.file);
-    const parsedTags = tags ? tags.split(',').map(tag => tag.trim()).filter(tag => tag) : [];
 
     const uploadedAudio = new UploadedAudio({
       ...result,
@@ -431,10 +427,7 @@ router.post('/upload-audio', requireAuth, audioUpload.single('audio'), async (re
     await uploadedAudio.save();
 
     if (parsedTags.length > 0) {
-      await Tag.updateMany(
-        { _id: { $in: parsedTags } },
-        { $inc: { usageCount: 1 } }
-      );
+      await incrementTagCounts(parsedTags);
     }
 
     res.status(201).json({
@@ -571,26 +564,10 @@ router.put('/uploaded/:id', requireAuth, async (req, res) => {
     }
     
     if (tags !== undefined) {
-      const newTags = Array.isArray(tags) ? tags : [];
-      const oldTags = image.tags.map(t => t.toString());
-      
-      const addedTags = newTags.filter(t => !oldTags.includes(t));
-      const removedTags = oldTags.filter(t => !newTags.includes(t));
-      
-      if (addedTags.length > 0) {
-        await Tag.updateMany(
-          { _id: { $in: addedTags } },
-          { $inc: { usageCount: 1 } }
-        );
-      }
-      if (removedTags.length > 0) {
-        await Tag.updateMany(
-          { _id: { $in: removedTags } },
-          { $inc: { usageCount: -1 } }
-        );
-      }
-      
-      image.tags = newTags;
+      // 새로 다는 태그만 확인하고, 풀려 나온 값만 문서에 쓴다 (#1428)
+      const change = await resolveTagChange(req.user, image.tags, tags, 'uploaded image tags');
+      await applyTagCountChange(change);
+      image.tags = change.next;
     }
     
     await image.save();
@@ -620,26 +597,10 @@ router.put('/generated/:id', requireAuth, async (req, res) => {
     }
     
     if (tags !== undefined) {
-      const newTags = Array.isArray(tags) ? tags : [];
-      const oldTags = image.tags.map(t => t.toString());
-      
-      const addedTags = newTags.filter(t => !oldTags.includes(t));
-      const removedTags = oldTags.filter(t => !newTags.includes(t));
-      
-      if (addedTags.length > 0) {
-        await Tag.updateMany(
-          { _id: { $in: addedTags } },
-          { $inc: { usageCount: 1 } }
-        );
-      }
-      if (removedTags.length > 0) {
-        await Tag.updateMany(
-          { _id: { $in: removedTags } },
-          { $inc: { usageCount: -1 } }
-        );
-      }
-      
-      image.tags = newTags;
+      // 새로 다는 태그만 확인하고, 풀려 나온 값만 문서에 쓴다 (#1428)
+      const change = await resolveTagChange(req.user, image.tags, tags, 'generated image tags');
+      await applyTagCountChange(change);
+      image.tags = change.next;
     }
     
     if (isPublic !== undefined) {
@@ -684,12 +645,7 @@ router.delete('/uploaded/:id', requireAuth, async (req, res) => {
     }
     
     // 태그 사용 카운트 감소
-    if (image.tags && image.tags.length > 0) {
-      await Tag.updateMany(
-        { _id: { $in: image.tags } },
-        { $inc: { usageCount: -1 } }
-      );
-    }
+    await applyTagCountChange({ removed: image.tags || [] });
 
     await deleteFile(image.path);
     await UploadedImage.findByIdAndDelete(req.params.id);
@@ -720,12 +676,7 @@ router.delete('/generated/:id', requireAuth, async (req, res) => {
     }
     
     // 태그 사용 카운트 감소
-    if (image.tags && image.tags.length > 0) {
-      await Tag.updateMany(
-        { _id: { $in: image.tags } },
-        { $inc: { usageCount: -1 } }
-      );
-    }
+    await applyTagCountChange({ removed: image.tags || [] });
 
     await deleteFile(image.path);
 
@@ -856,26 +807,10 @@ router.put('/videos/:id', requireAuth, async (req, res) => {
     }
     
     if (tags !== undefined) {
-      const newTags = Array.isArray(tags) ? tags : [];
-      const oldTags = video.tags.map(t => t.toString());
-      
-      const addedTags = newTags.filter(t => !oldTags.includes(t));
-      const removedTags = oldTags.filter(t => !newTags.includes(t));
-      
-      if (addedTags.length > 0) {
-        await Tag.updateMany(
-          { _id: { $in: addedTags } },
-          { $inc: { usageCount: 1 } }
-        );
-      }
-      if (removedTags.length > 0) {
-        await Tag.updateMany(
-          { _id: { $in: removedTags } },
-          { $inc: { usageCount: -1 } }
-        );
-      }
-      
-      video.tags = newTags;
+      // 새로 다는 태그만 확인하고, 풀려 나온 값만 문서에 쓴다 (#1428)
+      const change = await resolveTagChange(req.user, video.tags, tags, 'video tags');
+      await applyTagCountChange(change);
+      video.tags = change.next;
     }
     
     if (isPublic !== undefined) {
@@ -914,12 +849,7 @@ router.delete('/videos/:id', requireAuth, async (req, res) => {
     }
 
     // 태그 사용 카운트 감소
-    if (video.tags && video.tags.length > 0) {
-      await Tag.updateMany(
-        { _id: { $in: video.tags } },
-        { $inc: { usageCount: -1 } }
-      );
-    }
+    await applyTagCountChange({ removed: video.tags || [] });
 
     await deleteFile(video.path);
     
@@ -1014,26 +944,10 @@ router.put('/audios/:id', requireAuth, async (req, res) => {
     }
     
     if (tags !== undefined) {
-      const newTags = Array.isArray(tags) ? tags : [];
-      const oldTags = audio.tags.map(t => t.toString());
-      
-      const addedTags = newTags.filter(t => !oldTags.includes(t));
-      const removedTags = oldTags.filter(t => !newTags.includes(t));
-      
-      if (addedTags.length > 0) {
-        await Tag.updateMany(
-          { _id: { $in: addedTags } },
-          { $inc: { usageCount: 1 } }
-        );
-      }
-      if (removedTags.length > 0) {
-        await Tag.updateMany(
-          { _id: { $in: removedTags } },
-          { $inc: { usageCount: -1 } }
-        );
-      }
-      
-      audio.tags = newTags;
+      // 새로 다는 태그만 확인하고, 풀려 나온 값만 문서에 쓴다 (#1428)
+      const change = await resolveTagChange(req.user, audio.tags, tags, 'audio tags');
+      await applyTagCountChange(change);
+      audio.tags = change.next;
     }
     
     if (isPublic !== undefined) {
@@ -1072,12 +986,7 @@ router.delete('/audios/:id', requireAuth, async (req, res) => {
     }
 
     // 태그 사용 카운트 감소
-    if (audio.tags && audio.tags.length > 0) {
-      await Tag.updateMany(
-        { _id: { $in: audio.tags } },
-        { $inc: { usageCount: -1 } }
-      );
-    }
+    await applyTagCountChange({ removed: audio.tags || [] });
 
     await deleteFile(audio.path);
     
