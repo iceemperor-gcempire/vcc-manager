@@ -20,7 +20,7 @@ const { findOrientationViolation } = require('./imageOrientationGuard');
 const { findModelFolderViolation } = require('./modelFolderGuard');
 const { findLoraFolderViolation, findLoraFieldViolation } = require('./loraFolderGuard');
 const { findFieldValueViolation } = require('./fieldValueGuard');
-const { findUnusableAttachments, describeUnusableAttachments } = require('./attachmentOwnership');
+const { ANY_OWNER, findUnusableAttachments, describeUnusableAttachments } = require('./attachmentOwnership');
 const { logFields, val } = require('../utils/logError');
 
 class GenerationRequestError extends Error {
@@ -179,7 +179,10 @@ async function submitGenerationRequest({ user, body }) {
   console.log(`📦 Prepared inputData for job creation: keys=${val(Object.keys(inputData || {}).join(','))}`);
   
   // 첨부 주소는 서명을 떼고 /uploads 경로로 저장한다 (#966) — 응답에서 다시 서명하므로 만료가 남지 않는다.
-  const job = await addImageGenerationJob(user._id, workboardId, reverseUploadUrls(inputData));
+  // 허용 소유자도 함께 넘긴다 (#1422) — 대기열에 넣는 자리와 워커가 같은 범위로 다시 확인한다. 관리자만 가리지 않는다
+  const job = await addImageGenerationJob(user._id, workboardId, reverseUploadUrls(inputData), {
+    attachmentOwnerIds: user.isAdmin ? ANY_OWNER : [user._id],
+  });
   
   console.log(`✅ Job created successfully: ${logFields({
     jobId: job._id,

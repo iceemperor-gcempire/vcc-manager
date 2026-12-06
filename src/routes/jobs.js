@@ -33,7 +33,7 @@ const { deleteJobById } = require('../services/historyDeletion');
 const { readBodyFlag, readQueryFlag, misplacedFlag } = require('../utils/booleanFlag');
 const { excludeSequenceStepJobs } = require('../utils/historyFilters');
 const { submitGenerationRequest, GenerationRequestError } = require('../services/generationRequest');
-const { findUnusableAttachments, describeUnusableAttachments } = require('../services/attachmentOwnership');
+const { findUnusableAttachments, describeUnusableAttachments, attachmentIdOf } = require('../services/attachmentOwnership');
 
 // 세계관 (사전 컨텍스트) + 작업 지침 → 단일 system 메시지로 합성 (#396).
 // system prompt = LLM 의 역할 / 작업 방침 (작업판 admin 정의)
@@ -451,8 +451,11 @@ router.post('/generate-prompt', requireAuth, async (req, res) => {
     const collectedImageIds = [];
     for (const fname of imageFieldNames) {
       const v = inputData[fname];
-      if (Array.isArray(v)) collectedImageIds.push(...v.filter(Boolean));
-      else if (v) collectedImageIds.push(v);
+      // 값에서 id 를 꺼내는 규칙은 attachmentOwnership 한 곳에 있다 (#1422). 읽는 쪽(loadVisionImages)은 소유자 조건으로 찾는다
+      for (const entry of Array.isArray(v) ? v : [v]) {
+        const id = attachmentIdOf(entry, 'image');
+        if (id) collectedImageIds.push(id);
+      }
     }
     if (collectedImageIds.length > 0) {
       const loaded = await loadVisionImages(collectedImageIds, req.user._id);

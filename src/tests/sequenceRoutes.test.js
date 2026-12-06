@@ -29,6 +29,8 @@ jest.mock('../models/ConversationJob', () => ({ deleteMany: jest.fn() }));
 jest.mock('../services/pipelineRunService', () => ({ startSequenceRun: jest.fn(), retrySequenceRun: jest.fn() }));
 jest.mock('../services/jobDeletionService', () => ({ deleteJobRecord: jest.fn() }));
 jest.mock('../services/attachmentOwnership', () => ({
+  // 소유 확인만 흉내 낸다 — 값에서 id 를 꺼내는 함수 등 나머지는 실제 것을 쓴다 (#1422)
+  ...jest.requireActual('../services/attachmentOwnership'),
   findUnusableAttachments: jest.fn(async () => []),
   describeUnusableAttachments: jest.fn((list) => `쓸 수 없는 첨부가 있습니다: ${list.map((u) => u.label).join(', ')}`),
 }));

@@ -13,6 +13,7 @@ const GeneratedVideo = require('../models/GeneratedVideo');
 const { probeVideoMetadata } = require('../utils/videoUpload');
 const fs = require('fs');
 const { errorMessage, logFields, val } = require('../utils/logError');
+const { attachmentIdsOf } = require('./attachmentOwnership');
 
 // true/false = 판정, null = 미상 (문서 없음 · 파일 없음 · probe 실패)
 const videoHasAudioTrack = async (videoId) => {
@@ -45,12 +46,6 @@ const fieldValueOf = (inputLike, name) => {
   return ap[name] !== undefined ? ap[name] : inputLike[name];
 };
 
-const firstVideoId = (value) => {
-  const entry = Array.isArray(value) ? value[0] : value;
-  if (!entry) return null;
-  return entry.videoId || entry.imageId || entry;
-};
-
 /**
  * 켜진 소리 참조 스위치가 무음 영상을 가리키면 사용자용 사유 문자열을, 문제없으면 null 을 반환.
  * @param workboard additionalInputFields 를 가진 Workboard 문서 (lean 가능)
@@ -65,23 +60,24 @@ const findSilentVideoViolation = async (workboard, inputLike) => {
     const flag = fieldValueOf(inputLike, field.name);
     if (!(flag === true || flag === 'true')) continue;
 
-    const videoId = firstVideoId(fieldValueOf(inputLike, field.audioOfVideoField));
+    // 첨부 값에서 id 를 꺼내는 규칙은 attachmentOwnership 한 곳에 있다 (#1422) — 여기서 따로 꺼내지 않는다
+    const [videoId] = attachmentIdsOf(inputLike, { name: field.audioOfVideoField, type: 'video' });
     if (!videoId) continue; // 영상 미첨부 — omit 조건이 오디오 입력째 제거하므로 문제 없음
 
     const hasAudio = await videoHasAudioTrack(videoId);
-    checked.push({ field: field.name, videoId: String(videoId), hasAudio });
+    checked.push({ field: field.name, video: String(videoId), hasAudio });
 
     if (hasAudio === false) {
       const videoField = fields.find((f) => f.name === field.audioOfVideoField);
       const videoLabel = videoField?.label || field.audioOfVideoField;
-      console.log(`🔇 무음 영상 + 소리 참조 차단 (#859): ${val(checked.map((c) => logFields({ field: c.field, videoId: c.videoId, hasAudio: c.hasAudio })).join(' | '))}`);
+      console.log(`🔇 무음 영상 + 소리 참조 차단 (#859): ${val(checked.map((c) => logFields({ field: c.field, video: c.video, hasAudio: c.hasAudio })).join(' | '))}`);
       return `"${videoLabel}"에 첨부한 영상에는 오디오 트랙이 없습니다. ` +
         `"${field.label}" 옵션을 끄거나 소리가 있는 영상을 첨부해 주세요.`;
     }
   }
 
   // 0건 포함 결과 로그 — "검사 안 함"과 "검사했는데 문제 없음"을 로그로 구분
-  console.log(`🔊 소리 참조 검사 (#859): ${val(checked.length)}건 확인, 위반 없음 ${val(checked.map((c) => logFields({ field: c.field, videoId: c.videoId, hasAudio: c.hasAudio })).join(' | '))}`);
+  console.log(`🔊 소리 참조 검사 (#859): ${val(checked.length)}건 확인, 위반 없음 ${val(checked.map((c) => logFields({ field: c.field, video: c.video, hasAudio: c.hasAudio })).join(' | '))}`);
   return null;
 };
 

@@ -383,6 +383,12 @@ pnpm run test:e2e:headed
 - MCP 서버는 stdio + Streamable HTTP 양 모드 지원. HTTP 모드에서는 클라이언트가 자신의 VCC API Key 를 Bearer 토큰으로 전달 (멀티유저 독립 세션)
 - HTTP 모드의 signed URL 반환 시 `VCC_BASE_URL_FOR_MCP` 환경변수가 기준 URL. 미설정 시 base64 fallback (`mcp-remote` 의 1MB 응답 제한 회피용)
 
+### 9. 첨부 참조 (#959 · #1422)
+- 작업에 첨부한 이미지 · 영상 · 오디오는 미디어 id 로 들어오고, 워커가 그 id 로 파일을 읽어 ComfyUI · 모델 서버로 보낸다
+- **첨부 값에서 id 를 꺼내는 코드는 `src/services/attachmentOwnership.js` 한 곳에만 둔다** (`attachmentIdOf` · `attachmentIdsOf`). 확인하는 쪽 · 사전 검사 · 워커가 각자 꺼내면 규칙이 어긋난 자리로 남의 파일이 읽힌다. 다른 파일에 `x.videoId || x.imageId || x` 같은 코드를 쓰면 `attachmentRefsGuard.test.js` 가 깨진다
+- 작업을 만드는 길은 여럿이지만 모두 `addImageGenerationJob` 을 지난다. 거기서 대기열에 들어갈 입력으로 한 번 더 확인하고, 워커는 파일을 읽기 직전에 허용된 소유자 범위로 다시 찾는다 (`loadAttachmentDoc`). **워커에서 미디어 문서를 직접 찾지 않는다**
+- 허용 소유자(`attachmentOwnerIds`)는 서버가 정해 넘긴다: 기본은 작업 주인 한 사람, 공유 프로젝트의 파이프라인은 실행자 + 프로젝트 주인, 관리자가 넣는 작업은 가리지 않는다. 새로 작업을 대기열에 넣는 길을 만들면 이 범위를 어떻게 넘길지 정한다
+
 ---
 
 ## 기타 개발 정책

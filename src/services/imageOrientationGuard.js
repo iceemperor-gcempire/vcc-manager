@@ -11,6 +11,7 @@
 const UploadedImage = require('../models/UploadedImage');
 const GeneratedImage = require('../models/GeneratedImage');
 const { logFields, val } = require('../utils/logError');
+const { attachmentIdsOf } = require('./attachmentOwnership');
 
 // 'WxH' → { w, h } (파싱 불가 시 null)
 const parseSize = (value) => {
@@ -27,12 +28,6 @@ const orientationOf = (w, h) => {
 const fieldValueOf = (inputLike, name) => {
   const ap = inputLike.additionalParams || {};
   return ap[name] !== undefined ? ap[name] : inputLike[name];
-};
-
-const firstImageId = (value) => {
-  const entry = Array.isArray(value) ? value[0] : value;
-  if (!entry) return null;
-  return entry.imageId || entry;
 };
 
 const imageDimensionsOf = async (imageId) => {
@@ -65,7 +60,8 @@ const findOrientationViolation = async (workboard, inputLike) => {
       if (effective !== 'disabled') continue;
     }
 
-    const imageId = firstImageId(fieldValueOf(inputLike, field.name));
+    // 첨부 값에서 id 를 꺼내는 규칙은 attachmentOwnership 한 곳에 있다 (#1422) — 여기서 따로 꺼내지 않는다
+    const [imageId] = attachmentIdsOf(inputLike, field);
     if (!imageId) continue;
 
     const size = parseSize(fieldValueOf(inputLike, field.anchorSizeField));

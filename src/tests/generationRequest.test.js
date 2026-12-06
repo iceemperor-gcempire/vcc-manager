@@ -20,6 +20,8 @@ jest.mock('../services/loraFolderGuard', () => ({
   findLoraFieldViolation: jest.fn(() => null),
 }));
 jest.mock('../services/attachmentOwnership', () => ({
+  // 소유 확인만 흉내 낸다 — 값에서 id 를 꺼내는 함수 등 나머지는 실제 것을 쓴다 (#1422)
+  ...jest.requireActual('../services/attachmentOwnership'),
   findUnusableAttachments: jest.fn(async () => []),
   describeUnusableAttachments: jest.fn(() => ''),
 }));
