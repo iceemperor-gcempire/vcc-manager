@@ -26,16 +26,17 @@ const ADMIN = hex('d4');
 const GROUP_MINE = hex('e5');
 const GROUP_OTHER = hex('e6');
 
+// 식별자마다 16진 글자(a–f)가 들어 있다 — 대문자로 바꾸면 다른 글자가 되어야 대소문자 처리를 볼 수 있다
 const T = {
-  mine: hex('01'),              // 내 태그
-  mineToo: hex('02'),
-  strangers: hex('03'),         // 남의 개인 태그
-  publicProject: hex('04'),     // 공개 프로젝트의 태그 (주인은 OWNER)
-  sharedProject: hex('05'),     // 내 그룹에 공유된 프로젝트의 태그
-  otherGroupProject: hex('06'), // 다른 그룹에만 공유된 프로젝트의 태그
-  privateProject: hex('07'),    // 공유하지 않은 프로젝트의 태그
-  adminsOwn: hex('08'),         // 관리자의 개인 태그
-  missing: hex('09'),           // 없는 태그
+  mine: hex('0a'),              // 내 태그
+  mineToo: hex('0b'),
+  strangers: hex('0c'),         // 남의 개인 태그
+  publicProject: hex('0d'),     // 공개 프로젝트의 태그 (주인은 OWNER)
+  sharedProject: hex('0e'),     // 내 그룹에 공유된 프로젝트의 태그
+  otherGroupProject: hex('0f'), // 다른 그룹에만 공유된 프로젝트의 태그
+  privateProject: hex('1a'),    // 공유하지 않은 프로젝트의 태그
+  adminsOwn: hex('1b'),         // 관리자의 개인 태그
+  missing: hex('1c'),           // 없는 태그
 };
 
 const me = () => ({ _id: ME, isAdmin: false, groupIds: [GROUP_MINE] });
@@ -117,9 +118,24 @@ describe('usableTagIds — 내 태그와, 내가 읽을 수 있는 프로젝트�
   });
 
   describe('받는 꼴', () => {
+    test('견주는 식별자는 대문자로 바꾸면 다른 글자가 된다', () => {
+      for (const id of Object.values(T)) expect(id.toUpperCase()).not.toBe(id);
+    });
+
     test('ObjectId · 대문자 · 태그 문서({ _id, name })로 와도 같은 태그다 — 소문자 글자로 돌려준다', async () => {
-      const asked = [new mongoose.Types.ObjectId(T.mine), T.mineToo.toUpperCase(), { _id: T.sharedProject, name: 'x', color: '#000' }, { _id: new mongoose.Types.ObjectId(T.publicProject) }];
+      const asked = [new mongoose.Types.ObjectId(T.mine), T.mineToo.toUpperCase(), { _id: T.sharedProject.toUpperCase(), name: 'x', color: '#000' }, { _id: new mongoose.Types.ObjectId(T.publicProject) }];
       expect(await usableTagIds(me(), asked, 'test')).toEqual([T.mine, T.mineToo, T.sharedProject, T.publicProject]);
+    });
+
+    // 스키마가 태그 칸에 저장할 수 있는 원소는 식별자와 빈 값이다 (tagStoredShape.test.js) — 저장된 목록을 그대로 다시 보내는 길이 있다
+    test('목록 안의 빈 원소(null · undefined)는 없는 것으로 읽는다 — 나머지는 그대로 푼다', async () => {
+      expect(await usableTagIds(me(), [null, T.mine, undefined, T.strangers, null, T.mineToo], 'test')).toEqual([T.mine, T.mineToo]);
+      expect(Tag.find.mock.calls.map((call) => call[0])).toEqual([{ _id: { $in: [T.mine, T.strangers, T.mineToo] } }]);
+    });
+
+    test('빈 원소뿐인 목록은 태그 없음이다 — 조회도 하지 않는다', async () => {
+      for (const empty of [[null], [undefined], [null, undefined, null]]) expect(await usableTagIds(me(), empty, 'test')).toEqual([]);
+      expect(Tag.find).not.toHaveBeenCalled();
     });
 
     test('같은 태그를 여러 번 보내도 한 번만 남는다', async () => {
@@ -137,7 +153,7 @@ describe('usableTagIds — 내 태그와, 내가 읽을 수 있는 프로젝트�
 
     test.each([
       ['식별자가 아닌 글', 'not-an-id'], ['12글자 글', 'abcdefghijkl'], ['23글자', T.mine.slice(1)], ['25글자', `${T.mine}0`],
-      ['16진수가 아닌 24글자', 'z'.repeat(24)], ['숫자', 12345], ['null', null], ['undefined', undefined], ['빈 글', ''],
+      ['16진수가 아닌 24글자', 'z'.repeat(24)], ['숫자', 12345], ["글자 'null'", 'null'], ['빈 글', ''],
       ['빈 객체', {}], ['_id 가 식별자가 아닌 문서', { _id: 'nope' }], ['_id 가 객체인 문서', { _id: { $ne: null } }],
       ['조건 객체', { $in: [T.strangers] }], ['목록 속 목록', [T.mine]], ['참', true],
     ])('목록 안에 %s 이 섞여 있으면 받지 않는다 — 나머지만 달고 넘어가지 않는다', async (name, bad) => {
@@ -200,16 +216,43 @@ describe('usableTagIdsForUserId — 주인의 식별자만 아는 자리 (대기
     await expect(usableTagIdsForUserId(ME, [T.mine, 'nope'], 'enqueue')).rejects.toBeInstanceOf(TagShapeError);
   });
 
-  // 메모리 모델은 스키마를 모른다 — 주인을 읽을 때 고르는 칸이 실제로 저장되는 칸인지는 진짜 스키마로 본다
-  test('주인을 읽을 때 쓰는 칸은 실제 스키마의 저장 칸이다', () => {
+  // 메모리 모델은 스키마를 모른다 (글자와 ObjectId 를 같은 값으로 본다) — 조회에 쓰는 칸의 꼴과, 푸는 곳이 실제로 만든 조건을
+  // 진짜 스키마가 어떻게 받는지는 여기서 본다
+  describe('실제 스키마', () => {
     const RealUser = jest.requireActual('../models/User');
-    expect(RealUser.schema.path('isAdmin').instance).toBe('Boolean');
-    expect(RealUser.schema.path('groupIds').instance).toBe('Array');
     const RealProject = jest.requireActual('../models/Project');
-    for (const field of ['tagId', 'userId', 'isPublic', 'allowedGroupIds']) expect(RealProject.schema.path(field)).toBeDefined();
     const RealTag = jest.requireActual('../models/Tag');
-    expect(RealTag.schema.path('userId').instance).toBe('ObjectId');
-    expect(User.findById.mock.calls).toEqual([]);
+    const kindOf = (Model, field) => {
+      const type = Model.schema.path(field);
+      return type.instance === 'Array' ? `${(type.caster || type.$embeddedSchemaType).instance}[]` : type.instance;
+    };
+    const isId = (value) => value instanceof mongoose.Types.ObjectId;
+
+    test('조회에 쓰는 칸의 꼴', () => {
+      expect(['_id', 'isAdmin', 'groupIds'].map((field) => kindOf(RealUser, field))).toEqual(['ObjectId', 'Boolean', 'ObjectId[]']);
+      expect(['_id', 'userId'].map((field) => kindOf(RealTag, field))).toEqual(['ObjectId', 'ObjectId']);
+      expect(['tagId', 'userId', 'isPublic', 'allowedGroupIds'].map((field) => kindOf(RealProject, field))).toEqual(['ObjectId', 'ObjectId', 'Boolean', 'ObjectId[]']);
+    });
+
+    test('푸는 곳이 만든 조건은 진짜 스키마를 지나고, 글자 식별자는 ObjectId 로 바뀐다 (대문자 글자도)', async () => {
+      await usableTagIdsForUserId(ME, [T.mine.toUpperCase(), T.sharedProject, T.strangers], 'test');
+
+      expect(String(RealUser.findById(User.findById.mock.calls[0][0]).cast()._id)).toBe(ME);
+
+      const tagFilter = RealTag.find(Tag.find.mock.calls[0][0]).cast();
+      expect(tagFilter._id.$in.every(isId)).toBe(true);
+      expect(tagFilter._id.$in.map(String)).toEqual([T.mine, T.sharedProject, T.strangers]);
+
+      // 남의 태그 둘 — 읽을 수 있는 프로젝트의 태그인가
+      const projectFilter = RealProject.find(Project.find.mock.calls[0][0]).cast();
+      expect(projectFilter.tagId.$in.every(isId)).toBe(true);
+      expect(projectFilter.tagId.$in.map(String).sort()).toEqual([T.strangers, T.sharedProject].sort());
+      expect(projectFilter.$or).toHaveLength(3);
+      expect(isId(projectFilter.$or[0].userId) && String(projectFilter.$or[0].userId)).toBe(ME);
+      expect(projectFilter.$or[1]).toEqual({ isPublic: true });
+      expect(projectFilter.$or[2].allowedGroupIds.$in.every(isId)).toBe(true);
+      expect(projectFilter.$or[2].allowedGroupIds.$in.map(String)).toEqual([GROUP_MINE]);
+    });
   });
 });
 
@@ -251,6 +294,19 @@ describe('resolveTagChange — 문서의 태그를 고칠 때는 새로 다는 �
     expect(Tag.find).not.toHaveBeenCalled();
   });
 
+  // 저장된 목록에는 빈 원소가 있을 수 있다 — 떨어지는 태그로 세면 횟수를 내리는 조건이 깨진다 (tagStoredShape.test.js)
+  test('문서의 태그에 빈 원소가 있어도 견줄 수 있다 — 빈 원소는 남기지도, 떨어진 것으로 세지도 않는다', async () => {
+    expect(await resolveTagChange(me(), [null, T.mine, undefined], [T.mine], 'test')).toEqual({ next: [T.mine], added: [], removed: [] });
+    expect(await resolveTagChange(me(), [null, T.mine], [], 'test')).toEqual({ next: [], added: [], removed: [T.mine] });
+    expect(await resolveTagChange(me(), [null], [T.mineToo, null], 'test')).toEqual({ next: [T.mineToo], added: [T.mineToo], removed: [] });
+    expect(await resolveTagChange(me(), null, [T.mine], 'test')).toEqual({ next: [T.mine], added: [T.mine], removed: [] });
+  });
+
+  test('문서에 같은 태그가 두 번 달려 있어도 한 번으로 센다', async () => {
+    expect(await resolveTagChange(me(), [T.mine, new mongoose.Types.ObjectId(T.mine), T.mineToo], [T.mineToo], 'test'))
+      .toEqual({ next: [T.mineToo], added: [], removed: [T.mine] });
+  });
+
   test('횟수에 쓰는 값: added 는 새로 달린 것만, removed 는 문서에 있던 것만', async () => {
     // 요청에 남의 태그를 넣었다 뺐다 해도 그 태그는 added · removed 어디에도 나오지 않는다
     const first = await resolveTagChange(me(), [], [T.strangers, T.mine], 'test');
@@ -268,6 +324,28 @@ describe('resolveTagChangeForUserId — 고치는 사람이 아니라 문서 주
 
   test('전부 뗄 때는 주인을 읽지 않는다', async () => {
     expect(await resolveTagChangeForUserId(ME, [T.mine], [], 'test')).toEqual({ next: [], added: [], removed: [T.mine] });
+    expect(User.findById).not.toHaveBeenCalled();
+  });
+
+  // 제목 · 본문만 고치며 태그를 그대로 다시 보내는 요청이 주인 조회에 기대지 않는다
+  test('달려 있던 태그를 두거나 떼기만 하면 주인도 태그도 읽지 않는다 — 지금은 달 수 없는 태그가 섞여 있어도', async () => {
+    const current = [T.mine, T.privateProject, T.strangers];
+    expect(await resolveTagChangeForUserId(ME, current, [T.strangers.toUpperCase(), { _id: T.mine }, T.privateProject], 'test'))
+      .toEqual({ next: [T.strangers, T.mine, T.privateProject], added: [], removed: [] });
+    expect(await resolveTagChangeForUserId(ME, current, [T.mine], 'test')).toEqual({ next: [T.mine], added: [], removed: [T.privateProject, T.strangers] });
+    expect(User.findById).not.toHaveBeenCalled();
+    expect(Tag.find).not.toHaveBeenCalled();
+  });
+
+  test('새로 다는 태그가 있으면 주인을 한 번 읽고, 새 태그만 묻는다', async () => {
+    expect(await resolveTagChangeForUserId(ME, [T.privateProject], [T.privateProject, T.mine, T.adminsOwn], 'test'))
+      .toEqual({ next: [T.privateProject, T.mine], added: [T.mine], removed: [] });
+    expect(User.findById).toHaveBeenCalledTimes(1);
+    expect(Tag.find.mock.calls.map((call) => call[0])).toEqual([{ _id: { $in: [T.mine, T.adminsOwn] } }]);
+  });
+
+  test('꼴이 틀린 값이 있으면 주인을 읽기 전에 던진다', async () => {
+    await expect(resolveTagChangeForUserId(ME, [T.mine], [T.mineToo, 'nope'], 'test')).rejects.toBeInstanceOf(TagShapeError);
     expect(User.findById).not.toHaveBeenCalled();
   });
 

@@ -14,6 +14,8 @@ function matchValue(value, cond) {
   if (Array.isArray(value)) {
     if (isOperators(cond)) {
       return Object.entries(cond).every(([op, arg]) => {
+        if (op === '$exists') return Boolean(arg);            // 칸이 있다
+        if (op === '$size') return value.length === arg;
         if (op === '$all') return arg.every((want) => value.some((el) => comparable(el) === comparable(want)));
         if (op === '$nin' || op === '$ne') return value.every((el) => matchValue(el, { [op]: arg }));
         return value.some((el) => matchValue(el, { [op]: arg }));
@@ -24,6 +26,8 @@ function matchValue(value, cond) {
   if (isOperators(cond)) {
     if ('$regex' in cond) return new RegExp(cond.$regex, cond.$options || '').test(String(value ?? ''));
     return Object.entries(cond).every(([op, arg]) => {
+      if (op === '$exists') return (value !== undefined) === Boolean(arg);
+      if (op === '$size') return false;   // 배열이 아닌 칸은 $size 에 맞지 않는다
       const v = comparable(value);
       if (op === '$in') return arg.map(comparable).includes(v);
       if (op === '$nin') return !arg.map(comparable).includes(v);

@@ -4,6 +4,7 @@
  * 올리는 쪽에는 **tagAccess 가 풀어 준 식별자만** 넘긴다 — 요청 값을 그대로 넘기지 않는다.
  * 내리는 쪽은 문서에 달려 있던 태그다 (콘텐츠 삭제 · 취소된 작업의 결과 버리기 · 태그 떼기).
  */
+const mongoose = require('mongoose');
 const Tag = require('../models/Tag');
 
 /**
@@ -27,13 +28,15 @@ async function applyTagCountChange({ added = [], removed = [] } = {}) {
 
 /**
  * 여러 문서를 한꺼번에 지울 때 — 태그마다 지운 문서 수만큼 내린다. 실패해도 던지지 않는다 (삭제는 이미 끝났다).
+ * 문서에 달려 있던 목록에는 빈 원소(null)가 있을 수 있다 (스키마가 받는다, tagStoredShape.test.js) — 식별자만 센다.
  * @param {Array<{ tags?: Array }>} docs **실제로 지우는** 문서만 넘긴다
  */
 async function decrementTagCounts(docs) {
   const tagCountMap = {};
   for (const doc of docs || []) {
     for (const tagId of doc.tags || []) {
-      const key = tagId.toString();
+      if (!mongoose.isObjectIdOrHexString(tagId)) continue;
+      const key = String(tagId);
       tagCountMap[key] = (tagCountMap[key] || 0) + 1;
     }
   }

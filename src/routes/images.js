@@ -270,6 +270,10 @@ router.post('/bulk-delete-by-filter', requireAuth, async (req, res) => {
   }
 });
 
+// 폼으로 온 태그 — 쉼표로 이은 글이면 자른다. 그 밖의 값(같은 이름의 칸을 여러 번 보내 목록이 된 것 등)은 그대로 넘긴다:
+// 꼴을 보는 규칙은 푸는 곳(tagAccess)에만 둔다
+const formTagList = (value) => (typeof value === 'string' ? value.split(',').map((tag) => tag.trim()).filter((tag) => tag) : value);
+
 router.post('/upload', requireAuth, upload.single('image'), async (req, res) => {
   // 디스크에 쓴 파일 — 문서를 만들기 전에 실패하면 지운다. 이미지는 메모리로 받으므로 그 전에는 지울 파일이 없다
   let savedPath = null;
@@ -280,7 +284,7 @@ router.post('/upload', requireAuth, upload.single('image'), async (req, res) => 
     
     const { tags } = req.body;
     // 달 수 있는 태그만 단다 (#1428) — 파일을 처리하기 전에 푼다
-    const parsedTags = await usableTagIds(req.user, tags ? tags.split(',').map(tag => tag.trim()).filter(tag => tag) : [], 'image upload');
+    const parsedTags = await usableTagIds(req.user, formTagList(tags), 'image upload');
     
     const result = await processAndSaveImage(
       req.file.buffer,
@@ -335,7 +339,7 @@ router.post('/upload-video', requireAuth, videoUpload.single('video'), async (re
 
     const { tags } = req.body;
     // 달 수 있는 태그만 단다 (#1428) — 파일을 처리하기 전에 푼다
-    const parsedTags = await usableTagIds(req.user, tags ? tags.split(',').map(tag => tag.trim()).filter(tag => tag) : [], 'video upload');
+    const parsedTags = await usableTagIds(req.user, formTagList(tags), 'video upload');
     const result = await processUploadedVideo(req.file);
 
     const uploadedVideo = new UploadedVideo({
@@ -415,7 +419,7 @@ router.post('/upload-audio', requireAuth, audioUpload.single('audio'), async (re
 
     const { tags } = req.body;
     // 달 수 있는 태그만 단다 (#1428) — 파일을 처리하기 전에 푼다
-    const parsedTags = await usableTagIds(req.user, tags ? tags.split(',').map(tag => tag.trim()).filter(tag => tag) : [], 'audio upload');
+    const parsedTags = await usableTagIds(req.user, formTagList(tags), 'audio upload');
     const result = await processUploadedAudio(req.file);
 
     const uploadedAudio = new UploadedAudio({

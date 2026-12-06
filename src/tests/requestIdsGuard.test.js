@@ -7,9 +7,12 @@
  * 컨테이너 범위를 요청이 고른 식별자에 쓰면 "프로젝트를 읽을 수 있다"가 "주인의 문서를 고를 수 있다"가 된다.
  *
  * **태그.** 문서에 다는 태그는 그 문서 주인의 태그와 주인이 읽을 수 있는 프로젝트의 태그뿐이다 (src/services/tagAccess.js):
- *   - 요청의 태그를 문서에 쓰는 자리(콘텐츠 라우트 열셋 · 대기열 입구 · 워커)는 그 파일의 함수가 돌려준 값만 쓴다
+ *   - 요청의 태그를 문서에 쓰는 자리(콘텐츠 라우트 열셋 · 대기열 입구 · 워커)는 그 파일의 함수가 돌려준 값만 쓴다.
+ *     요청이 적어 보낸 값에서 태그를 끌어내는 자리도 같다 — 기동 때 대화에 프로젝트 태그를 채우는 이관은 대화 주인 기준으로 푼다
  *   - 태그 사용 횟수를 바꾸는 코드는 src/utils/tagUsage.js 에만 있고, 올릴 때는 풀려 나온 값만 넘긴다
  *   - "읽을 수 있는 프로젝트의 태그"가 성립하려면 프로젝트의 태그 칸이 요청 값으로 쓰이지 않아야 한다 — 쓰는 자리 둘을 고정한다
+ *   - **이 규칙 밖**: 백업 복원 (관리자 · 로그인 세션 전용). 문서를 파일에 적힌 대로 통째로 되돌리는 일이라 태그 · 횟수 · 프로젝트의
+ *     태그 칸도 파일의 값 그대로 쓴다. 필드 이름이 코드에 드러나지 않아 아래 검사에도 걸리지 않는다
  *
  * 동작은 containerDocAccess.test.js · jobsGeneratePromptDocs.test.js · tagAccess.test.js · tagIntakeRoutes.test.js ·
  * queueTagAccess.test.js 가 본다. 여기는 **새 길이 생겼을 때 알리는 자리**다 — 범위를 넓히는 함수를 부르는 파일이 늘거나,
@@ -110,14 +113,14 @@ describe('문서 — 컨테이너 범위는 정의에 적힌 식별자에만 쓴
 /**
  * 이름이 `names` 인 칸에 값을 넣는 자리를 전부 모은다 — 객체에 적는 것(`{ tags: 값 }`)과 대입(`x.tags = 값`).
  * 객체에 적은 것은 **그 객체를 누가 받는지**를 함께 적는다 (부르는 함수 이름, 또는 담는 변수 이름).
- * 스키마(src/models) · 한 번 돌리는 이관 스크립트(src/migrations)는 보지 않는다.
+ * 스키마(src/models)는 보지 않는다. 기동 때 도는 이관 스크립트(src/migrations)는 본다 — 거기서도 문서에 태그를 쓴다.
  * 잡지 못하는 꼴: 계산된 이름(`obj[name] = …`), `doc.set('tags', …)`. 배열을 직접 고치는 꼴은 아래에서 따로 막는다.
  * @returns {Record<string, string[]>} 파일 → 자리 목록 (정렬, 겹치는 것은 한 번)
  */
 function slotWrites(names) {
   const table = {};
   for (const file of files) {
-    if (/^src\/(models|migrations)\//.test(rel(file))) continue;
+    if (rel(file).startsWith('src/models/')) continue;
     const code = read(file);
     if (!names.some((name) => code.includes(name))) continue;
     const text = (node) => code.slice(node.start, node.end).replace(/\s+/g, ' ');
@@ -156,13 +159,16 @@ describe('태그 — 문서에는 풀려 나온 태그만 쓴다', () => {
   const PROMPT_DATA = 'src/routes/promptData.js';
   const TEXTS = 'src/routes/texts.js';
   const QUEUE = 'src/services/queueService.js';
+  const BACKFILL = 'src/migrations/backfillConversationTags.js';
 
   test('검사할 파일을 찾았다', () => {
-    for (const file of [TAG_HOME, TAG_COUNTS, IMAGES, PROMPT_DATA, TEXTS, QUEUE]) expect(fs.existsSync(path.join(ROOT, file))).toBe(true);
+    for (const file of [TAG_HOME, TAG_COUNTS, IMAGES, PROMPT_DATA, TEXTS, QUEUE, BACKFILL]) expect(fs.existsSync(path.join(ROOT, file))).toBe(true);
+    expect(files.filter((file) => rel(file).startsWith('src/migrations/')).length).toBeGreaterThan(10);
   });
 
   test('푸는 함수를 부르는 파일은 정해져 있다 — 받는 자리 목록', () => {
     expect(filesWith(/\b(usableTagIds|usableTagIdsForUserId|resolveTagChange|resolveTagChangeForUserId)\b/)).toEqual([
+      BACKFILL,      // 기동 때 대화에 프로젝트 태그를 채운다 — 대화 주인 기준
       IMAGES,        // 업로드 셋 · 콘텐츠 태그 고치기 넷
       PROMPT_DATA,   // 만들기 · 고치기
       TEXTS,         // 올린 글 · 저장한 글의 만들기 · 고치기
@@ -176,7 +182,9 @@ describe('태그 — 문서에는 풀려 나온 태그만 쓴다', () => {
   // 자리마다 무엇으로 푸는지 — 한 자리가 빠지거나 다른 기준(요청한 사람 ↔ 문서 주인)으로 바뀌면 깨진다
   test('받는 자리마다 푸는 호출이 있다 — 주인이 요청한 사람이 아닐 수 있는 자리는 주인의 식별자로 푼다', () => {
     const calls = [
-      [IMAGES, 'const parsedTags = await usableTagIds(req.user, ', 3],
+      // 업로드 셋은 폼 값을 한 함수로 읽어 넘긴다 — 쉼표로 이은 글을 자를 뿐, 꼴을 보는 규칙은 푸는 곳에만 있다
+      [IMAGES, 'const parsedTags = await usableTagIds(req.user, formTagList(tags), ', 3],
+      [IMAGES, "const formTagList = (value) => (typeof value === 'string' ? value.split(',').map((tag) => tag.trim()).filter((tag) => tag) : value);", 1],
       [IMAGES, 'const change = await resolveTagChange(req.user, ', 4],
       [PROMPT_DATA, "const newTags = await usableTagIds(req.user, tags, 'prompt data');", 1],
       [PROMPT_DATA, "const change = await resolveTagChange(req.user, promptData.tags, tags, 'prompt data tags');", 1],
@@ -186,13 +194,18 @@ describe('태그 — 문서에는 풀려 나온 태그만 쓴다', () => {
       // 작업 주인 기준 — 재시도는 누가 누르든 주인이고, 워커는 대기열에 실린 주인을 읽는다
       [QUEUE, "const usableTags = await usableTagIdsForUserId(userId, inputData.tags, 'enqueue');", 1],
       [QUEUE, "mediaTags = await usableTagIdsForUserId(inputData.userId, inputData.tags, 'job result');", 1],
+      // 대화 주인 기준 — 대화에 적힌 projectId 는 그 대화를 만든 요청이 적어 보낸 값이다
+      [BACKFILL, "const usable = await usableTagIdsForUserId(group.userId, [group.tagId], 'conversation tag backfill');", 1],
     ];
     for (const [file, call, times] of calls) expect(`${file}: ${call} × ${countOf(read(file), call)}`).toBe(`${file}: ${call} × ${times}`);
     // 그 밖의 호출은 없다
     const total = (file) => (read(file).match(/\b(?:usableTagIds|usableTagIdsForUserId|resolveTagChange|resolveTagChangeForUserId)\(/g) || []).length;
-    expect([IMAGES, PROMPT_DATA, TEXTS, QUEUE].map((file) => `${file}: ${total(file)}`)).toEqual([`${IMAGES}: 7`, `${PROMPT_DATA}: 2`, `${TEXTS}: 4`, `${QUEUE}: 2`]);
+    expect([IMAGES, PROMPT_DATA, TEXTS, QUEUE, BACKFILL].map((file) => `${file}: ${total(file)}`))
+      .toEqual([`${IMAGES}: 7`, `${PROMPT_DATA}: 2`, `${TEXTS}: 4`, `${QUEUE}: 2`, `${BACKFILL}: 1`]);
+    // 업로드의 태그 글을 자르는 코드는 그 함수 하나다
+    expect(countOf(read(IMAGES), ".split(',')")).toBe(1);
     // 풀어 낸 값을 담은 변수에 다른 값을 다시 넣지 않는다
-    for (const [file, name, times] of [[IMAGES, 'parsedTags', 3], [PROMPT_DATA, 'newTags', 1], [QUEUE, 'usableTags', 1], [QUEUE, 'mediaTags', 2]]) {
+    for (const [file, name, times] of [[IMAGES, 'parsedTags', 3], [PROMPT_DATA, 'newTags', 1], [QUEUE, 'usableTags', 1], [QUEUE, 'mediaTags', 2], [BACKFILL, 'usable', 1]]) {
       const assigned = (read(file).match(new RegExp(`\\b${name}\\s*=[^=]`, 'g')) || []).length;
       expect(`${file}: ${name} × ${assigned}`).toBe(`${file}: ${name} × ${times}`);
     }
@@ -203,6 +216,11 @@ describe('태그 — 문서에는 풀려 나온 태그만 쓴다', () => {
   //   풀려 나온 값(tagAccess) · 서버가 정한 값(프로젝트의 태그 · 방금 만든 태그 · 빈 목록) · 조회 조건 · 입구로 넘기는 값
   test('태그 칸에 값을 넣는 자리는 정해져 있다', () => {
     expect(slotWrites(['tags', 'inputData.tags'])).toEqual({
+      [BACKFILL]: [
+        'ConversationJob.find(…) ← tags: { $exists: false }',   // 조회 조건 — 태그가 빈 대화
+        'ConversationJob.find(…) ← tags: { $size: 0 }',
+        'ConversationJob.updateMany(…) ← tags: usable',         // 풀려 나온 값
+      ],
       [IMAGES]: [
         'audio.tags = change.next',                             // 풀려 나온 값
         'buildMediaListFilter(…) ← tags: tags',                 // 목록 조건 — 내 콘텐츠를 태그로 거른다 (쓰지 않는다)
@@ -300,10 +318,76 @@ describe('태그 — 문서에는 풀려 나온 태그만 쓴다', () => {
   });
 
   describe('사용 횟수', () => {
+    // 태그 문서에 닿을 수 있는 파일 — 새 파일이 걸리면, 태그 문서를 쓰는가 · 횟수를 건드리는가를 보고 한 줄 더한다
+    const TAG_MODEL_USERS = [
+      'src/migrations/alignTagColorsV2.js',     // 색을 새 팔레트로 맞춘다 (조건 갱신 — 색 칸만)
+      'src/migrations/ensureWorldviewTag.js',   // 사용자마다 세계관 태그를 만든다
+      'src/routes/jobs.js',                     // 세계관 태그를 이름으로 찾는다 (읽기)
+      'src/routes/projects.js',                 // 프로젝트 전용 태그를 만들고 지운다
+      'src/routes/tags.js',                     // 내 태그 목록 · 만들기 · 이름과 색 고치기 · 지우기
+      'src/services/backupCollections.js',      // 백업 대상 표
+      'src/services/historyItems.js',           // populate 가 쓸 수 있게 모델을 올려 둔다
+      'src/services/integrityService.js',       // 주인 없는 문서 찾기 표
+      'src/services/pipelineRunService.js',
+      TAG_HOME,                                 // 읽기 — 누구의 태그인가
+      'src/utils/mediaSearchFilter.js',         // 내 태그를 이름으로 찾는다 (읽기)
+      TAG_COUNTS,                               // 횟수
+    ];
+
+    test('태그 모델을 들이는 파일은 정해져 있다', () => {
+      expect(filesWith(/['"][./]+\/models\/Tag['"]/)).toEqual(TAG_MODEL_USERS);
+      // 이름으로 꺼내 쓰는 길도 없다
+      expect(filesWith(/\bmodel\(\s*['"]Tag['"]\s*\)|\bmodels\.Tag\b/)).toEqual([]);
+    });
+
     test('횟수를 바꾸는 코드는 한 파일에만 있다', () => {
       expect(filesWith(/\$inc\s*:\s*\{\s*['"]?usageCount/)).toEqual([TAG_COUNTS]);
-      // 태그 문서를 조건으로 고치는 호출 — 색을 맞추는 이관 하나와 횟수뿐이다
-      expect(filesWith(/\bTag\.(updateOne|updateMany|findOneAndUpdate|findByIdAndUpdate|bulkWrite)\(/)).toEqual(['src/migrations/alignTagColorsV2.js', TAG_COUNTS]);
+      // 태그 문서를 조건으로 고치거나 갈아 끼우는 호출 — 색을 맞추는 이관 하나와 횟수뿐이다
+      expect(filesWith(/\bTag\.(updateOne|updateMany|findOneAndUpdate|findByIdAndUpdate|findOneAndReplace|replaceOne|bulkWrite|insertMany|collection|db)\b/))
+        .toEqual(['src/migrations/alignTagColorsV2.js', TAG_COUNTS]);
+      // 읽어 온 태그 문서에 요청 본문을 통째로 얹는 코드가 없다
+      expect(filesWith(/Object\.assign\(\s*tag\b|\btag\.(set|overwrite|updateOne|replaceOne)\(/)).toEqual([]);
+    });
+
+    // 문서를 읽어 와 횟수 칸을 고치고 저장하는 꼴 (`doc.usageCount += 1` · `doc.usageCount = n` · `doc.usageCount++`).
+    // 태그의 횟수는 이렇게 고치지 않는다 — 걸리는 자리는 각자 자기 문서의 횟수를 올리는 다른 모델의 메서드 둘뿐이다
+    test('횟수 칸에 대입하는 코드는 정해져 있다 — 태그의 것은 없다', () => {
+      const assigned = {};
+      for (const file of files) {
+        const code = read(file);
+        if (!code.includes('usageCount')) continue;
+        const found = [];
+        const isCount = (node) => node.type === 'MemberExpression' && (node.computed ? node.property.value === 'usageCount' : node.property.name === 'usageCount');
+        traverse(parse(code), {
+          AssignmentExpression(at) { if (isCount(at.node.left)) found.push(code.slice(at.node.start, at.node.end)); },
+          UpdateExpression(at) { if (isCount(at.node.argument)) found.push(code.slice(at.node.start, at.node.end)); },
+        });
+        if (found.length > 0) assigned[rel(file)] = found;
+      }
+      expect(assigned).toEqual({
+        'src/models/PromptData.js': ['this.usageCount += 1'],   // 프롬프트 데이터를 쓴 횟수
+        'src/models/Workboard.js': ['this.usageCount += 1'],    // 작업판을 쓴 횟수
+      });
+      expect(read('src/models/Tag.js')).not.toMatch(/schema\.(methods|statics)\b/i);
+    });
+
+    // 태그 모델을 들이는 파일에서 객체에 횟수 칸을 적는 자리 전부 (만들 때 값을 넣는 꼴 · 조건 갱신 · 정렬)
+    test('태그 모델을 들이는 파일에서 횟수 칸을 적는 자리는 정해져 있다 — 태그를 만드는 자리는 횟수를 적지 않는다', () => {
+      const table = slotWrites(['usageCount']);
+      expect(Object.fromEntries(TAG_MODEL_USERS.filter((file) => table[file]).map((file) => [file, table[file]]))).toEqual({
+        'src/routes/projects.js': [
+          'Workboard.create(…) ← usageCount: 0',                // 작업판 가져오기 — 작업판의 횟수
+        ],
+        'src/routes/tags.js': [
+          'Tag.find(filter) .sort(…) ← usageCount: -1',         // 정렬 조건
+          'Tag.find({ userId: req.user._id }) .sort(…) ← usageCount: -1',
+        ],
+        [TAG_COUNTS]: [
+          'Tag.updateMany(…) ← usageCount: -1',                 // 횟수 — 이 파일의 일
+          'Tag.updateMany(…) ← usageCount: times',
+          'Tag.updateOne(…) ← usageCount: -count',
+        ],
+      });
     });
 
     test('올릴 때는 풀려 나온 값만 넘기고, 내릴 때는 문서에 달려 있던 태그만 넘긴다', () => {
@@ -328,6 +412,9 @@ describe('태그 — 문서에는 풀려 나온 태그만 쓴다', () => {
   describe('프로젝트의 태그 칸은 요청 값으로 쓰이지 않는다', () => {
     test('태그 칸에 값을 넣는 자리는 둘이다 — 만들기와 가져오기, 둘 다 방금 만든 내 태그', () => {
       expect(slotWrites(['tagId'])).toEqual({
+        [BACKFILL]: [
+          'groups.set(…) ← tagId: tagId',                       // 묶음 표 — 프로젝트에서 읽은 태그를 들고 있다 (프로젝트에 쓰지 않는다)
+        ],
         'src/routes/projects.js': [
           'Project.create(…) ← tagId: created.tag._id',         // 가져오기 — 방금 만든 태그
           'Project.findOne(…) ← tagId: req.params.tagId',       // 조회 조건

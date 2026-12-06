@@ -9,6 +9,8 @@
  *     남의 작업을 다시 돌린다)는 주인의 식별자로 푼다 (…ForUserId)
  *   - 목록 안에 식별자 꼴이 아닌 값이 섞여 있으면 요청을 받지 않는다 (TagShapeError, 400) — 건너뛰지 않는다.
  *     목록이 아닌 값은 전부터 "태그 없음"으로 읽었고 그대로 둔다
+ *   - 목록 안의 빈 원소(null)는 없는 것으로 읽는다. 스키마가 태그 칸에 받는 원소는 식별자와 null 뿐이라 저장된 목록에는 null 이
+ *     있을 수 있고, 그 목록을 그대로 다시 보내는 길(재시도 · 계속하기 · 태그 고치기)이 그것 때문에 막히면 안 된다
  *   - 꼴은 맞는데 달 수 없는 식별자(남의 태그 · 없는 태그)는 달지 않고 개수를 로그에 남긴다. 요청을 거절하지는 않는다 —
  *     이어받은 작업의 태그처럼, 그 사이 지워졌거나 공유가 풀린 태그가 섞여 올 수 있다
  *   - 문서의 태그를 고칠 때는 **새로 다는 것만** 확인한다. 이미 달려 있던 태그는 그대로 둘 수 있고 뗄 수 있다
@@ -36,14 +38,15 @@ class TagShapeError extends Error {
 }
 
 /**
- * 요청 값을 식별자 글자로 — 온 순서대로, 겹치지 않게. 화면은 태그 문서를 통째로 돌려보내기도 한다 ({ _id, name, color }).
- * 목록이 아닌 값은 "태그 없음"이다.
+ * 태그 목록을 식별자 글자로 — 온 순서대로, 겹치지 않게. 요청 값에도, 문서에 달려 있던 값에도 이 함수 하나를 쓴다.
+ * 화면은 태그 문서를 통째로 돌려보내기도 한다 ({ _id, name, color }). 목록이 아닌 값은 "태그 없음"이고, 빈 원소는 건너뛴다.
  * @throws {TagShapeError} 목록 안에 식별자 꼴이 아닌 값이 있으면
  */
 function tagIdsIn(requested) {
   if (!Array.isArray(requested)) return [];
   const ids = [];
   for (const raw of requested) {
+    if (raw === null || raw === undefined) continue;
     const isDoc = raw && typeof raw === 'object' && !(raw instanceof mongoose.Types.ObjectId) && raw._id !== undefined;
     const value = isDoc ? raw._id : raw;
     if (!mongoose.isObjectIdOrHexString(value)) throw new TagShapeError();
@@ -108,22 +111,30 @@ async function usableTagIdsForUserId(userId, requested, label) {
  * @throws {TagShapeError}
  */
 async function resolveTagChange(user, currentTags, requested, label) {
-  const current = (currentTags || []).map((tag) => String(tag && tag._id ? tag._id : tag).toLowerCase());
+  const plan = planTagChange(currentTags, requested);
+  return settleTagChange(plan, plan.fresh.length > 0 ? await usableTagIds(user, plan.fresh, label) : []);
+}
+
+/** 주인의 식별자로 — 고치는 사람이 주인이 아닐 수 있는 자리에서 (관리자가 남의 문서를 고친다) */
+async function resolveTagChangeForUserId(userId, currentTags, requested, label) {
+  const plan = planTagChange(currentTags, requested);
+  // 새로 다는 태그가 있을 때만 주인을 읽는다 — 달려 있던 태그를 두거나 떼기만 하는 요청은 조회 없이 끝난다
+  return settleTagChange(plan, plan.fresh.length > 0 ? await usableTagIds(await ownerOf(userId), plan.fresh, label) : []);
+}
+
+// 달려 있던 것 · 요청한 것 · 그 가운데 새로 다는 것 (확인이 필요한 것은 새로 다는 것뿐이다)
+function planTagChange(currentTags, requested) {
+  const current = tagIdsIn(currentTags);
   const wanted = tagIdsIn(requested);
-  const fresh = wanted.filter((id) => !current.includes(id));
-  const added = fresh.length > 0 ? await usableTagIds(user, fresh, label) : [];
+  return { current, wanted, fresh: wanted.filter((id) => !current.includes(id)) };
+}
+
+function settleTagChange({ current, wanted }, added) {
   return {
     next: wanted.filter((id) => current.includes(id) || added.includes(id)),
     added,
     removed: current.filter((id) => !wanted.includes(id)),
   };
-}
-
-/** 주인의 식별자로 — 고치는 사람이 주인이 아닐 수 있는 자리에서 (관리자가 남의 문서를 고친다) */
-async function resolveTagChangeForUserId(userId, currentTags, requested, label) {
-  // 요청에 태그가 없으면(전부 뗀다) 주인을 읽을 일이 없다
-  const owner = tagIdsIn(requested).length > 0 ? await ownerOf(userId) : null;
-  return resolveTagChange(owner, currentTags, requested, label);
 }
 
 module.exports = { usableTagIds, usableTagIdsForUserId, resolveTagChange, resolveTagChangeForUserId, TagShapeError, TAG_SHAPE_MESSAGE };

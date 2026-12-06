@@ -83,7 +83,11 @@ const MODELS = [UploadedImage, UploadedVideo, UploadedAudio, GeneratedImage, Gen
 /** 저장된 문서 — `${모델}:${id}` */
 const store = new Map();
 const stored = (Model) => [...store.entries()].filter(([key]) => key.startsWith(`${Model.modelName}:`)).map(([, doc]) => doc);
-const tagsOf = (doc) => doc.tags.map(String);
+// 저장된 태그 — 원소가 식별자(ObjectId)로 들어갔는지도 함께 본다 (글자로 견주면 꼴이 달라도 같아 보인다)
+const tagsOf = (doc) => [...doc.tags].map((tag) => {
+  expect(tag).toBeInstanceOf(mongoose.Types.ObjectId);
+  return String(tag);
+});
 const counts = () => Object.fromEntries(Tag.docs.filter((tag) => tag.usageCount).map((tag) => [tag._id, tag.usageCount]));
 
 const found = (doc) => {
@@ -267,6 +271,119 @@ describe.each(UPDATE)('고치는 자리 — %s', (name, Model, send, counted) =>
     expect(tagsOf(store.get(`${Model.modelName}:${doc._id}`))).toEqual([T.mineToo]);
     expect(Model.prototype.save.mock.calls.length).toBe(saves);
     expect(counts()).toEqual({});
+  });
+});
+
+describe('업로드 — 폼의 태그 칸이 어떤 꼴로 와도 푸는 곳의 규칙 하나다', () => {
+  const UPLOADS = [
+    ['이미지 업로드', UploadedImage, '/api/images/upload', 'memory'],
+    ['영상 업로드', UploadedVideo, '/api/images/upload-video', 'disk'],
+    ['오디오 업로드', UploadedAudio, '/api/images/upload-audio', 'disk'],
+  ];
+  const send = (url, tags) => request(app).post(url).send({ tags });
+
+  // 업로드 미들웨어를 흉내 내고 있어서, 폼 해석기가 실제로 무엇을 주는지는 진짜 multer 로 따로 본다
+  test('폼 해석기(multer)는 같은 이름의 칸을 여러 번 받으면 목록을, 이름에 [키]가 붙으면 객체를 준다', async () => {
+    const multer = require('multer');
+    const probe = express();
+    probe.post('/probe', multer().single('file'), (req, res) => res.json({ tags: req.body.tags }));
+    const one = await request(probe).post('/probe').field('tags', `${T.mine},${T.mineToo}`);
+    expect(one.body.tags).toBe(`${T.mine},${T.mineToo}`);
+    const repeated = await request(probe).post('/probe').field('tags', T.mine).field('tags', T.mineToo);
+    expect(repeated.body.tags).toEqual([T.mine, T.mineToo]);
+    const keyed = await request(probe).post('/probe').field('tags[a]', T.mine);
+    expect(keyed.body.tags).toEqual({ a: T.mine });
+  });
+
+  describe.each(UPLOADS)('%s', (name, Model, url, fileKind) => {
+    test('쉼표로 이은 글 — 앞뒤 공백과 빈 조각은 버리고 푼다', async () => {
+      const res = await send(url, ` ${T.strangers} , ,${T.sharedProject},, ${T.mine} ,`);
+      expect(res.status).toBe(201);
+      expect(tagsOf(stored(Model)[0])).toEqual(USABLE);
+      expect(counts()).toEqual({ [T.sharedProject]: 1, [T.mine]: 1 });
+    });
+
+    test('목록 (같은 이름의 칸을 여러 번 보냈다) — 달 수 있는 것만 달린다', async () => {
+      const res = await send(url, MIXED);
+      expect(res.status).toBe(201);
+      expect(tagsOf(stored(Model)[0])).toEqual(USABLE);
+      expect(counts()).toEqual({ [T.sharedProject]: 1, [T.mine]: 1 });
+    });
+
+    test.each([
+      ['식별자가 아닌 글', [T.mine, 'not-a-tag-id']],
+      ['쉼표로 이은 글이 든 목록', [`${T.mine},${T.mineToo}`]],
+      ['빈 글', [T.mine, '']],
+      ['객체', [T.mine, { $ne: null }]],
+    ])('목록 안에 %s 이 있으면 400 — 만들지 않는다', async (kind, tags) => {
+      const res = await send(url, tags);
+      expect(res.status).toBe(400);
+      expect(res.body.message).toBe('태그 값의 형식이 올바르지 않습니다');
+      expect(stored(Model)).toEqual([]);
+      expect(counts()).toEqual({});
+      for (const fn of [processAndSaveImage, processUploadedVideo, processUploadedAudio]) expect(fn).not.toHaveBeenCalled();
+      expect(deleteFile.mock.calls).toEqual(fileKind === 'disk' ? [[mockFile.path]] : []);
+    });
+
+    test.each([
+      ['객체 (이름에 [키]를 붙여 보냈다)', { a: T.mine }],
+      ['숫자', 7],
+      ['빈 글', ''],
+      ['공백과 쉼표뿐인 글', ' , ,'],
+    ])('%s 는 태그 없음이다 — 요청은 받는다', async (kind, tags) => {
+      const res = await send(url, tags);
+      expect(res.status).toBe(201);
+      expect(tagsOf(stored(Model)[0])).toEqual([]);
+      expect(counts()).toEqual({});
+      expect(Tag.find).not.toHaveBeenCalled();
+    });
+  });
+});
+
+describe('저장된 태그 목록에 빈 원소가 있는 문서 — 스키마가 저장할 수 있는 꼴이라 고칠 수 있어야 한다', () => {
+  test.each(UPDATE)('%s: 빈 원소는 떨어진 태그로 세지 않고, 고친 뒤에는 남지 않는다', async (name, Model, send, counted) => {
+    Tag.docs.find((tag) => tag._id === T.mine).usageCount = 3;
+    Tag.docs.find((tag) => tag._id === T.mineToo).usageCount = 3;
+    const doc = await seed(Model, { userId: ME, tags: [null, T.mine, T.mineToo] });
+    expect([...doc.tags].map((tag) => (tag === null ? null : String(tag)))).toEqual([null, T.mine, T.mineToo]);
+
+    // 달려 있던 것을 그대로 다시 보낸다 (화면이 하는 일) — 빈 원소가 섞여 가도 받는다
+    const kept = await send(doc._id, [null, T.mine, T.mineToo]);
+    expect(kept.status).toBe(200);
+    expect(tagsOf(store.get(`${Model.modelName}:${doc._id}`))).toEqual([T.mine, T.mineToo]);
+    expect(counts()).toEqual({ [T.mine]: 3, [T.mineToo]: 3 });
+  });
+
+  test.each(UPDATE)('%s: 빈 원소가 있는 채로 하나를 떼면 그 태그의 횟수만 내려간다', async (name, Model, send, counted) => {
+    Tag.docs.find((tag) => tag._id === T.mine).usageCount = 3;
+    Tag.docs.find((tag) => tag._id === T.mineToo).usageCount = 3;
+    const doc = await seed(Model, { userId: ME, tags: [null, T.mine, T.mineToo] });
+    const res = await send(doc._id, [T.mine]);
+    expect(res.status).toBe(200);
+    expect(tagsOf(store.get(`${Model.modelName}:${doc._id}`))).toEqual([T.mine]);
+    expect(counts()).toEqual(counted ? { [T.mine]: 3, [T.mineToo]: 2 } : { [T.mine]: 3, [T.mineToo]: 3 });
+    // 횟수를 내리는 조건에 식별자가 아닌 값이 실리지 않는다
+    for (const [filter] of Tag.updateMany.mock.calls) for (const id of filter._id.$in) expect(mongoose.isObjectIdOrHexString(id)).toBe(true);
+  });
+});
+
+describe('글 고치기 — 달려 있던 태그를 그대로 보내면 주인을 읽지 않는다', () => {
+  test.each([
+    ['올린 글', UploadedText, 'uploaded'],
+    ['저장한 글', GeneratedText, 'generated'],
+  ])('%s: 제목만 고치며 태그를 그대로 다시 보내는 요청 — 지금은 달 수 없는 태그가 달려 있어도 남는다', async (name, Model, path) => {
+    const doc = await seed(Model, { userId: ME, tags: [T.mine, T.privateProject] });
+    const res = await request(app).patch(`/api/texts/${path}/${doc._id}`).send({ title: '새 제목', tags: [T.mine, T.privateProject] });
+    expect(res.status).toBe(200);
+    expect(tagsOf(store.get(`${Model.modelName}:${doc._id}`))).toEqual([T.mine, T.privateProject]);
+    expect(User.findById).not.toHaveBeenCalled();
+    expect(Tag.find).not.toHaveBeenCalled();
+
+    // 새 태그를 달 때는 주인을 읽는다
+    const added = await request(app).patch(`/api/texts/${path}/${doc._id}`).send({ tags: [T.mine, T.privateProject, T.mineToo] });
+    expect(added.status).toBe(200);
+    expect(tagsOf(store.get(`${Model.modelName}:${doc._id}`))).toEqual([T.mine, T.privateProject, T.mineToo]);
+    expect(User.findById).toHaveBeenCalledTimes(1);
   });
 });
 

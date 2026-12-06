@@ -139,6 +139,20 @@ describe('submitGenerationRequest — 통과', () => {
     expect(recordReferenceImages).not.toHaveBeenCalled();
   });
 
+  // 태그를 푸는 일(거르기 · 꼴 보기)은 대기열에 넣는 자리가 한다 (#1428) — 여기서는 받은 목록을 손대지 않고 넘겨야 그 자리가 본다
+  test('요청의 태그 목록은 그대로 대기열에 넣는 자리로 넘긴다 — 꼴이 틀린 원소도 빼거나 고치지 않는다', async () => {
+    const tags = ['aaaaaaaaaaaaaaaaaaaaaaaa', 'not-a-tag-id', { _id: 'bbbbbbbbbbbbbbbbbbbbbbbb', name: 'x' }, null, 'AAAAAAAAAAAAAAAAAAAAAAAA', 7];
+    await submitGenerationRequest({ user, body: { workboardId: 'wb-1', prompt: 'p', tags } });
+    expect(addImageGenerationJob).toHaveBeenCalledTimes(1);
+    expect(addImageGenerationJob.mock.calls[0][2].tags).toEqual(tags);
+  });
+
+  test.each([['없음', undefined], ['null', null], ['글', 'aaaaaaaaaaaaaaaaaaaaaaaa'], ['객체', { 0: 'aaaaaaaaaaaaaaaaaaaaaaaa' }], ['숫자', 7]])(
+    '목록이 아닌 태그 값(%s)은 빈 목록으로 넘긴다', async (name, tags) => {
+      await submitGenerationRequest({ user, body: { workboardId: 'wb-1', prompt: 'p', tags } });
+      expect(addImageGenerationJob.mock.calls[0][2].tags).toEqual([]);
+    });
+
   test('대기열에 넣는 자리가 태그 값의 꼴을 받지 않으면 검증 실패(400)로 돌려준다 (#1428) — 채팅 도구도 검증 실패로 다룬다', async () => {
     const { TagShapeError } = require('../services/tagAccess');
     addImageGenerationJob.mockRejectedValueOnce(new TagShapeError());

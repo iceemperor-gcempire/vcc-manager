@@ -45,14 +45,20 @@ const Tag = require('../models/Tag');
 const openAIChatService = require('../services/openAIChatService');
 const { BUILTIN_TAG_NAMES } = require('../constants/builtinTags');
 
-const TEXT_WB_ID = 'a'.repeat(24);
-const GROUP_A = 'g'.repeat(24);
-const GROUP_SHARED = 's'.repeat(24);
-const OWNER = 'owner-1';
-const READER = 'reader-1';
-const PROJECT_ID = 'p'.repeat(24);
-const PROJECT_TAG = 'tag-project';
-const OWNER_WORLDVIEW_TAG = 'tag-owner-worldview';
+// 식별자는 전부 실제 스키마가 받는 꼴(24글자 16진)이다 — 메모리 모델은 글자를 그대로 견주지만 진짜 조회는 꼴이 틀리면 던진다.
+// 아래 "이 테스트가 쓰는 식별자는 …" 가 조회 조건을 진짜 모델에 넣어 본다
+const hex = (pair) => pair.repeat(12);
+const TEXT_WB_ID = hex('a0');
+const GROUP_A = hex('e1');
+const GROUP_SHARED = hex('e2');
+const OWNER = hex('b1');
+const READER = hex('c1');
+const PROJECT_ID = hex('f1');
+const PROJECT_TAG = hex('0a');
+const OWNER_WORLDVIEW_TAG = hex('0b');
+const DOC = {
+  ownerPrivate: hex('d1'), ownerPrivateSp: hex('d2'), ownerLinked: hex('d3'), readerOwn: hex('d4'), readerOwnSp: hex('d5'), gone: hex('d9'),
+};
 
 // 표식 — 본문이 어디까지 갔는지 이것으로 센다
 const OWNER_PRIVATE = 'CANARY_OWNER_PRIVATE_DOC';
@@ -95,13 +101,13 @@ beforeEach(() => {
   Tag.docs = [{ _id: OWNER_WORLDVIEW_TAG, userId: OWNER, name: BUILTIN_TAG_NAMES.WORLDVIEW }];
   UploadedText.docs = [
     // 주인의 문서 — 프로젝트에 걸지 않은 것
-    { _id: 'doc-owner-private', userId: OWNER, title: '비공개', content: OWNER_PRIVATE, tags: [] },
-    { _id: 'doc-owner-private-sp', userId: OWNER, title: '비공개 지침', content: OWNER_PRIVATE_SP, tags: [] },
+    { _id: DOC.ownerPrivate, userId: OWNER, title: '비공개', content: OWNER_PRIVATE, tags: [] },
+    { _id: DOC.ownerPrivateSp, userId: OWNER, title: '비공개 지침', content: OWNER_PRIVATE_SP, tags: [] },
     // 주인이 프로젝트에 걸어 둔 세계관 문서 (프로젝트 태그 + 세계관 태그)
-    { _id: 'doc-owner-linked', userId: OWNER, title: '세계관', content: OWNER_LINKED, tags: [PROJECT_TAG, OWNER_WORLDVIEW_TAG] },
+    { _id: DOC.ownerLinked, userId: OWNER, title: '세계관', content: OWNER_LINKED, tags: [PROJECT_TAG, OWNER_WORLDVIEW_TAG] },
     // 요청한 사람의 문서
-    { _id: 'doc-reader-own', userId: READER, title: '내 메모', content: READER_OWN, tags: [] },
-    { _id: 'doc-reader-own-sp', userId: READER, title: '내 지침', content: READER_OWN_SP, tags: [] },
+    { _id: DOC.readerOwn, userId: READER, title: '내 메모', content: READER_OWN, tags: [] },
+    { _id: DOC.readerOwnSp, userId: READER, title: '내 지침', content: READER_OWN_SP, tags: [] },
   ];
   const doc = textWorkboard();
   Workboard.findById.mockImplementation(() => {
@@ -122,7 +128,7 @@ const sentText = () => JSON.stringify(openAIChatService.completeStream.mock.call
 
 describe('요청이 식별자로 고른 문서 — 요청한 사람의 문서로만 풀린다', () => {
   test('읽을 수 있는 프로젝트를 함께 보내도 주인의 문서는 들어가지 않는다 (contextDocIds)', async () => {
-    const res = await generatePrompt({ projectId: PROJECT_ID, contextDocIds: ['doc-owner-private'] });
+    const res = await generatePrompt({ projectId: PROJECT_ID, contextDocIds: [DOC.ownerPrivate] });
     expect(res.status).toBe(200);
     expect(savedText()).not.toContain(OWNER_PRIVATE);
     expect(sentText()).not.toContain(OWNER_PRIVATE);
@@ -130,7 +136,7 @@ describe('요청이 식별자로 고른 문서 — 요청한 사람의 문서로
   });
 
   test('읽을 수 있는 프로젝트를 함께 보내도 주인의 문서는 들어가지 않는다 (systemPromptDocId)', async () => {
-    const res = await generatePrompt({ projectId: PROJECT_ID, systemPromptDocId: 'doc-owner-private-sp' });
+    const res = await generatePrompt({ projectId: PROJECT_ID, systemPromptDocId: DOC.ownerPrivateSp });
     expect(res.status).toBe(200);
     expect(savedText()).not.toContain(OWNER_PRIVATE_SP);
     expect(sentText()).not.toContain(OWNER_PRIVATE_SP);
@@ -139,27 +145,27 @@ describe('요청이 식별자로 고른 문서 — 요청한 사람의 문서로
   });
 
   test('주인이 프로젝트에 걸어 둔 문서라도 식별자로 고르면 풀리지 않는다 — 그 길은 useWorldview 다', async () => {
-    await generatePrompt({ projectId: PROJECT_ID, contextDocIds: ['doc-owner-linked'] });
+    await generatePrompt({ projectId: PROJECT_ID, contextDocIds: [DOC.ownerLinked] });
     expect(savedText()).not.toContain(OWNER_LINKED);
     expect(sentText()).not.toContain(OWNER_LINKED);
   });
 
   test('섞어 보내면 내 문서만 들어간다', async () => {
-    await generatePrompt({ projectId: PROJECT_ID, contextDocIds: ['doc-owner-private', 'doc-reader-own'] });
+    await generatePrompt({ projectId: PROJECT_ID, contextDocIds: [DOC.ownerPrivate, DOC.readerOwn] });
     expect(sentText()).toContain(READER_OWN);
     expect(sentText()).not.toContain(OWNER_PRIVATE);
     expect(ConversationJob.create.mock.calls[0][0].worldviewContext).toContain(READER_OWN);
   });
 
   test('내 문서는 프로젝트 없이도 들어간다', async () => {
-    await generatePrompt({ contextDocIds: ['doc-reader-own'], systemPromptDocId: 'doc-reader-own-sp' });
+    await generatePrompt({ contextDocIds: [DOC.readerOwn], systemPromptDocId: DOC.readerOwnSp });
     expect(sentText()).toContain(READER_OWN);
     expect(sentText()).toContain(READER_OWN_SP);
     expect(ConversationJob.create.mock.calls[0][0].workboardSystemPrompt).toContain(READER_OWN_SP);
   });
 
   test('풀지 못한 식별자는 개수와 사유를 로그에 남긴다', async () => {
-    await generatePrompt({ projectId: PROJECT_ID, contextDocIds: ['doc-owner-private', 'doc-gone'] });
+    await generatePrompt({ projectId: PROJECT_ID, contextDocIds: [DOC.ownerPrivate, DOC.gone] });
     const line = logSpy.mock.calls.map((c) => String(c[0])).find((l) => l.includes('job contextDocs'));
     expect(line).toContain('asked=2 found=0');
     expect(line).toContain('reason=owner_not_allowed');
@@ -167,12 +173,42 @@ describe('요청이 식별자로 고른 문서 — 요청한 사람의 문서로
   });
 
   test('문서 조회에 걸리는 소유자 조건은 언제나 요청한 사람 한 명이다', async () => {
-    await generatePrompt({ projectId: PROJECT_ID, contextDocIds: ['doc-owner-private'], systemPromptDocId: 'doc-owner-private-sp' });
+    await generatePrompt({ projectId: PROJECT_ID, contextDocIds: [DOC.ownerPrivate], systemPromptDocId: DOC.ownerPrivateSp });
     // 사유 분류용 조회(소유자 조건 없이 _id 만 보고 userId 만 읽는다)를 빼면, 본문을 읽는 조회는 전부 요청자 범위다
     const bodyReads = [...UploadedText.find.mock.calls, ...UploadedText.findOne.mock.calls]
       .map((c) => c[0]).filter((f) => f.userId !== undefined);
     expect(bodyReads.length).toBe(2);
     for (const filter of bodyReads) expect(filter.userId).toEqual({ $in: [READER] });
+  });
+});
+
+// 메모리 모델은 식별자의 꼴을 보지 않는다. 위의 요청들이 만든 조회 조건을 진짜 모델에 넣어, 실제로도 던지지 않는 조건인지 본다
+describe('이 테스트가 쓰는 식별자는 실제 스키마가 받는 꼴이다', () => {
+  const REAL = {
+    UploadedText: jest.requireActual('../models/UploadedText'),
+    Project: jest.requireActual('../models/Project'),
+    Tag: jest.requireActual('../models/Tag'),
+  };
+  const castAll = () => {
+    let checked = 0;
+    for (const [Mock, Real] of [[UploadedText, REAL.UploadedText], [Project, REAL.Project], [Tag, REAL.Tag]]) {
+      for (const [filter] of [...Mock.find.mock.calls, ...Mock.findOne.mock.calls]) { Real.find(filter).cast(); checked += 1; }
+      for (const [id] of Mock.findById.mock.calls) { Real.findById(id).cast(); checked += 1; }
+    }
+    return checked;
+  };
+
+  test('요청이 고른 문서 · 프로젝트의 세계관 — 조회 조건이 진짜 스키마를 지난다', async () => {
+    expect((await generatePrompt({ projectId: PROJECT_ID, contextDocIds: [DOC.ownerPrivate, DOC.readerOwn, DOC.gone], systemPromptDocId: DOC.ownerPrivateSp })).status).toBe(200);
+    expect(castAll()).toBeGreaterThanOrEqual(4);   // 프로젝트 · 고른 문서 · 못 찾은 문서의 사유 · 지침 문서
+    jest.clearAllMocks();
+    expect((await generatePrompt({ projectId: PROJECT_ID, useWorldview: true })).status).toBe(200);
+    expect(castAll()).toBeGreaterThanOrEqual(3);   // 프로젝트 · 세계관 태그 · 세계관 문서
+  });
+
+  test('꼴이 틀린 식별자는 진짜 조회에서 던져진다 — 그래서 이 파일은 그런 식별자를 쓰지 않는다', () => {
+    expect(() => REAL.UploadedText.find({ _id: { $in: ['doc-owner-private'] } }).cast()).toThrow(/Cast to ObjectId failed/);
+    expect(() => REAL.Project.findById('p'.repeat(24)).cast()).toThrow(/Cast to ObjectId failed/);
   });
 });
 

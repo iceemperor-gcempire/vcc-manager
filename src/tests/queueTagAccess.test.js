@@ -134,7 +134,12 @@ const reloaded = (doc) => {
   const { BSON } = mongoose.mongo;
   return ImageGenerationJob.hydrate(BSON.deserialize(BSON.serialize(doc.toObject())));
 };
-const storedTags = () => reloaded(ImageGenerationJob.created[0]).inputData.tags.map(String);
+// 저장된 태그를 글자로 — 원소가 식별자(ObjectId)로 들어갔는지도 함께 본다 (글자로만 견주면 꼴이 달라도 같아 보인다)
+const idStrings = (list) => [...list].map((tag) => {
+  expect(tag).toBeInstanceOf(mongoose.Types.ObjectId);
+  return String(tag);
+});
+const storedTags = () => idStrings(reloaded(ImageGenerationJob.created[0]).inputData.tags);
 const queuedInput = () => JSON.parse(JSON.stringify(mockQueue.added[0].data.inputData));
 
 describe('작업을 넣을 때 — 작업 문서와 대기열에는 작업 주인이 달 수 있는 태그만 실린다', () => {
@@ -190,12 +195,32 @@ describe('작업을 넣을 때 — 작업 문서와 대기열에는 작업 주�
     // 고치기 전에 만들어진 작업이라 치고, 남의 태그가 든 작업 문서를 만든다
     const old = new ImageGenerationJob({ userId: ME, workboardId: BOARD_ID, inputData: { prompt: 'p', tags: MIXED.filter((id) => id !== T.missing) } });
     const oldInput = reloaded(old).inputData;
-    expect(oldInput.tags.map(String)).toEqual([T.strangers, T.sharedProject, T.privateProject, T.mine]);
+    expect(idStrings(oldInput.tags)).toEqual([T.strangers, T.sharedProject, T.privateProject, T.mine]);
 
     await enqueue(oldInput);
     expect(storedTags()).toEqual(USABLE);
     expect(queuedInput().tags).toEqual(USABLE);
     expect(reloaded(ImageGenerationJob.created[0]).inputData.prompt).toBe('p');
+  });
+
+  // 스키마는 태그 목록의 빈 원소를 저장한다 (tagStoredShape.test.js) — 그런 작업도 다시 돌릴 수 있어야 한다
+  test('재시도 — 저장된 태그 목록에 빈 원소가 있어도 받는다', async () => {
+    const old = new ImageGenerationJob({ userId: ME, workboardId: BOARD_ID, inputData: { prompt: 'p', tags: [null, T.mine, undefined, T.strangers] } });
+    expect(old.validateSync()).toBeUndefined();
+    const oldInput = reloaded(old).inputData;
+    expect([...oldInput.tags].map((tag) => (tag === null ? null : String(tag)))).toEqual([null, T.mine, null, T.strangers]);
+
+    await enqueue(oldInput);
+    expect(storedTags()).toEqual([T.mine]);
+    expect(queuedInput().tags).toEqual([T.mine]);
+  });
+
+  test('빈 원소뿐인 태그 목록은 태그 없음이다 — 조회도 하지 않는다', async () => {
+    await enqueue({ prompt: 'p', tags: [null, undefined] });
+    expect(storedTags()).toEqual([]);
+    expect(queuedInput().tags).toEqual([]);
+    expect(Tag.find).not.toHaveBeenCalled();
+    expect(User.findById).not.toHaveBeenCalled();
   });
 
   test('입구는 사용 횟수를 올리지 않는다 — 결과물이 저장될 때 오른다', async () => {
@@ -215,7 +240,7 @@ describe('작업 문서를 만들 때 입력의 태그 칸만 덮는다 — 실�
     plain.referenceImages = plain.referenceImages.map(({ _id, ...ref }) => ref);
     return plain;
   };
-  const tagsIn = (doc) => reloaded(doc).inputData.tags.map(String);
+  const tagsIn = (doc) => idStrings(reloaded(doc).inputData.tags);
   const make = (fields) => new ImageGenerationJob({ userId: ME, workboardId: BOARD_ID, ...fields });
   const nested = () => reloaded(make({ inputData: { ...others, tags: MIXED } })).inputData;   // 다시 읽어 온 작업 문서의 입력
 
@@ -225,6 +250,10 @@ describe('작업 문서를 만들 때 입력의 태그 칸만 덮는다 — 실�
     ['다시 읽어 온 작업 문서의 입력', nested],
   ])('%s — 태그는 덮어쓴 값, 나머지는 그대로', (name, input) => {
     const plain = make({ inputData: input() });
+    // 견줄 대조군에 나머지 입력이 실제로 들어 있다 — 양쪽에서 함께 빠진 칸을 같다고 보지 않게
+    expect(stripTags(plain)).toEqual({
+      prompt: 'p', negativePrompt: 'n', seed: 7, additionalParams: { a: 1, clip: { videoId: hex('77') } }, referenceImages: [{ imageId: hex('78') }],
+    });
     for (const override of [USABLE, [], [T.mine]]) {
       const doc = make({ inputData: input(), 'inputData.tags': override });
       expect(doc.validateSync()).toBeUndefined();
@@ -243,7 +272,7 @@ describe('작업 문서를 만들 때 입력의 태그 칸만 덮는다 — 실�
 describe('결과물을 저장할 때 — 쓰기 직전에 작업 주인 기준으로 다시 푼다', () => {
   const item = (n = 0) => ({ buffer: Buffer.from(`media-${n}`), mimeType: 'image/png', filename: `out-${n}.png` });
   const save = (inputData, items = [item()], type = 'image') => queueService.saveGeneratedMedia(new mongoose.Types.ObjectId(), items, inputData, type, { additionalInputFields: [] });
-  const tagsOf = (doc) => doc.tags.map(String);
+  const tagsOf = (doc) => idStrings(doc.tags);
 
   test.each([
     ['이미지', 'image', 'GeneratedImage'],
@@ -282,6 +311,13 @@ describe('결과물을 저장할 때 — 쓰기 직전에 작업 주인 기준�
     expect(saved).toHaveLength(1);
     expect(tagsOf(savedDocs[0])).toEqual([]);
     expect(counts()).toEqual({});
+  });
+
+  test('대기열의 태그 목록에 빈 원소가 있으면 건너뛰고 나머지를 단다', async () => {
+    const saved = await save(JSON.parse(JSON.stringify({ userId: ME, prompt: 'p', tags: [null, T.mine, T.strangers] })));
+    expect(saved).toHaveLength(1);
+    expect(tagsOf(savedDocs[0])).toEqual([T.mine]);
+    expect(counts()).toEqual({ [T.mine]: 1 });
   });
 
   test('대기열의 태그 값이 꼴에 맞지 않아도 결과물은 태그 없이 저장된다', async () => {
