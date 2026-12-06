@@ -1,6 +1,6 @@
 const express = require('express');
 const mongoose = require('mongoose');
-const { requireAuth, requireAdmin, buildWorkboardAccessFilter, userHasWorkboardAccess } = require('../middleware/auth');
+const { requireAuth, requireAdmin, userHasWorkboardAccess } = require('../middleware/auth');
 const { getOmitConditionedFieldNames, getSupportedBuiltinInputs } = require('../utils/workflowDirectives');
 const Workboard = require('../models/Workboard');
 const Server = require('../models/Server');
@@ -23,7 +23,7 @@ const { WORKBOARD_EXPORT_VERSION: EXPORT_VERSION, APP_VERSION, buildWorkboardExp
 const { diffWorkboard, UPDATABLE_FIELDS } = require('../utils/workboardDiff');
 const { normalizeModelFolders } = require('../utils/modelFolders');
 const { checkWorkboardReadiness } = require('../services/workboardReadiness');
-const { loadWorkboard, refusalOf } = require('../services/workboardUse');
+const { loadWorkboard, refusalOf, listedWorkboardFilter, inactiveIncluded, INACTIVE_LIST_REFUSAL } = require('../services/workboardUse');
 
 // 판을 열 수 없을 때의 답 — 이 파일이 예전부터 쓰던 문구다. 상태 코드와 나머지 문구는 판정 파일의 기본값을 쓴다
 const OPEN_REFUSALS = {
@@ -39,7 +39,13 @@ const { findWorkboardUsers, describeUsers } = require('../services/deletionGuard
 
 router.get('/', requireAuth, async (req, res) => {
   try {
-    const { search = '', workboardType, serverType, outputFormat, includeAll, includeInactive } = req.query;
+    const { search = '', workboardType, serverType, outputFormat, includeAll } = req.query;
+
+    // 꺼진 판까지 싣는 목록은 관리자의 것이다 — 다른 사용자가 청하면 조용히 좁히지 않고 거절한다
+    const includeInactive = inactiveIncluded(req.user, req.query.includeInactive);
+    if (includeInactive === null) {
+      return res.status(INACTIVE_LIST_REFUSAL.status).json({ message: INACTIVE_LIST_REFUSAL.message });
+    }
 
     const parsedPage = Number.parseInt(req.query.page, 10);
     const parsedLimit = Number.parseInt(req.query.limit, 10);
@@ -47,15 +53,8 @@ router.get('/', requireAuth, async (req, res) => {
     const limit = Number.isFinite(parsedLimit) && parsedLimit > 0 ? Math.min(parsedLimit, 50) : 10;
     const skip = (page - 1) * limit;
 
-    const filter = {};
-
-    // 비활성 작업판 포함 여부 (관리자용)
-    if (includeInactive !== 'true') {
-      filter.isActive = true;
-    }
-
-    // 접근 권한 필터 (#198) — admin 은 모든 작업판, 일반 사용자는 자기 그룹 작업판만
-    Object.assign(filter, buildWorkboardAccessFilter(req.user));
+    // 누구에게 어떤 판을 싣는가(접근 그룹 · 활성)는 판정 파일이 정한다 (#198 · #1431)
+    const filter = listedWorkboardFilter(req.user, includeInactive);
 
     if (outputFormat) filter.outputFormat = outputFormat;
 
@@ -67,7 +66,7 @@ router.get('/', requireAuth, async (req, res) => {
 
     if (!serverType && !outputFormat) {
       if (includeAll === 'true') {
-        // 관리자용: 모든 타입 조회
+        // 모든 타입 조회 — 옛 workboardType 거름을 끌 뿐이다. 접근 그룹 · 활성 조건은 넓히지 않는다
       } else if (workboardType) {
         // 하위호환: 기존 workboardType 파라미터 지원
         filter.workboardType = workboardType;

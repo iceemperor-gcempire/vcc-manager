@@ -7,7 +7,9 @@ const ServerModelCache = require('../models/ServerModelCache');
 const Workboard = require('../models/Workboard');
 const ModelLicense = require('../models/ModelLicense');
 const { requireAuth, requireAdmin } = require('../middleware/auth');
-const { loadWorkboard, refusalOf, hasOpenableWorkboardOn } = require('../services/workboardUse');
+const {
+  loadWorkboard, refusalOf, hasOpenableWorkboardOn, inactiveIncluded, INACTIVE_LIST_REFUSAL,
+} = require('../services/workboardUse');
 const loraMetadataService = require('../services/loraMetadataService');
 const modelMetadataService = require('../services/modelMetadataService');
 const comfyUIService = require('../services/comfyUIService');
@@ -63,7 +65,13 @@ function syncStatusFor(user, status) {
 // 서버 목록 조회 (일반 사용자도 접근 가능)
 router.get('/', requireAuth, async (req, res) => {
   try {
-    const { serverType, includeInactive = false } = req.query;
+    const { serverType } = req.query;
+
+    // 꺼진 서버까지 싣는 목록은 관리자의 것이다 (서버 관리 화면)
+    const includeInactive = inactiveIncluded(req.user, req.query.includeInactive);
+    if (includeInactive === null) {
+      return res.status(INACTIVE_LIST_REFUSAL.status).json({ success: false, message: INACTIVE_LIST_REFUSAL.message });
+    }
 
     let filter = {};
 
@@ -71,7 +79,7 @@ router.get('/', requireAuth, async (req, res) => {
       filter.serverType = serverType;
     }
 
-    if (!includeInactive || includeInactive === 'false') {
+    if (!includeInactive) {
       filter.isActive = true;
     }
     

@@ -233,6 +233,9 @@ function inactiveIncluded(user, raw) {
   return user && user.isAdmin ? true : null;
 }
 
+/** inactiveIncluded 가 null 을 돌려줬을 때의 답 — 목록 라우트들이 같이 쓴다 */
+const INACTIVE_LIST_REFUSAL = Object.freeze({ status: 403, message: '비활성 항목을 포함한 목록은 관리자만 조회할 수 있습니다.' });
+
 /**
  * 막힌 이유를 응답으로 바꾼다.
  * @param {string} block
@@ -260,6 +263,7 @@ module.exports = {
   listedWorkboardFilter,
   hasOpenableWorkboardOn,
   inactiveIncluded,
+  INACTIVE_LIST_REFUSAL,
   refusalOf,
   describeBlock,
   BLOCK_REASONS: Object.keys(BLOCK_TEXT),
