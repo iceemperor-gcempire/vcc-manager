@@ -28,6 +28,7 @@
  *     입력을 담는 변수가 나오는 자리 전부
  *   - 태그 · 프로젝트 모델로 만들고 고치고 지우는 호출, 그 모델을 들이는 파일에서 문서에 값을 통째로 얹거나 조건으로 고치는 호출
  *     (`Object.assign` · `.set(객체)` · `updateOne` …), 모델 파일에서 저장에 끼어드는 호출(pre · post · plugin)
+ *   - 파일과 무관하게: `$inc` 로 횟수 칸을 고치는 자리, 이름이 `tag` · `project` 인 문서에 통째로 얹거나 그 문서를 조건으로 고치는 호출
  * 못 보는 것: 이름을 계산해 만든 칸(`obj[name] = …` · `{ [name]: … }`), 펼쳐 넣는 객체(`{ ...body }`), 다른 이름에 옮겨 담은 함수 ·
  * 모델 · 값(별칭 — `const list = doc.tags; list.push(…)` · `(doc.tags || []).push(…)` 도 여기 든다). **태그 칸에는 그런 꼴을 쓰지
  * 않는다** — 쓰면 이 검사는 조용히 통과하고, 저장되는 값을 보는 동작 테스트가 그 길을 지날 때만 잡힌다. 대기열 입구는 입력을 통째로
@@ -390,6 +391,27 @@ function bulkWrites(code) {
       if (!isMember(callee) || !BULK_WRITES.includes(memberName(callee))) return;
       if (['set', '$set'].includes(memberName(callee)) && args.length > 0 && literal(args[0]) !== null) return;
       rows.push(`${flat(code, callee)}(…)`);
+    },
+  });
+  return rows;
+}
+
+// 위의 bulkWrites 는 모델을 들이는 파일만 본다. 여기는 **파일과 무관하게**, 문서를 담은 변수의 이름으로 본다 — 이름이 `names` 인 변수나
+// 칸(`tag` · `created.tag` · `tag.meta`)에 값을 통째로 얹거나(`Object.assign(tag, …)` · `tag.set(…)` · `tag.overwrite(…)`) 그 문서를
+// 조건으로 고치는(`tag.updateOne(…)` · `tag.replaceOne(…)`) 호출. 모델을 들이지 않고 문서만 건네받는 파일에서도 걸린다
+function docWrites(code, names) {
+  if (!names.some((name) => code.includes(name))) return [];
+  const mentions = (node) => (node.type === 'Identifier' ? names.includes(node.name) : isMember(node) && (names.includes(memberName(node)) || mentions(node.object)));
+  const rows = [];
+  traverse(ast(code), {
+    'CallExpression|OptionalCallExpression'(at) {
+      const { callee, arguments: args } = at.node;
+      if (!isMember(callee)) return;
+      const method = memberName(callee);
+      const assigns = method === 'assign' && callee.object.type === 'Identifier' && callee.object.name === 'Object' && args.length > 0 && mentions(args[0]);
+      const onDoc = ['set', '$set', 'overwrite', 'updateOne', 'replaceOne'].includes(method) && mentions(callee.object);
+      if (assigns) rows.push(`Object.assign(${flat(code, args[0])}, …)`);
+      else if (onDoc) rows.push(`${flat(code, callee)}(…)`);
     },
   });
   return rows;
@@ -898,6 +920,14 @@ describe('태그 — 문서에는 풀려 나온 태그만 쓴다', () => {
           'Tag.updateOne({ _id: tagId }, { $inc: { usageCount: -count } })',
         ],
       }));
+      // `$inc` 로 횟수 칸을 고치는 자리 — 받는 쪽의 이름 · 파일과 무관하게 전부 (모델 파일 · scripts 까지). 위의 표는 `Tag` 라는 이름에 부르는
+      // 호출만 본다: 모델을 들이지 않는 파일이 다른 길(`collection('tags')` · 건네받은 모델)로 올리고 내리는 것은 여기서 걸린다
+      const countIncs = (code) => slotEntries(code, ['$inc']).filter((entry) => flat(code, entry.value).includes('usageCount')).map((entry) => entry.row);
+      expect(tableOf(countIncs)).toEqual({
+        [TAG_COUNTS]: ['Tag.updateMany(…) ← $inc: { usageCount: -1 }', 'Tag.updateMany(…) ← $inc: { usageCount: times }', 'Tag.updateOne(…) ← $inc: { usageCount: -count }'],
+      });
+      expect(countIncs("await Model.updateOne(f, { $inc: { usageCount: 1 } }); await db.collection('tags').updateMany({}, { '$inc': { 'usageCount': -1 } }); await Model.updateOne(f, { $inc: { views: 1 } });"))
+        .toEqual(['Model.updateOne(…) ← $inc: { usageCount: 1 }', "db.collection('tags').updateMany(…) ← $inc: { 'usageCount': -1 }"]);
       expect(modelWrites("await Tag.updateOne({ _id }, { $set: { userId: other } }); await Tag\n  .findOneAndUpdate(a, b); Tag?.bulkWrite(ops); const raw = Tag.collection; new Tag({ name }); await Tag.find({ userId }).lean(); Tag.findOne(a); Project.insertMany(list);", ['Tag', 'Project']))
         .toEqual(['Tag.updateOne({ _id }, { $set: { userId: other } })', 'Tag .findOneAndUpdate(a, b)', 'Tag?.bulkWrite(ops)', 'Tag.collection', 'new Tag(…)', 'Project.insertMany(list)']);
     });
@@ -912,6 +942,10 @@ describe('태그 — 문서에는 풀려 나온 태그만 쓴다', () => {
         [PROJECTS]: ['User.updateMany(…)', 'docIndexById.set(…)', 'tagCache.set(…)', 'wbIndexById.set(…)'],   // 즐겨찾기에서 빼기 · 가져오기의 표(Map) 셋
         [TAG_COUNTS]: [...repeat(2, 'Tag.updateMany(…)'), 'Tag.updateOne(…)'],
       }));
+      // 모델을 들이지 않는 파일까지 — 태그 · 프로젝트 문서를 담는 이름(`tag` · `project`)에 통째로 얹거나 그 문서를 조건으로 고치는 호출이 없다
+      expect(tableOf((code) => docWrites(code, ['tag', 'project']))).toEqual({});
+      expect(docWrites("Object.assign(tag, req.body); Object.assign(created.project, body); Object.assign(tag.meta, body); tag.set('color', c); tag .set(body); created.tag.overwrite(body); await project?.updateOne({ $set: body }); project.replaceOne(body); Object.assign(target, tag); map.set(key, tag); tag.save();", ['tag', 'project']))
+        .toEqual(['Object.assign(tag, …)', 'Object.assign(created.project, …)', 'Object.assign(tag.meta, …)', 'tag.set(…)', 'tag .set(…)', 'created.tag.overwrite(…)', 'project?.updateOne(…)', 'project.replaceOne(…)']);
       expect(bulkWrites("Object.assign(tag, req.body); tag.set(req.body); project.overwrite(body); await tag.updateOne({ $set: body }); Tag.find(filter)\n  .updateMany(change); doc.$set({ userId }); res.set('X', '1'); map.set(key, value);"))
         .toEqual(['Object.assign(…)', 'tag.set(…)', 'project.overwrite(…)', 'tag.updateOne(…)', 'Tag.find(filter) .updateMany(…)', 'doc.$set(…)', 'map.set(…)']);
     });
