@@ -17,6 +17,15 @@ const { logFields, val } = require('../utils/logError');
 // 파이프라인 실행(pipelineRunService)과 단발 잡(routes/jobs.js)이 **반드시 이 모듈을 함께**
 // 쓴다. 두 경로가 각자 판정하면 #794/#802 처럼 한쪽만 고쳐지는 사고가 난다.
 //
+// **어느 범위로 푸는지는 식별자가 어디서 왔는지가 정한다 (#1428).**
+//   - 정의에 적힌 식별자 (파이프라인 단계의 contextDocIds · systemPromptDocId · 사전 첨부) → 컨테이너 범위.
+//     정의를 쓸 수 있는 사람이 골라 둔 문서다. createProjectDocSource 로만 닿는다.
+//   - 요청으로 받은 식별자 (단발 잡의 contextDocIds · systemPromptDocId) → 요청한 사람의 문서.
+//     loadRequesterContextDocs · loadRequesterSystemPromptDoc 로 푼다.
+// 컨테이너 범위는 요청이 고른 식별자에 쓰지 않는다 — 프로젝트를 읽을 수 있다는 것이 주인의 문서를 고를 수 있다는
+// 뜻은 아니다 (열람은 열지 않는다). 범위를 받는 로더는 밖으로 내보내지 않고, 라우트는 컨테이너 범위 함수를 부르지
+// 않는다 (requestIdsGuard.test.js 가 고정한다).
+//
 // 작업 절차 모드 (#952): 작업 절차 단계의 문서는 소유자 없는 SequenceDoc 이다. 컨테이너는
 // 작업 절차이고, 그 접근 판정은 실행 시작 전에 끝나므로 소유자 필터가 없다. 단계 실행 루프는
 // createProjectDocSource / createSequenceDocSource 가 돌려주는 로더 묶음만 보고 어디서 읽는지는 모른다.
@@ -56,13 +65,13 @@ function logResult(label, asked, foundCount, skipped) {
 }
 
 /**
- * 컨텍스트 문서 다중 로드. 입력 순서가 아니라 createdAt 순 (기존 동작 유지).
+ * 컨텍스트 문서 다중 로드 — 준 소유자 범위 안에서. 입력 순서가 아니라 createdAt 순 (기존 동작 유지).
+ * 범위는 부르는 쪽이 정해서 준다 (아래 loadRequester* · createProjectDocSource). 밖으로 내보내지 않는다.
  * @returns {Promise<Array>} UploadedText lean 문서 배열 (없으면 [])
  */
-async function loadContextDocs({ docIds, viewer, project, label = 'contextDocs' }) {
+async function loadContextDocsWithin(owners, { docIds, label = 'contextDocs' }) {
   const ids = (Array.isArray(docIds) ? docIds : []).filter(Boolean).map(String);
   if (ids.length === 0) return [];
-  const owners = allowedOwnerIds({ viewer, project });
   const docs = await UploadedText.find({ _id: { $in: ids }, userId: { $in: owners } })
     .sort({ createdAt: 1 }).lean();
   const foundIds = new Set(docs.map((d) => String(d._id)));
@@ -72,16 +81,27 @@ async function loadContextDocs({ docIds, viewer, project, label = 'contextDocs' 
 }
 
 /**
- * 시스템 프롬프트 문서 단일 로드.
+ * 시스템 프롬프트 문서 단일 로드 — 준 소유자 범위 안에서. 밖으로 내보내지 않는다.
  * @returns {Promise<Object|null>}
  */
-async function loadSystemPromptDoc({ docId, viewer, project, label = 'systemPromptDoc' }) {
+async function loadSystemPromptDocWithin(owners, { docId, label = 'systemPromptDoc' }) {
   if (!docId) return null;
-  const owners = allowedOwnerIds({ viewer, project });
   const doc = await UploadedText.findOne({ _id: docId, userId: { $in: owners } }).lean();
   const skipped = doc ? [] : await classifyMissing([String(docId)], owners);
   logResult(label, 1, doc ? 1 : 0, skipped);
   return doc;
+}
+
+/**
+ * 요청으로 받은 문서 식별자 — 요청한 사람의 문서로만 풀린다 (#1428).
+ * 프로젝트를 함께 받아도 범위는 넓어지지 않는다: 프로젝트 주인의 문서는 주인이 프로젝트에 걸어 둔 것만 들어간다.
+ */
+function loadRequesterContextDocs({ docIds, viewer, label = 'contextDocs' }) {
+  return loadContextDocsWithin(allowedOwnerIds({ viewer, project: null }), { docIds, label });
+}
+
+function loadRequesterSystemPromptDoc({ docId, viewer, label = 'systemPromptDoc' }) {
+  return loadSystemPromptDocWithin(allowedOwnerIds({ viewer, project: null }), { docId, label });
 }
 
 /**
@@ -135,11 +155,12 @@ async function loadSequenceSystemPromptDoc({ docId, label = 'sequenceSystemPromp
 
 /**
  * 파이프라인 단계용 로더 묶음 — 프로젝트(컨테이너) 기준 UploadedText.
+ * **정의에 적힌 식별자에만 쓴다.** 요청으로 받은 식별자는 loadRequester* 로 푼다 (#1428).
  */
 function createProjectDocSource({ viewer, project }) {
   return {
-    loadSystemPrompt: ({ docId, label }) => loadSystemPromptDoc({ docId, viewer, project, label }),
-    loadContext: ({ docIds, label }) => loadContextDocs({ docIds, viewer, project, label }),
+    loadSystemPrompt: ({ docId, label }) => loadSystemPromptDocWithin(allowedOwnerIds({ viewer, project }), { docId, label }),
+    loadContext: ({ docIds, label }) => loadContextDocsWithin(allowedOwnerIds({ viewer, project }), { docIds, label }),
     loadVisionImages: ({ imageIds }) => loadVisionImagesForContainer({ imageIds, viewer, project }),
     // 이미지 단계 첨부를 쓸 수 있는 소유자 (#959) — 문서·비전 이미지와 같은 컨테이너 규칙
     attachmentOwnerIds: () => allowedOwnerIds({ viewer, project }),
@@ -161,8 +182,8 @@ function createSequenceDocSource({ viewer }) {
 
 module.exports = {
   allowedOwnerIds,
-  loadContextDocs,
-  loadSystemPromptDoc,
+  loadRequesterContextDocs,
+  loadRequesterSystemPromptDoc,
   loadVisionImagesForContainer,
   resolveProjectTag,
   loadSequenceContextDocs,

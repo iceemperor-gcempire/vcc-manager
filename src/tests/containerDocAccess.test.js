@@ -22,8 +22,13 @@ jest.mock('../middleware/auth', () => ({
 const UploadedText = require('../models/UploadedText');
 const { loadVisionImages } = require('../utils/visionImages');
 const {
-  allowedOwnerIds, loadContextDocs, loadSystemPromptDoc, loadVisionImagesForContainer, resolveProjectTag,
+  allowedOwnerIds, loadRequesterContextDocs, loadRequesterSystemPromptDoc, createProjectDocSource,
+  loadVisionImagesForContainer, resolveProjectTag,
 } = require('../services/containerDocAccess');
+
+// 컨테이너 범위는 로더 묶음으로만 닿는다 (#1428) — 정의에 적힌 식별자에 쓰는 길
+const loadContextDocs = ({ docIds, viewer, project, label }) => createProjectDocSource({ viewer, project }).loadContext({ docIds, label });
+const loadSystemPromptDoc = ({ docId, viewer, project, label }) => createProjectDocSource({ viewer, project }).loadSystemPrompt({ docId, label });
 
 function chainable(result) {
   const chain = {};
@@ -63,7 +68,7 @@ describe('allowedOwnerIds', () => {
   });
 });
 
-describe('loadContextDocs', () => {
+describe('컨테이너 범위 — createProjectDocSource().loadContext', () => {
   test('독자 실행: 소유자 범위로 조회하고 전부 찾으면 skipped 없음', async () => {
     UploadedText.find.mockReturnValue(chainable([{ _id: 'd1', userId: 'owner1' }, { _id: 'd2', userId: 'owner1' }]));
     const docs = await loadContextDocs({ docIds: ['d1', 'd2'], viewer: reader, project: sharedProject });
@@ -95,7 +100,7 @@ describe('loadContextDocs', () => {
   });
 });
 
-describe('loadSystemPromptDoc', () => {
+describe('컨테이너 범위 — createProjectDocSource().loadSystemPrompt', () => {
   test('독자에게 소유자의 시스템 프롬프트 문서가 주입된다', async () => {
     UploadedText.findOne.mockReturnValue(chainable({ _id: 's1', userId: 'owner1', title: 'T', content: 'C' }));
     const doc = await loadSystemPromptDoc({ docId: 's1', viewer: reader, project: sharedProject });
@@ -111,6 +116,47 @@ describe('loadSystemPromptDoc', () => {
     UploadedText.find.mockReturnValue(chainable([]));
     expect(await loadSystemPromptDoc({ docId: 'x', viewer: reader, project: sharedProject })).toBeNull();
     expect(console.log).toHaveBeenCalledWith(expect.stringContaining('found=0'));
+  });
+});
+
+// 요청으로 받은 식별자 (#1428) — 프로젝트를 읽을 수 있어도 범위는 요청한 사람 한 명이다
+describe('요청자 범위 — loadRequesterContextDocs · loadRequesterSystemPromptDoc', () => {
+  test('조회 조건의 소유자는 요청한 사람뿐이다', async () => {
+    UploadedText.find.mockReturnValueOnce(chainable([{ _id: 'mine', userId: 'reader1' }])).mockReturnValueOnce(chainable([]));
+    const docs = await loadRequesterContextDocs({ docIds: ['mine', 'd1'], viewer: reader });
+    expect(docs).toHaveLength(1);
+    expect(UploadedText.find.mock.calls[0][0]).toEqual({ _id: { $in: ['mine', 'd1'] }, userId: { $in: ['reader1'] } });
+  });
+
+  test('프로젝트 주인의 문서는 풀리지 않고 사유가 로그에 남는다', async () => {
+    UploadedText.find
+      .mockReturnValueOnce(chainable([]))
+      .mockReturnValueOnce(chainable([{ _id: 'd1', userId: 'owner1' }]));
+    expect(await loadRequesterContextDocs({ docIds: ['d1'], viewer: reader, label: 'job' })).toEqual([]);
+    expect(console.log).toHaveBeenCalledWith(expect.stringContaining('asked=1 found=0'));
+    expect(console.log).toHaveBeenCalledWith(expect.stringContaining('reason=owner_not_allowed'));
+  });
+
+  test('project 를 넘겨도 범위는 넓어지지 않는다 — 인자로 받지 않는다', async () => {
+    UploadedText.find.mockReturnValue(chainable([]));
+    UploadedText.findOne.mockReturnValue(chainable(null));
+    await loadRequesterContextDocs({ docIds: ['d1'], viewer: reader, project: sharedProject });
+    await loadRequesterSystemPromptDoc({ docId: 's1', viewer: reader, project: sharedProject });
+    expect(UploadedText.find.mock.calls[0][0].userId).toEqual({ $in: ['reader1'] });
+    expect(UploadedText.findOne.mock.calls[0][0]).toEqual({ _id: 's1', userId: { $in: ['reader1'] } });
+  });
+
+  test('요청한 사람을 알 수 없으면 아무 문서도 풀리지 않는다', async () => {
+    UploadedText.find.mockReturnValue(chainable([]));
+    await loadRequesterContextDocs({ docIds: ['d1'], viewer: null });
+    expect(UploadedText.find.mock.calls[0][0].userId).toEqual({ $in: [] });
+  });
+
+  test('빈 입력 → 조회 없음', async () => {
+    expect(await loadRequesterContextDocs({ docIds: [], viewer: reader })).toEqual([]);
+    expect(await loadRequesterSystemPromptDoc({ docId: undefined, viewer: reader })).toBeNull();
+    expect(UploadedText.find).not.toHaveBeenCalled();
+    expect(UploadedText.findOne).not.toHaveBeenCalled();
   });
 });
 

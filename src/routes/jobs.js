@@ -1,6 +1,6 @@
 const express = require('express');
 const { requireAuth, userHasWorkboardAccess, userHasProjectAccess } = require('../middleware/auth');
-const { loadContextDocs, loadSystemPromptDoc, resolveProjectTag } = require('../services/containerDocAccess');
+const { loadRequesterContextDocs, loadRequesterSystemPromptDoc, resolveProjectTag } = require('../services/containerDocAccess');
 const { loadTargetWorkboardInstructions } = require('../services/targetWorkboardInstructions');
 const { addImageGenerationJob, getQueueStats, cancelQueueJob, abortActiveJob } = require('../services/queueService');
 const openAIChatService = require('../services/openAIChatService');
@@ -512,19 +512,21 @@ router.post('/generate-prompt', requireAuth, async (req, res) => {
       }));
     } else {
       // 신규 대화 — 세계관 / 사전 컨텍스트 / 시스템 프롬프트 문서 주입 (#396, #401).
-      // 우선순위:
-      //   1. 명시적 doc IDs (파이프라인 단계가 보낸 contextDocIds / systemPromptDocId)
-      //   2. useWorldview + projectId → 프로젝트의 모든 세계관 문서 (단일샷 fallback)
-      // 문서는 컨테이너(프로젝트) 기준으로 읽는다 (#923) — pipelineRunService 와 같은 헬퍼.
-      const project = projectId ? await Project.findById(projectId).lean() : null;
+      // 문서가 들어오는 길은 둘이고, 푸는 범위가 다르다 (#1428):
+      //   1. 요청이 식별자로 고른 문서 (contextDocIds · systemPromptDocId) — 요청한 사람의 문서로만 풀린다.
+      //      프로젝트를 함께 보내도 넓어지지 않는다
+      //   2. useWorldview + projectId — 프로젝트 주인이 그 프로젝트에 걸어 둔 세계관 문서 (#923)
+      // 프로젝트는 요청한 사람이 읽을 수 있을 때만 쓴다. 읽을 수 없는 프로젝트의 id 는 대화 기록에도 남기지 않는다
+      const requestedProject = projectId ? await Project.findById(projectId).lean() : null;
+      const project = requestedProject && userHasProjectAccess(req.user, requestedProject) ? requestedProject : null;
       let worldviewTexts = [];
       let resolvedSystemPrompt = systemPrompt; // 작업판 customField 의 system_prompt 가 기본
       if (Array.isArray(contextDocIds) && contextDocIds.length > 0) {
-        worldviewTexts = await loadContextDocs({ docIds: contextDocIds, viewer: req.user, project, label: 'job contextDocs' });
+        worldviewTexts = await loadRequesterContextDocs({ docIds: contextDocIds, viewer: req.user, label: 'job contextDocs' });
       } else if (useWorldview) {
         worldviewTexts = await getProjectWorldview(req.user, project);
       }
-      const spDoc = await loadSystemPromptDoc({ docId: systemPromptDocId, viewer: req.user, project, label: 'job systemPromptDoc' });
+      const spDoc = await loadRequesterSystemPromptDoc({ docId: systemPromptDocId, viewer: req.user, label: 'job systemPromptDoc' });
       if (spDoc) {
         // 문서의 title + content 를 합쳐서 system prompt 로 사용 (title 은 헤더로)
         resolvedSystemPrompt = spDoc.title ? `## ${spDoc.title}\n${spDoc.content || ''}` : (spDoc.content || '');
@@ -560,7 +562,7 @@ router.post('/generate-prompt', requireAuth, async (req, res) => {
       conversation = await historyService.create(ConversationJob, {
         userId: req.user._id,
         workboardId: workboard._id,
-        projectId: projectId || undefined,
+        projectId: project ? project._id : undefined,
         tags: projectTagIds,
         serverType: server.serverType,
         model,

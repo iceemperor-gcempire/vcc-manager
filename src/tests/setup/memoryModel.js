@@ -7,8 +7,21 @@ const nextId = () => (++mockSeq).toString(16).padStart(24, '0');
 const comparable = (v) => (v instanceof Date ? v.getTime() : v && v._id ? String(v._id) : v === undefined || v === null ? v : typeof v === 'number' || typeof v === 'boolean' ? v : String(v));
 const getPath = (doc, path) => path.split('.').reduce((o, k) => (o === undefined || o === null ? undefined : o[k]), doc);
 
+const isOperators = (cond) => !!cond && typeof cond === 'object' && !(cond instanceof Date) && !Array.isArray(cond) && Object.keys(cond).some((k) => k.startsWith('$'));
+
 function matchValue(value, cond) {
-  if (cond && typeof cond === 'object' && !(cond instanceof Date) && Object.keys(cond).some((k) => k.startsWith('$'))) {
+  // 배열 칸은 Mongo 처럼 "원소 가운데 하나라도 맞으면" 맞는다 (tags: X, allowedGroupIds: { $in: [...] }). 부정 연산자는 "어느 원소도"
+  if (Array.isArray(value)) {
+    if (isOperators(cond)) {
+      return Object.entries(cond).every(([op, arg]) => {
+        if (op === '$all') return arg.every((want) => value.some((el) => comparable(el) === comparable(want)));
+        if (op === '$nin' || op === '$ne') return value.every((el) => matchValue(el, { [op]: arg }));
+        return value.some((el) => matchValue(el, { [op]: arg }));
+      });
+    }
+    return value.some((el) => comparable(el) === comparable(cond));
+  }
+  if (isOperators(cond)) {
     if ('$regex' in cond) return new RegExp(cond.$regex, cond.$options || '').test(String(value ?? ''));
     return Object.entries(cond).every(([op, arg]) => {
       const v = comparable(value);
@@ -19,6 +32,7 @@ function matchValue(value, cond) {
       if (op === '$lt') return v < comparable(arg);
       if (op === '$lte') return v <= comparable(arg);
       if (op === '$gte') return v >= comparable(arg);
+      if (op === '$all') return false;   // 배열이 아닌 칸은 $all 에 맞지 않는다
       throw new Error(`memoryModel: 모르는 연산자 ${op}`);
     });
   }
@@ -96,6 +110,7 @@ function mockModel(modelName, { uniqueKey } = {}) {
     for (const d of hits) {
       Object.assign(d, update.$set || {});
       for (const key of Object.keys(update.$unset || {})) delete d[key];
+      for (const [key, by] of Object.entries(update.$inc || {})) d[key] = (d[key] || 0) + by;
     }
     return { modifiedCount: hits.length };
   });
