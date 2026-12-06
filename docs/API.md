@@ -148,12 +148,12 @@ VCC Manager 의 REST API 엔드포인트 목록. 모든 요청의 기본 URL 은
 - `POST /jobs/generate-prompt` 는 `workboardId` 와 `inputData.userPrompt` 가 둘 다 왔는지를 먼저 본다 (빠지면 `400`). 그 다음이 이 판정이고, 이미지 · 영상 판을 보내면 `400` 이다
 - 저장하는 글(`POST /texts/generated`)의 작업판 표시: 본문(`content`)을 직접 보낸 글은 함께 보낸 `workboardId` 를 적기로 판정하고, 막히면 표시 없이 저장한다. 대화의 메시지를 저장하는 글은 요청의 `workboardId` 를 읽지 않고 그 대화의 작업판을 적는다
 
-**응답에 싣는 칸** (#1437) — 관리자가 아닌 사용자에게 싣는 작업판은 정해 둔 칸만 담는다. 문서에 칸이 새로 생겨도 여기 적히기 전에는 실리지 않는다.
+**응답에 싣는 칸** (#1437) — 관리자가 아닌 사용자에게 싣는 작업판은 정해 둔 칸만 담는다. 입력 칸 정의(`additionalInputFields`)처럼 값을 그대로 싣는 칸은 그 안의 것까지 실린다.
 - **카드** (`GET /workboards` 의 한 줄): `_id` · `name` · `description` · `workboardType` · `outputFormat` · `isActive` · `serverId` · `additionalInputFields` · `allowedModelTypes` · `allowedModelFolders` · `modelExposurePolicy` · `modelWhitelist` · `promptGuideIds` · `defaultPrompt` · `defaultNegativePrompt` · `version` · `usageCount` · `createdAt` · `updatedAt`
 - **상세** (`GET /workboards/:id`): 카드의 칸에 `promptGeneratorInstructions` 와 서버가 계산해 주는 `omitConditionedFields` · `supportedInputs` 를 더한다
 - 붙어 오는 서버(`serverId`)는 `{ _id, name, serverType }`, 프롬프트 가이드(`promptGuideIds[]`)는 `{ _id, title, isActive }` 다
 - 싣지 않는 것: 워크플로 본문(`workflowData`), 서버 주소(`serverUrl` · `serverId.serverUrl`), 만든 사람, 접근 그룹, 모델 서버에 보내는 추가 설정(`llmExtraParams`), LoRA 목록을 거르는 설정(`loraExposurePolicy` · `loraWhitelist` · `allowedLoraFolders` — 걸러진 목록과 적용한 제한은 `GET /workboards/:id/lora-models` · `GET /servers/:id/loras` 응답의 `restrictions` 로 읽는다), 태그
-- 관리자의 `GET /workboards` · `GET /workboards/:id` 는 읽은 문서를 그대로 싣는다 (관리 화면 · 구성 스크립트가 쓴다). 워크플로 본문까지 읽으려면 `GET /workboards/admin/:id` 다
+- 관리자에게는 문서의 칸을 그대로 싣는다 (관리 화면 · 구성 스크립트가 쓴다) — `GET /workboards` 는 워크플로 본문과 프롬프트 생성 지침(`promptGeneratorInstructions`)만 빼고, `GET /workboards/:id` 는 워크플로 본문까지. 꺼진 판은 `GET /workboards/admin/:id` 로 읽는다
 - **누가 부르든 카드로 싣는 응답**: 즐겨찾기(`GET /workboards/favorites`), 프로젝트에 걸린 판(`GET /projects/:id/workboards`), 대시보드의 작업판 사용량(`GET /dashboard/workboard-usage`)
 
 **작업판 즐겨찾기** (#1216) — 대시보드의 "즐겨찾기 작업판" 칸과 목록·생성 화면의 별 버튼이 쓴다. 프로젝트 즐겨찾기와 같은 `{ success, data }` 형식이다.
