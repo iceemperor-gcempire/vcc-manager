@@ -283,10 +283,15 @@ describe('이미지 단계가 대기열 입구에 넘기는 태그 — 단계의
   // 작업을 받지 않는 것도 입구의 일이다
   test('원소의 꼴은 단계가 보지 않는다 — ObjectId · 태그 문서 · 빈 원소 · 꼴이 틀린 값도 온 그대로, 온 순서대로 넘어간다', async () => {
     const stepTags = [oid('0e'), { _id: T.shared, name: '프로젝트' }, null, 'not-an-id', Object.create(null)];
+    // 원소의 내용을 미리 적어 둔다 — 넘어간 원소가 같은 객체라는 것만으로는 그 사이에 내용이 고쳐진 것을 알 수 없다
+    const contents = () => stepTags.map((element) => JSON.stringify(element));
+    const before = contents();
     const run = await runPipeline({ userId: READER, projectId: P.shared, steps: [WB_IMAGE], stepInputs: { tags: stepTags } });
     expect(run.status).toBe('completed');
     expect(handed()).toHaveLength(6);
     stepTags.forEach((element, at) => expect(handed()[at]).toBe(element));
+    expect(contents()).toEqual(before);
+    expect(before[1]).toBe(JSON.stringify({ _id: T.shared, name: '프로젝트' }));
     expect(String(handed()[5])).toBe(T.shared);
     // 넘기는 목록은 새 목록이다 — 정의에서 읽은 단계의 목록을 고치지 않는다
     expect(handed()).not.toBe(stepTags);
@@ -311,9 +316,12 @@ describe('이미지 단계가 대기열 입구에 넘기는 태그 — 단계의
     expect(Tag.find).not.toHaveBeenCalled();
   });
 
-  test('단계에 적힌 태그가 목록이 아니면 프로젝트 태그만 넘어간다. 프로젝트가 없으면 빈 목록이다', async () => {
+  test('단계에 적힌 태그가 목록이 아니면 프로젝트 태그만 넘어간다. 프로젝트의 태그가 없으면 단계의 태그만 넘어간다', async () => {
     await runPipeline({ userId: READER, projectId: P.shared, steps: [WB_IMAGE], stepInputs: { tags: T.readerOwn } });
     expect(handedTags()).toEqual([T.shared]);
+    jest.clearAllMocks();
+    await runPipeline({ userId: READER, projectId: P.gone, steps: [WB_IMAGE], stepInputs: { tags: [T.readerOwn] } });
+    expect(handedTags()).toEqual([T.readerOwn]);
     jest.clearAllMocks();
     await runPipeline({ userId: READER, projectId: P.gone, steps: [WB_IMAGE] });
     expect(handedTags()).toEqual([]);

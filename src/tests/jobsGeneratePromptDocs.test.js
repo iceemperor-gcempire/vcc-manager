@@ -59,7 +59,7 @@ const PROJECT_ID = hex('f1');
 const PROJECT_TAG = hex('0a');
 const OWNER_WORLDVIEW_TAG = hex('0b');
 const DOC = {
-  ownerPrivate: hex('d1'), ownerPrivateSp: hex('d2'), ownerLinked: hex('d3'), readerOwn: hex('d4'), readerOwnSp: hex('d5'), adminOwn: hex('d6'), gone: hex('d9'),
+  ownerPrivate: hex('d1'), ownerPrivateSp: hex('d2'), ownerLinked: hex('d3'), readerOwn: hex('d4'), readerOwnSp: hex('d5'), adminOwn: hex('d6'), adminOwnSp: hex('d7'), gone: hex('d9'),
 };
 
 // 표식 — 본문이 어디까지 갔는지 이것으로 센다
@@ -69,6 +69,7 @@ const OWNER_LINKED = 'CANARY_OWNER_PROJECT_WORLDVIEW';
 const READER_OWN = 'CANARY_READER_OWN_DOC';
 const READER_OWN_SP = 'CANARY_READER_OWN_SYSTEM_PROMPT';
 const ADMIN_OWN = 'CANARY_ADMIN_OWN_DOC';
+const ADMIN_OWN_SP = 'CANARY_ADMIN_OWN_SYSTEM_PROMPT';
 
 const textWorkboard = () => ({
   _id: TEXT_WB_ID,
@@ -193,18 +194,29 @@ describe('요청이 식별자로 고른 문서 — 요청한 사람의 문서로
     UploadedText.docs.push({ _id: DOC.adminOwn, userId: ADMIN, title: '관리자 메모', content: ADMIN_OWN, tags: [] });
     const res = await generatePrompt({ projectId: PROJECT_ID, contextDocIds: [DOC.ownerPrivate, DOC.adminOwn], systemPromptDocId: DOC.ownerPrivateSp });
     expect(res.status).toBe(200);
-    expect(sentText()).toContain(ADMIN_OWN);
     for (const text of [sentText(), savedText()]) {
+      expect(text).toContain(ADMIN_OWN);
       expect(text).not.toContain(OWNER_PRIVATE);
       expect(text).not.toContain(OWNER_PRIVATE_SP);
     }
     expect(ConversationJob.create.mock.calls[0][0].workboardSystemPrompt).toBe('판의 기본 지침');
+    expect(ConversationJob.create.mock.calls[0][0].worldviewContext).toContain(ADMIN_OWN);
     const bodyReads = [...UploadedText.find.mock.calls, ...UploadedText.findOne.mock.calls]
       .map((c) => c[0]).filter((f) => f.userId !== undefined);
     expect(bodyReads.length).toBe(2);
     for (const filter of bodyReads) expect(filter.userId).toEqual({ $in: [ADMIN] });
     // 대화의 주인도 관리자 자신이다
     expect(String(ConversationJob.create.mock.calls[0][0].userId)).toBe(ADMIN);
+
+    // 관리자 자신의 지침 문서도 다른 사람의 것과 같이 쓰인다 — 관리자라고 요청자 범위의 조회가 달라지지 않는다
+    UploadedText.docs.push({ _id: DOC.adminOwnSp, userId: ADMIN, title: '관리자 지침', content: ADMIN_OWN_SP, tags: [] });
+    jest.clearAllMocks();
+    const own = await generatePrompt({ projectId: PROJECT_ID, contextDocIds: [DOC.adminOwn], systemPromptDocId: DOC.adminOwnSp });
+    expect(own.status).toBe(200);
+    for (const text of [sentText(), savedText()]) {
+      expect(text).toContain(ADMIN_OWN);
+      expect(text).toContain(ADMIN_OWN_SP);
+    }
   });
 });
 

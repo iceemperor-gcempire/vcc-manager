@@ -11,6 +11,10 @@
  *
  * 문서 · 프로젝트 · 사용자 · 실행 기록은 조회 조건을 평가하는 메모리 모델이고, 판정 규칙(middleware/auth · middleware/projectAccess ·
  * services/containerDocAccess)은 실물이다. 본문에는 표식 문자열을 넣고, 그 표식이 LLM 호출과 저장되는 대화에 실리는지로 본다.
+ *
+ * 공유를 푸는 것은 저장소의 문서를 **새 객체로 갈아 끼워** 흉내 낸다. 메모리 모델은 읽어 간 쪽에 저장된 객체를 그대로 주므로, 제자리에서
+ * 고치면 앞 작업에서 읽은 값을 붙들고 있는 코드도 바뀐 값을 보게 된다 — 다시 읽는지를 가리지 못한다. 실제 DB 에서는 읽어 간 값이
+ * 그대로 남는다.
  */
 const express = require('express');
 const request = require('supertest');
@@ -66,6 +70,7 @@ const READER = hex('c3');       // 공유 그룹의 독자 — 실행한 사람
 const GROUP = hex('e5');        // 프로젝트를 공유받은 그룹
 const BOARD_GROUP = hex('e6');  // 작업판을 쓸 수 있는 그룹 (프로젝트 공유와 따로 본다)
 const PROJECT = hex('f1');
+const OTHER_PROJECT = hex('f2');   // 실행한 사람 자신의 프로젝트 — 읽을 수 있다
 const PIPELINE = hex('f5');
 const RUN = hex('f7');
 const DOC = { ownerContext: hex('d1'), ownerSystem: hex('d2'), readerContext: hex('d3') };
@@ -128,8 +133,9 @@ const startWorkerJob = (data = { runId: RUN, fromStep: 0 }) => processPipelineRu
 // LLM 에 넘어간 메시지와 저장되는 대화를 통째로 글로 — 표식이 어느 칸에 있든 잡힌다
 const sentText = (call = 0) => JSON.stringify(openAIChatService.complete.mock.calls[call][2]);
 const savedText = (call = 0) => JSON.stringify(ConversationJob.create.mock.calls[call][0]);
-const revokeSharing = () => { Project.docs[0].allowedGroupIds = []; };
-const leaveGroup = () => { User.docs.find((user) => user._id === READER).groupIds = [BOARD_GROUP]; };
+const replaceDoc = (Model, id, change) => { Model.docs = Model.docs.map((doc) => (doc._id === id ? { ...doc, ...change } : doc)); };
+const revokeSharing = () => replaceDoc(Project, PROJECT, { allowedGroupIds: [] });
+const leaveGroup = () => replaceDoc(User, READER, { groupIds: [BOARD_GROUP] });
 
 describe('워커 작업 — 시작할 때 실행한 사람의 프로젝트 접근을 다시 본다', () => {
   test('프로젝트를 읽을 수 있는 독자의 실행에는 주인이 정의에 걸어 둔 문서가 실린다 (#923)', async () => {
@@ -159,15 +165,23 @@ describe('워커 작업 — 시작할 때 실행한 사람의 프로젝트 접�
     for (const filter of bodyReads) expect(filter.userId).toEqual({ $in: [READER] });
   });
 
-  test('같은 실행이라도 워커 작업마다 새로 판정한다 — 앞 작업에서 실렸던 문서가 공유가 풀린 뒤의 작업에는 실리지 않는다', async () => {
+  // 프로젝트도 실행한 사람도 작업마다 새로 읽는다 — 앞 작업에서 읽은 값을 다음 작업이 물려받지 않는다
+  test.each([
+    ['프로젝트의 공유가 풀리면', revokeSharing],
+    ['실행한 사람이 공유 그룹에서 빠지면', leaveGroup],
+  ])('같은 실행이라도 워커 작업마다 새로 판정한다 — 앞 작업 뒤에 %s 다음 작업에는 주인의 문서가 실리지 않는다', async (name, revoke) => {
     await startWorkerJob();
-    expect(sentText(0)).toContain(OWNER_CONTEXT);
-    revokeSharing();
+    for (const canary of [OWNER_CONTEXT, OWNER_SYSTEM]) {
+      expect(sentText(0)).toContain(canary);
+      expect(savedText(0)).toContain(canary);
+    }
+    revoke();
     await startWorkerJob({ runId: RUN, fromStep: 0 });
     expect(openAIChatService.complete).toHaveBeenCalledTimes(2);
-    expect(sentText(1)).not.toContain(OWNER_CONTEXT);
-    expect(sentText(1)).not.toContain(OWNER_SYSTEM);
-    expect(savedText(1)).not.toContain(OWNER_CONTEXT);
+    for (const canary of [OWNER_CONTEXT, OWNER_SYSTEM]) {
+      expect(sentText(1)).not.toContain(canary);
+      expect(savedText(1)).not.toContain(canary);
+    }
     expect(sentText(1)).toContain(READER_CONTEXT);
   });
 
@@ -202,5 +216,18 @@ describe('재시도 요청 — 프로젝트를 읽을 수 있을 때만 대기�
     expect(theRun().save).not.toHaveBeenCalled();
     expect([theRun().status, theRun().triggerCount]).toEqual(['failed', 1]);
     expect(openAIChatService.complete).not.toHaveBeenCalled();
+  });
+
+  // 실행은 주소에 적힌 프로젝트 안에서만 찾는다 — 읽을 수 있는 다른 프로젝트의 주소로 돌아 들어오지 못한다
+  test('읽을 수 있는 다른 프로젝트의 주소로는 그 실행을 재시도하지 못한다', async () => {
+    Project.docs.push({ _id: OTHER_PROJECT, userId: READER, isPublic: false, allowedGroupIds: [] });
+    const viaOther = () => request(app).post(`/api/projects/${OTHER_PROJECT}/pipeline-runs/${RUN}/retry`).send({});
+    for (const revoke of [() => {}, revokeSharing]) {
+      revoke();
+      const res = await viaOther();
+      expect(res.status).toBe(404);
+      expect(mockQueued).toEqual([]);
+      expect(theRun().save).not.toHaveBeenCalled();
+    }
   });
 });

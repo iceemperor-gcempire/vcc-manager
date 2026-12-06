@@ -146,8 +146,10 @@ describe('가져온 문서의 태그 — 가져오는 사람의 태그이고, �
     expect(made.map((fields) => fields.name).sort()).toEqual([BUILTIN_TAG_NAMES.WORLDVIEW, '가져온 것', '새 분류'].sort());
     expect(made.map((fields) => String(fields.userId))).toEqual([IMPORTER, IMPORTER, IMPORTER]);
     expect(made.filter((fields) => fields.isProjectTag).map((fields) => fields.name)).toEqual(['가져온 것']);
-    // 저장된 태그로 봐도 같다 — 있던 태그(메모)에도 표시가 붙지 않는다
+    // 가져오기가 끝난 뒤의 태그로 봐도 같다 — 있던 태그(메모)에도 표시가 붙지 않고, 만든 뒤에 주인이 바뀐 태그도 없다
+    // (메모리 모델은 스키마의 기본값을 채우지 않는다 — 표시를 적지 않은 태그는 칸이 없다)
     expect(Tag.docs.filter((tag) => tag.isProjectTag).map((tag) => tag.name)).toEqual(['가져온 것']);
+    expect(Tag.docs.filter((tag) => String(tag.userId) !== IMPORTER).map((tag) => tag.name)).toEqual(['남의 분류']);
     expect(String(Project.docs[0].tagId)).toBe(idOf(tagNamed('가져온 것')));
   });
 

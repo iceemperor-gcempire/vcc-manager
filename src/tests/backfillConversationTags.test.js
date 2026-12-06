@@ -206,12 +206,17 @@ describe('찾은 뒤에 달라진 대화는 건드리지 않는다', () => {
 });
 
 describe('이 이관은 기동을 멈추지 않는다 — 어디서 실패하든 던지지 않고 한 줄 남긴다', () => {
+  // 조회는 만들다 던질 수도(저장된 식별자의 꼴이 틀려 조건을 만들지 못한다), 기다리는 동안 거부될 수도(연결이 끊긴다) 있다 — 둘 다 받는다
+  const throwsAtOnce = () => { throw new Error('읽기 실패'); };
+  const rejectsLater = () => ({ select: () => ({ lean: () => Promise.reject(new Error('읽기 실패')) }) });
   test.each([
-    ['대화를 읽지 못한다', () => ConversationJob.find],
-    ['프로젝트를 읽지 못한다 (저장된 식별자의 꼴이 틀려 조건을 만들지 못하는 경우 등)', () => Project.find],
-  ])('%s → 던지지 않고, 아무것도 쓰지 않는다', async (name, pick) => {
+    ['대화를 읽지 못한다 (조회를 만들다 던진다)', () => ConversationJob.find, throwsAtOnce],
+    ['대화를 읽지 못한다 (기다리는 동안 거부된다)', () => ConversationJob.find, rejectsLater],
+    ['프로젝트를 읽지 못한다 (조회를 만들다 던진다)', () => Project.find, throwsAtOnce],
+    ['프로젝트를 읽지 못한다 (기다리는 동안 거부된다)', () => Project.find, rejectsLater],
+  ])('%s → 던지지 않고, 아무것도 쓰지 않는다', async (name, pick, fail) => {
     ConversationJob.docs = [conv('11', READER, P.shared), conv('12', OWNER, P.priv)];
-    pick().mockImplementationOnce(() => { throw new Error('읽기 실패'); });
+    pick().mockImplementationOnce(fail);
     await expect(backfillConversationTags()).resolves.toBeUndefined();
     expect(ConversationJob.docs.map((doc) => doc.tags)).toEqual([[], []]);
     expect(ConversationJob.updateMany).not.toHaveBeenCalled();
