@@ -139,6 +139,31 @@ describe('submitGenerationRequest — 통과', () => {
     expect(recordReferenceImages).not.toHaveBeenCalled();
   });
 
+  // 태그를 푸는 일(거르기 · 꼴 보기)은 대기열에 넣는 자리가 한다 (#1428) — 여기서는 받은 목록을 손대지 않고 넘겨야 그 자리가 본다
+  test('요청의 태그 목록은 그대로 대기열에 넣는 자리로 넘긴다 — 꼴이 틀린 원소도 빼거나 고치지 않는다', async () => {
+    // 보낸 목록과 기대하는 목록을 따로 만든다 — 같은 배열을 가리키면 코드가 그 배열을 고쳐도(순서를 뒤집는 등) 함께 바뀌어 같아 보인다
+    const sent = () => ['aaaaaaaaaaaaaaaaaaaaaaaa', 'not-a-tag-id', { _id: 'bbbbbbbbbbbbbbbbbbbbbbbb', name: 'x' }, null, 'AAAAAAAAAAAAAAAAAAAAAAAA', 7];
+    await submitGenerationRequest({ user, body: { workboardId: 'wb-1', prompt: 'p', tags: sent() } });
+    expect(addImageGenerationJob).toHaveBeenCalledTimes(1);
+    expect(addImageGenerationJob.mock.calls[0][2].tags).toEqual(sent());
+  });
+
+  test.each([['없음', undefined], ['null', null], ['글', 'aaaaaaaaaaaaaaaaaaaaaaaa'], ['객체', { 0: 'aaaaaaaaaaaaaaaaaaaaaaaa' }], ['숫자', 7]])(
+    '목록이 아닌 태그 값(%s)은 빈 목록으로 넘긴다', async (name, tags) => {
+      await submitGenerationRequest({ user, body: { workboardId: 'wb-1', prompt: 'p', tags } });
+      expect(addImageGenerationJob.mock.calls[0][2].tags).toEqual([]);
+    });
+
+  test('대기열에 넣는 자리가 태그 값의 꼴을 받지 않으면 검증 실패(400)로 돌려준다 (#1428) — 채팅 도구도 검증 실패로 다룬다', async () => {
+    const { TagShapeError } = require('../services/tagAccess');
+    addImageGenerationJob.mockRejectedValueOnce(new TagShapeError());
+    const e = await rejection({ workboardId: 'wb-1', prompt: 'p', tags: ['not-a-tag-id'] });
+    expect(e).toBeInstanceOf(GenerationRequestError);
+    expect(e.status).toBe(400);
+    expect(e.message).toBe('태그 값의 형식이 올바르지 않습니다');
+    expect(recordReferenceImages).not.toHaveBeenCalled();
+  });
+
   test('큐 등록 실패 같은 그 밖의 오류는 GenerationRequestError 가 아니다 (라우트가 예전처럼 400 으로 답한다)', async () => {
     addImageGenerationJob.mockRejectedValueOnce(new Error('queue down'));
     const e = await rejection({ workboardId: 'wb-1', prompt: 'p' });

@@ -3,7 +3,8 @@ const { logError } = require('../utils/logError');
 const router = express.Router();
 const { reverseSignedUrl } = require('../utils/signedUrl');
 const PromptData = require('../models/PromptData');
-const Tag = require('../models/Tag');
+const { incrementTagCounts, applyTagCountChange } = require('../utils/tagUsage');
+const { usableTagIds, resolveTagChange, TagShapeError } = require('../services/tagAccess');
 const { escapeRegex } = require('../utils/escapeRegex');
 const { requireAuth } = require('../middleware/auth');
 
@@ -75,7 +76,8 @@ router.post('/', requireAuth, async (req, res) => {
       return res.status(400).json({ success: false, message: '이름과 프롬프트는 필수입니다' });
     }
     
-    const newTags = Array.isArray(tags) ? tags : [];
+    // 달 수 있는 태그만 단다 (#1428)
+    const newTags = await usableTagIds(req.user, tags, 'prompt data');
 
     // Reverse signed URL back to /uploads/... path for DB storage
     if (representativeImage && representativeImage.url) {
@@ -95,17 +97,13 @@ router.post('/', requireAuth, async (req, res) => {
     
     await promptData.save();
     
-    if (newTags.length > 0) {
-      await Tag.updateMany(
-        { _id: { $in: newTags } },
-        { $inc: { usageCount: 1 } }
-      );
-    }
+    await incrementTagCounts(newTags);
     
     await promptData.populate('tags');
     
     res.status(201).json({ success: true, data: { promptData } });
   } catch (error) {
+    if (error instanceof TagShapeError) return res.status(400).json({ success: false, message: error.message });
     logError(`Create prompt data error:`, error);
     res.status(500).json({ success: false, message: '프롬프트 데이터 생성 실패' });
   }
@@ -137,26 +135,10 @@ router.put('/:id', requireAuth, async (req, res) => {
     if (seed !== undefined) promptData.seed = seed;
     
     if (tags !== undefined) {
-      const newTags = Array.isArray(tags) ? tags : [];
-      const oldTags = promptData.tags.map(t => t.toString());
-      
-      const addedTags = newTags.filter(t => !oldTags.includes(t));
-      const removedTags = oldTags.filter(t => !newTags.includes(t));
-      
-      if (addedTags.length > 0) {
-        await Tag.updateMany(
-          { _id: { $in: addedTags } },
-          { $inc: { usageCount: 1 } }
-        );
-      }
-      if (removedTags.length > 0) {
-        await Tag.updateMany(
-          { _id: { $in: removedTags } },
-          { $inc: { usageCount: -1 } }
-        );
-      }
-      
-      promptData.tags = newTags;
+      // 새로 다는 태그만 확인하고, 풀려 나온 값만 문서에 쓴다 (#1428)
+      const change = await resolveTagChange(req.user, promptData.tags, tags, 'prompt data tags');
+      await applyTagCountChange(change);
+      promptData.tags = change.next;
     }
     
     await promptData.save();
@@ -164,6 +146,7 @@ router.put('/:id', requireAuth, async (req, res) => {
     
     res.json({ success: true, data: { promptData } });
   } catch (error) {
+    if (error instanceof TagShapeError) return res.status(400).json({ success: false, message: error.message });
     logError(`Update prompt data error:`, error);
     res.status(500).json({ success: false, message: '프롬프트 데이터 수정 실패' });
   }
@@ -181,12 +164,7 @@ router.delete('/:id', requireAuth, async (req, res) => {
     }
 
     // 태그 사용 카운트 감소
-    if (promptData.tags && promptData.tags.length > 0) {
-      await Tag.updateMany(
-        { _id: { $in: promptData.tags } },
-        { $inc: { usageCount: -1 } }
-      );
-    }
+    await applyTagCountChange({ removed: promptData.tags || [] });
 
     res.json({ success: true, message: '프롬프트 데이터가 삭제되었습니다' });
   } catch (error) {

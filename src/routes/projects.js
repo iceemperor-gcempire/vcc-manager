@@ -21,6 +21,7 @@ const { validateBody, projectCreateSchema, projectUpdateSchema } = require('../u
 const { WORKBOARD_EXPORT_VERSION, APP_VERSION, buildWorkboardExportEntry } = require('../utils/workboardExport');
 const { normalizePromptEnhance } = require('../utils/promptEnhance');
 const { removeTagFromAllItems } = require('../services/tagCleanup');
+const { usableTagIds } = require('../services/tagAccess');
 const { isBuiltinTagName } = require('../services/deletionGuards');
 const historyService = require('../services/historyService');
 const router = express.Router();
@@ -874,7 +875,8 @@ router.post('/import', requireAdmin, async (req, res) => {
         userId: req.user._id,
         title: doc.title || '',
         content: doc.content || '',
-        tags: docTagIds,
+        // 가져오는 사람의 태그다 (방금 만든 프로젝트 태그 + 이름으로 찾았거나 만든 분류 태그). 다른 자리와 같은 곳을 지난다 (#1428)
+        tags: await usableTagIds(req.user, docTagIds, 'project import document'),
       });
       created.docs.push(newDoc);
     }

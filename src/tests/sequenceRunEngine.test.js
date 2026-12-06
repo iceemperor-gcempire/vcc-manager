@@ -38,7 +38,6 @@ jest.mock('../services/containerDocAccess', () => {
   return {
     createSequenceDocSource: jest.fn(() => makeSource('sequence')),
     createProjectDocSource: jest.fn(() => makeSource('project')),
-    resolveProjectTag: jest.fn(() => null),
   };
 });
 jest.mock('../services/attachmentOwnership', () => ({

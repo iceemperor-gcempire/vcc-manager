@@ -43,6 +43,9 @@ const { deleteMediaFilesFor } = require('../services/mediaFileCleanup');
 const { discardJobResults } = require('../services/jobDeletionService');
 
 const STORES = [GeneratedImage, GeneratedVideo, GeneratedAudio];
+// 태그 식별자는 실제 꼴(24글자 16진)이다 — 횟수를 내리는 곳은 식별자만 센다 (#1428)
+const T1 = 'a1'.repeat(12);
+const T2 = 'a2'.repeat(12);
 const ids = (store) => store.docs.map((d) => d._id);
 const fresh = (over) => ({ jobId: 'job-1', userId: 'u1', tags: [], createdAt: at(5), updatedAt: at(5), ...over });
 const OWNER = { userId: 'u1', now: NOW };
@@ -61,12 +64,12 @@ beforeEach(() => {
   jest.clearAllMocks();
   jest.spyOn(console, 'log').mockImplementation(() => {});
   GeneratedImage.docs = [
-    fresh({ _id: 'img-1', tags: ['t1', 't2'] }),
-    fresh({ _id: 'img-2', tags: ['t1'] }),
+    fresh({ _id: 'img-1', tags: [T1, T2] }),
+    fresh({ _id: 'img-2', tags: [T1] }),
     fresh({ _id: 'img-other-run' }),                              // 같은 작업의 것이지만 이번에 넘겨받지 않았다
-    fresh({ _id: 'img-x', jobId: 'job-2', tags: ['t1'] }),        // 다른 작업의 것
+    fresh({ _id: 'img-x', jobId: 'job-2', tags: [T1] }),        // 다른 작업의 것
   ];
-  GeneratedVideo.docs = [fresh({ _id: 'vid-1', tags: ['t2'] }), fresh({ _id: 'vid-x', jobId: 'job-2' })];
+  GeneratedVideo.docs = [fresh({ _id: 'vid-1', tags: [T2] }), fresh({ _id: 'vid-x', jobId: 'job-2' })];
   GeneratedAudio.docs = [fresh({ _id: 'aud-1' })];
 });
 afterEach(() => console.log.mockRestore());
@@ -146,7 +149,7 @@ describe('discardJobResults — 이 작업이 방금 만들었고 아무도 손�
   });
 
   test('찾은 뒤 지우기 전에 사용자가 손댄 결과는 남기고, 그 태그 횟수는 내리지 않는다', async () => {
-    GeneratedImage.docs = [fresh({ _id: 'img-a', tags: ['t1'] }), fresh({ _id: 'img-b', tags: ['t1'] })];
+    GeneratedImage.docs = [fresh({ _id: 'img-a', tags: [T1] }), fresh({ _id: 'img-b', tags: [T1] })];
     deleteMediaFilesFor.mockImplementationOnce(async () => {
       GeneratedImage.docs.find((d) => d._id === 'img-b').updatedAt = new Date(NOW);   // 그 사이 사용자가 고침
       return {};
@@ -154,7 +157,7 @@ describe('discardJobResults — 이 작업이 방금 만들었고 아무도 손�
     const r = await discardJobResults('job-1', { images: ['img-a', 'img-b'] }, OWNER);
     expect(r).toEqual({ deleted: 1, kept: 1 });
     expect(ids(GeneratedImage)).toEqual(['img-b']);
-    expect(tagDeltas()).toEqual({ t1: -1 });
+    expect(tagDeltas()).toEqual({ [T1]: -1 });
   });
 
   test('파일을 먼저 지우고 문서를 지운다 (문서를 먼저 지우면 파일 경로를 잃는다)', async () => {
@@ -162,8 +165,13 @@ describe('discardJobResults — 이 작업이 방금 만들었고 아무도 손�
     deleteMediaFilesFor.mockImplementationOnce(async () => { order.push('files'); return {}; });
     const real = GeneratedImage.deleteMany.getMockImplementation();
     GeneratedImage.deleteMany.mockImplementationOnce(async (f) => { order.push('docs'); return real(f); });
+    const realUpdate = Tag.updateOne.getMockImplementation();
     Tag.updateOne.mockImplementation(async () => { order.push('tags'); return {}; });
-    await discardJobResults('job-1', { images: ['img-1'] }, OWNER);
+    try {
+      await discardJobResults('job-1', { images: ['img-1'] }, OWNER);
+    } finally {
+      Tag.updateOne.mockImplementation(realUpdate);   // 다음 테스트로 넘어가지 않게 — clearAllMocks 는 바꿔 끼운 구현을 되돌리지 않는다
+    }
     expect(order.slice(0, 2)).toEqual(['files', 'docs']);
     expect(order.indexOf('tags')).toBeGreaterThan(order.indexOf('docs'));
   });
@@ -178,13 +186,20 @@ describe('discardJobResults — 이 작업이 방금 만들었고 아무도 손�
 
   test('태그 횟수는 실제로 지운 문서에 붙은 만큼만 내린다', async () => {
     await discardJobResults('job-1', { images: ['img-1', 'img-2', 'img-x'], videos: ['vid-1'] }, OWNER);
-    expect(tagDeltas()).toEqual({ t1: -2, t2: -2 });   // img-x(다른 작업)의 t1 은 세지 않는다
+    expect(tagDeltas()).toEqual({ [T1]: -2, [T2]: -2 });   // img-x(다른 작업)의 태그는 세지 않는다
   });
 
   test('한 문서에 같은 태그가 두 번 있어도 한 번만 내린다', async () => {
-    GeneratedImage.docs = [fresh({ _id: 'img-d', tags: ['t1', 't1'] })];
+    GeneratedImage.docs = [fresh({ _id: 'img-d', tags: [T1, T1] })];
     await discardJobResults('job-1', { images: ['img-d'] }, OWNER);
-    expect(tagDeltas()).toEqual({ t1: -1 });
+    expect(tagDeltas()).toEqual({ [T1]: -1 });
+  });
+
+  // 스키마는 태그 목록의 빈 원소를 저장한다 (tagStoredShape.test.js) — 그런 결과물도 버릴 수 있고, 식별자만 센다
+  test('태그 목록에 빈 원소가 있어도 지우고, 횟수는 식별자만 내린다', async () => {
+    GeneratedImage.docs = [fresh({ _id: 'img-n', tags: [null, T1, undefined] }), fresh({ _id: 'img-m', tags: [null] })];
+    expect(await discardJobResults('job-1', { images: ['img-n', 'img-m'] }, OWNER)).toEqual({ deleted: 2, kept: 0 });
+    expect(tagDeltas()).toEqual({ [T1]: -1 });
   });
 
   test('문서 id 대신 문서를 넘겨도 같다', async () => {

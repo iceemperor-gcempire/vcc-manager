@@ -7,10 +7,27 @@ const nextId = () => (++mockSeq).toString(16).padStart(24, '0');
 const comparable = (v) => (v instanceof Date ? v.getTime() : v && v._id ? String(v._id) : v === undefined || v === null ? v : typeof v === 'number' || typeof v === 'boolean' ? v : String(v));
 const getPath = (doc, path) => path.split('.').reduce((o, k) => (o === undefined || o === null ? undefined : o[k]), doc);
 
+const isOperators = (cond) => !!cond && typeof cond === 'object' && !(cond instanceof Date) && !Array.isArray(cond) && Object.keys(cond).some((k) => k.startsWith('$'));
+
 function matchValue(value, cond) {
-  if (cond && typeof cond === 'object' && !(cond instanceof Date) && Object.keys(cond).some((k) => k.startsWith('$'))) {
+  // 배열 칸은 Mongo 처럼 "원소 가운데 하나라도 맞으면" 맞는다 (tags: X, allowedGroupIds: { $in: [...] }). 부정 연산자는 "어느 원소도"
+  if (Array.isArray(value)) {
+    if (isOperators(cond)) {
+      return Object.entries(cond).every(([op, arg]) => {
+        if (op === '$exists') return Boolean(arg);            // 칸이 있다
+        if (op === '$size') return value.length === arg;
+        if (op === '$all') return arg.every((want) => value.some((el) => comparable(el) === comparable(want)));
+        if (op === '$nin' || op === '$ne') return value.every((el) => matchValue(el, { [op]: arg }));
+        return value.some((el) => matchValue(el, { [op]: arg }));
+      });
+    }
+    return value.some((el) => comparable(el) === comparable(cond));
+  }
+  if (isOperators(cond)) {
     if ('$regex' in cond) return new RegExp(cond.$regex, cond.$options || '').test(String(value ?? ''));
     return Object.entries(cond).every(([op, arg]) => {
+      if (op === '$exists') return (value !== undefined) === Boolean(arg);
+      if (op === '$size') return false;   // 배열이 아닌 칸은 $size 에 맞지 않는다
       const v = comparable(value);
       if (op === '$in') return arg.map(comparable).includes(v);
       if (op === '$nin') return !arg.map(comparable).includes(v);
@@ -19,6 +36,7 @@ function matchValue(value, cond) {
       if (op === '$lt') return v < comparable(arg);
       if (op === '$lte') return v <= comparable(arg);
       if (op === '$gte') return v >= comparable(arg);
+      if (op === '$all') return false;   // 배열이 아닌 칸은 $all 에 맞지 않는다
       throw new Error(`memoryModel: 모르는 연산자 ${op}`);
     });
   }
@@ -28,11 +46,24 @@ const matches = (doc, filter = {}) => Object.entries(filter).every(([path, cond]
   ? cond.some((alt) => matches(doc, alt))
   : matchValue(getPath(doc, path), cond)));
 
+// select 에 적은 칸만 남기는 함수 — 'a b' · '-a' · ['a'] · { a: 1 }. 점으로 이은 경로는 맨 위 칸을 통째로 남긴다
+function projector(spec) {
+  const names = typeof spec === 'string' ? spec.split(/\s+/).filter(Boolean)
+    : Array.isArray(spec) ? spec
+    : Object.entries(spec || {}).map(([key, on]) => (on ? key : `-${key}`));
+  const dropped = names.filter((name) => name.startsWith('-')).map((name) => name.slice(1));
+  const kept = names.filter((name) => !name.startsWith('-')).map((name) => name.replace(/^\+/, '').split('.')[0]);
+  if (kept.length === 0) return (doc) => Object.fromEntries(Object.entries(doc).filter(([key]) => !dropped.includes(key)));
+  return (doc) => Object.fromEntries(Object.entries(doc).filter(([key]) => (key === '_id' ? !dropped.includes('_id') : kept.includes(key))));
+}
+
 function query(run) {
-  const state = { sort: null, limit: null };
+  const state = { sort: null, limit: null, lean: false, project: null };
   const q = {
-    select: () => q,
-    lean: () => q,
+    // lean() 과 함께 쓰인 select 는 실제처럼 고른 칸만 돌려준다 (#1428) — 고르지 않은 칸을 읽는 코드를 테스트가 놓치지 않게.
+    // lean 이 아니면 저장된 문서 객체를 그대로 준다: 받은 문서를 고쳐 저장하는 코드가 같은 객체를 써야 한다
+    select: (spec) => { state.project = spec ? projector(spec) : null; return q; },
+    lean: () => { state.lean = true; return q; },
     populate: () => q,
     sort: (spec) => { state.sort = spec; return q; },
     limit: (n) => { state.limit = n; return q; },
@@ -48,7 +79,8 @@ function query(run) {
           return 0;
         });
       }
-      return state.limit ? rows.slice(0, state.limit) : rows;
+      if (state.limit) rows = rows.slice(0, state.limit);
+      return state.lean && state.project ? rows.map(state.project) : rows;
     },
     distinct: async (field) => [...new Set((await q.exec()).map((d) => getPath(d, field)))],
     then: (ok, fail) => q.exec().then(ok, fail),
@@ -96,6 +128,7 @@ function mockModel(modelName, { uniqueKey } = {}) {
     for (const d of hits) {
       Object.assign(d, update.$set || {});
       for (const key of Object.keys(update.$unset || {})) delete d[key];
+      for (const [key, by] of Object.entries(update.$inc || {})) d[key] = (d[key] || 0) + by;
     }
     return { modifiedCount: hits.length };
   });

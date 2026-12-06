@@ -42,16 +42,6 @@ const tagSchema = new mongoose.Schema({
 tagSchema.index({ userId: 1, name: 1 }, { unique: true });
 tagSchema.index({ userId: 1, usageCount: -1 });
 
-tagSchema.methods.incrementUsage = function() {
-  this.usageCount += 1;
-  return this.save();
-};
-
-tagSchema.methods.decrementUsage = function() {
-  if (this.usageCount > 0) {
-    this.usageCount -= 1;
-  }
-  return this.save();
-};
+// 사용 횟수(usageCount)를 바꾸는 코드는 utils/tagUsage.js 에만 둔다 (#1428) — 여기에 메서드로 두지 않는다
 
 module.exports = mongoose.model('Tag', tagSchema);
