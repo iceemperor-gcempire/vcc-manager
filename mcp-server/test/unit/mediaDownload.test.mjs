@@ -25,10 +25,16 @@ function setup(transport) {
   const server = { tool: (name, ...rest) => { tools[name] = rest[rest.length - 1]; } };
   const apiRequest = async (path, options) => {
     calls.push([path, options]);
-    if (path.endsWith('/download')) return { buffer: Buffer.from('bytes') };
+    // 파일은 POST 로 물었을 때만 준다. 조회는 GET(옵션 없음)이어야 한다 — 메서드가 바뀌면 여기서 깨진다
+    if (path.endsWith('/download')) {
+      assert.equal(options?.method, 'POST');
+      return { buffer: Buffer.from('bytes') };
+    }
+    assert.equal(options, undefined);
     const key = path.includes('/videos/') ? 'video' : path.includes('/audios/') ? 'audio' : 'image';
     const name = KINDS.find((k) => k[2] === key)[3];
-    return { [key]: { originalName: name, size: 5, url: `/api/files/x/${name}?expires=1&sig=s` } };
+    // 조회가 알려 주는 크기(99)와 실제로 받은 파일의 크기(5)를 다르게 둔다 — 어느 쪽을 돌려주는지 가린다
+    return { [key]: { originalName: name, size: 99, url: `/api/files/x/${name}?expires=1&sig=s` } };
   };
   registerMediaTools(server, apiRequest, { transport });
   return { download: tools.download_result, calls };
@@ -54,7 +60,7 @@ for (const [mediaType, segment, , filename] of KINDS) {
       ]);
       const body = JSON.parse(result.content[0].text);
       assert.equal(body.responseType, 'file');
-      assert.equal(body.size, 5);
+      assert.equal(body.size, 5);   // 받은 파일의 크기 (조회가 알려 준 99 가 아니다)
       assert.equal((await readFile(join(dir, filename))).toString(), 'bytes');
     } finally {
       await rm(dir, { recursive: true, force: true });
@@ -67,8 +73,10 @@ test('http · 기준 주소 없음 — 이미지는 POST …/download 로 받아
     const { download, calls } = setup('http');
     const result = await download({ mediaId: ID, mediaType: 'image' });
     assert.deepEqual(calls.map((c) => c[0]), [`/images/generated/${ID}`, `/images/generated/${ID}/download`]);
+    assert.equal(calls[0][1], undefined);
     assert.deepEqual(calls[1][1], { method: 'POST', responseType: 'buffer' });
     assert.equal(result.content.find((c) => c.type === 'image').data, Buffer.from('bytes').toString('base64'));
+    assert.equal(JSON.parse(result.content.find((c) => c.type === 'text').text).size, 5);
   });
 });
 
@@ -77,8 +85,10 @@ test('http · 기준 주소 없음 — 영상 · 오디오는 파일을 받지 �
     for (const mediaType of ['video', 'audio']) {
       const { download, calls } = setup('http');
       const result = await download({ mediaId: ID, mediaType });
-      assert.equal(calls.length, 1);
-      assert.equal(JSON.parse(result.content[0].text).responseType, 'metadata');
+      assert.deepEqual(calls, [[`/images/${mediaType === 'video' ? 'videos' : 'audios'}/${ID}`, undefined]]);
+      const body = JSON.parse(result.content[0].text);
+      assert.equal(body.responseType, 'metadata');
+      assert.equal(body.size, 99);   // 파일을 받지 않았으니 조회가 알려 준 크기다
     }
   });
 });
@@ -87,7 +97,7 @@ test('http · 기준 주소 있음 — 파일을 받지 않고 서명 주소를 
   await withBaseUrl('https://vcc.example.com', async () => {
     const { download, calls } = setup('http');
     const result = await download({ mediaId: ID, mediaType: 'video' });
-    assert.equal(calls.length, 1);
+    assert.deepEqual(calls, [[`/images/videos/${ID}`, undefined]]);
     const body = JSON.parse(result.content[0].text);
     assert.equal(body.responseType, 'signedUrl');
     assert.equal(body.signedUrl, 'https://vcc.example.com/api/files/x/a.mp4?expires=1&sig=s');
