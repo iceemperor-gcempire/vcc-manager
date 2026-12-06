@@ -66,7 +66,8 @@ async function submitGenerationRequest({ user, body }) {
     throw new GenerationRequestError(400, 'Missing required fields: workboardId, prompt');
   }
 
-  // 실행할 수 있는 판인가 (#198 · #1431) — 있는가 · 접근 그룹 · 판의 활성 · 서버의 활성. 아래 검사들은 판정을 통과한 판만 읽는다
+  // 실행할 수 있는 판인가 (#198 · #1431) — 있는가 · 접근 그룹 · 판의 활성 · 서버의 활성. 아래 검사들은 판정을 통과한 판만 읽는다.
+  // 이 뒤로 판의 식별자는 요청이 보낸 값(workboardId)이 아니라 판정이 돌려준 문서의 것(wb._id)을 쓴다
   const { workboard: wb, block } = await loadWorkboard(user, workboardId, 'run');
   if (block) {
     const { status, message } = refusalOf(block, RUN_REFUSALS);
@@ -150,7 +151,7 @@ async function submitGenerationRequest({ user, body }) {
   }
 
   console.log(`🔍 Extracted fields: ${logFields({
-    workboardId,
+    workboardId: wb._id,
     promptLength: prompt?.length,
     aiModel,
     imageSize,
@@ -189,7 +190,7 @@ async function submitGenerationRequest({ user, body }) {
   // 허용 소유자도 함께 넘긴다 (#1422) — 대기열에 넣는 자리와 워커가 같은 범위로 다시 확인한다
   let job;
   try {
-    job = await addImageGenerationJob(user._id, workboardId, queued, { attachmentOwnerIds: attachmentOwners });
+    job = await addImageGenerationJob(user._id, wb._id, queued, { attachmentOwnerIds: attachmentOwners });
   } catch (error) {
     // 대기열에 넣는 자리의 첨부 거절도 검증 실패다 (위의 확인 뒤에 첨부가 지워진 경우 등) — 호출자(라우트 · 채팅 도구)가 검증 실패로 다루게 한다
     if (error instanceof AttachmentRefusedError) {
