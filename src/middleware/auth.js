@@ -1,7 +1,7 @@
 const jwt = require('jsonwebtoken');
 const RevokedToken = require('../models/RevokedToken');
 const crypto = require('crypto');
-const { isMcpKeyAllowed } = require('../constants/apiKeyScopes');
+const { isMcpKeyAllowed, isMcpRouteWithBadId } = require('../constants/apiKeyScopes');
 const rateLimit = require('express-rate-limit');
 const User = require('../models/User');
 const ApiKey = require('../models/ApiKey');
@@ -314,6 +314,14 @@ const verifyApiKey = async (req, res, next) => {
 const enforceApiKeyScope = (req, res, next) => {
   if (req.authMethod !== 'apikey' || req.apiKeyScope !== 'mcp') return next();
   if (isMcpKeyAllowed(req.method, req.path)) return next();
+  // 허용된 주소와 꼴은 같은데 식별자 자리가 식별자가 아니다 (#1420) — 잘못 적은 id 이거나, 같은 깊이의 다른 주소다.
+  // 어느 쪽이든 이 키로는 열리지 않는다(403). 다만 도구를 쓰는 쪽이 엉뚱하게 다른 키를 찾지 않도록, 고칠 것이 식별자라고 알려 준다
+  if (isMcpRouteWithBadId(req.method, req.path)) {
+    return res.status(403).json({
+      success: false,
+      message: '이 키(MCP 용)로 쓸 수 있는 주소가 아닙니다. 주소의 식별자 자리에는 id(24자리 16진수)가 와야 합니다 — 목록 조회로 얻은 id 값을 그대로 쓰세요.',
+    });
+  }
   return res.status(403).json({
     success: false,
     message: '이 키는 MCP 용이라 이 작업에 쓸 수 없습니다. 필요하면 API 용 키를 발급하세요.',

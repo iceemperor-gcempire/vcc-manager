@@ -51,7 +51,7 @@ VCC Manager 의 REST API 엔드포인트 목록. 모든 요청의 기본 URL 은
 | `POST` | `/apikeys` | API Key 발급 (사용자당 최대 10개). body `{ name, scope }` — `scope` 는 `api`(범용, 기본) 또는 `mcp`(MCP 전용) | Yes |
 | `DELETE` | `/apikeys/:id` | API Key 폐기 | Yes |
 
-**키 용도** (#995) — MCP 키(`vccm_` 로 시작)는 MCP 도구가 쓰는 요청만 허용된다: 작업판 조회, 생성(`POST /jobs/generate`), 작업 조회(`/jobs/my`, `/jobs/:id`), 결과 조회(`/images/generated|videos|audios/:id`), 이미지 업로드, 프로젝트·파이프라인 조회와 실행. 그 밖의 요청은 `403 이 키는 MCP 용이라 이 작업에 쓸 수 없습니다` 가 난다. 범용 키(`vcc_`)는 계정의 API 전반을 쓴다. 관리자 계정의 범용 키는 구성물 삭제·백업 실행까지 되니 MCP 클라이언트에 넣지 않는다. 어떤 키로도 안 되는 작업은 위 인증 절.
+**키 용도** (#995) — MCP 키(`vccm_` 로 시작)는 MCP 도구가 쓰는 요청만 허용된다: 작업판 조회, 생성(`POST /jobs/generate`), 작업 조회(`/jobs/my`, `/jobs/:id`), 결과 조회(`/images/generated|videos|audios/:id`)와 내려받기(`POST …/:id/download`), 이미지 업로드, 프로젝트·파이프라인 조회와 실행. 그 밖의 요청은 `403 이 키는 MCP 용이라 이 작업에 쓸 수 없습니다` 가 난다. 주소의 `:id` 자리는 식별자(24자리 16진수)여야 한다 — 다른 글이면 `403` 이고, 문구가 식별자를 고치라고 알려 준다 (같은 깊이의 다른 주소, 예를 들어 `/workboards/favorites` 도 MCP 키로는 열리지 않는다). 범용 키(`vcc_`)는 계정의 API 전반을 쓴다. 관리자 계정의 범용 키는 구성물 삭제·백업 실행까지 되니 MCP 클라이언트에 넣지 않는다. 어떤 키로도 안 되는 작업은 위 인증 절.
 
 ## 서버 (Servers, v1.2.4+)
 
