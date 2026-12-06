@@ -353,6 +353,13 @@ describe('findStoredAttachmentMismatch — 보낸 값과 저장될 값에서 읽
     expect(sides(compare(asField, asReference, wb))).toEqual([`field:referenceImages:${MINE_UP}:sent`, `reference:referenceImages:${MINE_UP}:stored`]);
   });
 
+  test('이름이 같은 칸이 종류만 달라도 종류마다 따로 견준다 — 종류마다 찾는 문서가 다르다', () => {
+    const wb = { additionalInputFields: [{ name: 'clip', type: 'video' }, { name: 'clip', type: 'audio' }] };
+    // 보낸 값에서는 영상 칸으로만, 저장될 값에서는 오디오 칸으로만 읽힌다 (칸 이름 · 순서 · 개수는 같다)
+    const differ = compare({ additionalParams: { clip: { videoId: MINE_UP } } }, { additionalParams: { clip: { audioId: MINE_UP } } }, wb);
+    expect(differ.map(({ field, type, side }) => `${field}:${type}:${side}`)).toEqual(['clip:video:sent', 'clip:audio:stored']);
+  });
+
   test('첨부 칸이 아닌 칸은 견주지 않는다', () => {
     expect(compare({ additionalParams: { steps: 20 }, note: 'a' }, { additionalParams: { steps: 30 } })).toEqual([]);
   });

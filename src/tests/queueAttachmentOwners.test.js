@@ -125,6 +125,32 @@ const enqueue = (inputData, marker, fields) => {
   return queueService.addImageGenerationJob(ME, BOARD_ID, inputData, marker);
 };
 
+const REF_FIELD = { name: 'referenceImages', label: '참조 이미지 칸', type: 'image' };
+const END_FIELD = { name: 'end_image', label: '끝 이미지', type: 'image' };
+// 읽히는 그대로 — 읽는 쪽 · 칸 · 종류 · id 를 읽는 순서대로. 줄이거나 다시 세우지 않는다 (같은 것이 두 번 읽히면 두 번 나온다)
+const readsOf = (fields, input) => collectAttachmentRefs({ additionalInputFields: fields }, input).map((ref) => [ref.reader, ref.field, ref.type, ref.id.toLowerCase()].join(':'));
+// 실제로 읽는 쪽에 넣어 본다 — 모델 서버로 가는 이미지 입력(참조 이미지 + 이미지 칸 전부)과 ComfyUI 로 올리는 칸별 파일
+const consumedFrom = async (fields, input, owners) => {
+  const { loadImageInputs, uploadImageFieldsToComfyUI, uploadVideoFieldsToComfyUI, uploadAudioFieldsToComfyUI } = queueService.attachmentReaders;
+  const modelImages = (await loadImageInputs(fields, input, owners)).map((image) => image.buffer.toString());
+  comfyUIService.uploadImage.mockClear();
+  const uploadedFields = {
+    image: Object.keys(await uploadImageFieldsToComfyUI('http://comfy.example.com', fields, input, owners)),
+    video: Object.keys(await uploadVideoFieldsToComfyUI('http://comfy.example.com', fields, input, owners)),
+    audio: Object.keys(await uploadAudioFieldsToComfyUI('http://comfy.example.com', fields, input, owners)),
+  };
+  const uploadedBodies = comfyUIService.uploadImage.mock.calls.map((call) => call[1].toString());
+  return { modelImages, uploadedFields, uploadedBodies };
+};
+const queuedOwners = () => mockQueue.added[0].data.attachmentOwnerIds;
+// 워커가 받는 값(대기열 직렬화를 지난 것)과 다시 읽어 온 작업 문서(저장 직렬화를 지난 것)
+const workerInput = () => JSON.parse(JSON.stringify(mockQueue.added[0].data.inputData));
+const reloaded = (doc) => {
+  const { BSON } = mongoose.mongo;
+  return ImageGenerationJob.hydrate(BSON.deserialize(BSON.serialize(doc.toObject()))).inputData;
+};
+const reloadedInput = () => reloaded(ImageGenerationJob.created[0]);
+
 describe('넣을 때 — 대기열에 들어갈 그 입력으로 다시 확인한다', () => {
   test('내 미디어면 들어가고, 허용 소유자(작업 주인)가 입력과 따로 실린다', async () => {
     await enqueue({ prompt: 'p', additionalParams: { start_image: { imageId: MINE.image }, ref_video: { videoId: MINE.video }, ref_audio: MINE.audio } });
@@ -199,31 +225,6 @@ describe('넣을 때 — 대기열에 들어갈 그 입력으로 다시 확인�
 // 작업 입력은 저장될 때 스키마에 맞춰 꼴이 바뀐다. 워커는 여기서 넣은 값을 읽고, 재시도 · 계속하기는 저장된 값을 읽는다 —
 // 두 값에서 읽히는 첨부가 다르면 확인한 것과 다른 것이 나중에 실행된다. 꼴마다 규칙을 두지 않고, 실제로 저장될 값과 견주어 다르면 받지 않는다
 describe('넣을 때 — 저장될 값에서 읽히는 첨부가 보낸 값과 같아야 한다', () => {
-  const REF_FIELD = { name: 'referenceImages', label: '참조 이미지 칸', type: 'image' };
-  const END_FIELD = { name: 'end_image', label: '끝 이미지', type: 'image' };
-  // 읽히는 그대로 — 읽는 쪽 · 칸 · 종류 · id 를 읽는 순서대로. 줄이거나 다시 세우지 않는다 (같은 것이 두 번 읽히면 두 번 나온다)
-  const readsOf = (fields, input) => collectAttachmentRefs({ additionalInputFields: fields }, input).map((ref) => [ref.reader, ref.field, ref.type, ref.id.toLowerCase()].join(':'));
-  // 실제로 읽는 쪽에 넣어 본다 — 모델 서버로 가는 이미지 입력(참조 이미지 + 이미지 칸 전부)과 ComfyUI 로 올리는 칸별 파일
-  const consumedFrom = async (fields, input, owners) => {
-    const { loadImageInputs, uploadImageFieldsToComfyUI, uploadVideoFieldsToComfyUI, uploadAudioFieldsToComfyUI } = queueService.attachmentReaders;
-    const modelImages = (await loadImageInputs(fields, input, owners)).map((image) => image.buffer.toString());
-    comfyUIService.uploadImage.mockClear();
-    const uploadedFields = {
-      image: Object.keys(await uploadImageFieldsToComfyUI('http://comfy.example.com', fields, input, owners)),
-      video: Object.keys(await uploadVideoFieldsToComfyUI('http://comfy.example.com', fields, input, owners)),
-      audio: Object.keys(await uploadAudioFieldsToComfyUI('http://comfy.example.com', fields, input, owners)),
-    };
-    const uploadedBodies = comfyUIService.uploadImage.mock.calls.map((call) => call[1].toString());
-    return { modelImages, uploadedFields, uploadedBodies };
-  };
-  const queuedOwners = () => mockQueue.added[0].data.attachmentOwnerIds;
-  // 워커가 받는 값(대기열 직렬화를 지난 것)과 다시 읽어 온 작업 문서(저장 직렬화를 지난 것)
-  const workerInput = () => JSON.parse(JSON.stringify(mockQueue.added[0].data.inputData));
-  const reloadedInput = () => {
-    const { BSON } = mongoose.mongo;
-    return ImageGenerationJob.hydrate(BSON.deserialize(BSON.serialize(ImageGenerationJob.created[0].toObject()))).inputData;
-  };
-
   test.each([
     ['배열이 아닌 객체 하나로', { imageId: MINE.image }],
     ['id 자리에 문서를 통째로', [{ imageId: { _id: MINE.image } }]],
@@ -407,6 +408,110 @@ describe('넣을 때 — 저장될 값에서 읽히는 첨부가 보낸 값과 �
     expect(accepted + refusedCount).toBe(cases.length);
     expect(accepted).toBeGreaterThan(20);
     expect(refusedCount).toBeGreaterThan(20);
+  });
+});
+
+// 작업 입력은 대기열(JSON)과 작업 문서(스키마 · BSON)를 지나고, 길마다 꼴이 달라질 수 있다 — 그러면 읽히는 자리도 달라질 수 있다.
+// 그 값들이 서로 같다는 데 기대지 않는다. 지키는 것은 하나다: **어느 값에서 읽히든, 읽는 자리의 조회가 허용 소유자 밖의 문서를 주지 않는다**
+describe('값이 어느 길을 지나든 — 허용 소유자 밖의 미디어는 나가지 않는다', () => {
+  const NAMED = { $ref: 'media', $id: 'x' };   // 저장 직렬화가 다른 종류의 값으로 읽는 꼴
+  // [이름, 판의 칸, 입력, 남의 것으로 넣었을 때 처음 · 다시 넣을 때 받는가]
+  const SHAPES = [
+    ['이름표가 붙은 꼴의 항목', FIELDS,
+      (ids) => ({ prompt: 'p', additionalParams: { start_image: { ...NAMED, imageId: ids.image }, ref_video: [{ ...NAMED, videoId: ids.video }], ref_audio: { ...NAMED, audioId: ids.audio } } }),
+      ['refused']],
+    ['이름표가 붙은 꼴의 additionalParams', FIELDS,
+      (ids) => ({ prompt: 'p', additionalParams: { ...NAMED, start_image: { imageId: ids.image }, ref_video: ids.video, ref_audio: [{ audioId: ids.audio }] } }),
+      ['refused']],
+    ['대기열에서 비는 값이 가리고 있는 최상위 값', FIELDS,
+      (ids) => ({ prompt: 'p', start_image: { imageId: ids.image }, ref_video: ids.video, ref_audio: { audioId: ids.audio }, additionalParams: { start_image: Infinity, ref_video: Infinity, ref_audio: Infinity } }),
+      ['accepted', 'accepted']],
+    ['같은 이름의 이미지 칸이 있는 판의 참조 이미지', [...FIELDS, REF_FIELD],
+      (ids) => ({ prompt: 'p', referenceImages: [{ imageId: ids.image }], additionalParams: { referenceImages: Infinity } }),
+      ['refused']],
+    ['서버가 덧붙이는 칸과 이름이 같은 첨부 칸', [...FIELDS, { name: 'userId', label: '칸 하나', type: 'image' }],
+      () => ({ prompt: 'p' }),
+      ['accepted', 'accepted']],
+    ['작업 문서의 속성과 이름이 같은 첨부 칸', [...FIELDS, { name: '_doc', label: '칸 둘', type: 'image' }, { name: '$__parent', label: '칸 셋', type: 'image' }],
+      () => ({ prompt: 'p' }),
+      ['accepted', 'refused']],
+  ];
+  // 미디어 저장소에 문서를 더한다 — 지우는 함수를 돌려준다
+  const added = [];
+  const putDoc = (docId, owner, body) => {
+    const file = path.join(dir, `extra-${added.length}-${docId}.bin`);
+    fs.writeFileSync(file, body);
+    mediaModels.__docs[`up-image:${docId}`] = { _id: docId, userId: owner, path: file, filename: path.basename(file), mimeType: 'application/octet-stream' };
+    added.push(`up-image:${docId}`);
+  };
+  afterEach(() => { for (const key of added.splice(0)) delete mediaModels.__docs[key]; });
+
+  const FIXTURES = ['my-image', 'my-video', 'my-audio', 'their-image', 'their-video', 'their-audio', 'owner-image', 'my-image-letters', 'under-user-id', 'under-job-id'];
+  /** 그 값을 읽는 쪽 넷에 넣었을 때 나가는 파일 (빈 이미지 칸을 채우는 흰 이미지는 뺀다) */
+  const sentFrom = async (fields, input, owners = [ME]) => {
+    const { modelImages, uploadedBodies } = await consumedFrom(fields, input, owners);
+    return [...modelImages, ...uploadedBodies].filter((body) => FIXTURES.includes(body));
+  };
+  /** 한 입력이 지나는 값들: 보낸 값 · 워커가 받는 값 · 다시 읽어 온 작업 문서 · 그것을 다시 넣었을 때 워커가 받는 값 */
+  const formsOf = (input, owner) => {
+    const doc = new ImageGenerationJob({ userId: ME, workboardId: BOARD_ID, inputData: input });
+    putDoc(String(doc._id), owner, 'under-job-id');
+    const stored = reloaded(doc);
+    return [input, JSON.parse(JSON.stringify({ ...input, userId: ME })), stored, JSON.parse(JSON.stringify({ ...stored, userId: ME }))];
+  };
+  const outcomeOf = (promise) => promise.then(() => 'accepted', (error) => {
+    expect(error).toBeInstanceOf(AttachmentRefusedError);
+    return 'refused';
+  });
+
+  test.each(SHAPES)('%s — 남의 미디어는 어느 값에서 읽혀도 나가지 않는다', async (name, fields, make, doors) => {
+    putDoc(ME, SOMEONE, 'under-user-id');
+    // 확인을 거치지 않고 대기열 · 작업 문서에 들어가 있다고 치고, 값마다 읽는 쪽에 넣는다
+    for (const form of formsOf(make(THEIRS), SOMEONE)) expect(await sentFrom(fields, form)).toEqual([]);
+
+    // 대기열에 넣는 자리를 실제로 지난다 — 받지 않거나, 받았다면 그 값들에서도 나가지 않는다
+    const seen = [await outcomeOf(enqueue(make(THEIRS), undefined, fields))];
+    if (seen[0] === 'accepted') {
+      const first = ImageGenerationJob.created[0];
+      putDoc(String(first._id), SOMEONE, 'under-job-id');
+      expect(await sentFrom(fields, workerInput(), queuedOwners())).toEqual([]);
+      expect(await sentFrom(fields, reloaded(first), queuedOwners())).toEqual([]);
+      // 재시도는 다시 읽어 온 작업 문서의 입력을 그대로 넣는다
+      mockQueue.added.length = 0;
+      ImageGenerationJob.created.length = 0;
+      seen.push(await outcomeOf(enqueue(reloaded(first), undefined, fields)));
+      if (seen[1] === 'accepted') {
+        expect(await sentFrom(fields, workerInput(), queuedOwners())).toEqual([]);
+        expect(await sentFrom(fields, reloadedInput(), queuedOwners())).toEqual([]);
+      } else {
+        expect(mockQueue.added).toHaveLength(0);
+      }
+    } else {
+      expect(mockQueue.added).toHaveLength(0);
+      expect(ImageGenerationJob.create).not.toHaveBeenCalled();
+    }
+    expect(seen).toEqual(doors);
+  });
+
+  // 위 검사가 "아무것도 읽히지 않아서" 통과하는 것이 아님을 본다 — 같은 꼴에 내 미디어를 넣으면 읽혀 나가는 값이 있다
+  test.each(SHAPES)('%s — 같은 꼴에 내 미디어를 넣으면 읽혀 나가는 값이 있다', async (name, fields, make) => {
+    putDoc(ME, ME, 'under-user-id');
+    const sent = [];
+    for (const form of formsOf(make(MINE), ME)) sent.push(...await sentFrom(fields, form));
+    expect(sent.length).toBeGreaterThan(0);
+    expect(sent.filter((body) => body.startsWith('their') || body === 'owner-image')).toEqual([]);
+  });
+
+  test('남의 미디어가 읽히게 된 값은 다시 넣을 때 받지 않는다', async () => {
+    const fields = [...FIELDS, { name: '_doc', label: '칸 둘', type: 'image' }];
+    await enqueue({ prompt: 'p' }, undefined, fields);
+    const first = ImageGenerationJob.created[0];
+    putDoc(String(first._id), SOMEONE, 'under-job-id');
+    mockQueue.added.length = 0;
+    const refused = await enqueue(reloaded(first), undefined, fields).catch((error) => error);
+    expect(refused).toBeInstanceOf(AttachmentRefusedError);
+    expect(refused.message).toBe('쓸 수 없는 첨부가 있습니다: 칸 둘');
+    expect(mockQueue.added).toHaveLength(0);
   });
 });
 
