@@ -39,10 +39,12 @@ function toolRoutes() {
       while ((e = entry.exec(src))) { found.add(`${methodOf(m[2])} ${toPattern(e[1])}`); entries += 1; }
       if (!entries) unknown.push(`${file}: spec.${m[1]} — 표에 경로가 없다`);
     }
-    // 3) 그 밖의 꼴은 읽어 내지 못한다
-    const every = /apiRequest\(\s*([^\s,)][^,)]{0,40})/g;
+    // 3) 그 밖의 꼴은 읽어 내지 못한다 — 경로를 조립해 넘기거나, 옵션(메서드)을 변수로 넘기는 호출
+    const every = /apiRequest\(/g;
+    const readable = /^\s*(?:([`'])\/[^`']+\1|spec\.\w+\([^)]*\))\s*(?:\)|,\s*\{)/;
     while ((m = every.exec(src))) {
-      if (!/^(['`]\/|spec\.\w+\()/.test(m[1])) unknown.push(`${file}: apiRequest(${m[1]}`);
+      const after = src.slice(m.index + m[0].length, m.index + m[0].length + 200);
+      if (!readable.test(after)) unknown.push(`${file}: apiRequest(${after.slice(0, 40).replace(/\s+/g, ' ')}`);
     }
   }
   return { found, unknown };
@@ -170,6 +172,28 @@ describe('MCP 키로 닿는 라우트는 허용 목록에 적힌 것과 정확�
     expect(allRoutes().length).toBeGreaterThan(150);
   });
 
+  // 아래 대조가 보는 것은 "라우터에 등록된 라우트"다. 그 밖의 방법으로 /api 요청에 답하는 자리가 생기면 대조에서 빠지므로,
+  // 그런 자리가 없다는 것도 함께 고정한다
+  test('대조가 읽지 못하는 방식으로 /api 요청에 답하는 곳이 없다', () => {
+    // 앱에 직접 단 /api 라우트
+    expect(server.match(/app\.(get|post|put|patch|delete|all)\(\s*['"`]\/api/g)).toBeNull();
+    // 용도 확인은 모든 라우터보다 먼저 걸려 있다
+    const scopeAt = server.indexOf("app.use('/api', enforceApiKeyScope);");
+    const firstRouter = Math.min(...[...server.matchAll(/app\.use\('\/api\/[^']*',\s*\w+Routes\);/g)].map((m) => m.index));
+    expect(scopeAt).toBeGreaterThan(0);
+    expect(scopeAt).toBeLessThan(firstRouter);
+    // 라우터 파일: 인자 처리기(router.param)와, 스스로 응답을 끝내는 미들웨어를 router.use 로 달지 않는다
+    const routesDir = path.join(__dirname, '../routes');
+    for (const file of fs.readdirSync(routesDir).filter((f) => f.endsWith('.js'))) {
+      const src = fs.readFileSync(path.join(routesDir, file), 'utf8');
+      expect(`${file}: ${/router\.param\(/.test(src)}`).toBe(`${file}: false`);
+      // router.use 는 이름 있는 미들웨어만 (인증 · 권한 확인). 그 자리에서 함수를 적어 응답하지 않는다
+      for (const use of src.match(/router\.use\([^\n]*/g) || []) {
+        expect(`${file}: ${use}`).toMatch(/router\.use\((?:'[^']*',\s*)?[A-Za-z_]\w*(?:\([^)]*\))?(?:,\s*[A-Za-z_]\w*(?:\([^)]*\))?)*\);/);
+      }
+    }
+  });
+
   test('모든 라우트에 대해: MCP 키로 통과 ⇔ 허용 목록에 그 라우트가 적혀 있다', () => {
     const listed = new Set(MCP_KEY_ALLOWED_ROUTES.map(([m, p]) => `${m} ${p}`));
     const wrong = allRoutes()
@@ -217,10 +241,10 @@ describe('enforceApiKeyScope', () => {
     expect(next).not.toHaveBeenCalled();
   });
 
-  test('MCP 키 + 허용된 주소인데 식별자 꼴이 아님 → 400 으로 식별자를 고치라고 알린다. 다음으로 안 넘김', () => {
+  test('MCP 키 + 허용된 주소인데 식별자 꼴이 아님 → 403 이고, 식별자를 고치라고 알린다. 다음으로 안 넘김', () => {
     for (const p of ['/workboards/favorites', '/workboards/install-status', '/jobs/not-an-id']) {
       const { next, res } = run({ authMethod: 'apikey', apiKeyScope: 'mcp', method: 'GET', path: p });
-      expect(res.status).toHaveBeenCalledWith(400);
+      expect(res.status).toHaveBeenCalledWith(403);
       expect(res.json.mock.calls[0][0].message).toMatch(/식별자/);
       expect(res.json.mock.calls[0][0].message).not.toMatch(/API 용 키/);
       expect(next).not.toHaveBeenCalled();
