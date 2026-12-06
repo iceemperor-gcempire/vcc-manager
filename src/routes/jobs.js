@@ -440,7 +440,7 @@ router.post('/generate-prompt', requireAuth, async (req, res) => {
     let model = resolvedModel;
 
     console.log(`Prompt generation request: ${logFields({
-      workboardId,
+      workboardId: workboard._id,
       model,
       temperature,
       serverId: server._id,

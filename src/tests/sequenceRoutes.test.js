@@ -471,6 +471,31 @@ describe('POST /api/sequence-runs — 실행 시작', () => {
       expect(checkedBoards[1]).toBe(passed[1]);
     });
 
+    // 정의에 적힌 식별자를 라우트가 따로 글로 바꿔 찾으면, 판정이 읽은 판과 첨부를 확인하는 판 · 기록되는 판이 갈린다
+    test.each([
+      ['ObjectId (저장된 정의의 꼴)', (id) => new (require('mongoose').Types.ObjectId)(id)],
+      ['문서 (판을 붙여 읽은 정의의 꼴)', (id) => ({ _id: id })],
+    ])('단계의 판은 판정에 물어 찾는다 — 정의의 식별자가 %s 여도 첨부 확인과 실행 기록이 판정이 읽은 판을 쓴다', async (_name, spell) => {
+      mockCurrentUser = member;
+      openWorkboards();
+      const definition = sequenceDoc();
+      definition.steps = definition.steps.map((step) => ({ ...step, workboardId: spell(step.workboardId) }));
+      Sequence.findById.mockReturnValue(chain(definition));
+      SequenceRun.create.mockImplementation(async (doc) => ({ _id: RUN, ...doc }));
+      const { findUnusableAttachments } = require('../services/attachmentOwnership');
+
+      const res = await request(app).post('/api/sequence-runs').send({ sequenceId: SEQ, inputs: { s1: { prompt: '고양이' } } });
+
+      expect(res.status).toBe(201);
+      expect(Workboard.find).toHaveBeenCalledWith({ _id: { $in: [WB_TEXT, WB_IMAGE] } });
+      const passed = await Workboard.find.mock.results[0].value;
+      // 입력이 있는 단계(첫 단계)의 첨부 확인에 넘긴 판은 판정이 읽은 그 문서다 — 찾지 못해 빈 값으로 넘기지 않는다
+      expect(findUnusableAttachments.mock.calls.map(([arg]) => arg.workboard)).toEqual([passed[0]]);
+      expect(findUnusableAttachments.mock.calls[0][0].workboard).toBe(passed[0]);
+      // 실행 기록에는 판정이 읽은 식별자를 적는다
+      expect(SequenceRun.create.mock.calls[0][0].steps.map((step) => step.workboardId)).toEqual([WB_TEXT, WB_IMAGE]);
+    });
+
     test('실행자 것이 아닌 첨부는 400 (#959)', async () => {
       mockCurrentUser = member;
       openWorkboards();
