@@ -1,4 +1,5 @@
 const mongoose = require('mongoose');
+const { signedAddressJSON } = require('../utils/mediaAddress');
 
 // 생성된 오디오 (#805) — GeneratedVideo 와 대칭.
 //
@@ -76,7 +77,10 @@ const generatedAudioSchema = new mongoose.Schema({
     default: 0
   }
 }, {
-  timestamps: true
+  timestamps: true,
+  // 응답 본문을 만드는 동안 글로 바뀔 때 `url` · `thumbnailUrl` 이 서명 주소로 나간다 (#1419, utils/mediaAddress).
+  // 문서 자체 · toObject() · lean() 조회 · 백업에는 저장된 경로 그대로다
+  toJSON: signedAddressJSON
 });
 
 // 내려받기 라우트(POST /images/audios/:id/download)가 부른다 — 이미지 · 영상 모델과 같은 메서드.
