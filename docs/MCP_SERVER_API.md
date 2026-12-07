@@ -381,12 +381,12 @@ base64 인코딩된 이미지를 VCC 서버에 업로드. 반환된 `imageId`를
 |------|------|
 | `id`, `name`, `description` | 파이프라인 메타 |
 | `steps[].index` | 단계 순서 |
-| `steps[].workboardId` / `workboardName` / `outputFormat` | 단계의 작업판. 이 키의 사용자가 지금 접근할 수 없는 판은 `workboardId` 만 실리고 이름 · 출력 종류가 없다. 지워진 판은 셋 다 없다 |
+| `steps[].workboardId` / `workboardName` / `outputFormat` | 단계의 작업판. 이 키의 사용자가 지금 접근할 수 없는 판은 `workboardId` 만 실리고 이름 · 출력 종류가 없다. 지워진 판은 `workboardId` 가 `null` 이고 이름 · 출력 종류가 없다 |
 | `steps[].autoInject` | 이전 결과 자동 주입 여부 |
 | `steps[].inputs` | 사전 입력 (customField name → value 매핑) |
 | `steps[].contextDocIds` | 컨텍스트 문서 ID 들 |
 | `steps[].systemPromptDocId` | 시스템 프롬프트 문서 ID |
-| `steps[].promptEnhance` | 이미지·영상 단계가 생성 전에 텍스트 판으로 프롬프트를 늘려 쓰는 설정 (#1212). `{ enabled, workboardId, workboardName, inputs, includeImages }`, 설정이 없으면 `null`. 접근할 수 없는 텍스트 판은 `workboardName` 이 없다 |
+| `steps[].promptEnhance` | 이미지·영상 단계가 생성 전에 텍스트 판으로 프롬프트를 늘려 쓰는 설정 (#1212). `{ enabled, workboardId, workboardName, inputs, includeImages }`, 설정이 없으면 `null`. 접근할 수 없는 텍스트 판은 `workboardName` 이 없다. 텍스트 판이 지워졌으면 설정이 없을 때처럼 `null` 이다 |
 | `steps[].note` | 사용자 메모 |
 
 ---
