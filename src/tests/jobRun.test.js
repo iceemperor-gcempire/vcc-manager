@@ -9,13 +9,14 @@
  *   3. 처리기가 받는 입력은 저장된 입력을 JSON 으로 바꾼 값에 문서 주인의 식별자를 붙인 것이다
  *   4. 넣는 쪽이 넘긴 값과 처리기가 받는 값의 차이를 견본의 표로 적어 둔다 — 스키마나 Mongoose 를 올려 저장되는 꼴이 달라지면 이 표가 깨진다.
  *      견본은 작업을 넣는 세 길(생성 요청 · 실행 루프의 생성 단계 · 재시도)이 만드는 입력의 꼴과, 스키마 · 저장 형식이 다듬는 그 밖의 꼴이다.
- *      세 길의 견본에서 달라지는 것은 둘이다: 없어진 입력의 칸이 빈 목록으로 생기고, 빈 `additionalParams` 가 빠진다. 그 견본으로 네 처리기를
- *      돌려, 그 둘이 모델 서버 · ComfyUI 로 보내는 값을 바꾸지 않는 것을 견준다. 그 밖의 꼴(값 안의 빈 객체 · 종류가 바뀌는 칸 등)은 처리기가
+ *      세 길의 견본 넷 가운데 재시도의 견본은 그대로이고, 나머지 셋에서 달라지는 것은 둘이다: 없어진 입력의 칸이 빈 목록으로 생기고, 빈
+ *      `additionalParams` 가 빠진다. 그 둘이 모델 서버 · ComfyUI 로 보내는 값을 바꾸지 않는 것은 입력 셋(생성 요청 · 입력 칸 값이 없는 생성
+ *      요청 · 실행 루프의 생성 단계)으로 네 처리기를 돌려 견준다. 그 밖의 꼴(값 안의 빈 객체 · 종류가 바뀌는 칸 등)은 처리기가
  *      받는 값을 바꾼다 — 표의 줄이 받는 값이다 (빠진 칸은 처리기에게 없는 칸이다)
  *   5. 넣은 작업이 워커를 지나 완료 기록까지 간다 — 결과물의 주인은 워커가 결과와 함께 돌려준 값이다. 워커가 읽는 문서는 시작 승인의
- *      조건부 갱신이 돌려준, 고친 뒤의 문서 전체다. 상태 전이는 모델이 정해 둔 칸만 적는다
- *   6. 소스의 구조: 대기열 항목에서 읽는 것은 작업의 식별자 하나, jobRun 의 함수를 부르는 자리(명세를 적는 함수는 대기열 입구, 읽는 함수는
- *      워커), 작업 문서에 쓰는 자리(작업 모델에 부르는 쓰기를 줄마다)
+ *      조건부 갱신이 돌려준, 고친 뒤의 문서 전체다. 상태 전이(갈 수 있는 상태 넷)는 모델이 정해 둔 칸만 적는다
+ *   6. 소스의 구조: 대기열 항목의 데이터에서 읽는 칸은 작업의 식별자 하나, jobRun 의 함수를 부르는 자리(명세를 적는 함수는 대기열 입구, 읽는
+ *      함수는 워커), 작업 모델을 쓰는 자리의 표(모델에 부른 호출은 인자까지, 채팅 탭의 파일은 부르는 이름만)
  *
  * 워커가 받는 값에서 읽히는 첨부 · 허용 소유자는 queueAttachmentOwners.test.js, 서버 연결과 실행 명세가 없는 작업은 queueJobData.test.js,
  * 응답으로 나갈 꼴에 그 칸이 없는 것은 jobStoredWorkflow.test.js 가 본다.
@@ -26,7 +27,8 @@
  * 실행 기록의 식별자와 이어 갈 단계 번호가 실린다.
  * 작업 문서에 쓰는 자리의 표가 읽는 것: 작업 모델을 담은 이름(`const 이름 = require('…/models/ImageGenerationJob')`)과 그 자리에서 불러온
  * 모델에 부른 호출, 모델을 값으로 넘기는 자리, 모델 파일의 경로를 글로 적은 자리, 모델 파일 안에서 `this` 에 부른 호출, 문서를 저장하는
- * 메서드를 부르는 호출, 작업 모델을 들이는 파일에서 `.save()` 를 받는 쪽의 이름. **못 보는 것**: 모델을 넘겨받은 쪽이 그 이름으로 하는 일
+ * 메서드의 이름과 그것을 부르는 호출(부르는 곳이 있는 메서드는 본문까지), 작업 모델을 들이는 파일에서 `.save()` 를 받는 쪽의 이름과 횟수.
+ * **못 보는 것**: 계산해 만든 이름, 모델을 넘겨받은 쪽이 그 이름으로 하는 일
  * (줄마다 주석에 적어 둔다), 문서로 읽은 작업을 다른 파일에 넘겨 거기서 고쳐 저장하는 것, 다른 문서에 붙여 읽은 작업(`populate`)을 고쳐
  * 저장하는 것. 채팅 탭의 파일(CHAT_FILES)은 다른 작업 줄기에서 고치는 중이라 줄을 고정하지 않고 부르는 이름만 적는다.
  */
@@ -159,6 +161,12 @@ describe('실행 명세 — 적은 글 그대로 읽힌다', () => {
     });
   });
 
+  test('빈 객체를 적은 글(`{}`)은 명세로 읽힌다 — 던지지 않고, 서버의 식별자 · 출력 종류 · 입력 칸 정의 · 허용 소유자가 없는 명세를 돌려준다', () => {
+    const spec = storedSpecOf(duck({ userId: USER, workflowData: '{"문서":1}', runSpec: '{}' }));
+    expect(spec).toEqual({ workboardData: { workflowData: '{"문서":1}' }, attachmentOwnerIds: undefined });
+    expect([spec.workboardData.serverId, spec.workboardData.outputFormat, spec.workboardData.additionalInputFields, spec.attachmentOwnerIds]).toEqual([undefined, undefined, undefined, undefined]);
+  });
+
   test.each([
     ['칸이 없다', undefined], ['null', null], ['수', 42], ['객체', { serverId: SERVER_ID }], ['목록', []],
     ['빈 글', ''], ['JSON 이 아닌 글', '{"serverId":'], ['목록을 적은 글', '[]'], ['null 을 적은 글', 'null'], ['글을 적은 글', '"text"'], ['수를 적은 글', '42'], ['false 를 적은 글', 'false'],
@@ -260,9 +268,9 @@ describe('넣는 쪽이 넘긴 값과 처리기가 받는 값', () => {
     expect(before.userId).toBe(USER);
   });
 
-  // 세 길의 견본에서 달라지는 둘(없어진 입력의 칸이 빈 목록으로 생긴다 · 빈 additionalParams 가 빠진다)이 처리기가 밖으로 보내는 값을
-  // 바꾸지 않는다 — 아래 세 입력으로, 넘긴 값으로 돌린 것과 처리기가 받는 값으로 돌린 것을 견준다
-  describe('세 길의 견본에서 달라지는 둘은 처리기가 밖으로 보내는 값을 바꾸지 않는다', () => {
+  // 위 견본에서 달라지는 둘(없어진 입력의 칸이 빈 목록으로 생긴다 · 빈 additionalParams 가 빠진다)이 처리기가 밖으로 보내는 값을
+  // 바꾸는지 본다 — 아래 세 입력으로, 넘긴 값으로 돌린 것과 처리기가 받는 값으로 돌린 것을 견준다
+  describe('달라지는 둘은 처리기가 밖으로 보내는 값을 바꾸지 않는다 — 입력 셋 · 처리기 넷에서', () => {
     const FIELDS = [
       { name: 'base_model', label: '모델', type: 'baseModel', defaultValue: 'gpt-test' },
       { name: 'image_size', label: '크기', type: 'select', defaultValue: '1024x1024' },
@@ -355,24 +363,39 @@ describe('넣은 작업이 워커를 지나 완료 기록까지 간다', () => {
       .toEqual([{ _id: String(job._id), status: { $in: ['pending'] } }, ['$set'], ['status', 'startedAt'], { new: true }]);
   });
 
-  // 상태 전이는 받은 값 가운데 모델이 정해 둔 칸만 적는다. 워커가 읽는 칸을 실어 보내도 작업 문서의 그 칸은 그대로다
-  test('상태를 바꾸며 함께 쓰는 값은 정해 둔 칸뿐이다 — 입력 · 판의 사본 · 주인 · 판의 식별자를 실어 보내도 적히지 않는다', async () => {
+  // 상태 전이는 받은 값 가운데 모델이 정해 둔 칸만 적는다. 워커가 읽는 칸을 실어 보내도 작업 문서의 그 칸은 그대로다 —
+  // 갈 수 있는 상태 넷(모델의 STATUS_FROM)에서 본다. 끝 상태는 걸린 시간을 적는 갱신을 한 번 더 한다 — 그 갱신이 적는 칸도 본다
+  const MOVES = [
+    // [갈 상태, 조건부 갱신이 적는 칸, 뒤따르는 갱신이 적는 칸, 적힌 진행률]
+    ['processing', ['status', 'startedAt', 'progress'], [], 5],
+    ['completed', ['status', 'completedAt', 'progress'], [['actualTime', 'startedAt']], 100],
+    ['failed', ['status', 'completedAt', 'progress'], [['actualTime', 'startedAt']], 5],
+    ['cancelled', ['status', 'progress'], [], 5],
+  ];
+  test('표의 갈 상태는 모델이 정해 둔 상태 전부다', () => {
+    expect(MOVES.map(([to]) => to).sort()).toEqual(Object.keys(ImageGenerationJob.STATUS_FROM).sort());
+  });
+  test.each(MOVES)('%s 로 바꾸며 함께 쓰는 값은 정해 둔 칸이다 — 입력 · 판의 사본 · 주인 · 판의 식별자를 실어 보내도 적히지 않는다', async (to, keys, followUps, progress) => {
     const job = await enqueue({ prompt: PROMPT, additionalParams: { steps: 20 }, tags: [] });
     const picked = (stored) => JSON.stringify([stored.inputData, stored.workflowData, stored.runSpec, String(stored.userId), String(stored.workboardId)]);
     const before = picked(ImageGenerationJob.storedRow(job._id));
     expect(before).toContain(PROMPT);
+    ImageGenerationJob.findOneAndUpdate.mockClear();
+    ImageGenerationJob.updateOne.mockClear();
 
-    const moved = await ImageGenerationJob.transitionStatus(job._id, 'processing', {
-      inputData: { prompt: '바꾼 프롬프트' }, workflowData: '{"바꾼":1}', runSpec: '{}', userId: OTHER, workboardId: OTHER, status: 'completed', progress: 5,
+    const moved = await ImageGenerationJob.transitionStatus(job._id, to, {
+      inputData: { prompt: '바꾼 프롬프트' }, workflowData: '{"바꾼":1}', runSpec: '{}', userId: OTHER, workboardId: OTHER, status: 'pending', progress: 5,
+      startedAt: new Date(0),
     });
     // 헛돌지 않게 — 전이는 실제로 일어났고, 정해 둔 칸(진행률)은 적혔다
-    expect([moved.status, moved.progress]).toEqual(['processing', 5]);
-    expect(Object.keys(ImageGenerationJob.findOneAndUpdate.mock.calls[0][1].$set)).toEqual(['status', 'startedAt', 'progress']);
+    expect([moved.status, moved.progress]).toEqual([to, progress]);
+    expect(ImageGenerationJob.findOneAndUpdate.mock.calls.map(([, update]) => [Object.keys(update), Object.keys(update.$set)])).toEqual([[['$set'], keys]]);
+    expect(ImageGenerationJob.updateOne.mock.calls.map(([, update]) => [Object.keys(update), Object.keys(update.$set)])).toEqual(followUps.map((fields) => [['$set'], fields]));
     expect(picked(ImageGenerationJob.storedRow(job._id))).toBe(before);
     expect(picked(moved.toObject())).toBe(before);
   });
 
-  // 저장 직전 확인을 지난 뒤에 지워지거나 취소된 작업 — 결과물을 버린다. 지워진 작업은 문서가 없고 대기열 항목에는 식별자뿐이라,
+  // 저장 직전 확인을 지난 뒤에 지워지거나 취소된 작업 — 결과물을 버린다. 지워진 작업은 문서가 없고 대기열 항목의 데이터에는 식별자뿐이라,
   // 버릴 결과물의 주인은 워커가 결과와 함께 돌려준 값이다
   test.each([
     ['지워졌다', (id) => ImageGenerationJob.drop(id)],
@@ -450,7 +473,7 @@ describe('소스의 구조', () => {
     });
   });
 
-  test('대기열 항목에서 읽는 것은 작업의 식별자 하나다', () => {
+  test('대기열 항목의 데이터(`data`)에서 읽는 칸은 작업의 식별자 하나다', () => {
     const code = read(QUEUE);
     const rows = [];
     traverse(ast(code), {
@@ -500,7 +523,8 @@ describe('소스의 구조', () => {
   });
 
   // ── 작업 문서에 쓰는 자리 ──
-  // 워커는 실행할 것을 작업 문서에서 읽는다. 그 문서에 쓰는 자리를 줄마다 적어 둔다 — 어느 문서의 어느 칸에 쓰는지가 줄에 보인다
+  // 워커는 실행할 것을 작업 문서에서 읽는다. 작업 모델을 쓰는 자리를 표로 적어 둔다 — 모델에 부른 호출은 인자까지 적는다
+  // (어느 문서의 어느 칸에 쓰는지가 그 줄에 보인다). 채팅 탭의 파일은 부르는 이름만 적는다
   const JOB_MODEL = 'src/models/ImageGenerationJob.js';
   const isJobModelPath = (text) => /(^|\/)models\/ImageGenerationJob(\.js)?$/.test(text || '');
   const isJobModelRequire = (node) => !!node && node.type === 'CallExpression' && node.callee.type === 'Identifier' && node.callee.name === 'require'
@@ -599,8 +623,23 @@ describe('소스의 구조', () => {
     });
     return rows;
   }
-  /** 한 파일에서 `.save()` 를 부르는 받는 쪽 — 겹치는 것은 하나로, 가나다순 */
-  const saveReceivers = (code) => [...new Set(methodCalls(code, ['save']).map((row) => row.slice(0, row.lastIndexOf('.save'))))].sort();
+  /** 한 파일에서 `.save()` 를 부르는 받는 쪽의 이름과 횟수 (`이름 ×횟수`, 이름순) */
+  const saveReceivers = (code) => {
+    const counts = new Map();
+    for (const row of methodCalls(code, ['save'])) { const who = row.slice(0, row.lastIndexOf('.save')); counts.set(who, (counts.get(who) || 0) + 1); }
+    return [...counts].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([who, count]) => `${who} ×${count}`);
+  };
+  /** 스키마의 methods 에 놓은 함수의 본문 (이름 → 한 줄로 편 글) */
+  function methodBodies(code) {
+    const bodies = {};
+    traverse(ast(code), {
+      AssignmentExpression(at) {
+        const { left, right } = at.node;
+        if (isMember(left) && isMember(left.object) && memberName(left.object) === 'methods' && right.body) bodies[memberName(left)] = flat(code, right.body);
+      },
+    });
+    return bodies;
+  }
   const bindsJobModel = (code) => {
     let found = false;
     traverse(ast(code), { CallExpression(at) { if (isJobModelRequire(at.node)) found = true; } });
@@ -641,7 +680,8 @@ describe('소스의 구조', () => {
     expect(ownCalls(model)).toEqual(['this.findOneAndUpdate(a, b, c)', 'this.save()']);
     expect(savingMethods(model)).toEqual(['bump']);
     expect(methodCalls('await job.bump(); await other?.bump(1); bump(); job.can();', ['bump'])).toEqual(['job.bump()', 'other?.bump(1)']);
-    expect(saveReceivers('await run.save(); await run.save(); await created.project.save(); save();')).toEqual(['created.project', 'run']);
+    expect(saveReceivers('await run.save(); await run.save(); await created.project.save(); save();')).toEqual(['created.project ×1', 'run ×2']);
+    expect(methodBodies(model)).toEqual({ bump: '{ this.n += 1; return this.save(); }', can: '{ return this.n < 3; }' });
   });
 
   // 워커가 읽는 칸의 이름이 나오는 세 줄 — 아래 두 테스트가 같이 쓴다
@@ -650,7 +690,7 @@ describe('소스의 구조', () => {
   const TAG_PULL_ROW = "경로를 글로 적는다: ['../models/ImageGenerationJob', 'userId', 'inputData.tags']";
   const namesWorkerFields = (row) => /inputData|workflowData|runSpec/.test(row.replace(/resolvedWorkflowData/g, ''));
 
-  test('작업 모델을 쓰는 자리 가운데 읽기 호출이 아닌 것은 정해져 있다 — 줄마다 어느 칸에 쓰는지가 보인다', () => {
+  test('작업 모델을 쓰는 자리 가운데 읽기 호출이 아닌 것의 표 — 모델에 부른 호출은 인자까지 적고, 채팅 탭의 파일은 부르는 이름만 적는다', () => {
     const { ours, chat } = jobTable(jobModelUses);
     // 줄이 생기면: 그 쓰기가 **대기 중인 작업의 입력 · 판의 사본 · 주인**을 바꾸는지부터 본다 — 워커는 그 값으로 실행한다.
     // 바꾼다면 표가 아니라 코드를 고친다: 입력을 바꾸는 일은 대기열 입구를 다시 지나는 새 작업으로 한다
@@ -660,7 +700,8 @@ describe('소스의 구조', () => {
         'ImageGenerationJob.updateOne({ _id: job._id }, { $set: { memo } })',   // 메모
         "ImageGenerationJob.transitionStatus(job._id, 'cancelled')",             // 취소 — 상태
       ],
-      // 백업 대상 표 — 백업이 읽고, 복원이 문서를 파일에 적힌 대로 통째로 되돌린다 (컬렉션을 비우고 넣는다)
+      // 백업 대상 표 — 백업이 읽고, 복원(restoreService)이 이 모델로 쓴다: 없는 문서는 넣고, 덮어쓰기 복원이면 같은 식별자의 문서에 백업의
+      // 칸을 적고, 완전 교체 복원이면 컬렉션을 비운 뒤 넣는다
       'src/services/backupCollections.js': ["넘긴다: { name: 'ImageGenerationJob', model: ImageGenerationJob }"],
       // 대화를 지울 때 그 대화에 걸린 작업에서 대화의 식별자를 거둔다
       'src/services/historyDeletion.js': ['ImageGenerationJob.updateMany({ conversationId: item._id, userId: item.userId }, { $unset: { conversationId: 1 } })'],
@@ -698,7 +739,8 @@ describe('소스의 구조', () => {
     });
   });
 
-  test('워커가 읽는 칸의 이름(inputData · workflowData · runSpec)이 나오는 줄은 셋이다 — 스키마로 바꿔 보는 줄 · 만드는 줄 · 태그를 떼는 줄', () => {
+  // 셋째 줄은 태그 정리가 모델과 칸의 경로를 적어 둔 표다. 그 경로로 하는 쓰기(`$pull`)는 requestIdsGuard.test.js 가 글로 고정한다
+  test('워커가 읽는 칸의 이름(inputData · workflowData · runSpec)이 나오는 줄은 셋이다 — 스키마로 바꿔 보는 줄 · 만드는 줄 · 태그 정리의 경로 표', () => {
     const { ours, chat } = jobTable(jobModelUses);
     const named = Object.entries(ours).flatMap(([file, rows]) => rows.filter(namesWorkerFields).map((row) => `${file} — ${row}`));
     expect(named).toEqual([`${QUEUE} — ${STORED_FORM_ROW}`, `${QUEUE} — ${CREATE_ROW}`, `src/services/tagCleanup.js — ${TAG_PULL_ROW}`]);
@@ -714,7 +756,7 @@ describe('소스의 구조', () => {
       // 상태 전이 — 조건부 갱신 하나. 고친 뒤의 문서를 통째로 돌려준다 (`{ new: true }`, 고르는 칸 없음): 워커는 이 문서에서 실행할 것을 읽는다
       'this.findOneAndUpdate({ _id: jobId, status: { $in: from } }, { $set: set }, { new: true })',
       'this.updateOne({ _id: doc._id }, { $set: extra })',   // 걸린 시간 · 비어 있던 시작 시각
-      'this.save()',   // updateStatus — 부르는 곳이 없다 (jobStatusAtomic.test.js)
+      'this.save()',   // updateStatus — 이름을 그대로 적어 부르는 호출이 아래 표에 없다
       'this.save()',   // incrementRetry
     ]);
     expect(savingMethods(model)).toEqual(['updateStatus', 'incrementRetry']);
@@ -723,26 +765,28 @@ describe('소스의 구조', () => {
       ours: { 'src/routes/jobs.js': ['job.incrementRetry()'] },   // 재시도 — 끝난 옛 작업의 재시도 횟수
       chat: {},
     });
+    // 부르는 곳이 있는 메서드의 본문 — 저장 전에 고치는 칸은 재시도 횟수다
+    expect(methodBodies(model).incrementRetry).toBe('{ this.retryCount += 1; return this.save(); }');
   });
 
-  test('작업 모델을 들이는 파일에서 `.save()` 를 부르는 받는 쪽 — 작업 문서를 읽어 고쳐 저장하는 자리가 없다', () => {
-    // 이름으로 본다 (그 변수에 무엇이 담겼는지는 읽지 못한다). 줄이 생기면: 저장하는 것이 작업 문서인지 본다 —
+  test('작업 모델을 들이는 파일에서 `.save()` 를 부르는 받는 쪽의 이름과 횟수 — 파일마다 적어 둔다', () => {
+    // 이름으로 본다 (그 변수에 무엇이 담겼는지는 읽지 못한다). 줄이 생기거나 횟수가 달라지면: 저장하는 것이 작업 문서인지 본다 —
     // 작업 문서의 칸은 위 표의 호출(정해 둔 칸만 적는 갱신)로 고친다. 읽어서 고쳐 저장하면 그 사이 다른 쪽이 쓴 값을 덮는다 (#1328)
     expect(jobTable(saveReceivers, bindsJobModel)).toEqual({
       ours: {
-        'src/routes/images.js': ['audio', 'image', 'uploadedAudio', 'uploadedImage', 'uploadedVideo', 'video'],   // 미디어 문서
-        'src/routes/jobs.js': ['conversation'],                                                                  // 글 작업의 대화
-        'src/routes/projects.js': ['created.project', 'project', 'tag'],
-        'src/routes/users.js': ['req.user', 'user'],
-        'src/routes/workboards.js': ['duplicatedWorkboard', 'existing', 'newWorkboard', 'workboard'],
-        'src/services/pipelineRunService.js': ['conversation', 'run'],                                           // 실행 기록 · 글 단계의 대화
-        'src/services/queueService.js': ['savedItem'],                                                           // 만든 결과물의 문서
+        'src/routes/images.js': ['audio ×1', 'image ×2', 'uploadedAudio ×1', 'uploadedImage ×1', 'uploadedVideo ×1', 'video ×1'],   // 미디어 문서
+        'src/routes/jobs.js': ['conversation ×4'],                                                                              // 글 작업의 대화
+        'src/routes/projects.js': ['created.project ×1', 'project ×4', 'tag ×1'],
+        'src/routes/users.js': ['req.user ×1', 'user ×1'],
+        'src/routes/workboards.js': ['duplicatedWorkboard ×1', 'existing ×1', 'newWorkboard ×1', 'workboard ×4'],
+        'src/services/pipelineRunService.js': ['conversation ×2', 'run ×7'],                                                    // 실행 기록 · 글 단계의 대화
+        'src/services/queueService.js': ['savedItem ×1'],                                                                       // 만든 결과물의 문서
       },
       chat: {},
     });
   });
 
-  test('집계로 쓰는 단계($out · $merge)를 적은 소스가 없다 — aggregate 를 읽기로 치는 근거', () => {
+  test('`$out` · `$merge` 라는 글이 든 소스 파일은 없다 — aggregate 를 읽기로 치는 근거 (계산해 만든 이름은 읽지 못한다)', () => {
     expect(sourceFiles().filter((file) => /\$(out|merge)\b/.test(read(file))).map(rel)).toEqual([]);
   });
 });

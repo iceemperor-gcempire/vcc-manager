@@ -140,7 +140,7 @@ const initializeQueues = async () => {
         onRefused: async (currentStatus) => {
           if (currentStatus !== 'cancelled' && currentStatus !== null) return;
           const { discardJobResults } = require('./jobDeletionService');
-          // 결과물의 주인은 워커가 결과와 함께 돌려준 값이다 — 대기열에는 작업의 식별자만 있고, 지워진 작업은 문서도 없다 (#1422)
+          // 결과물의 주인은 워커가 결과와 함께 돌려준 값이다 — 대기열 항목의 데이터에는 작업의 식별자만 있고, 지워진 작업은 문서도 없다 (#1422)
           await discardJobResults(
             job.data.jobId,
             { images: result.images, videos: result.videos, audios: result.audios },

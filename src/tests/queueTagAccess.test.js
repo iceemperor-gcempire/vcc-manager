@@ -134,7 +134,7 @@ const idStrings = (list) => [...list].map((tag) => {
   return String(tag);
 });
 const storedTags = () => idStrings(reloaded(ImageGenerationJob.created[0]).inputData.tags);
-// 워커가 받는 입력 — 방금 넣은 항목으로 워커를 실제로 돌려 본다. 워커는 그 값을 작업 문서에서 읽는다 (대기열 항목에는 식별자뿐이다)
+// 워커가 받는 입력 — 방금 넣은 항목으로 워커를 실제로 돌려 본다. 워커는 그 값을 작업 문서에서 읽는다 (대기열 항목의 데이터에는 식별자뿐이다)
 const workerInput = async () => {
   const data = JSON.parse(JSON.stringify(mockQueue.added[mockQueue.added.length - 1].data));   // 대기열 저장소를 지난 꼴
   expect(Object.keys(data)).toEqual(['jobId']);

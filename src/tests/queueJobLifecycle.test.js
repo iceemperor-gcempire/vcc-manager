@@ -245,7 +245,7 @@ describe('워커 이벤트 — 조건부 갱신으로만 쓴다 (#1328)', () => 
     let discard;
     beforeEach(() => { discard = jest.spyOn(jobDeletion, 'discardJobResults').mockResolvedValue({ deleted: 0 }); });
     afterEach(() => discard.mockRestore());
-    // 결과물의 주인은 워커가 결과와 함께 돌려준다 (#1422) — 대기열 항목에는 작업의 식별자만 있다
+    // 결과물의 주인은 워커가 결과와 함께 돌려준다 (#1422) — 대기열 항목의 데이터에는 작업의 식별자만 있다
     const result = { images: ['i1', 'i2'], videos: ['v1'], audios: [], userId: 'user-9' };
     const bullJob = { id: '7', data: { jobId: 'job-1' } };
 

@@ -226,7 +226,7 @@ imageGenerationJobSchema.statics.STATUS_FROM = STATUS_FROM;
 
 /**
  * @deprecated 상태를 바꾸는 데 쓰지 않는다 — 읽고-고치고-저장이라 다른 쪽이 쓴 상태를 덮어쓴다 (#1328).
- * 상태 전이는 `transitionStatus` 로 한다. 호출처가 생기면 `jobStatusAtomic.test.js` 가 실패한다.
+ * 상태 전이는 `transitionStatus` 로 한다. 이 메서드를 이름 그대로 적어 부르는 호출이 소스에 생기면 `jobStatusAtomic.test.js` 가 실패한다.
  */
 imageGenerationJobSchema.methods.updateStatus = function(status, data = {}) {
   // cancelled 는 종결 상태 — worker 의 active/completed/failed 이벤트가 덮어쓰지 않음 (#521)

@@ -140,7 +140,7 @@ describe('워커는 허용된 소유자의 미디어만 읽는다', () => {
     expect(worker.match(/await loadAttachmentDoc\('(image|video|audio)', \w+, owners\)/g)).toHaveLength(4);
   });
 
-  // 넣을 때 정한 범위는 작업 문서의 실행 명세에 적혀 있다 (#1422, services/jobRun) — 대기열 항목에는 작업의 식별자만 있다
+  // 넣을 때 정한 범위는 작업 문서의 실행 명세에 적혀 있다 (#1422, services/jobRun) — 대기열 항목의 데이터에는 작업의 식별자만 있다
   test('허용 소유자는 작업 문서에 적어 둔 실행 명세에서 읽고(입력이 아니다), 처리기에 넘긴다', () => {
     expect(worker).toMatch(/const \{ workboardData: queued, attachmentOwnerIds \} = storedSpecOf\(start\.job\);/);
     expect(worker).toMatch(/const attachmentOwners = resolveAttachmentOwners\(attachmentOwnerIds, inputData\.userId\);/);

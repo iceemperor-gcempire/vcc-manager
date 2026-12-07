@@ -7,7 +7,8 @@
  * - 실행할 때: 시작을 승인받으며 돌려받은 작업 문서에서 입력과 실행 명세를 읽고, 거기 적힌 식별자로 서버 문서를 읽어
  *   주소와 키를 같은 문서에서 함께 가져다 쓴다. 대기열 항목에 실려 온 다른 값은 읽지 않는다
  *
- * 작업 모델은 실제 스키마다 (setup/storedJobs) — 입구가 만든 문서가 저장 형식을 지나 워커에게 간다.
+ * 작업 모델도 jest.mock 으로 바꿔 끼운다 — 실제 스키마에 저장소만 흉내 낸 것이다 (setup/storedJobs): 입구가 만든 문서가 저장 형식을 지나
+ * 워커에게 간다.
  */
 const mockQueue = {
   handlers: {},
@@ -211,8 +212,8 @@ describe('실행할 때 — 작업 문서에서 읽고, 서버는 그 자리에�
     expect(geminiService.generateImage).not.toHaveBeenCalled();
   });
 
-  // 객체를 적은 글이면 명세로 읽는다 — 칸이 하나도 없어도. 그 명세에는 서버의 식별자가 없으니 위와 같은 자리에서 멈춘다
-  test('명세가 빈 객체(`{}`)면 서버 식별자가 없는 명세다 — 같은 고정 문구로 멈춘다', async () => {
+  // 빈 객체를 적은 글은 명세로 읽힌다 (jobRun.test.js 가 읽는 함수로 본다). 그 명세에는 서버의 식별자가 없다 — 여기서는 워커를 돌려 멈추는 문구를 본다
+  test("명세가 빈 객체를 적은 글(`{}`)인 작업 → '작업을 실행할 서버 정보를 찾을 수 없습니다' 로 멈춘다. 서버 문서를 읽지 않고 모델 서버를 부르지 않는다", async () => {
     const id = ImageGenerationJob.put({ spec: null, runSpec: '{}' });
     expect(ImageGenerationJob.storedRow(id).runSpec).toBe('{}');
     await expect(work(id)).rejects.toThrow('작업을 실행할 서버 정보를 찾을 수 없습니다');
