@@ -5,6 +5,8 @@
  *   - 관리자 전용이 아닌 응답에 그 문서를 실을 때는 **싣는 줄에서** 꼴 함수를 부른다 —
  *     `res.json({ workboards: boardCard(found) })` · `res.json({ workboard: shownTo(req.user, payload, boardDetail) })`.
  *     꼴 함수는 목록도 받는다 (`found.map(boardCard)` 로 쓰지 않는다 — 이 검사가 그 꼴을 알아보지 못한다)
+ *   - 꼴 함수는 넷이다 — `boardCard` · `boardDetail` · `serverStatus` · `guideLabel`. `shownTo(사용자, 값, 꼴)` 은 셋째 자리에
+ *     그 넷 가운데 하나를 적었을 때만 꼴을 거친 것으로 본다. `withoutStoredKey` 는 꼴이 아니다 (키만 뺀 문서다 — 관리자용)
  *   - 꼴 함수를 거치지 않고 그 문서에서 온 값이 응답에 실리는 자리는 아래 표에 사유와 함께 적힌 자리뿐이다
  *
  * **이 검사가 보는 것.** src/ 의 코드(테스트 제외)를 문법 트리로 읽는다. 응답을 보내는 호출(`.json(…)` · `.send(…)` · `.write(…)`)의
@@ -15,9 +17,17 @@
  *   - 즐겨찾기 목록의 `items`
  *   - 같은 파일에서, 위의 것을 부르는 함수를 부른 결과
  *   - 위의 값에서 만든 값 (그 이름이 나오는 식으로 채운 변수 · 그 이름을 대입한 변수)
- * 못 보는 것: 다른 파일의 함수가 돌려준 문서, 함수의 인자로 넘어온 문서, 다른 문서에 붙여 읽은 판(`populate`),
- * 계산해 만든 이름. 꼴 함수를 이름 그대로 풀어 가져오지 않은 호출은 꼴 함수로 알아보지 못해 표에 줄이 생긴다.
- * 실행해 보는 검사가 아니다 — 무엇이 실리는지는 responseShapeRoutes.test.js 와 길마다의 테스트가 본다.
+ * **못 보는 것** — 아래 꼴로 쓰면 이 검사를 지나친다. 그렇게 쓰지 않는다 (문서는 모델 · 판정 파일에서 읽어 변수에 담고,
+ * 응답은 그 라우트의 처리기에서 `res.json(…)` 으로 보낸다):
+ *   - 다른 파일의 함수가 돌려준 문서, 함수의 인자로 넘어온 문서, 다른 문서에 붙여 읽은 판(`populate`), 계산해 만든 이름
+ *   - 모델을 다른 이름에 다시 담거나(별칭) 다른 파일이 다시 내보낸 것
+ *   - 객체의 칸에 넣은 값(`body.extra = found`) — 변수에 담거나 대입한 것만 따라간다
+ *   - 콜백 · 이어 부른 then 이 받은 문서, 응답을 대신 보내 주는 함수, 요청 · 응답 객체에 실어 둔 값(`res.locals`)
+ *   - `res.json` 을 다른 이름에 담아 부른 것, `res.end(JSON.stringify(…))`
+ *   - 꼴 함수에 무엇을 넘겼는지 (꼴 함수는 무엇을 받든 꼴에 적힌 칸만 내보낸다 — 넘긴 값은 보지 않는다)
+ * 꼴 함수를 이름 그대로 풀어 가져오지 않은 호출은 꼴 함수로 알아보지 못해 표에 줄이 생긴다.
+ * 실행해 보는 검사가 아니다 — 무엇이 실리는지는 responseShapeRoutes.test.js 가 응답 본문 전체를 견주어 본다
+ * (판 · 서버 · 가이드를 싣는 응답을 새로 만들면 그 테스트에 길을 더한다).
  *
  * **채팅 탭의 파일**(CHAT_FILES)은 다른 작업 줄기에서 고치는 중이다. 줄을 고정하지 않고 그런 자리가 있는지만 적는다.
  *
@@ -39,8 +49,10 @@ const FAVORITES = 'src/services/favorites.js';
 const AUTH = 'src/middleware/auth.js';
 const CHAT_FILES = ['src/routes/chat.js', 'src/services/chatService.js', 'src/services/chatTools.js', 'src/services/generationParams.js'];
 
-// 꼴 함수 — 이 호출의 인자 안은 보지 않는다
-const VIEWS = ['boardCard', 'boardDetail', 'serverStatus', 'guideLabel', 'withoutStoredKey', 'shownTo'];
+// 꼴 함수 — 이 호출의 인자 안은 보지 않는다. 키만 뺀 서버 문서(withoutStoredKey)는 꼴이 아니다
+const VIEWS = ['boardCard', 'boardDetail', 'serverStatus', 'guideLabel'];
+// 요청한 사용자에 따라 꼴을 거치게 하는 함수 — 셋째 인자가 꼴 함수일 때만 꼴을 거친 것이다
+const SHOWN_TO = 'shownTo';
 // 문서를 읽어 주는 함수 — 풀어 받을 때 문서가 담기는 이름 (null 이면 결과가 통째로 문서를 담는다)
 const READERS = {
   [USE]: { loadWorkboard: ['workboard'], loadWorkboardForQueue: ['workboard'], loadWorkboards: null },
@@ -111,10 +123,16 @@ function rawResponseRows(code, fromRel) {
 
   // 가져온 이름이 무엇인가
   const imported = (at, name) => importedFrom(at.scope, name, fromRel);
+  // 꼴 파일에서 그 이름들 가운데 하나로 가져온 것인가
+  const fromView = (at, node, names) => {
+    if (!node || node.type !== 'Identifier') return false;
+    const from = imported(at, node.name);
+    return !!from && from.module === VIEW && names.includes(from.imported);
+  };
   const isViewCall = (at) => {
-    if (!isCall(at.node) || at.node.callee.type !== 'Identifier') return false;
-    const from = imported(at, at.node.callee.name);
-    return !!from && from.module === VIEW && VIEWS.includes(from.imported);
+    if (!isCall(at.node)) return false;
+    if (fromView(at, at.node.callee, VIEWS)) return true;
+    return fromView(at, at.node.callee, [SHOWN_TO]) && at.node.arguments.length === 3 && fromView(at, at.node.arguments[2], VIEWS);
   };
   // 문서를 읽는 호출이면 그 종류 — { keys: 문서가 담기는 이름들 | null }. 아니면 undefined
   const readerOf = (at) => {
@@ -280,7 +298,7 @@ describe('수집기 — 무엇을 잡는가', () => {
     "const Server = require('../models/Server');",
     "const { loadWorkboard, loadWorkboards, refusalOf } = require('../services/workboardUse');",
     "const { listFavorites } = require('../services/favorites');",
-    "const { boardCard, boardDetail, shownTo, serverStatus } = require('../services/workboardView');",
+    "const { boardCard, boardDetail, shownTo, serverStatus, withoutStoredKey } = require('../services/workboardView');",
     '',
   ].join('\n');
   const inRoute = (body, guard = 'requireAuth') => `${head}router.get('/x', ${guard}, async (req, res) => { ${body} });`;
@@ -327,6 +345,21 @@ describe('수집기 — 무엇을 잡는가', () => {
     expect(rows('const shown = serverStatus(await Server.find({})); res.json({ data: { servers: shown } });')).toEqual([]);
     // 목록을 원소마다 꼴 함수에 넘기는 꼴은 알아보지 못한다 — 꼴 함수에 목록을 통째로 넘긴다
     expect(rows('const found = await Workboard.find({}); res.json({ workboards: found.map(boardCard) });')).toEqual(['get /x · found.map']);
+  });
+
+  test('shownTo 는 셋째 자리에 꼴 함수를 적었을 때만 꼴을 거친 것이다', () => {
+    expect(rows('const found = await Server.find({}); res.json({ data: { servers: shownTo(req.user, withoutStoredKey(found), serverStatus) } });')).toEqual([]);
+    // 꼴 함수가 아닌 것을 적었거나, 적지 않았다 — 관리자가 아닌 사용자에게도 문서가 그대로 나간다
+    expect(rows('const found = await Workboard.find({}); res.json({ workboards: shownTo(req.user, found, (doc) => doc) });')).toEqual(['get /x · found']);
+    expect(rows('const found = await Server.find({}); res.json({ data: { servers: shownTo(req.user, found, withoutStoredKey) } });')).toEqual(['get /x · found']);
+    expect(rows('const found = await Workboard.find({}); res.json({ workboards: shownTo(req.user, found) });')).toEqual(['get /x · found']);
+    expect(rows('const found = await Workboard.find({}); const pick = boardCard; res.json({ workboards: shownTo(req.user, found, pick) });')).toEqual(['get /x · found']);
+  });
+
+  test('키만 뺀 서버 문서는 꼴을 거친 값이 아니다 — 관리자 전용이 아닌 라우트에서 실으면 적는다', () => {
+    expect(rows('const one = await Server.findById(req.params.id); res.json({ data: { server: withoutStoredKey(one) } });')).toEqual(['get /x · one']);
+    expect(rows('const one = await Server.findById(req.params.id); const shown = withoutStoredKey(one); res.json({ data: { server: shown } });')).toEqual(['get /x · shown']);
+    expect(rows('const one = await Server.findById(req.params.id); res.json({ data: { server: withoutStoredKey(one) } });', 'requireAdmin')).toEqual([]);
   });
 
   test('꼴 함수는 꼴 파일에서 이름 그대로 가져온 것만 알아본다', () => {
@@ -395,11 +428,14 @@ describe('꼴 함수 밖에서 작업판 · 서버 · 가이드 문서의 값이
       ],
       'src/routes/servers.js': [
         'get /:id/models · context.refusal.message',   // 판정의 거절 문구
-        'get /:id/models · result',                    // 판의 제한으로 거른 모델 목록
+        // 모델 캐시에서 판의 제한으로 거른 목록과 쪽 정보, 그 서버에 있는 폴더 · 모델 계열의 목록(availableFolders ·
+        // availableBaseModels), 적용한 제한(restrictions — 허용 폴더 · 계열, 허용 목록이 있는지). 판 · 서버 문서의 칸은 싣지 않는다
+        'get /:id/models · result',
         'get /:id/models · cache.models.map',          // 기본 모드(파일 이름 목록) — 관리자만 지난다
         'get /:id/models · cache.lastFetched',
         'get /:id/loras · context.refusal.message',    // 판정의 거절 문구
-        'get /:id/loras · result',                     // 판의 제한으로 거른 LoRA 목록
+        // LoRA 캐시에서 판의 제한으로 거른 목록과 쪽 정보, 그 서버에 있는 폴더 · 모델 계열의 목록, 적용한 제한(허용 폴더, 허용 목록이 있는지)
+        'get /:id/loras · result',
         'get /:id/models/status · status',             // 동기화 상태 — 실패 사유의 원문은 관리자에게만 싣는다
         'get /:id/loras/status · status',
       ],
