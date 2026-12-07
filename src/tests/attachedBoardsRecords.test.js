@@ -9,8 +9,9 @@
  * 모델 · 판정 파일 · 접근 판정 · 꼴 파일은 실물이고 조회만 흉내 낸다. 작업판 조회는 고른 칸을 평가하지 않고 "가장 넓게 읽힌
  * 문서"를 돌려준다 — 조회가 무엇을 읽어 왔든 나가는 것은 표시 꼴의 칸뿐이어야 한다.
  *
- * **못 보는 것.** 조회 흉내는 조건 · 고른 칸 · 붙여 읽기를 평가하지 않는다. 기록의 조회가 판을 붙여 읽지 않는다는 것은
- * attachedBoardsGuard.test.js 가 소스로 보고, 실제 조회와 화면은 알파에서 본다.
+ * **못 보는 것.** 조회 흉내는 조건 · 고른 칸 · 붙여 읽기를 평가하지 않는다 — 조회에 이어 부른 것을 적어 둘 뿐이다. 그래서
+ * 견본은 그 길의 조회가 읽는 꼴로 만들고(목록은 워크플로 칸 둘을 빼고 읽는다), 조회가 그렇게 불렸는지는 적어 둔 것으로 본다.
+ * 소스 전체에서 판을 붙여 읽는 자리는 attachedBoardsGuard.test.js 가 보고, 실제 조회와 화면은 알파에서 본다.
  */
 const express = require('express');
 const request = require('supertest');
@@ -56,7 +57,7 @@ const SequenceRun = require('../models/SequenceRun');
 const Sequence = require('../models/Sequence');
 const { listHistory } = require('../services/historyList');
 const { boardLabel } = require('../services/workboardView');
-const { fullBoard, sent, marksIn, hiddenMarksIn, keysNamed } = require('./setup/fullDocument');
+const { mark, fullBoard, sent, marksIn, hiddenMarksIn, keysNamed } = require('./setup/fullDocument');
 
 const MODELS = { Workboard, Server, PromptGuide, User, Group };
 const MINE = new mongoose.Types.ObjectId();
@@ -67,16 +68,22 @@ const other = { _id: new mongoose.Types.ObjectId(), isAdmin: false, groupIds: [M
 const GONE = new mongoose.Types.ObjectId();
 const PROJECT_ID = new mongoose.Types.ObjectId();
 
-// Mongoose 조회 흉내 — 무엇을 부르든 이어지고, 기다리면 result 를 준다
-function queryOf(result) {
+// Mongoose 조회 흉내 — 무엇을 부르든 이어지고, 기다리면 result 를 준다. 이어 부른 것은 log 에 [이름, ...인자] 로 적는다
+let recordCalls;   // 기록(작업 · 대화 · 글 · 실행 기록)의 조회에 이어 부른 것
+function queryOf(result, log = recordCalls) {
   const chain = new Proxy({}, {
     get(_target, name) {
       if (name === 'then') return (resolve, reject) => Promise.resolve(result).then(resolve, reject);
-      return () => chain;
+      return (...args) => { log.push([name, ...args]); return chain; };
     },
   });
   return chain;
 }
+// 기록의 조회가 붙여 읽은 경로 가운데 판의 것
+const boardPopulates = () => recordCalls
+  .filter(([name]) => name === 'populate')
+  .map(([, first]) => (typeof first === 'string' ? first : first && first.path))
+  .filter((populated) => /workboardId/i.test(String(populated)));
 const count = (text, needle) => text.split(needle).length - 1;
 const leanOf = (doc) => doc.toObject();
 const idText = (doc) => String(doc._id);
@@ -109,10 +116,11 @@ beforeEach(() => {
   open = fullBoard(MODELS, { groupIds: [MINE] });
   revoked = fullBoard(MODELS, { groupIds: [THEIRS] });
   boardReads = [];
+  recordCalls = [];
   jest.spyOn(Workboard, 'find').mockImplementation((filter) => {
     const ids = filter._id.$in.map(String);
     boardReads.push(ids);
-    return queryOf([open, revoked].filter((board) => ids.includes(idText(board))));
+    return queryOf([open, revoked].filter((board) => ids.includes(idText(board))), []);
   });
   jest.spyOn(Project, 'findOne').mockImplementation(() => queryOf(mockProject));
   jest.spyOn(console, 'error').mockImplementation(() => {});
@@ -123,18 +131,15 @@ afterEach(() => jest.restoreAllMocks());
 
 /**
  * 요청을 보내고, 어느 응답에도 실리지 않는 것을 센 뒤 응답을 돌려준다 — 이 파일의 모든 요청이 여기를 지난다.
- * 저장된 서버 키 · 인증에 쓰는 칸 · 만든 사람 · 접근 그룹 · 워크플로 본문 · 입력 칸 정의의 이름과, 일반 사용자에게 싣지 않는 칸의 표식.
- *
- * `own` 은 그 이름의 칸이 **기록 자신의 칸으로** 실리는 자리다. 작업 문서에는 작업을 만들 때 적어 둔 `workflowData` 칸이
- * 있고, 작업 문서를 통째로 읽어 싣는 응답 둘(작업 한 건 · 프로젝트의 작업 목록)에는 그 칸이 그대로 있다 — 판을 붙여 읽은
- * 값이 아니다. 그 밖의 자리에 그 이름이 나오면 깨진다.
+ * 저장된 서버 키 · 인증에 쓰는 칸 · 만든 사람 · 접근 그룹 · 워크플로 본문 · 입력 칸 정의의 이름과, 일반 사용자에게 싣지 않는 칸의 표식,
+ * 그리고 작업이 만들 때 적어 둔 판의 워크플로 사본(작업 문서의 `workflowData` 칸 — 통째로 읽은 작업에는 들어 있다).
  */
 const HIDDEN_NAMES = [...User.CREDENTIAL_FIELDS, 'createdBy', 'allowedGroupIds', 'workflowData', 'additionalInputFields'];
-async function ask(url, own = []) {
+async function ask(url) {
   const res = await request(app).get(url);
   const text = JSON.stringify(res.body);
-  expect({ url, apiKey: count(text, 'apiKey'), cipher: count(text, 'enc:') }).toEqual({ url, apiKey: 0, cipher: 0 });
-  expect({ url, named: keysNamed(res.body, HIDDEN_NAMES) }).toEqual({ url, named: own });
+  expect({ url, apiKey: count(text, 'apiKey'), cipher: count(text, 'enc:'), copy: count(text, WORKFLOW_COPY) }).toEqual({ url, apiKey: 0, cipher: 0, copy: 0 });
+  expect({ url, named: keysNamed(res.body, HIDDEN_NAMES) }).toEqual({ url, named: [] });
   expect(hiddenMarksIn(res.body)).toEqual([]);
   return res;
 }
@@ -147,12 +152,16 @@ const shownTo = (viewer) => [sent(boardLabel(open)), viewer === 'admin' ? sent(b
 const without = (name) => (doc) => { const { [name]: _dropped, ...rest } = doc; return rest; };
 const withoutStepBoards = (run) => ({ ...run, steps: run.steps.map(without('workboardId')) });
 
-// 작업 문서를 통째로 읽은 것 (작업 한 건 · 프로젝트의 작업 목록)
+// 작업 문서를 통째로 읽은 것 (작업 한 건) — 만들 때 적어 둔 판의 워크플로 사본과 실제로 보낸 워크플로가 들어 있다
+const WORKFLOW_COPY = mark('ImageGenerationJob', 'workflowData');
+const WORKFLOW_SENT = mark('ImageGenerationJob', 'resolvedWorkflowData');
 const job = (workboardId, extra = {}) => new ImageGenerationJob({
-  userId: member._id, workboardId, status: 'completed', inputData: { prompt: '프롬프트', additionalParams: { steps: 4 } }, memo: '메모', ...extra,
+  userId: member._id, workboardId, status: 'completed', inputData: { prompt: '프롬프트', additionalParams: { steps: 4 } }, memo: '메모',
+  workflowData: WORKFLOW_COPY, resolvedWorkflowData: WORKFLOW_SENT, ...extra,
 });
 // 목록 조회가 읽은 것 — 워크플로 칸 둘을 빼고 읽는다 (historyItems.withJobListFields). 조회 흉내가 고른 칸을 평가하지 않아 견본을 그 꼴로 만든다
 const LISTED_OUT = { workflowData: 0, resolvedWorkflowData: 0 };
+const LISTED_SELECT = ['select', '-resolvedWorkflowData -workflowData'];
 const listedJob = (workboardId, extra = {}) => {
   const raw = job(workboardId, extra).toObject();
   for (const name of Object.keys(LISTED_OUT)) delete raw[name];
@@ -171,6 +180,7 @@ const ROUTES = [
   {
     name: 'GET /api/jobs/my — 작업 목록',
     url: '/api/jobs/my',
+    selects: [LISTED_SELECT],
     arrange() {
       const docs = boardIds().map((id) => listedJob(id));
       jest.spyOn(ImageGenerationJob, 'find').mockImplementation(() => queryOf(docs));
@@ -183,9 +193,9 @@ const ROUTES = [
   {
     name: 'GET /api/projects/:id/jobs — 프로젝트의 작업 목록',
     url: `/api/projects/${PROJECT_ID}/jobs`,
-    own: ['data.jobs[].workflowData'],
+    selects: [LISTED_SELECT],
     arrange() {
-      const docs = boardIds().map((id) => job(id));
+      const docs = boardIds().map((id) => listedJob(id));
       jest.spyOn(ImageGenerationJob, 'find').mockImplementation(() => queryOf(docs));
       jest.spyOn(ImageGenerationJob, 'countDocuments').mockResolvedValue(docs.length);
       return sent(docs).map(without('workboardId'));
@@ -243,6 +253,7 @@ const ROUTES = [
   {
     name: 'GET /api/sequence-runs — 작업 절차 실행 목록',
     url: '/api/sequence-runs',
+    selects: [['select', '-runInputs']],
     arrange() {
       const docs = [leanOf(new SequenceRun({ userId: member._id, sequenceId: new mongoose.Types.ObjectId(), sequenceName: '절차', status: 'completed', steps: runSteps() }))];
       jest.spyOn(SequenceRun, 'find').mockImplementation(() => queryOf(docs));
@@ -257,10 +268,14 @@ const ROUTES = [
 describe.each(ROUTES)('$name', (route) => {
   test('지금 접근할 수 있는 판은 표시로, 접근이 빠진 판은 식별자만, 지워진 판은 null 로 싣는다 — 기록의 다른 칸은 그대로다', async () => {
     const raw = route.arrange();
-    const res = await ask(route.url, route.own);
+    const res = await ask(route.url);
     expect(res.status).toBe(200);
     expect(route.positions(res.body)).toEqual(shownTo('member'));
     expect(route.rest(res.body)).toEqual(raw);
+    // 기록의 조회는 판을 붙여 읽지 않는다 — 판은 싣는 줄에서 판정으로 붙는다
+    expect(boardPopulates()).toEqual([]);
+    // 조회가 고른 칸 — 작업의 목록은 워크플로 칸 둘을 빼고 읽는다
+    expect(recordCalls.filter(([name]) => name === 'select')).toEqual(route.selects || []);
     // 나가는 판의 글은 접근할 수 있는 판의 이름뿐이다
     expect(marksIn(res.body)).toEqual(['Workboard:name']);
     // 판은 한 번에 읽는다
@@ -271,7 +286,7 @@ describe.each(ROUTES)('$name', (route) => {
   test('관리자는 접근 그룹과 무관하게 표시를 받는다 — 꼴은 같다', async () => {
     mockCurrentUser = { ...admin, _id: member._id };   // 기록의 주인인 관리자
     route.arrange();
-    const res = await ask(route.url, route.own);
+    const res = await ask(route.url);
     expect(route.positions(res.body)).toEqual(shownTo('admin'));
   });
 });
@@ -281,7 +296,6 @@ describe('단건 — 주인과 관리자만 읽는다', () => {
     {
       name: 'GET /api/jobs/:id',
       url: `/api/jobs/${new mongoose.Types.ObjectId()}`,
-      own: ['job.workflowData'],
       arrange(workboardId) {
         const doc = job(workboardId);
         jest.spyOn(ImageGenerationJob, 'findById').mockImplementation(() => queryOf(doc));
@@ -315,8 +329,9 @@ describe('단건 — 주인과 관리자만 읽는다', () => {
     const [shownOpen, shownRevoked, shownGone] = shownTo('member');
     for (const [workboardId, expected] of [[open._id, shownOpen], [revoked._id, shownRevoked], [GONE, shownGone]]) {
       const raw = single.arrange(workboardId);
-      const res = await ask(single.url, single.own);
+      const res = await ask(single.url);
       expect(res.status).toBe(200);
+      expect(boardPopulates()).toEqual([]);
       expect(single.got(res.body).workboardId).toEqual(expected);
       expect(without('workboardId')(single.got(res.body))).toEqual(raw);
     }
@@ -325,9 +340,22 @@ describe('단건 — 주인과 관리자만 읽는다', () => {
   test.each(SINGLES)('$name — 남의 기록을 읽는 관리자는 표시를 받는다', async (single) => {
     mockCurrentUser = admin;
     single.arrange(revoked._id);
-    const res = await ask(single.url, single.own);
+    const res = await ask(single.url);
     expect(res.status).toBe(200);
     expect(single.got(res.body).workboardId).toEqual(sent(boardLabel(revoked)));
+  });
+
+  test('작업 한 건은 실제로 보낸 워크플로를 싣는다 — 만들 때 적어 둔 판의 워크플로 사본은 싣지 않는다', async () => {
+    // 실제로 보낸 워크플로는 작업 상세 화면이 작업 주인에게 보여 주는 값이다 ("요청 워크플로우 JSON"). 판에 접근할 수 없게 된 뒤에도 내 작업의 기록으로 남는다
+    for (const workboardId of [open._id, revoked._id, GONE]) {
+      const doc = job(workboardId);
+      jest.spyOn(ImageGenerationJob, 'findById').mockImplementation(() => queryOf(doc));
+      const res = await ask(`/api/jobs/${doc._id}`);
+      expect(res.body.job.resolvedWorkflowData).toBe(WORKFLOW_SENT);
+      expect(Object.keys(res.body.job)).not.toContain('workflowData');
+      // 문서에는 그대로 있다 — 응답으로 나갈 꼴에서만 빠진다
+      expect(doc.workflowData).toBe(WORKFLOW_COPY);
+    }
   });
 
   test.each(SINGLES)('$name — 주인도 관리자도 아니면 403 이고, 판을 읽지 않는다', async (single) => {

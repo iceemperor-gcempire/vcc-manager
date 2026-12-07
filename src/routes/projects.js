@@ -27,6 +27,7 @@ const { loadWorkboard, loadWorkboards, refusalOf } = require('../services/workbo
 const { boardCard, SERVER_LABEL_FIELDS } = require('../services/workboardView');
 const { attachBoards } = require('../services/attachedBoards');
 const historyService = require('../services/historyService');
+const { withJobListFields } = require('../services/historyItems');
 const router = express.Router();
 
 // 아직 끝나지 않은 파이프라인 실행의 상태
@@ -536,11 +537,8 @@ router.get('/:id/jobs', requireAuth, async (req, res) => {
     if (status) filter.status = status;
 
     const [jobs, total] = await Promise.all([
-      ImageGenerationJob.find(filter)
-        .populate('resultImages')
-        .populate('resultVideos')
-        .populate('resultAudios')
-        .populate('inputData.tags', 'name color isProjectTag')
+      // 작업 목록(/jobs/my)과 같은 칸으로 읽는다 — 워크플로 칸 둘은 목록에 싣지 않고, 화면은 작업 한 건을 다시 읽는다
+      withJobListFields(ImageGenerationJob.find(filter))
         .sort({ createdAt: -1 })
         .skip((parseInt(page) - 1) * parseInt(limit))
         .limit(parseInt(limit)),
