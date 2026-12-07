@@ -440,6 +440,21 @@ describe('없어진 입력 — 작업 입력 최상위의 참조 이미지', () 
     }
   });
 
+  // 화면의 파이프라인 편집기가 같은 규칙으로 그 값을 폼에서 뺀다 — 두 쪽이 같은 사례 표를 읽는다
+  // (frontend/src/utils/retiredReferenceInput.test.js). 표를 고치면 양쪽 테스트가 함께 본다
+  describe('단계 입력의 사례 표 — 화면과 함께 읽는다', () => {
+    const cases = require('./fixtures/retiredStepInputCases.json');
+
+    test('표의 크기 — 사례가 빠지지 않게', () => {
+      expect({ rows: cases.length, carries: cases.filter((row) => row.carries).length }).toEqual({ rows: 17, carries: 11 });
+      expect(new Set(cases.map((row) => row.name)).size).toBe(cases.length);
+    });
+
+    test.each(cases.map((row) => [row.name, row]))('%s', (name, row) => {
+      expect(stepCarriesRetiredReferenceInput({ additionalInputFields: row.fields }, row.inputs)).toBe(row.carries);
+    });
+  });
+
   test('거절은 정해 둔 오류 종류이고, 문구는 고정된 안내 하나다 — 대신 쓸 자리를 알린다', () => {
     const error = new RetiredInputError();
     expect(error).toBeInstanceOf(Error);

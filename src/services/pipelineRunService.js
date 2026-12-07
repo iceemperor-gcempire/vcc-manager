@@ -401,10 +401,8 @@ async function runImageStep(userId, run, workboard, inputData, ctx = {}) {
   const destTagId = (ctx.destProject || ctx.project || null)?.tagId;
   const handedTags = destTagId ? [...stepTags, destTagId] : [...stepTags];
 
-  // 없어진 입력 (#1422, v5). 예전에는 단계 입력에서 그 이름의 값을 작업 입력의 최상위로 옮겨 실었다 — 이제 옮기지 않는다.
-  // 판에 그 이름의 칸이 있으면 그 칸의 값이라 아래 additionalParams 로 가고, 그런 칸이 없는데 값이 있으면 조용히 빼지 않고 단계를 멈춘다
-  if (stepCarriesRetiredReferenceInput(workboard, inputData)) throw new RetiredInputError();
-
+  // 단계 입력은 통째로 additionalParams 로 간다. 예전에는 그 가운데 없어진 입력의 이름으로 적힌 값을 작업 입력의 최상위로도 옮겨
+  // 실었다 — 이제 옮기지 않는다 (#1422, v5). 그 값이 실린 단계를 멈추는 판정은 이 함수를 부르는 실행 루프에 있다
   const jobInput = {
     prompt: (inputData.prompt || inputData.userPrompt || '').toString(),
     negativePrompt: inputData.negativePrompt,
@@ -546,6 +544,10 @@ async function executeRunSteps({ run, definition, fromStep = 0, ctx }) {
         stepResult = await runTextStep(run.userId, run, workboard, definitionStep, inputData, ctx);
         runStep.conversationJobId = stepResult.conversationJobId;
       } else {
+        // 없어진 입력 (#1422, v5) — 프롬프트를 늘려 쓰기 전에 본다: 멈출 단계에 모델을 부르지 않는다.
+        // 판에 그 이름의 칸이 있으면 그 칸의 값이라 그대로 실행되고, 그런 칸이 없는데 값이 있으면 조용히 빼지 않고 단계를 멈춘다
+        if (stepCarriesRetiredReferenceInput(workboard, inputData)) throw new RetiredInputError();
+
         // AI 프롬프트로 먼저 늘려 쓰기 (#1212). 대화는 생성 전에 기록해 둔다 — 생성이 실패해도 무엇으로 늘려 썼는지 남는다.
         let enhancement = null;
         if (isPromptEnhanceOn(definitionStep)) {

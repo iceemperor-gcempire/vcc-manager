@@ -352,6 +352,20 @@ describe('POST /api/jobs/:id/retry — 첨부 참조 (#959)', () => {
       expect(addImageGenerationJob.mock.calls[0][2]).toBe(job.inputData);
     });
 
+    test('없는 작업 · 남의 작업에는 그 답이 먼저다 — 안내를 내지 않는다', async () => {
+      ImageGenerationJob.findById.mockResolvedValue(null);
+      const none = await request(app).post('/api/jobs/job-1/retry');
+      expect([none.status, none.body.message]).toEqual([404, 'Job not found']);
+
+      const job = failedJob({ prompt: 'x', referenceImages: [{ imageId: MINE }] });
+      ImageGenerationJob.findById.mockResolvedValue(job);
+      mockCurrentUser = { _id: '2b'.repeat(12), isAdmin: false };
+      const others = await request(app).post('/api/jobs/job-1/retry');
+      expect([others.status, others.body.message]).toEqual([403, 'Access denied']);
+      expect(job.incrementRetry).not.toHaveBeenCalled();
+      expect(addImageGenerationJob).not.toHaveBeenCalled();
+    });
+
     test('재시도할 수 없는 작업(실패가 아니다 · 횟수를 다 썼다)에는 그 사유가 먼저다', async () => {
       const done = { ...failedJob({ prompt: 'x', referenceImages: [{ imageId: MINE }] }), status: 'completed' };
       ImageGenerationJob.findById.mockResolvedValue(done);

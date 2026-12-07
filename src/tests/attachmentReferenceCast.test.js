@@ -44,8 +44,11 @@ describe('없어진 입력(최상위 참조 이미지) — 꼴마다의 판정�
   //   stored   = 스키마가 저장한다 — 이 칸을 없애기 전에는 이 꼴로 보낸 작업이 만들어졌다 (옛 작업에 남아 있을 수 있는 꼴이다)
   //   unsaved  = 스키마가 받지 않는다 (작업 기록이 만들어지지 않았다)
   // [이름, 보낸 값, 판정, 저장, 저장된 값에서 거둘 id]
+  const ABSENT = Symbol('칸을 적지 않는다');
+  const inputOf = (raw) => (raw === ABSENT ? {} : { referenceImages: raw });
   const shapes = [
-    ['칸이 없다', undefined, 'accepted', 'stored', []],
+    ['칸이 없다', ABSENT, 'accepted', 'stored', []],
+    ['undefined 로 적었다 — 칸이 없는 것과 같다 (JSON 에는 실리지 않는 값이다)', undefined, 'accepted', 'stored', []],
     ['null', null, 'accepted', 'stored', []],
     ['빈 목록', [], 'accepted', 'stored', []],
 
@@ -80,8 +83,8 @@ describe('없어진 입력(최상위 참조 이미지) — 꼴마다의 판정�
   const verdictOf = (inputData) => (carriesRetiredReferenceInput(inputData) ? 'refused' : 'accepted');
 
   test.each(shapes)('%s', (name, raw, verdict, storage, storedIds) => {
-    expect(verdictOf({ prompt: 'p', referenceImages: raw })).toBe(verdict);
-    const job = jobWith({ referenceImages: raw });
+    expect(verdictOf({ prompt: 'p', ...inputOf(raw) })).toBe(verdict);
+    const job = jobWith(inputOf(raw));
     expect(job.validateSync() ? 'unsaved' : 'stored').toBe(storage);
     if (storage !== 'stored') return;
 
@@ -93,7 +96,7 @@ describe('없어진 입력(최상위 참조 이미지) — 꼴마다의 판정�
     // 옛 작업의 참조 기록을 거둘 id — 어느 꼴에서 꺼내도 같다
     for (const form of forms) expect(referenceImageIdsOf(form)).toEqual(storedIds);
     // 저장된 값이 응답(JSON)으로 나간 꼴은 목록이거나 null 이고, "값이 실렸다"는 거기서 "항목이 있는 목록"과 같다
-    // — 화면의 계속하기 알림이 그렇게 읽는다 (frontend/src/utils/continueJob.js 의 retiredReferenceNotice)
+    // — 화면의 계속하기 알림이 그렇게 읽는다 (frontend/src/utils/retiredReferenceInput.js 의 retiredReferenceNotice)
     const sentOut = JSON.parse(JSON.stringify(job.toObject().inputData)).referenceImages;
     expect(sentOut === null || Array.isArray(sentOut)).toBe(true);
     expect(Array.isArray(sentOut) && sentOut.length > 0 ? 'refused' : 'accepted').toBe(verdict);
@@ -101,8 +104,8 @@ describe('없어진 입력(최상위 참조 이미지) — 꼴마다의 판정�
 
   test('결과별 개수 — 표에서 꼴이 빠지지 않게', () => {
     const count = (column, value) => shapes.filter((row) => row[column] === value).length;
-    expect({ accepted: count(2, 'accepted'), refused: count(2, 'refused') }).toEqual({ accepted: 3, refused: 26 });
-    expect({ stored: count(3, 'stored'), unsaved: count(3, 'unsaved') }).toEqual({ stored: 21, unsaved: 8 });
+    expect({ accepted: count(2, 'accepted'), refused: count(2, 'refused') }).toEqual({ accepted: 4, refused: 26 });
+    expect({ stored: count(3, 'stored'), unsaved: count(3, 'unsaved') }).toEqual({ stored: 22, unsaved: 8 });
     // 받는 값은 모두 저장되고, 거둘 id 가 없다
     for (const [name, , verdict, storage, storedIds] of shapes) {
       if (verdict === 'accepted') expect(`${name}: ${storage} ${JSON.stringify(storedIds)}`).toBe(`${name}: stored []`);

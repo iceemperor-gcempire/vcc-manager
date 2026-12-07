@@ -261,12 +261,24 @@ describe('실행할 때 — 없어진 입력에 값이 실린 작업은 돌리�
     expect(fields.error.message).toBe(RETIRED_REFERENCE_INPUT_GUIDE);
   });
 
-  // 시작 승인이 먼저다 — 취소 · 삭제된 작업은 실패가 아니라 정상 종료로 끝난다 (그 작업의 기록을 실패로 바꾸지 않는다)
-  test('시작 승인을 받지 못한 작업은 값이 실려 있어도 실패로 만들지 않는다', async () => {
+  // 시작 승인이 먼저다 — 지워진 작업 · 취소된 작업은 실패가 아니라 정상 종료로 끝나고(그 작업의 기록을 실패로 바꾸지 않는다),
+  // 하다 만 작업은 다시 넘겨받은 사유로 끝난다. 어느 쪽도 안내를 사유로 남기지 않는다
+  test.each([
+    ['지워진 작업', null],
+    ['취소된 작업', { status: 'cancelled' }],
+    ['하다 만 작업을 대기열이 다시 넘겼다', { status: 'processing' }],
+  ])('시작 승인을 받지 못한 작업(%s)은 값이 실려 있어도 안내로 실패시키지 않는다', async (_name, record) => {
+    const reconcile = require('../services/jobReconcileService');
+    const interrupted = jest.spyOn(reconcile, 'markInterrupted').mockResolvedValue(undefined);
+    ImageGenerationJob.transitionStatus.mockClear();
     ImageGenerationJob.transitionStatus.mockResolvedValueOnce(null);
-    ImageGenerationJob.findById.mockReturnValueOnce({ select: () => ({ lean: async () => null }) });
+    ImageGenerationJob.findById.mockReturnValueOnce({ select: () => ({ lean: async () => record }) });
     await expect(queueService.processImageGeneration(bull({ prompt: 'p', userId: 'user-1', referenceImages: [{ imageId: IMG }] }))).resolves.toEqual({ cancelled: true });
     expect(geminiService.generateImage).not.toHaveBeenCalled();
+    // 상태를 바꾸려 한 것은 시작 승인 한 번뿐이다
+    expect(ImageGenerationJob.transitionStatus.mock.calls.map((call) => call[1])).toEqual(['processing']);
+    expect(interrupted.mock.calls).toEqual(record?.status === 'processing' ? [['job-1', reconcile.MESSAGES.redelivered]] : []);
+    interrupted.mockRestore();
   });
 });
 

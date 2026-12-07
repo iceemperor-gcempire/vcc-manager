@@ -111,10 +111,15 @@ function fakeRun(fields) {
   };
 }
 
-async function runPipeline({ userId, projectId, targetProjectId, steps, stepInputs = {} }) {
+async function runPipeline({ userId, projectId, targetProjectId, steps, stepInputs = {}, promptEnhance }) {
   const run = fakeRun({ userId, pipelineId: 'pl1', projectId, targetProjectId, steps });
   PipelineRun.findById.mockResolvedValue(run);
-  Pipeline.findById.mockResolvedValue({ steps: steps.map((workboardId) => ({ workboardId, autoInject: true, inputs: workboardId === WB_IMAGE ? stepInputs : {} })) });
+  Pipeline.findById.mockResolvedValue({
+    steps: steps.map((workboardId) => ({
+      workboardId, autoInject: true,
+      ...(workboardId === WB_IMAGE ? { inputs: stepInputs, ...(promptEnhance ? { promptEnhance } : {}) } : { inputs: {} }),
+    })),
+  });
   jest.useFakeTimers();
   const done = processPipelineRun({ data: { runId: 'run1' } });
   await jest.advanceTimersByTimeAsync(3000);   // 이미지 단계는 작업이 끝나기를 기다린다
@@ -371,6 +376,68 @@ describe('이미지 단계가 대기열 입구에 넘기는 입력 — 없어진
     const run = await runPipeline({ userId: ADMIN, projectId: P.shared, steps: [WB_IMAGE], stepInputs: { referenceImages: [{ imageId: IMG }] } });
     expect(run.steps[0].error).toEqual({ message: RETIRED_REFERENCE_INPUT_GUIDE });
     expect(queueService.addImageGenerationJob).not.toHaveBeenCalled();
+  });
+
+  // 프롬프트를 늘려 쓰는 단계 — 멈출 단계에 모델을 부르지 않는다 (대화도, 사용량도 남지 않는다)
+  describe('프롬프트를 늘려 쓰는 단계', () => {
+    const promptEnhance = { enabled: true, workboardId: WB_TEXT, inputs: {} };
+
+    test('값이 없으면 모델을 불러 늘려 쓴 뒤 실행한다 — 이 설정으로 늘려 쓰기가 실제로 돈다', async () => {
+      const run = await runPipeline({ userId: READER, projectId: P.shared, steps: [WB_IMAGE], stepInputs: { prompt: '고양이' }, promptEnhance });
+      expect(run.status).toBe('completed');
+      expect(openAIChatService.complete).toHaveBeenCalledTimes(1);
+      expect(ConversationJob.create).toHaveBeenCalledTimes(1);
+      expect(handedInput().prompt).toBe('생성된 프롬프트');
+    });
+
+    test('그 이름의 칸이 없는 판의 단계에 값이 있으면, 모델을 부르기 전에 안내와 함께 실패한다', async () => {
+      const run = await runPipeline({
+        userId: READER, projectId: P.shared, steps: [WB_IMAGE], stepInputs: { prompt: '고양이', referenceImages: [{ imageId: IMG }] }, promptEnhance,
+      });
+      expect(run.status).toBe('failed');
+      expect(run.steps[0].error).toEqual({ message: RETIRED_REFERENCE_INPUT_GUIDE });
+      expect(run.steps[0].conversationJobId).toBeUndefined();
+      expect(openAIChatService.complete).not.toHaveBeenCalled();
+      expect(ConversationJob.create).not.toHaveBeenCalled();
+      expect(queueService.addImageGenerationJob).not.toHaveBeenCalled();
+    });
+  });
+
+  // 작업 절차는 단계 입력을 판의 칸으로 만든다 — 판에 없는 이름으로 적힌 값은 (정의에 적힌 것도, 실행 기록에 적힌 것도)
+  // 단계 입력에 실리지 않아 판정까지 오지 않는다. 첨부 칸의 값은 실행할 때 넣는 값이다 (정의에 미리 적어 두는 값이 아니다)
+  describe('작업 절차의 이미지 단계', () => {
+    const STEP_ID = hex('5e');
+    const runSequence = async ({ inputs = {}, runInputs = {} }) => {
+      const run = fakeRun({ userId: READER, sequenceId: 'seq1', steps: [WB_IMAGE], runInputs: { [STEP_ID]: runInputs } });
+      SequenceRun.findById.mockResolvedValue(run);
+      Sequence.findById.mockResolvedValue({ _id: 'seq1', isActive: true, allowedGroupIds: [BOARD_GROUP], steps: [{ _id: STEP_ID, workboardId: WB_IMAGE, inputs }] });
+      jest.useFakeTimers();
+      const done = processSequenceRun({ data: { runId: 'run1' } });
+      await jest.advanceTimersByTimeAsync(3000);
+      await done;
+      return run;
+    };
+
+    test.each([
+      ['정의에 그 이름으로 적힌 값', { inputs: { referenceImages: [{ imageId: IMG }] }, runInputs: { prompt: '고양이' } }],
+      ['실행 기록에 그 이름으로 적힌 값', { runInputs: { prompt: '고양이', referenceImages: [{ imageId: IMG }] } }],
+    ])('그 이름의 칸이 없는 판 — %s 은 실리지 않고, 단계는 실행된다', async (name, given) => {
+      const run = await runSequence(given);
+      expect(run.status).toBe('completed');
+      const handed = handedInput();
+      expect('referenceImages' in handed).toBe(false);
+      expect('referenceImages' in handed.additionalParams).toBe(false);
+      expect(handed.prompt).toBe('고양이');
+    });
+
+    test('그 이름의 이미지 칸이 있는 판 — 실행할 때 넣은 값이 그 칸의 값으로 실린다', async () => {
+      withNamedField();
+      const run = await runSequence({ runInputs: { prompt: '고양이', referenceImages: [{ imageId: IMG }] } });
+      expect(run.status).toBe('completed');
+      const handed = handedInput();
+      expect(handed.additionalParams.referenceImages).toEqual([{ imageId: IMG }]);
+      expect('referenceImages' in handed).toBe(false);
+    });
   });
 
   test.each([

@@ -211,11 +211,27 @@ describe('submitGenerationRequest — 없어진 입력(최상위 참조 이미�
     expect(e.message).toBe(RETIRED_REFERENCE_INPUT_GUIDE);
   });
 
-  test('판 판정 · 프롬프트 확인이 먼저다 — 접근할 수 없는 판에는 안내가 아니라 403 이다', async () => {
+  // 앞선 거절이 먼저다 — 판 판정 → 프롬프트 → 글 작업판. 그 사유로 답하고 안내는 내지 않는다
+  test('접근할 수 없는 판에는 안내가 아니라 403 이다', async () => {
     mockHasAccess = false;
     const e = await rejection({ workboardId: WB, prompt: 'p', referenceImages: [{ imageId: IMG }] });
     expect(e.status).toBe(403);
     expect(e.message).not.toBe(RETIRED_REFERENCE_INPUT_GUIDE);
+  });
+
+  test('프롬프트가 빈 요청에는 안내가 아니라 프롬프트 누락으로 답한다', async () => {
+    const e = await rejection({ workboardId: WB, referenceImages: [{ imageId: IMG }] });
+    expect(e.status).toBe(400);
+    expect(e.message).toBe('Missing required fields: workboardId, prompt');
+    expect(addImageGenerationJob).not.toHaveBeenCalled();
+  });
+
+  test('글 작업판에는 안내가 아니라 글 작업판의 사유로 답한다', async () => {
+    finds(board({ outputFormat: 'text' }));
+    const e = await rejection({ workboardId: WB, prompt: 'p', referenceImages: [{ imageId: IMG }] });
+    expect(e.status).toBe(400);
+    expect(e.message).toMatch(/^텍스트 작업판은 이 경로로 실행할 수 없습니다/);
+    expect(addImageGenerationJob).not.toHaveBeenCalled();
   });
 
   test.each([

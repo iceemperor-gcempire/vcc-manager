@@ -458,12 +458,25 @@ describe('없어진 입력(작업 입력 최상위의 참조 이미지) — 판�
     expect(countOf(source, 'job.incrementRetry()')).toBe(1);
   });
 
-  test('생성 단계 — 작업 입력을 만들기 전에 보고, 그 뒤에 대기열 입구로 넘긴다', () => {
+  // 실행 루프가 단계 입력을 만든 뒤, 생성 단계의 가지에서 본다 (글 단계는 이 판정을 지나지 않는다). 프롬프트를 늘려 쓰는
+  // 모델 호출보다 먼저다 — 멈출 단계에 모델을 부르지 않는다. 단계 실행 함수를 부르는 자리는 그 루프 하나다
+  test('생성 단계 — 실행 루프가 단계 입력을 만든 뒤, 프롬프트를 늘려 쓰기 전 · 단계 실행을 부르기 전에 본다', () => {
     const source = read(STEP);
     const gate = at(source, 'if (stepCarriesRetiredReferenceInput(workboard, inputData)) throw new RetiredInputError();');
-    expect(at(source, 'async function runImageStep(userId, run, workboard, inputData, ctx = {}) {')).toBeLessThan(gate);
-    expect(gate).toBeLessThan(at(source, 'const jobInput = {'));
-    expect(gate).toBeLessThan(at(source, 'queueService.addImageGenerationJob('));
+    expect(at(source, 'inputData = ctx.resolveStepInput({ workboard, definitionStep, stepIndex: i, previousWorkboard, prevOutput });')).toBeLessThan(gate);
+    expect(at(source, 'inputData = buildStepInput(workboard, autoInject ? prevOutput : null, definitionStep.inputs, i, run.initialPrompt);')).toBeLessThan(gate);
+    expect(at(source, 'stepResult = await runTextStep(run.userId, run, workboard, definitionStep, inputData, ctx);')).toBeLessThan(gate);
+    expect(gate).toBeLessThan(at(source, 'if (isPromptEnhanceOn(definitionStep)) {'));
+    expect(gate).toBeLessThan(at(source, 'const enh = await enhanceStepPrompt({'));
+    expect(gate).toBeLessThan(at(source, 'stepResult = await runImageStep(run.userId, run, workboard, inputData, ctx);'));
+    expect(countOf(source, 'await enhanceStepPrompt(')).toBe(1);
+    expect(countOf(source, 'await runImageStep(')).toBe(1);
+    // 단계 실행 함수는 작업 입력에 그 칸을 싣지 않는다 — 만드는 최상위 칸은 이것이 전부다
+    const body = source.slice(at(source, 'async function runImageStep(userId, run, workboard, inputData, ctx = {}) {'), at(source, '// 실행을 멈추고 기록을 닫는다'));
+    const jobInput = body.slice(at(body, 'const jobInput = {'), at(body, '\n  };'));
+    expect(jobInput.match(/^    (\w+)[:,]/gm).map((line) => line.trim().replace(/[:,]$/, ''))).toEqual([
+      'prompt', 'negativePrompt', 'referenceImageMethod', 'stylePreset', 'upscaleMethod', 'additionalParams', 'seed', 'randomSeed', 'tags',
+    ]);
   });
 
   test('대기열 입구 — 판을 판정한 뒤, 첨부를 확인하기 전 · 작업 기록을 만들기 전 · 대기열에 넣기 전에 본다', () => {

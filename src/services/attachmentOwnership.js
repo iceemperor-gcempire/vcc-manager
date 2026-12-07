@@ -18,9 +18,9 @@ const { logFields, val } = require('../utils/logError');
 //
 // **없어진 입력도 여기서 가른다.** 작업 입력 최상위의 참조 이미지 칸은 v5 에서 없앴다 — 새 작업은 그 칸에 값을 갖지 않고, 이미지는
 // 작업판의 이미지 칸으로만 받는다. 그 칸에 값이 실렸는지의 판정 · 안내 문구 · 오류 종류가 이 파일에 있고(carriesRetiredReferenceInput),
-// 그 판정을 지나는 자리는 다섯이다 — 생성 요청 · 재시도 · 파이프라인과 작업 절차의 생성 단계 · 대기열 입구 · 워커
+// 그 판정을 지나는 자리는 다섯이다 — 생성 요청 · 재시도 · 실행 루프의 생성 단계(파이프라인과 작업 절차가 함께 쓴다) · 대기열 입구 · 워커
 // (attachmentRefsGuard.test.js 가 줄로 적어 둔다). 옛 작업이 그 칸으로 업로드 이미지에 적어 둔 "이 작업이 참조함" 기록은
-// 작업을 지울 때 여기서 거둔다 (releaseReferenceImages) — 그 기록을 다루는 코드는 그것 하나다.
+// 작업을 지울 때 여기서 거둔다 (releaseReferenceImages) — 그 기록을 거두는 코드는 그것 하나다.
 //
 // **확인하는 값과 실행되는 값도 하나다.** 작업 입력은 저장될 때 스키마에 맞춰 꼴이 바뀌고, 워커는 보낸 값을, 재시도 · 계속하기는 저장된 값을
 // 읽는다. 두 값에서 읽히는 첨부가 다르면 받지 않는다 (findStoredAttachmentMismatch) — 꼴마다 규칙을 따로 두지 않고 실제로 저장될 값과 견준다.
@@ -104,9 +104,11 @@ function carriesRetiredReferenceInput(inputData) {
 }
 
 /**
- * 단계 입력(칸 이름 → 값)에 없어진 입력의 값이 실렸는가 — 파이프라인 · 작업 절차의 생성 단계가 본다.
- * 단계 입력에서 그 이름의 값은, 판에 그 이름의 칸이 있으면 그 칸의 값이다 (칸 값으로 실행된다). 그런 칸이 없는 판에서는
- * 예전에 작업 입력의 최상위로 옮겨 실었다 — 이제 옮기지 않으므로 값이 있으면 받지 않는다.
+ * 단계 입력(칸 이름 → 값)에 없어진 입력의 값이 실렸는가 — 실행 루프의 생성 단계가 본다 (파이프라인과 작업 절차가 함께 쓰는 루프다).
+ * 단계 입력에서 그 이름의 값은, 판에 그 이름의 칸이 있으면 그 칸의 값이다 (칸 값으로 실행된다 — 칸의 종류는 가리지 않는다).
+ * 그런 칸이 없는 판에서는 예전에 작업 입력의 최상위로 옮겨 실었다 — 이제 옮기지 않으므로 값이 있으면 받지 않는다.
+ * 작업 절차는 단계 입력을 판의 칸으로 만들어 넘긴다 (utils/sequenceInputs) — 판에 없는 이름의 값은 그 입력에 실리지 않는다.
+ * 화면의 파이프라인 편집기가 같은 규칙으로 그 값을 폼에서 뺀다 (frontend/src/utils/retiredReferenceInput.js — 사례 표를 함께 읽는다).
  */
 function stepCarriesRetiredReferenceInput(workboard, stepInput) {
   const named = (workboard?.additionalInputFields || []).some((field) => field?.name === RETIRED_REFERENCE_KEY);
@@ -114,10 +116,11 @@ function stepCarriesRetiredReferenceInput(workboard, stepInput) {
 }
 
 // 받지 않을 때 돌려주는 안내 — 대신 쓸 자리를 알린다. 고정된 글이다: 받은 값도, 판의 칸 이름도 싣지 않는다
-// (재시도 · 대기열에서는 누른 사람이 그 판에 접근할 수 있는지 판정하지 않은 채 이 글이 나간다)
-const RETIRED_REFERENCE_INPUT_GUIDE = '작업 입력의 referenceImages(참조 이미지)는 v5 부터 받지 않습니다. 이미지는 작업판의 이미지 칸에 넣어 주세요. '
-  + 'API 요청은 additionalParams 에 { "칸 이름": [{ "imageId": "…" }] } 로 보내고, 칸 이름은 작업판 상세(GET /api/workboards/:id)의 '
-  + 'additionalInputFields 에서 type 이 image 인 칸의 name 입니다. 이미지 칸이 없는 작업판은 관리자가 칸을 추가해야 합니다.';
+// (재시도 · 대기열에서는 누른 사람이 그 판에 접근할 수 있는지 판정하지 않은 채 이 글이 나간다).
+// 읽는 자리가 여럿이라 자리마다 할 일을 한 문장씩 적는다: 옛 작업의 재시도(계속하기로) · 파이프라인 단계(편집 화면에서) · API 요청
+const RETIRED_REFERENCE_INPUT_GUIDE = '작업 입력의 referenceImages(참조 이미지)는 v5부터 받지 않습니다. 이미지는 작업판의 이미지 칸에 넣어 주세요. '
+  + '이전 작업은 계속하기로 불러와 이미지를 다시 넣고, 파이프라인은 편집 화면에서 그 단계의 이미지 칸에 다시 넣어 저장합니다. '
+  + 'API 요청은 additionalParams 에 { "칸 이름": [{ "imageId": "…" }] } 로 보냅니다. 칸 이름은 작업판 상세(GET /api/workboards/:id)의 additionalInputFields 에서 type 이 image 인 칸의 name 이고, 그 이름으로 보낸 이미지만 쓰입니다. 이미지 칸이 없는 작업판은 관리자가 칸을 추가해야 합니다.';
 
 /**
  * 없어진 입력에 값이 실려 있어 작업을 받지 않았다 (또는 돌리지 않았다). 요청을 고치면 되는 검증 실패다(400).
