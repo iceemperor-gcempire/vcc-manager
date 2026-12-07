@@ -64,63 +64,29 @@ function verifySignature(filePath, expires, signature) {
   return { valid, expired: false };
 }
 
-/**
- * Recursively walk an object/array and replace all '/uploads/...' strings
- * with signed '/api/files/...' URLs.
- *
- * @param {any} obj
- * @returns {any} transformed copy
- */
-// 백업 ZIP 은 같은 /api/files 아래지만 서명 키가 다르다 (createBackupSignature) — 재서명·되돌리기 대상에서 뺀다.
+// 백업 ZIP 은 같은 /api/files 아래지만 서명 키가 다르다 (createBackupSignature) — 되돌리기 대상에서 뺀다.
 const BACKUP_URL_PREFIX = '/api/files/backup/';
 
-function isRefreshableFileUrl(value) {
+// 미디어 파일의 서명 주소 꼴인가 (`/api/files/…` — 백업 주소는 아니다)
+function isMediaFileUrl(value) {
   return value.startsWith('/api/files/') && !value.startsWith(BACKUP_URL_PREFIX);
-}
-
-function transformUploadUrls(obj) {
-  if (obj === null || obj === undefined) return obj;
-
-  if (typeof obj === 'string') {
-    if (obj.startsWith('/uploads/')) {
-      return generateSignedUrl(obj);
-    }
-    // DB 에 서명째 저장된 주소는 이미 만료돼 있을 수 있다 (#966 — 첨부가 inputData 에 서명 포함으로 저장됨).
-    // 응답 시점 기준으로 다시 서명해야 계속하기의 미리보기가 깨지지 않는다.
-    if (isRefreshableFileUrl(obj)) {
-      return generateSignedUrl(reverseSignedUrl(obj));
-    }
-    return obj;
-  }
-
-  if (Array.isArray(obj)) {
-    return obj.map(transformUploadUrls);
-  }
-
-  if (typeof obj === 'object') {
-    // Handle Date, ObjectId, etc. — don't recurse into non-plain objects
-    if (obj.constructor && obj.constructor !== Object) {
-      return obj;
-    }
-    const result = {};
-    for (const [key, value] of Object.entries(obj)) {
-      result[key] = transformUploadUrls(value);
-    }
-    return result;
-  }
-
-  return obj;
 }
 
 /**
  * 저장 직전에 서명 주소를 /uploads/... 경로로 되돌린다 (#966).
- * 만료되는 서명이 DB·백업에 남지 않게 한다 — 응답에서는 transformUploadUrls 가 다시 서명한다.
+ * 부르는 자리가 저장하는 값에, 화면이 들고 있다가 다시 보낸 서명 주소를 그대로 적지 않으려는 것이다. 응답의 서명은 미디어 문서의
+ * 주소 칸에서 새로 만든다 (utils/mediaAddress.js) — 여기서 되돌려 저장한 사본은 저장된 글 그대로 응답에 실린다.
+ *
+ * 글은 `/api/files/<경로>` 로 시작하면 되돌린다 (백업 주소는 그대로 둔다 — 바꾸는 식은 아래 `reverseSignedUrl`).
+ * 목록과 일반 객체(원형이 `Object.prototype` 이거나 없는 객체)는 안으로 들어가 새 목록 · 새 객체로 돌려준다.
+ * 그 밖의 값(수 · 참거짓 · Date · ObjectId 등)은 받은 그대로 돌려준다.
+ * 이 이름이 적힌 파일과 파일마다 쓰는 자리의 수는 mediaAddressGuard.test.js 가 적어 둔다
  */
 function reverseUploadUrls(obj) {
   if (obj === null || obj === undefined) return obj;
 
   if (typeof obj === 'string') {
-    return isRefreshableFileUrl(obj) ? reverseSignedUrl(obj) : obj;
+    return isMediaFileUrl(obj) ? reverseSignedUrl(obj) : obj;
   }
 
   if (Array.isArray(obj)) {
@@ -128,7 +94,9 @@ function reverseUploadUrls(obj) {
   }
 
   if (typeof obj === 'object') {
-    if (obj.constructor && obj.constructor !== Object) {
+    // 일반 객체인가는 원형으로 본다 — 객체의 `constructor` 칸은 요청이 적어 보낼 수 있는 값이다
+    const proto = Object.getPrototypeOf(obj);
+    if (proto !== Object.prototype && proto !== null) {
       return obj;
     }
     const result = {};
@@ -198,7 +166,6 @@ function verifyBackupSignature(backupId, expires, signature) {
 module.exports = {
   generateSignedUrl,
   verifySignature,
-  transformUploadUrls,
   reverseSignedUrl,
   reverseUploadUrls,
   generateBackupSignedUrl,

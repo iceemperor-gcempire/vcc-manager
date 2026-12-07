@@ -16,6 +16,7 @@ const { deleteFinishedJobRecords } = require('../services/jobDeletionService');
 const { incrementTagCounts, applyTagCountChange, decrementTagCounts } = require('../utils/tagUsage');
 const { usableTagIds, resolveTagChange } = require('../services/tagAccess');
 const { logError, val } = require('../utils/logError');
+const { readLookup, attachableMedia, shownMedia, MediaLookupError } = require('../services/mediaById');
 const {
   buildMediaListFilter, parseTagIds, isObjectIdString, digestOfIds, validateListCondition, MEDIA_TYPES,
 } = require('../utils/mediaSearchFilter');
@@ -483,6 +484,21 @@ router.delete('/uploaded-audios/:id', requireAuth, async (req, res) => {
   }
 });
 
+// GET /attachments — 첨부로 쓸 수 있는 미디어를 id 로 다시 읽는다 (#1419).
+// 화면이 저장된 입력을 폼에 되살리거나 대화의 첨부를 그릴 때 쓴다. 범위와 싣는 칸은 services/mediaById 에 있다:
+// 요청한 사람이 작업에 첨부할 수 있는 미디어, 이름으로 적힌 칸. 풀린 것만 청한 순서로 싣는다
+router.get('/attachments', requireAuth, async (req, res) => {
+  try {
+    const asked = readLookup(req.query);
+    const found = await attachableMedia(req.user, asked);
+    res.json({ success: true, data: { type: asked.type, items: shownMedia(found) } });
+  } catch (error) {
+    if (error instanceof MediaLookupError) return res.status(400).json({ success: false, message: error.message });
+    logError(`Attachment lookup error:`, error);
+    res.status(500).json({ success: false, message: '첨부 미디어를 불러오지 못했습니다' });
+  }
+});
+
 router.get('/uploaded', requireAuth, async (req, res) => {
   try {
     const { page = 1, limit = 12, search = '', tags = '' } = req.query;
@@ -517,9 +533,9 @@ router.get('/generated', requireAuth, async (req, res) => {
 
 router.get('/uploaded/:id', requireAuth, async (req, res) => {
   try {
-    const image = await UploadedImage.findById(req.params.id)
-      .populate('referencedBy.jobId', 'createdAt status inputData.prompt');
-    
+    // "이 작업이 참조함" 기록(referencedBy)은 저장된 id 그대로 싣는다 — 그 작업의 문서를 붙여 읽지 않는다 (#1419)
+    const image = await UploadedImage.findById(req.params.id);
+
     if (!image) {
       return res.status(404).json({ message: 'Image not found' });
     }

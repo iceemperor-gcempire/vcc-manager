@@ -17,6 +17,7 @@ const historyService = require('../services/historyService');
 const { deleteSequenceRunById } = require('../services/historyDeletion');
 const { withSequenceRunListFields } = require('../services/historyItems');
 const { attachBoards } = require('../services/attachedBoards');
+const { signedMediaAt } = require('../utils/mediaAddress');
 const router = express.Router();
 
 // 작업 절차 실행 기록 (#952). mounted at /api/sequence-runs
@@ -91,10 +92,14 @@ router.get('/:runId', requireAuth, async (req, res) => {
     // (단계의 판을 실행할 수 있는지는 여기서 보지 않는다 — 실행을 시작할 때 판정한다)
     const sequence = await Sequence.findById(run.sequenceId).select('name isActive allowedGroupIds').lean();
     const available = !!sequence && userHasSequenceAccess(req.user, sequence);
+    // lean 으로 읽은 값은 스키마의 변환을 지나지 않는다 — 단계 작업에 붙여 읽은 결과물의 주소를 싣는 줄에서 서명한다 (#1419)
     res.json({
       success: true,
       data: {
-        run: await attachBoards(req.user, run, 'label', ['steps.workboardId']),
+        run: signedMediaAt(
+          await attachBoards(req.user, run, 'label', ['steps.workboardId']),
+          ['steps.imageGenerationJobId.resultImages', 'steps.imageGenerationJobId.resultVideos', 'steps.imageGenerationJobId.resultAudios'],
+        ),
         inputLabels,
         sequence: available ? { _id: sequence._id, name: sequence.name } : null,
       },

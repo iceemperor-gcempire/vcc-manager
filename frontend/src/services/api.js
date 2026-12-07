@@ -205,6 +205,9 @@ export const imageAPI = {
   getGenerated: (params) => api.get('/images/generated', { params }),
   getUploadedById: (id) => api.get(`/images/uploaded/${id}`),
   getGeneratedById: (id) => api.get(`/images/generated/${id}`),
+  // 첨부로 쓸 수 있는 미디어를 id 로 다시 읽는다 (#1419). type 은 image · video · audio, ids 는 한 번에 50개까지.
+  // 화면은 utils/attachedMedia 를 거쳐 부른다 (나눠 청하기 · 찾지 못한 id 처리가 거기 있다)
+  getAttachments: (type, ids) => api.get('/images/attachments', { params: { type, ids: ids.join(',') } }),
   updateUploaded: (id, data) => api.put(`/images/uploaded/${id}`, data),
   updateGenerated: (id, data) => api.put(`/images/generated/${id}`, data),
   deleteUploaded: (id) => api.delete(`/images/uploaded/${id}`),

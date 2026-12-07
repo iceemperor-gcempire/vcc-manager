@@ -15,6 +15,7 @@
 // 응답을 싣는 줄에서 이 함수를 부르고, 붙일 경로는 그 자리에 글로 적는다 (attachedBoardsGuard.test.js 가 소스를 읽어 적어 둔다).
 
 const { loadWorkboards } = require('./workboardUse');
+const { forResponse } = require('../utils/mediaAddress');
 const {
   boardLabel, boardStep, boardStepForm,
   BOARD_LABEL_FIELDS, BOARD_STEP_FIELDS, BOARD_STEP_FORM_FIELDS, SERVER_LABEL_FIELDS,
@@ -32,8 +33,10 @@ const KINDS = {
 
 const PATH = /^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*$/;
 
-// 문서는 응답으로 나갈 꼴로 바꿔 읽는다 (꼴 파일과 같다) — Mongoose 문서는 붙여 읽은 문서 · 안쪽 문서까지 함께 바뀐다
-const plainOf = (value) => (typeof value.toJSON === 'function' ? value.toJSON() : value);
+// 문서는 응답으로 나갈 꼴로 바꿔 읽는다 (꼴 파일과 같다) — Mongoose 문서는 붙여 읽은 문서 · 안쪽 문서까지 함께 바뀐다.
+// 여기서 바꾼 값이 그대로 응답에 실리므로 응답 본문을 만드는 동안으로 친다 (#1419) — 붙여 읽은 미디어 문서(작업의 결과물)의
+// 주소가 이때 서명된다. 이 자리를 지난 뒤에는 일반 객체라 `res.json` 이 다시 바꾸지 않는다
+const plainOf = (value) => (typeof value.toJSON === 'function' ? forResponse(() => value.toJSON()) : value);
 
 // 경로 끝의 값을 바꾼 사본을 만든다. 길 위의 목록은 원소마다 따라 들어가고, 길 위의 객체는 새로 만든다 (받은 것은 고치지 않는다).
 // 길이 끊기면 그 자리에서 멈춘다: 객체가 아닌 값은 받은 그대로 두고, 다음 칸이 없는 문서는 응답으로 나갈 꼴로 돌려준다 —

@@ -1,12 +1,15 @@
 const express = require('express');
 const { logError } = require('../utils/logError');
 const router = express.Router();
-const { reverseSignedUrl } = require('../utils/signedUrl');
 const PromptData = require('../models/PromptData');
 const { incrementTagCounts, applyTagCountChange } = require('../utils/tagUsage');
 const { usableTagIds, resolveTagChange, TagShapeError } = require('../services/tagAccess');
 const { escapeRegex } = require('../utils/escapeRegex');
 const { requireAuth } = require('../middleware/auth');
+const { pinChange, promptDataShown, REPRESENTATIVE_KINDS } = require('../services/mediaById');
+
+// 대표 이미지로 걸 수 없는 값의 답 (#1419) — 없는 이미지 · 남의 이미지 · 꼴이 틀린 값에 같은 문구다
+const IMAGE_OWN_ONLY = '대표 이미지는 내가 올리거나 만든 이미지로만 정할 수 있습니다';
 
 router.get('/', requireAuth, async (req, res) => {
   try {
@@ -35,7 +38,7 @@ router.get('/', requireAuth, async (req, res) => {
     res.json({
       success: true,
       data: {
-        promptDataList,
+        promptDataList: await promptDataShown(req.user._id, promptDataList),
         pagination: {
           page: parseInt(page),
           limit: parseInt(limit),
@@ -61,7 +64,7 @@ router.get('/:id', requireAuth, async (req, res) => {
       return res.status(404).json({ success: false, message: '프롬프트 데이터를 찾을 수 없습니다' });
     }
     
-    res.json({ success: true, data: { promptData } });
+    res.json({ success: true, data: { promptData: await promptDataShown(req.user._id, promptData) } });
   } catch (error) {
     logError(`Get prompt data error:`, error);
     res.status(500).json({ success: false, message: '프롬프트 데이터 조회 실패' });
@@ -79,15 +82,14 @@ router.post('/', requireAuth, async (req, res) => {
     // 달 수 있는 태그만 단다 (#1428)
     const newTags = await usableTagIds(req.user, tags, 'prompt data');
 
-    // Reverse signed URL back to /uploads/... path for DB storage
-    if (representativeImage && representativeImage.url) {
-      representativeImage.url = reverseSignedUrl(representativeImage.url);
-    }
+    // 대표 이미지 (#1419) — 걸 수 있는 것은 요청한 사람 자신의 이미지다. 적는 것은 이미지의 id 와 종류다
+    const image = await pinChange({ sent: representativeImage, stored: null, user: req.user, kinds: REPRESENTATIVE_KINDS });
+    if (image.refused) return res.status(400).json({ success: false, message: IMAGE_OWN_ONLY });
 
     const promptData = new PromptData({
       name,
       memo,
-      representativeImage,
+      representativeImage: image.pin,
       prompt,
       negativePrompt,
       seed,
@@ -101,7 +103,7 @@ router.post('/', requireAuth, async (req, res) => {
     
     await promptData.populate('tags');
     
-    res.status(201).json({ success: true, data: { promptData } });
+    res.status(201).json({ success: true, data: { promptData: await promptDataShown(req.user._id, promptData) } });
   } catch (error) {
     if (error instanceof TagShapeError) return res.status(400).json({ success: false, message: error.message });
     logError(`Create prompt data error:`, error);
@@ -124,12 +126,11 @@ router.put('/:id', requireAuth, async (req, res) => {
     
     if (name) promptData.name = name;
     if (memo !== undefined) promptData.memo = memo;
-    if (representativeImage !== undefined) {
-      if (representativeImage && representativeImage.url) {
-        representativeImage.url = reverseSignedUrl(representativeImage.url);
-      }
-      promptData.representativeImage = representativeImage;
-    }
+    // 대표 이미지 (#1419) — 지금 걸린 것을 그대로 다시 보낸 요청은 걸린 값을 그대로 둔다
+    const image = await pinChange({ sent: representativeImage, stored: promptData.representativeImage, user: req.user, kinds: REPRESENTATIVE_KINDS });
+    if (image.refused) return res.status(400).json({ success: false, message: IMAGE_OWN_ONLY });
+    if (image.clear) promptData.representativeImage = undefined;
+    if (image.pin) promptData.representativeImage = image.pin;
     if (prompt) promptData.prompt = prompt;
     if (negativePrompt !== undefined) promptData.negativePrompt = negativePrompt;
     if (seed !== undefined) promptData.seed = seed;
@@ -144,7 +145,7 @@ router.put('/:id', requireAuth, async (req, res) => {
     await promptData.save();
     await promptData.populate('tags');
     
-    res.json({ success: true, data: { promptData } });
+    res.json({ success: true, data: { promptData: await promptDataShown(req.user._id, promptData) } });
   } catch (error) {
     if (error instanceof TagShapeError) return res.status(400).json({ success: false, message: error.message });
     logError(`Update prompt data error:`, error);
@@ -186,7 +187,7 @@ router.post('/:id/use', requireAuth, async (req, res) => {
     
     await promptData.incrementUsage();
     
-    res.json({ success: true, data: { promptData } });
+    res.json({ success: true, data: { promptData: await promptDataShown(req.user._id, promptData) } });
   } catch (error) {
     logError(`Use prompt data error:`, error);
     res.status(500).json({ success: false, message: '프롬프트 데이터 사용 기록 실패' });

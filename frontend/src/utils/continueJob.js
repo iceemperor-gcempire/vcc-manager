@@ -10,6 +10,8 @@
 //   prevOutputFormat 이전 작업의 출력 타입. 크로스에서 출력 타입이 다르면 base_model
 //                    prefill 을 건너뛴다 (#673)
 
+import { isAttachmentType, storedAttachmentIds } from './attachedMedia';
+
 const KEY = 'continueJobData';
 
 // 결과물이 비디오면 'video', 아니면 'image' (#673)
@@ -102,35 +104,67 @@ const LEGACY_TOP_LEVEL_KEYS = ['aiModel', 'imageSize', 'imageSizes', 'stylePrese
 
 const unwrapOption = (v) => (typeof v === 'object' && v !== null && v.value !== undefined ? v.value : v);
 
+// 저장된 입력에서 칸 이름으로 되살릴 값을 읽는 순서 — additionalParams 가 먼저, 그다음 옛 작업의 최상위 값.
+// 값이 둘 다 있으면 뒤의 것이 남는다. 되살리는 두 함수가 같은 순서로 읽는다
+function storedParams(inputData) {
+  return [
+    ...Object.entries(inputData?.additionalParams || {}),
+    ...LEGACY_TOP_LEVEL_KEYS.map((name) => [name, inputData?.[name]]),
+  ].filter(([, raw]) => raw !== undefined && raw !== null);
+}
+
 /**
  * 계속하기에서 폼의 additionalParams 로 되살릴 값 (#1304).
  * 대상 작업판에 그 이름의 칸이 있을 때만 넣는다. 폼 값은 제출 때 그대로 서버에 가므로,
  * 칸이 없는 값을 넣으면 그 판과 무관한 값이 작업에 저장된다.
  *
+ * **첨부 칸(image · video · audio)의 값은 여기서 나오지 않는다** (#1419) — 저장된 값에는 그때의 주소가 함께 적혀 있고,
+ * 폼에는 지금 읽은 미디어 문서만 넣는다. 첨부 칸은 `storedAttachments` 가 id 로 돌려주고, 화면이 그 id 로 미디어를 찾는다.
+ *
  * @param {object} args
  * @param {object} args.inputData 원본 작업의 inputData
- * @param {Array<{name: string}>} args.fields 대상 작업판의 additionalInputFields
+ * @param {Array<{name: string, type?: string}>} args.fields 대상 작업판의 additionalInputFields
  * @param {boolean} args.allowBaseModelPrefill false 면 base_model 은 가져오지 않는다 (#673)
  * @returns {{ values: Record<string, any>, skipped: string[] }} skipped 는 칸이 없어 버린 이름
  */
 export function restorableAdditionalParams({ inputData, fields, allowBaseModelPrefill }) {
-  const names = new Set((fields || []).map((f) => f.name));
+  const typeOf = new Map((fields || []).map((f) => [f.name, f.type]));
   const values = {};
   const skipped = [];
-  const put = (name, raw) => {
-    if (raw === undefined || raw === null) return;
-    if (!names.has(name)) {
+
+  storedParams(inputData).forEach(([name, raw]) => {
+    if (name === 'base_model' && !allowBaseModelPrefill) return;
+    if (!typeOf.has(name)) {
       if (!skipped.includes(name)) skipped.push(name);
       return;
     }
+    if (isAttachmentType(typeOf.get(name))) return;
     values[name] = unwrapOption(raw);
-  };
-
-  Object.entries(inputData?.additionalParams || {}).forEach(([name, raw]) => {
-    if (name === 'base_model' && !allowBaseModelPrefill) return;
-    put(name, raw);
   });
-  LEGACY_TOP_LEVEL_KEYS.forEach((name) => put(name, inputData?.[name]));
 
   return { values, skipped };
+}
+
+/**
+ * 계속하기에서 되살릴 첨부 — 대상 작업판의 첨부 칸마다, 저장된 값에 적힌 미디어 id (#1419).
+ * 값을 읽는 순서는 `restorableAdditionalParams` 와 같다. id 가 하나도 없는 칸은 싣지 않는다.
+ *
+ * @param {object} args
+ * @param {object} args.inputData 원본 작업의 inputData
+ * @param {Array<{name: string, type?: string}>} args.fields 대상 작업판의 additionalInputFields
+ * @returns {Record<string, { type: 'image'|'video'|'audio', ids: string[] }>} 칸 이름 → 칸의 종류와 적힌 순서의 id
+ */
+export function storedAttachments({ inputData, fields }) {
+  const typeOf = new Map((fields || []).map((f) => [f.name, f.type]));
+  const stored = {};
+
+  storedParams(inputData).forEach(([name, raw]) => {
+    const type = typeOf.get(name);
+    if (!isAttachmentType(type)) return;
+    const ids = storedAttachmentIds(raw, type);
+    if (ids.length > 0) stored[name] = { type, ids };
+    else delete stored[name];
+  });
+
+  return stored;
 }

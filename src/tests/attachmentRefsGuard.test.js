@@ -20,6 +20,8 @@
  *     다듬은 값을 생성 작업에 넘기고, 읽는 것은 다시 그 파일이다
  *   - 글 모델에 이미지를 보내는 길(loadVisionImages — 글 작업판 · 채팅의 대화 첨부, 파이프라인 · 작업 절차의 글 단계,
  *     생성 단계의 프롬프트 늘려 쓰기) — 소유자를 받아 따로 찾는 둘째 조회다
+ *   - 다른 문서에 id 로 적힌 미디어를 응답에 싣는 곳(src/services/mediaById.js — 화면이 id 로 다시 읽는 조회, 프로젝트 표지,
+ *     저장한 프롬프트의 대표 이미지) — 같은 조회(loadAttachmentDoc)에 소유자 범위를 넘겨 푼다 (#1419). 범위는 그 파일 머리말에 있다
  *
  * 동작은 각 기능의 테스트가 본다. 여기는 **새 길이 생겼을 때 알리는 자리**다 — 같은 일을 하는 코드가 다른 파일에 생기거나,
  * 미디어 문서에 닿는 파일이 늘면 깨진다. 깨지면 목록에 한 줄 더하기 전에 위의 것들을 지키는지부터 본다.
@@ -45,6 +47,7 @@ const WORKER = 'src/services/queueService.js';
 const REQUEST = 'src/services/generationRequest.js';
 const RETRY = 'src/routes/jobs.js';
 const DELETION = 'src/services/jobDeletionService.js';
+const BY_ID = 'src/services/mediaById.js';
 
 test('검사할 파일을 찾았다', () => {
   expect(files.length).toBeGreaterThan(150);
@@ -297,7 +300,21 @@ describe('첨부의 내용을 읽는 사전 검사도 허용된 소유자의 미
   });
 
   test('첨부 문서를 받는 함수(loadAttachmentDoc)를 부르는 곳은 정해져 있다', () => {
-    expect(filesWith(/\bloadAttachmentDoc\(/)).toEqual([HOME, 'src/services/imageOrientationGuard.js', WORKER, 'src/services/videoAudioGuard.js']);
+    expect(filesWith(/\bloadAttachmentDoc\(/)).toEqual([HOME, 'src/services/imageOrientationGuard.js', BY_ID, WORKER, 'src/services/videoAudioGuard.js']);
+  });
+
+  test('id 로 미디어를 다시 읽어 응답에 싣는 곳(mediaById)은 두 자리에서 부르고, 둘 다 소유자 범위를 넘긴다 (#1419)', () => {
+    const source = read(BY_ID);
+    expect(source.match(/loadAttachmentDoc\([^;]*\);/g)).toEqual([
+      // 요청이 고른 id — 생성 요청과 같은 식으로 정한 범위
+      'loadAttachmentDoc(type, id, owners);',
+      // 문서에 걸어 둔 이미지 — 걸어 둔 사람 한 사람
+      "loadAttachmentDoc('image', imageId, [idOf(ownerId)]);",
+    ]);
+    // 요청이 고른 id 의 범위는 생성 요청이 첨부를 확인하는 범위와 같은 식이다
+    const SCOPE = 'user.isAdmin ? ANY_OWNER : [user._id];';
+    expect(source).toContain(`const owners = ${SCOPE}`);
+    expect(read(REQUEST)).toContain(`const attachmentOwners = ${SCOPE}`);
   });
 });
 
@@ -382,7 +399,7 @@ describe('조회는 하나다 — 미디어 문서에 닿는 파일은 정해져
   test('작업 입력의 첨부를 다루는 파일들은 올린 미디어 모델을 들이지 않고, 미디어 문서를 직접 찾지 않는다', () => {
     const users = filesWith(/require\(['"](?:\.\/|\.\.\/services\/)attachmentOwnership['"]\)/);
     expect(users).toEqual([
-      RETRY, 'src/routes/sequenceRuns.js', REQUEST, 'src/services/imageOrientationGuard.js', DELETION,
+      RETRY, 'src/routes/sequenceRuns.js', REQUEST, 'src/services/imageOrientationGuard.js', DELETION, BY_ID,
       'src/services/pipelineRunService.js', WORKER, 'src/services/videoAudioGuard.js',
     ]);
     const MEDIA_CALL = /\b((?:Uploaded|Generated)(?:Image|Video|Audio))\.(\w+)\(/g;

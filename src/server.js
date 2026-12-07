@@ -40,7 +40,7 @@ const errorHandler = require('./middleware/errorHandler');
 const { enforceApiKeyScope } = require('./middleware/auth');
 const { rejectAuthorizationHeader, requireBrowserHeader, requireSameSession, authenticateApi, warnSchemeMismatch } = require('./middleware/apiAuth');
 const { blockDuringBackup } = require('./middleware/backupLock');
-const { transformUploadUrls } = require('./utils/signedUrl');
+const { signedResponses } = require('./utils/mediaAddress');
 const { initializeQueues, closeQueues, getQueueStats } = require('./services/queueService');
 const migrateMediaOrderIndex = require('./migrations/migrateMediaOrderIndex');
 const migrateServerTypeToOpenAI = require('./migrations/migrateServerTypeToOpenAI');
@@ -121,25 +121,9 @@ app.use('/api', enforceApiKeyScope);
 // 백업 진행 중 데이터 변경 차단 미들웨어
 app.use('/api', blockDuringBackup);
 
-// Signed URL response middleware: transform /uploads/... URLs in API JSON responses
-app.use('/api', (req, res, next) => {
-  // Skip for file serving routes (they handle their own responses)
-  if (req.path.startsWith('/files')) {
-    return next();
-  }
-
-  const originalJson = res.json.bind(res);
-  res.json = (body) => {
-    try {
-      // Convert Mongoose documents to plain objects before transforming URLs
-      const plain = JSON.parse(JSON.stringify(body));
-      return originalJson(transformUploadUrls(plain));
-    } catch (err) {
-      return originalJson(body);
-    }
-  };
-  next();
-});
+// 미디어 주소의 서명 (#1419) — 응답 본문을 글로 바꾸는 동안, 미디어 문서의 주소 칸에만 붙는다 (utils/mediaAddress.js).
+// 응답에 실리는 그 밖의 글은 받은 그대로 나간다. 라우트들보다 먼저 건다 (mediaAddressGuard.test.js)
+app.use('/api', signedResponses);
 
 // Signed URL file serving (no JWT/API Key — signature is the auth)
 app.use('/api/files', filesRoutes);

@@ -711,8 +711,6 @@ describe('작업을 붙여 읽는 자리', () => {
       'src/routes/images.js': [
         // 생성물 목록 — 만든 때만
         "get /generated — jobId 'createdAt'",
-        // 올린 이미지를 참조한 작업 — 이름으로 고른 칸
-        "get /uploaded/:id — referencedBy.jobId 'createdAt status inputData.prompt'",
         // 생성물 한 건 — 문서로 읽어 통째로 붙인다 (작업 스키마의 응답으로 나갈 꼴을 지난다)
         'get /generated/:id — jobId 통째로',
         "get /videos — jobId 'createdAt'",

@@ -373,11 +373,17 @@ pnpm run test:e2e:headed
 - **브라우저 로그인은 서버가 심는 쿠키로 한다** (#1417) — 로그인 토큰을 응답 본문 · 주소로 내보내지 않고, 백엔드는 `Authorization` 헤더를 받지 않는다. 화면의 스크립트는 토큰을 읽지도 싣지도 않고, 로그인 여부는 `GET /api/auth/me` 로 안다. 키 없이 온 요청은(읽기 · 쓰기 모두) 화면이 붙이는 `X-VCC-Request: 1` 헤더가 있어야 받고, 쿠키로 온 쓰기 요청은 화면이 아는 로그인의 번호 `X-VCC-Session` 이 지금 쿠키의 로그인과 같아야 받는다(다르면 409). **화면에서 `fetch` 를 직접 쓸 때는 `services/api.js` 의 `browserHeaders()` 를 싣는다** — 안 실으면 403 · 409 다. 상태를 바꾸는 일을 GET 으로 만들지 않는다. 요청 판정은 `src/middleware/apiAuth.js`, 쿠키는 `src/middleware/sessionCookie.js` · `src/utils/browserCookie.js`, 검사는 `src/tests/sessionCookie.test.js`
 - Google 로그인의 시작 · 돌아옴 묶음은 `src/middleware/oauthState.js` 한 곳 (#1415). 돌아온 응답이 바로 로그인 쿠키를 심는다
 
-### 7. Signed URL 정책
+### 7. Signed URL 정책 (#1419)
 - `/uploads/*` 직접 접근 차단. 미디어는 `/api/files/*` 라우트의 HMAC-SHA256 서명 + 만료시간 검증 후 서빙
-- API 응답 시 모든 `/uploads/...` URL 은 자동으로 signed URL 로 변환되며 DB 에는 원본 경로 유지
-- 서브디렉토리 allowlist (`/generated/`, `/reference/`, `/videos/`) 적용. null byte / `..` 차단
-- 만료 라운딩 간격: `SIGNED_URL_ROUND_SECONDS` (기본 1440초) — 동일 구간 내 동일 URL 보장으로 video 깜박임 방지
+- 서브디렉토리 allowlist (`/generated/`, `/reference/`, `/videos/`, `/audios/`) 적용. null byte / `..` 차단
+- 만료 시각은 발급한 때에 `SIGNED_URL_EXPIRY`(기본 3600초)를 더한 뒤 `SIGNED_URL_ROUND_SECONDS`(기본 1440초)의 배수로 올린 값이다 (기본값이면 발급한 때부터 3600 ~ 5039초 뒤다 — 초 단위로 셈한다. 60분 이상 84분 미만). 같은 값으로 올림되는 동안에는 같은 파일의 주소가 같다 — 목록을 다시 읽어도 `<video>` · `<img>` 의 `src` 가 그대로다
+- **서명 주소는 그 글을 가진 사람이 로그인 없이 파일을 받는 값이다.** 서명은 `src/utils/mediaAddress.js` 의 함수가, **응답 본문을 만드는 동안, 미디어 문서(올린 · 만든 이미지 · 영상 · 오디오의 여섯 모델)의 `url` · `thumbnailUrl` 에 적힌 저장 경로(`/uploads/…`)에** 붙인다. 그 칸의 다른 값(`null` 등)은 그대로 나간다. 응답 본문을 만드는 동안이 아닐 때 미디어 문서를 글로 바꾸면 저장 경로가 나온다
+- 응답 본문을 만드는 동안은 `/api` 에 건 `signedResponses` 가 `res.json` 의 본문을 글로 바꾸는 호출이다 — 문서로 읽은 미디어는 스키마의 `toJSON` 을 지나며 서명된다 (다른 문서에 붙여 읽은 결과물도 같다). 그 밖의 길은 셋이다: 문서 하나를 미리 응답에 실을 꼴로 바꾸는 `forResponse(() => 문서.toJSON())`, lean 으로 읽은 값의 미디어 자리를 적어 바꾸는 `signedMediaAt(값, ['경로'])` (응답을 싣는 줄에서 부른다), id 로 찾은 미디어의 주소 하나를 만드는 `addressOf`
+- **미디어를 lean 으로 읽어 응답에 실으면 주소에 서명이 붙지 않는다** (스키마의 변환을 지나지 않는다) — 문서로 읽거나, 싣는 줄에서 `signedMediaAt` 에 그 자리를 적는다
+- **다른 문서에 적힌 주소 글은 서명하지 않는다** — 작업 입력의 첨부에 든 사본, 대화의 첨부, 생성물의 `generationParams` 에 든 사본, 파이프라인 단계 입력에 든 사본. 저장된 글 그대로 응답에 실린다 (예전 버전이 서명 주소째 저장한 사본도 그 글 그대로다 — 글에 든 만료 시각은 그 주소가 발급된 때 정해진 값이고 다시 계산하지 않는다). 계속하기 폼은 저장된 입력의 첨부를, 대화는 메시지의 첨부를 그 글로 그리지 않고 첨부의 id 로 미디어를 다시 읽는다 (`GET /api/images/attachments` — 화면 쪽은 `frontend/src/utils/attachedMedia.js` · `frontend/src/hooks/useAttachedMedia.js`). 다른 판으로 이어갈 때 빈 이미지 칸에 넣는 마지막 결과는 저장된 입력의 값이 아니라 작업 응답에 실려 온 결과 문서다
+- **받은 입력의 서명 주소를 저장 경로로 되돌려 적는 자리는 다섯이다** (`reverseUploadUrls`): 생성 요청의 입력(`services/generationRequest.js`), 파이프라인 단계의 입력(저장 `routes/pipelines.js` · 프로젝트 가져오기 `routes/projects.js`)과 그 늘려 쓰기의 입력(`utils/promptEnhance.js`), 작업 절차의 실행 입력(`routes/sequenceRuns.js`). 되돌리는 것은 `/api/files/<경로>` 로 시작하는 글이다 (`<경로>` 는 `?` 가 아닌 글자 하나 이상. 백업 주소 `/api/files/backup/…` 는 그대로 둔다) — `/api/files` 를 `/uploads` 로 바꾸고 첫 `?` 부터 뒤를 버린다. 서명이 붙어 있는지는 보지 않는다. 화면이 들고 있다가 다시 보내는 주소의 꼴이다
+- **다른 문서에 미디어를 걸어 둘 때는 id 를 적는다** (프로젝트의 표지 · 저장한 프롬프트의 대표 이미지 — `src/services/mediaById.js`). 걸 수 있는 것은 거는 사람 자신의 이미지이고, 응답에 실을 때마다 다시 찾아(표지는 건 사람의 이미지로, 대표 이미지는 그 글을 만든 사람의 이미지로) 찾은 것만 싣는다. 서명 주소가 든 값을 돌려주는 함수(`shownMedia` · `projectShown` · `promptDataShown`)는 응답을 싣는 줄에서 부른다
+- `mediaAddressGuard.test.js` 가 소스와 스키마를 읽어 이 구조를 표로 적어 둔다: 서명 함수의 이름이 적힌 파일, 저장 전에 서명을 떼는 함수의 이름이 적힌 파일과 파일마다 그 이름을 쓰는 자리의 수, 주소 모듈의 이름이 나오는 자리, 서명 주소가 든 값을 돌려주는 함수를 부르는 자리, `res.json` 을 바꿔 끼우는 자리와 그 장치를 거는 순서, 서명이 붙는 스키마, 이름이 `url` · `thumbnailUrl` 인 스키마의 칸, 미디어를 lean 으로 읽는 자리. 깨지면 표에 한 줄 더하기 전에 **그 값이 응답 본문으로만 가는지**부터 본다. 응답에 실제로 실리는 주소는 `mediaAddress.test.js` · `mediaAddressRoutes.test.js` · `mediaByIdRoutes.test.js` 가 응답 본문으로 본다
 
 ### 8. MCP 서버 인증 / 멀티유저
 - MCP 서버는 stdio + Streamable HTTP 양 모드 지원. HTTP 모드에서는 클라이언트가 자신의 VCC API Key 를 Bearer 토큰으로 전달 (멀티유저 독립 세션)
