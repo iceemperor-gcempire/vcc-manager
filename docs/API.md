@@ -165,7 +165,7 @@ VCC Manager 의 REST API 엔드포인트 목록. 모든 요청의 기본 URL 은
 - 이름표가 붙는 응답: `GET /jobs/my` · `GET /jobs/:id`, `GET /conversations/my` · `GET /conversations/:id`, `GET /texts/generated` · `GET /texts/generated/:id`, `GET /projects/:id/jobs` · `GET /projects/:id/conversations`, `GET /history`(`items[].item.workboardId`), 파이프라인 실행 기록과 작업 절차 실행 기록의 단계(`steps[].workboardId`)
 - 파이프라인 정의의 단계(`steps[].workboardId`)와 AI 프롬프트 판(`steps[].promptEnhance.workboardId`)에는 더 붙는다: 목록(`GET /projects/:projectId/pipelines`)은 이름표에 `description` · `isActive` · `serverId`(식별자)를, 한 건 조회(`GET /projects/:projectId/pipelines/:id`)는 거기에 입력 칸의 정의(`additionalInputFields[]` — 위 "응답에 싣는 칸"의 꼴) · `promptGeneratorInstructions` 와 서버의 표시 `serverId: { _id, name, serverType }` 를 더한다
 - 작업 절차의 단계(`GET /sequences` · `GET /sequences/:id` 의 `steps[].workboard`)도 같은 식이다 — 접근할 수 있는 판은 `{ _id, name, description, outputFormat }`(한 건 조회는 `serverId` · `serverType` · `allowedModelTypes` 까지), 접근할 수 없는 판은 `{ _id }`, 없는 판은 `null`. 왜 막혔는지는 그 단계의 `blocked` 가 알린다
-- 기록에 **저장해 둔 값**은 이 판정과 무관하게 그대로 실린다 — 작업의 입력값(`inputData`)과 실제로 보낸 워크플로(`resolvedWorkflowData`), 실행 기록에 남은 오류 문구. 히스토리 검색(`GET /history?q=`)도 기록을 쓸 때의 판 이름으로 찾는다
+- 기록에 **저장해 둔 값**은 이 판정과 무관하게 그대로 실린다 — 작업의 입력값(`inputData`)과 실제로 보낸 워크플로(`resolvedWorkflowData`), 대화가 그때 모델에 보낸 글(시스템 메시지와 `targetWorkboardInstructions` · `workboardSystemPrompt` · `worldviewContext` — 아래 "`POST /jobs/generate-prompt` — 대상 작업판 지침"), 실행 기록에 남은 오류 문구. 대화에 적힌 대상 판(`targetWorkboardId`)은 식별자 그대로이고 이름표를 붙이지 않는다. 히스토리 검색(`GET /history?q=`)도 기록을 쓸 때의 판 이름으로 찾는다
 - 관리자 전용 목록(`GET /admin/jobs` · `GET /conversations/all`)은 판의 이름을 그대로 붙인다
 
 **작업판 즐겨찾기** (#1216) — 대시보드의 "즐겨찾기 작업판" 칸과 목록·생성 화면의 별 버튼이 쓴다. 프로젝트 즐겨찾기와 같은 `{ success, data }` 형식이다.
@@ -194,7 +194,8 @@ VCC Manager 의 REST API 엔드포인트 목록. 모든 요청의 기본 URL 은
 
 **응답에 싣는 칸** (#1437)
 - 관리자: 목록은 본문을 빼고 길이(`contentLength`)를 싣고, 한 건 조회는 본문(`content`)까지 싣는다
-- 관리자가 아닌 사용자: 목록 · 한 건 모두 `{ _id, title, isActive }` 만 싣는다. 본문은 모델에 보내는 글이라 읽어 주지 않는다 — 그 가이드가 연결된 판을 쓸 때 서버가 적용한다. 작업판 응답의 `promptGuideIds[]` 도 같은 꼴이다
+- 관리자가 아닌 사용자: 목록 · 한 건 모두 `{ _id, title, isActive }` 만 싣는다. 본문은 모델에 보내는 글이라 가이드의 응답으로 읽어 주지 않는다 — 그 가이드가 연결된 판을 쓸 때 서버가 적용한다. 작업판 응답의 `promptGuideIds[]` 도 같은 꼴이다
+- 적용된 본문은 그 대화의 시스템 메시지에 들어가 대화 기록에 남는다 — 대화 기록은 대화 주인이 읽는다 (아래 "`POST /jobs/generate-prompt` — 대상 작업판 지침")
 
 ## 작업 (Jobs)
 
@@ -250,6 +251,7 @@ VCC Manager 의 REST API 엔드포인트 목록. 모든 요청의 기본 URL 은
 - 프롬프트를 쓰는 글 판(`workboardId`)은 실행 판정을 거친다 (#1431) — 꺼진 글 판은 `403`, 연결된 서버가 없거나 꺼져 있으면 `400`. `conversationId` 로 이어갈 때도 다시 판정한다
 - 새 대화에만 적용된다. `conversationId` 로 이어갈 때는 첫 턴의 시스템 메시지를 그대로 쓰고 대상 판을 다시 읽지 않는다
 - 적용된 지침은 대화 기록의 `targetWorkboardId` · `targetWorkboardInstructions` 에 남는다
+- **대화 기록은 그때 모델에 보낸 글을 그대로 담는다**: 네 층을 합친 시스템 메시지(`messages` 의 `role: 'system'`)와, 그 가운데 화면이 따로 보여 주는 `targetWorkboardInstructions` · `workboardSystemPrompt`(작업 지침) · `worldviewContext`(사전 컨텍스트). 대화 주인이 `GET /conversations/my` · `GET /conversations/:id` · `GET /history` 로 읽고, 관리자는 누구의 대화든 읽는다. 저장해 둔 값이라, 그 뒤에 판의 접근 권한이 바뀌거나 판 · 가이드가 고쳐져도 그대로다 — 이어가기가 이 시스템 메시지를 다시 보낸다. 파이프라인 · 작업 절차의 글 단계가 남기는 대화도 같은 꼴이다
 
 ```json
 {

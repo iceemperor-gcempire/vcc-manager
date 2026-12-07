@@ -4,7 +4,8 @@
  * 기록에 적힌 판도 요청한 사용자의 **지금의** 판정으로 붙는다 (src/services/attachedBoards.js). 내가 만든 기록이어도
  * 그 뒤에 접근이 빠진 판은 `{ _id }` 만, 지워진 판은 null 로 실린다. 기록 자체(프롬프트 · 결과 · 상태)는 그대로다.
  * 관리자는 접근 그룹과 무관하게 표시를 받는다 (남의 기록을 읽는 길에서도 같다).
- * **이 파일의 모든 요청은 `ask` 를 지나고, 거기서 어느 응답에도 실리지 않는 것을 센다.**
+ * **이 파일의 모든 요청은 `ask` 를 지나고, 거기서 어느 응답에도 실리지 않는 것을 센다.** 다르게 세는 것은 하나다 — 대화에 저장해 둔
+ * 글(그때 모델에 보낸 글)은 지금의 판정을 지나지 않는 값이라, 그 글을 싣는 테스트가 글을 건네면 그 자리만 빼고 센다.
  *
  * 모델 · 판정 파일 · 접근 판정 · 꼴 파일은 실물이고 조회만 흉내 낸다. 작업판 조회는 고른 칸을 평가하지 않고 "가장 넓게 읽힌
  * 문서"를 돌려준다 — 조회가 무엇을 읽어 왔든 나가는 것은 표시 꼴의 칸뿐이어야 한다.
@@ -57,6 +58,7 @@ const SequenceRun = require('../models/SequenceRun');
 const Sequence = require('../models/Sequence');
 const { listHistory } = require('../services/historyList');
 const { boardLabel } = require('../services/workboardView');
+const { composeSystemPrompt } = require('../utils/promptComposition');
 const { mark, fullBoard, sent, marksIn, hiddenMarksIn, keysNamed } = require('./setup/fullDocument');
 
 const MODELS = { Workboard, Server, PromptGuide, User, Group };
@@ -135,13 +137,18 @@ afterEach(() => jest.restoreAllMocks());
  * 그리고 작업이 만들 때 적어 둔 판의 워크플로 사본(작업 문서의 `workflowData` 칸 — 통째로 읽은 작업에는 들어 있다).
  */
 const HIDDEN_NAMES = [...User.CREDENTIAL_FIELDS, 'createdBy', 'allowedGroupIds', 'workflowData', 'additionalInputFields'];
-async function ask(url) {
+async function ask(url, { stored = [] } = {}) {
   const res = await request(app).get(url);
   const text = JSON.stringify(res.body);
   expect({ url, apiKey: count(text, 'apiKey'), cipher: count(text, 'enc:'), copy: count(text, WORKFLOW_COPY) }).toEqual({ url, apiKey: 0, cipher: 0, copy: 0 });
   expect({ url, named: keysNamed(res.body, HIDDEN_NAMES) }).toEqual({ url, named: [] });
-  expect(hiddenMarksIn(res.body)).toEqual([]);
+  expect(hiddenMarksIn(outsideStored(text, stored))).toEqual([]);
   return res;
+}
+// 저장해 둔 글(stored)은 그 글이 통째로 놓인 자리만 뺀다 — 같은 표식이 다른 자리(붙어 온 판 등)에 실리면 그대로 걸린다
+function outsideStored(text, stored) {
+  return [...stored].sort((a, b) => b.length - a.length)
+    .reduce((left, value) => left.split(JSON.stringify(value).slice(1, -1)).join(''), text);
 }
 
 const bare = (board) => ({ _id: idText(board) });
@@ -170,6 +177,26 @@ const listedJob = (workboardId, extra = {}) => {
 const conversation = (workboardId, extra = {}) => leanOf(new ConversationJob({
   userId: member._id, workboardId, model: 'gpt-test', status: 'completed', messages: [{ role: 'user', content: '질문' }, { role: 'assistant', content: '답' }], ...extra,
 }));
+// 대화에 저장해 둔 글 — 그때 모델에 보낸 시스템 메시지와, 그 가운데 화면이 따로 보여 주는 세 층. 실제 합성 함수로 만든다.
+// 가이드의 본문은 가이드의 응답이 일반 사용자에게 싣지 않는 칸이고, 대상 판의 지침은 그 판에 접근할 수 있어야 읽는 칸이다
+const STORED = {
+  target: `그때의 대상 판 지침 ${mark('Workboard', 'promptGeneratorInstructions')}`,
+  task: '그때의 작업 지침',
+  context: '## 문서\n그때의 사전 컨텍스트',
+};
+STORED.system = composeSystemPrompt({
+  guides: [{ title: mark('PromptGuide', 'title'), content: mark('PromptGuide', 'content') }],
+  targetInstructions: STORED.target,
+  systemPrompt: STORED.task,
+  worldviewTexts: [{ title: '문서', content: '그때의 사전 컨텍스트' }],
+});
+const storedConversation = (workboardId) => conversation(workboardId, {
+  targetWorkboardId: revoked._id,
+  targetWorkboardInstructions: STORED.target,
+  workboardSystemPrompt: STORED.task,
+  worldviewContext: STORED.context,
+  messages: [{ role: 'system', content: STORED.system }, { role: 'user', content: '질문' }, { role: 'assistant', content: '답' }],
+});
 const runSteps = () => boardIds().map((workboardId) => ({ workboardId, stepId: new mongoose.Types.ObjectId(), status: 'completed', output: { type: 'text', value: '결과' } }));
 
 /**
@@ -356,6 +383,45 @@ describe('단건 — 주인과 관리자만 읽는다', () => {
       // 문서에는 그대로 있다 — 응답으로 나갈 꼴에서만 빠진다
       expect(doc.workflowData).toBe(WORKFLOW_COPY);
     }
+  });
+
+  test('대화는 그때 모델에 보낸 글을 그대로 싣는다 — 붙는 판의 표시와 달리 지금의 판정을 지나지 않는다', async () => {
+    // 시스템 메시지는 이어가기가 그대로 다시 보내는 글이라 대화에 저장돼 있고, 세 층(대상 작업판 지침 · 작업 지침 · 사전 컨텍스트)은
+    // 대화 상세 화면이 대화 주인에게 따로 보여 준다 (셋이 다 없으면 시스템 메시지를 보여 준다). 그 판에 접근할 수 없게 된 뒤에도,
+    // 가이드의 응답이 본문을 싣지 않아도 내 대화의 기록으로 남는다 — 작업의 "실제로 보낸 워크플로"와 같은 자리다.
+    // 이 값을 줄이거나 가리기로 하면 화면(대화 상세)과 문서(API.md 의 "저장해 둔 값")를 함께 고치고 이 테스트를 바꾼다
+    const stored = Object.values(STORED);
+    const kept = (got) => ({
+      messages: got.messages.map((message) => [message.role, message.content]),
+      layers: [got.targetWorkboardInstructions, got.workboardSystemPrompt, got.worldviewContext],
+      target: got.targetWorkboardId,   // 대상 판은 식별자로만 적혀 있다 — 표시를 붙이지 않는다
+    });
+    const expected = {
+      messages: [['system', STORED.system], ['user', '질문'], ['assistant', '답']],
+      layers: [STORED.target, STORED.task, STORED.context],
+      target: idText(revoked),
+    };
+    expect(hiddenMarksIn(STORED.system)).toEqual(['PromptGuide:content']);
+    for (const workboardId of [open._id, revoked._id, GONE]) {
+      const doc = storedConversation(workboardId);
+      jest.spyOn(ConversationJob, 'findById').mockImplementation(() => queryOf(doc));
+      const one = await ask(`/api/conversations/${doc._id}`, { stored });
+      expect(kept(one.body.data)).toEqual(expected);
+      jest.spyOn(ConversationJob, 'find').mockImplementation(() => queryOf([doc]));
+      jest.spyOn(ConversationJob, 'countDocuments').mockResolvedValue(1);
+      const listed = await ask('/api/conversations/my', { stored });
+      expect(listed.body.data.conversations.map(kept)).toEqual([expected]);
+    }
+    // 뺀 것은 그 글이 통째로 놓인 자리뿐이다 — 같은 표식이 그 글 밖에 실리면 건넨 뒤에도 걸린다
+    const leaked = JSON.stringify({ messages: [{ content: STORED.system }], workboardId: { promptGuideIds: [{ content: mark('PromptGuide', 'content') }] } });
+    expect(hiddenMarksIn(outsideStored(leaked, stored))).toEqual(['PromptGuide:content']);
+    expect(hiddenMarksIn(outsideStored(JSON.stringify({ messages: [{ content: STORED.system }] }), stored))).toEqual([]);
+    // 저장해 둔 글을 건네지 않으면 같은 응답이 걸린다
+    const doc = storedConversation(open._id);
+    jest.spyOn(ConversationJob, 'findById').mockImplementation(() => queryOf(doc));
+    const res = await request(app).get(`/api/conversations/${doc._id}`);
+    expect(hiddenMarksIn(res.body)).toEqual(['PromptGuide:content']);
+    expect(marksIn(res.body)).toEqual(['PromptGuide:content', 'PromptGuide:title', 'Workboard:name', 'Workboard:promptGeneratorInstructions']);
   });
 
   test.each(SINGLES)('$name — 주인도 관리자도 아니면 403 이고, 판을 읽지 않는다', async (single) => {
