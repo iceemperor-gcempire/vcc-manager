@@ -365,9 +365,9 @@ describe('글 모델을 부르기 전의 실행 판정 (#1431)', () => {
     { name: '꺼진 판', board: { isActive: false }, message: 'AI 프롬프트 판이 비활성: 프롬프트 LLM' },
     { name: '서버가 꺼진 판', board: { serverId: textServer({ isActive: false }) }, message: 'AI 프롬프트 판의 서버가 비활성: 프롬프트 LLM' },
     { name: '연결된 서버가 없는 판', board: { serverId: null }, message: 'AI 프롬프트 판에 연결된 서버가 없음: 프롬프트 LLM' },
-    // 쓸 수 없는 판의 종류를 먼저 알려 주지 않는다 — 접근 쪽 말로 답한다
-    { name: '접근할 수 없고 글 판도 아닌 판', board: { allowedGroupIds: ['other'], outputFormat: 'image' }, message: 'AI 프롬프트 판 접근 권한이 없습니다: 프롬프트 LLM' },
-    { name: '접근할 수 없고 꺼진 판', board: { allowedGroupIds: ['other'], isActive: false }, message: 'AI 프롬프트 판 접근 권한이 없습니다: 프롬프트 LLM' },
+    // 쓸 수 없는 판의 종류를 먼저 알려 주지 않는다 — 접근 쪽 말로 답한다. 접근할 수 없는 판은 이름도 남기지 않는다 (#1437)
+    { name: '접근할 수 없고 글 판도 아닌 판', board: { allowedGroupIds: ['other'], outputFormat: 'image' }, message: 'AI 프롬프트 판 접근 권한이 없습니다' },
+    { name: '접근할 수 없고 꺼진 판', board: { allowedGroupIds: ['other'], isActive: false }, message: 'AI 프롬프트 판 접근 권한이 없습니다' },
   ];
 
   test.each(ENHANCER_BLOCKED)('늘려 쓰기 — $name 이면 LLM 도 부르지 않고 생성도 하지 않는다', async ({ board, message }) => {
@@ -396,9 +396,9 @@ describe('글 모델을 부르기 전의 실행 판정 (#1431)', () => {
     { name: '꺼진 판', board: { isActive: false }, message: '작업판이 비활성: 이미지' },
     { name: '서버가 꺼진 판', board: { serverId: imageServer({ isActive: false }) }, message: '작업판의 서버가 비활성: 이미지' },
     { name: '연결된 서버가 없는 판', board: { serverId: null }, message: '작업판에 연결된 서버가 없음: 이미지' },
-    { name: '접근할 수 없는 판', board: { allowedGroupIds: ['other'] }, message: '작업판 접근 권한이 없습니다: 이미지' },
-    // 접근할 수 없는 실행자의 기록에는 그 판이 꺼져 있는지를 남기지 않는다
-    { name: '접근할 수 없고 꺼진 판', board: { allowedGroupIds: ['other'], isActive: false }, message: '작업판 접근 권한이 없습니다: 이미지' },
+    // 접근할 수 없는 실행자의 기록에는 그 판의 이름도, 꺼져 있는지도 남기지 않는다 (#1437)
+    { name: '접근할 수 없는 판', board: { allowedGroupIds: ['other'] }, message: '작업판 접근 권한이 없습니다' },
+    { name: '접근할 수 없고 꺼진 판', board: { allowedGroupIds: ['other'], isActive: false }, message: '작업판 접근 권한이 없습니다' },
   ];
 
   test.each(IMAGE_STEP_BLOCKED)('이미지 단계 — $name 이면 대기열에 넣지 않고 그 단계에서 멈춘다', async ({ board, message }) => {

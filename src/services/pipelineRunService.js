@@ -268,8 +268,8 @@ async function loadStepVisionImages(workboard, inputData, docs) {
   return loaded.map((im) => ({ base64: im.base64, mimeType: im.mimeType }));
 }
 
-// 판이 판정에 막혔을 때 실행 기록에 남기는 말 — 이유마다 한 줄, 읽힌 판이면 이름을 붙인다.
-// 표에 없는 이유는 판정 파일의 말을 쓴다
+// 판이 판정에 막혔을 때 실행 기록에 남기는 말 — 이유마다 한 줄, 판정이 문서를 내준 판이면 이름을 붙인다.
+// 접근할 수 없는 판은 문서가 돌아오지 않아 이름이 붙지 않는다 (없는 판도 같다). 표에 없는 이유는 판정 파일의 말을 쓴다
 const STEP_BLOCK_TEXT = { no_access: '작업판 접근 권한이 없습니다' };
 const ENHANCER_BLOCK_TEXT = {
   missing: 'AI 프롬프트에 쓸 텍스트 판을 찾을 수 없습니다',

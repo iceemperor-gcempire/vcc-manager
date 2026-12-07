@@ -146,7 +146,8 @@ function computeGroupCoverage(sequence, workboardsById) {
  * @param {Object} sequence
  * @param {{ of: (id: *) => { workboard: Object|null, block: string|null } }} judged
  * @returns {{ runnable: boolean, blockedSteps: Array<{ stepIndex: number, reason: string, workboardName: string|null }> }}
- *   reason 은 판정 파일의 막힌 이유 그대로다
+ *   reason 은 판정 파일의 막힌 이유 그대로다. workboardName 은 판정이 문서를 내준 판의 이름이다 — 없는 판과
+ *   접근할 수 없는 판은 null 이다 (어느 단계인지와 이유만 알린다)
  */
 function checkRunnable(sequence, judged) {
   const steps = sequence.steps || [];

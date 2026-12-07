@@ -196,7 +196,8 @@ describe('processSequenceRun', () => {
     await processSequenceRun({ data: { runId: 'run1' } });
 
     expect(run.status).toBe('failed');
-    expect(run.steps[0]).toMatchObject({ status: 'failed', error: { message: '작업판 접근 권한이 없습니다: 프롬프트 LLM' } });
+    // 접근할 수 없는 판의 이름은 실행 기록에 남기지 않는다 (#1437)
+    expect(run.steps[0]).toMatchObject({ status: 'failed', error: { message: '작업판 접근 권한이 없습니다' } });
     expect(run.steps[1].status).toBe('skipped');
     expect(ConversationJob.create).not.toHaveBeenCalled();
   });

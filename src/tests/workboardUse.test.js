@@ -127,10 +127,65 @@ describe('쓰임마다 보는 것', () => {
     expect((await loadWorkboard(member, ID.a, 'run')).block).toBe('inactive');
   });
 
-  test('막혔어도 읽힌 문서는 돌려준다 (이름을 넣어 알리는 자리가 있다)', async () => {
-    const doc = board({ isActive: false });
+  // 막힌 판의 문서 (#1437) — 접근할 수 없는 판의 문서는 이 파일 밖으로 나가지 않는다. 그 밖의 이유로 막힌 판은 접근할 수 있는
+  // 판이라 읽힌 대로 돌려준다 (꺼진 판을 "비활성"으로 그려 떼게 하는 자리가 있다). 손으로 적은 표다
+  const RETURNED = [
+    // [설명, 사용자, 읽힌 문서, 쓰임, 막힌 이유, 문서를 돌려주는가]
+    ['꺼진 판 · 열기', member, board({ isActive: false }), 'open', 'inactive', true],
+    ['꺼진 판 · 실행', member, board({ isActive: false }), 'run', 'inactive', true],
+    ['꺼진 판 · 관리자', admin, board({ isActive: false, allowedGroupIds: [] }), 'open', 'inactive', true],
+    ['서버가 없는 판 · 실행', member, board({ serverId: null }), 'run', 'server_missing', true],
+    ['서버가 꺼진 판 · 실행', member, board({ serverId: server({ isActive: false }) }), 'run', 'server_inactive', true],
+    ['그룹이 다른 사용자 · 알아보기', stranger, board(), 'reference', 'no_access', false],
+    ['그룹이 다른 사용자 · 열기', stranger, board(), 'open', 'no_access', false],
+    ['그룹이 다른 사용자 · 실행', stranger, board(), 'run', 'no_access', false],
+    ['그룹이 없는 사용자 · 알아보기', loner, board(), 'reference', 'no_access', false],
+    ['사용자가 없다 · 실행', null, board(), 'run', 'no_access', false],
+    ['접근 그룹이 빈 판 · 일반 사용자', member, board({ allowedGroupIds: [] }), 'reference', 'no_access', false],
+    ['접근할 수 없고 꺼진 판 · 열기', stranger, board({ isActive: false }), 'open', 'no_access', false],
+    ['접근할 수 없고 서버도 꺼진 판 · 실행', stranger, board({ serverId: server({ isActive: false }) }), 'run', 'no_access', false],
+  ];
+  test.each(RETURNED)('막힌 판의 문서 — %s', async (_name, user, doc, use, block, returned) => {
+    const workboard = returned ? doc : null;
     findsOne(doc);
-    expect(await loadWorkboard(member, ID.a, 'open')).toEqual({ workboard: doc, block: 'inactive' });
+    expect(await loadWorkboard(user, ID.a, use)).toEqual({ workboard, block });
+    findsMany([doc]);
+    const judged = await loadWorkboards(user, [ID.a], use);
+    expect(judged.of(ID.a)).toEqual({ id: ID.a, workboard, block });
+    expect(judged.all).toEqual([{ id: ID.a, workboard, block }]);
+  });
+
+  test('접근할 수 없는 판의 답에는 읽힌 문서의 어떤 값도 없다 — 이유와 식별자뿐이다', async () => {
+    const marked = () => board({
+      name: '표식-이름', description: '표식-설명', additionalInputFields: [{ name: '표식-칸', label: '표식-라벨' }],
+      promptGeneratorInstructions: '표식-지침', serverId: server({ name: '표식-서버', serverUrl: 'http://표식-주소' }),
+    });
+    for (const use of ['reference', 'open', 'run']) {
+      findsOne(marked());
+      const one = await loadWorkboard(stranger, ID.a, use);
+      findsMany([marked()]);
+      const many = await loadWorkboards(stranger, [ID.a], use);
+      const answer = [one, many.of(ID.a), many.all];
+      expect(JSON.stringify(answer)).not.toContain('표식');
+      expect(answer).toEqual([
+        { workboard: null, block: 'no_access' },
+        { id: ID.a, workboard: null, block: 'no_access' },
+        [{ id: ID.a, workboard: null, block: 'no_access' }],
+      ]);
+    }
+    // 같은 문서가 접근할 수 있는 사람에게는 읽힌 대로 간다 — 위의 빈 답이 "아무에게나 빈 답"이어서가 아니다
+    const doc = marked();
+    findsOne(doc);
+    expect((await loadWorkboard(member, ID.a, 'reference')).workboard).toBe(doc);
+  });
+
+  test('없는 판과 접근할 수 없는 판은 둘 다 문서가 없다 — 이유로 가른다', async () => {
+    findsMany([board({ _id: ID.b, allowedGroupIds: ['g9'] })]);
+    const judged = await loadWorkboards(member, [ID.gone, ID.b], 'reference');
+    expect(judged.all).toEqual([
+      { id: ID.gone, workboard: null, block: 'missing' },
+      { id: ID.b, workboard: null, block: 'no_access' },
+    ]);
   });
 
   test('모르는 쓰임은 판정하지 않고 던진다', async () => {
@@ -433,12 +488,13 @@ describe('여럿을 한 번에', () => {
         const judged = await loadWorkboards(member, [askedA, askedB, upper.a, ID.b], 'open');
         // 조회는 소문자 글로, 같은 것은 한 번
         expect(Workboard.find).toHaveBeenLastCalledWith({ _id: { $in: [ID.a, ID.b] } });
+        // 접근할 수 없는 판은 문서 없이 이유만 돌아온다
         expect(judged.all).toEqual([
           { id: ID.a, workboard: a, block: null },
-          { id: ID.b, workboard: hidden, block: 'no_access' },
+          { id: ID.b, workboard: null, block: 'no_access' },
         ]);
         for (const lookedUp of forms(ID.b)) {
-          expect(judged.of(lookedUp)).toEqual({ id: ID.b, workboard: hidden, block: 'no_access' });
+          expect(judged.of(lookedUp)).toEqual({ id: ID.b, workboard: null, block: 'no_access' });
         }
         for (const lookedUp of forms(ID.a)) {
           expect(judged.of(lookedUp)).toEqual({ id: ID.a, workboard: a, block: null });
@@ -536,14 +592,16 @@ describe('실행 판정을 통과한 그 문서인가', () => {
     ['서버가 없는 판', board({ serverId: null }), 'server_missing'],
     ['접근할 수 없는 판', board({ allowedGroupIds: ['g9'] }), 'no_access'],
   ])('막힌 문서는 아니다 — %s', async (_name, doc, expected) => {
+    // 접근할 수 없는 판은 문서가 돌아오지 않는다 — 읽힌 그 문서 객체(doc)로 묻는다
+    const returned = expected === 'no_access' ? null : doc;
     findsOne(doc);
     const one = await loadWorkboard(member, ID.a, 'run');
-    expect(one).toEqual({ workboard: doc, block: expected });
-    expect(wasJudgedRunnable(one.workboard)).toBe(false);
+    expect(one).toEqual({ workboard: returned, block: expected });
+    expect(wasJudgedRunnable(doc)).toBe(false);
     findsMany([doc]);
     const many = await loadWorkboards(member, [ID.a], 'run');
-    expect(many.of(ID.a).block).toBe(expected);
-    expect(wasJudgedRunnable(many.of(ID.a).workboard)).toBe(false);
+    expect(many.of(ID.a)).toEqual({ id: ID.a, workboard: returned, block: expected });
+    expect(wasJudgedRunnable(doc)).toBe(false);
   });
 
   test('다른 서버의 판이라 막힌 문서도 아니다', async () => {
