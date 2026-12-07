@@ -1,6 +1,7 @@
 const express = require('express');
 const { requireAuth, userHasProjectAccess } = require('../middleware/auth');
 const { loadWorkboard, refusalOf } = require('../services/workboardUse');
+const { attachBoards } = require('../services/attachedBoards');
 const { loadRequesterContextDocs, loadRequesterSystemPromptDoc } = require('../services/containerDocAccess');
 const { usableTagIds } = require('../services/tagAccess');
 const { loadTargetWorkboardInstructions } = require('../services/targetWorkboardInstructions');
@@ -119,7 +120,8 @@ router.get('/my', requireAuth, async (req, res) => {
     const total = await ImageGenerationJob.countDocuments(filter);
     
     res.json({
-      jobs,
+      // 작업에 적힌 판은 요청한 사람의 판정으로 붙인다 (#1437) — 내 작업이어도 지금 접근할 수 없는 판은 식별자만 실린다
+      jobs: await attachBoards(req.user, jobs, 'label', ['workboardId']),
       pagination: {
         current: parseInt(page),
         pages: Math.ceil(total / limit),
@@ -134,12 +136,12 @@ router.get('/my', requireAuth, async (req, res) => {
 router.get('/:id', requireAuth, async (req, res) => {
   try {
     const job = await ImageGenerationJob.findById(req.params.id)
-      .populate('workboardId', 'name')
       .populate('resultImages')
       .populate('resultVideos')
       .populate('resultAudios');
     // 입력에 적힌 첨부 id(참조 이미지 등)로 미디어 문서를 붙여 주지 않는다 (#1422) — 입력의 id 는 요청이 적어 보낸 값이고,
-    // 그 미디어를 이 사람이 볼 수 있는지는 여기서 따지지 않는다. 결과물(result*)은 서버가 적은 것이라 붙인다
+    // 그 미디어를 이 사람이 볼 수 있는지는 여기서 따지지 않는다. 결과물(result*)은 서버가 적은 것이라 붙인다.
+    // 작업판은 조회에서 붙이지 않고, 싣는 줄에서 요청한 사람의 판정으로 붙인다 (#1437)
     
     if (!job) {
       return res.status(404).json({ message: 'Job not found' });
@@ -149,7 +151,7 @@ router.get('/:id', requireAuth, async (req, res) => {
       return res.status(403).json({ message: 'Access denied' });
     }
     
-    res.json({ job });
+    res.json({ job: await attachBoards(req.user, job, 'label', ['workboardId']) });
   } catch (error) {
     res.status(500).json({ message: error.message });
   }

@@ -223,13 +223,12 @@ router.get('/generated/:id', requireAuth, async (req, res) => {
   try {
     const item = await GeneratedText.findById(req.params.id)
       .populate('tags', 'name color isProjectTag')
-      .populate('workboardId', 'name workboardType outputFormat')
       .lean();
     if (!item) return res.status(404).json({ message: '찾을 수 없습니다.' });
     if (String(item.userId) !== String(req.user._id) && !req.user.isAdmin) {
       return res.status(403).json({ message: '접근 권한이 없습니다.' });
     }
-    res.json({ success: true, data: item });
+    res.json({ success: true, data: await attachBoards(req.user, item, 'label', ['workboardId']) });
   } catch (error) {
     logError(`GeneratedText get error:`, error);
     res.status(500).json({ message: error.message });

@@ -7,6 +7,7 @@ const Project = require('../models/Project');
 const { startPipelineRun, retryPipelineRun } = require('../services/pipelineRunService');
 const historyService = require('../services/historyService');
 const { deletePipelineRunById } = require('../services/historyDeletion');
+const { attachBoards } = require('../services/attachedBoards');
 const { logError } = require('../utils/logError');
 
 const router = express.Router({ mergeParams: true });
@@ -36,14 +37,14 @@ router.get('/', requireAuth, async (req, res) => {
         .skip(skip)
         .limit(parseInt(limit))
         .populate('pipelineId', 'name')
-        .populate('steps.workboardId', 'name outputFormat')
         .lean(),
       PipelineRun.countDocuments(filter),
     ]);
     res.json({
       success: true,
       data: {
-        runs: items,
+        // 단계에 적힌 판은 요청한 사람의 판정으로 붙인다 (#1437)
+        runs: await attachBoards(req.user, items, 'label', ['steps.workboardId']),
         pagination: { current: parseInt(page), pages: Math.ceil(total / parseInt(limit)), total },
       },
     });
@@ -60,7 +61,6 @@ router.get('/:runId', requireAuth, async (req, res) => {
     if (!project) return;
     const run = await PipelineRun.findOne({ _id: req.params.runId, projectId: project._id, userId: req.user._id })
       .populate('pipelineId', 'name description steps')
-      .populate('steps.workboardId', 'name description outputFormat')
       // 이미지 썸네일 / 큰 보기 위해 resultImages 깊은 populate (#409)
       .populate({
         path: 'steps.imageGenerationJobId',
@@ -73,7 +73,7 @@ router.get('/:runId', requireAuth, async (req, res) => {
       })
       .lean();
     if (!run) return res.status(404).json({ success: false, message: 'Run 을 찾을 수 없습니다' });
-    res.json({ success: true, data: { run } });
+    res.json({ success: true, data: { run: await attachBoards(req.user, run, 'label', ['steps.workboardId']) } });
   } catch (error) {
     logError(`Get pipeline run error:`, error);
     res.status(500).json({ success: false, message: error.message });

@@ -347,11 +347,12 @@ describe('GET /api/jobs/:id — 입력의 첨부 id 로 미디어 문서를 붙�
     return paths;
   };
 
-  test('붙이는 것은 작업판 이름과 결과물뿐이다', async () => {
+  // 작업판은 조회에서 붙여 읽지 않는다 — 싣는 줄에서 요청한 사람의 판정으로 붙인다 (#1437, attachedBoardsRoutes.test.js)
+  test('조회에서 붙여 읽는 것은 결과물뿐이다', async () => {
     const paths = detail({ _id: 'job-1', userId: USER_1, inputData: { referenceImages: [{ imageId: OTHERS }] } });
     const res = await request(app).get('/api/jobs/job-1');
     expect(res.status).toBe(200);
-    expect(paths.sort()).toEqual(['resultAudios', 'resultImages', 'resultVideos', 'workboardId']);
+    expect(paths.sort()).toEqual(['resultAudios', 'resultImages', 'resultVideos']);
     expect(paths.filter((path) => path.startsWith('inputData'))).toEqual([]);
     // 참조 이미지는 저장된 그대로(id) 나간다
     expect(res.body.job.inputData.referenceImages).toEqual([{ imageId: OTHERS }]);

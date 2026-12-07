@@ -16,6 +16,7 @@ const { reverseUploadUrls } = require('../utils/signedUrl');
 const historyService = require('../services/historyService');
 const { deleteSequenceRunById } = require('../services/historyDeletion');
 const { withSequenceRunListFields } = require('../services/historyItems');
+const { attachBoards } = require('../services/attachedBoards');
 const router = express.Router();
 
 // 작업 절차 실행 기록 (#952). mounted at /api/sequence-runs
@@ -44,7 +45,8 @@ router.get('/', requireAuth, async (req, res) => {
     ]);
     res.json({
       success: true,
-      data: { runs, pagination: { current: page, pages: Math.ceil(total / limit), total } },
+      // 단계에 적힌 판은 요청한 사람의 판정으로 붙인다 (#1437)
+      data: { runs: await attachBoards(req.user, runs, 'label', ['steps.workboardId']), pagination: { current: page, pages: Math.ceil(total / limit), total } },
     });
   } catch (error) {
     logError(`작업 절차 실행 목록 오류:`, error);
@@ -56,7 +58,6 @@ router.get('/:runId', requireAuth, async (req, res) => {
   try {
     if (!isId(req.params.runId)) return res.status(404).json({ success: false, message: NOT_FOUND });
     const run = await SequenceRun.findOne({ _id: req.params.runId, userId: req.user._id })
-      .populate('steps.workboardId', 'name description outputFormat additionalInputFields')
       // 단계 결과 표시 + 계속하기 (작업판·입력값이 필요하다)
       .populate({
         path: 'steps.imageGenerationJobId',
@@ -72,14 +73,18 @@ router.get('/:runId', requireAuth, async (req, res) => {
       .lean();
     if (!run) return res.status(404).json({ success: false, message: NOT_FOUND });
 
-    // 실행 입력의 표시 이름 — 단계 작업판의 필드 정의에서 (#953). 필드 정의 자체는 응답에서 뺀다.
+    // 실행 입력의 표시 이름 — 단계 작업판의 필드 정의에서 (#953). 필드 정의 자체는 응답에 싣지 않는다.
+    // 판은 요청한 사람의 적기 판정으로 읽는다 (#1437) — 지금 접근할 수 없는 판의 입력 이름은 싣지 않는다 (화면은 입력의 이름으로 그린다)
+    const judged = await loadWorkboards(req.user, (run.steps || []).map((step) => step.workboardId), 'reference', {
+      fields: 'outputFormat additionalInputFields',
+      lean: true,
+    });
     const inputLabels = {};
     for (const step of run.steps || []) {
-      const wb = step.workboardId && typeof step.workboardId === 'object' ? step.workboardId : null;
-      if (step.stepId && wb) {
-        inputLabels[String(step.stepId)] = Object.fromEntries(stepFields(wb).map((f) => [f.name, { label: f.label, type: f.type }]));
+      const { workboard, block } = judged.of(step.workboardId);
+      if (step.stepId && !block) {
+        inputLabels[String(step.stepId)] = Object.fromEntries(stepFields(workboard).map((f) => [f.name, { label: f.label, type: f.type }]));
       }
-      if (wb) delete wb.additionalInputFields;
     }
 
     // 지금도 이 작업 절차에 접근할 수 있는지 — "다시 실행" 노출용. 정의가 사라졌거나 권한이 빠졌을 수 있다.
@@ -88,7 +93,11 @@ router.get('/:runId', requireAuth, async (req, res) => {
     const available = !!sequence && userHasSequenceAccess(req.user, sequence);
     res.json({
       success: true,
-      data: { run, inputLabels, sequence: available ? { _id: sequence._id, name: sequence.name } : null },
+      data: {
+        run: await attachBoards(req.user, run, 'label', ['steps.workboardId']),
+        inputLabels,
+        sequence: available ? { _id: sequence._id, name: sequence.name } : null,
+      },
     });
   } catch (error) {
     logError(`작업 절차 실행 조회 오류:`, error);

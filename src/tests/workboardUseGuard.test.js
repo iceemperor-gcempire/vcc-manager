@@ -518,6 +518,8 @@ describe('판정 함수를 부르는 자리', () => {
         'inactiveIncluded(req.user, req.query.includeInactive)',
       ],
       'src/routes/sequenceRuns.js': [
+        // 실행 기록 상세 — 실행 입력의 표시 이름을 단계 판의 입력 칸에서 읽는다. 지금 접근할 수 있는 판의 것만 (#1437)
+        "loadWorkboards(req.user, (run.steps || []).map((step) => step.workboardId), 'reference', { fields: 'outputFormat additionalInputFields', lean: true, })",
         // 실행 시작 — 단계의 판을 모두 실행 판정으로
         "loadWorkboards(req.user, sequence.steps.map((s) => s.workboardId), 'run', { fields: 'name outputFormat additionalInputFields', serverFields: '_id', lean: true, })",
       ],
@@ -813,7 +815,7 @@ describe('작업판 · 서버 모델을 판정 파일 밖에서 직접 읽는 �
   test('작업판 모델', () => {
     const found = usesOf('Workboard');
     expect(found.problems).toEqual({});
-    expect(found.registers).toEqual({ 'src/services/historyItems.js': 1 }); // 붙여 읽을 모델을 등록만 한다
+    expect(found.registers).toEqual({}); // 붙여 읽을 모델을 등록만 하는 파일 — 지금은 없다 (기록에 적힌 판은 붙이는 함수가 판정으로 읽는다, #1437)
     expect(found.chat).toEqual(['src/routes/chat.js', 'src/services/chatTools.js']);
     expect(found.free).toEqual([
       'src/routes/admin.js', 'src/routes/groups.js', 'src/routes/projects.js', 'src/routes/promptGuides.js', SERVERS, 'src/routes/workboards.js',

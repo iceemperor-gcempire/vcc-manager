@@ -25,6 +25,7 @@ const { isBuiltinTagName } = require('../services/deletionGuards');
 const { listFavorites, toggleFavorite, favoriteIdsOf, forgetFavorite } = require('../services/favorites');
 const { loadWorkboard, loadWorkboards, refusalOf } = require('../services/workboardUse');
 const { boardCard, SERVER_LABEL_FIELDS } = require('../services/workboardView');
+const { attachBoards } = require('../services/attachedBoards');
 const historyService = require('../services/historyService');
 const router = express.Router();
 
@@ -536,7 +537,6 @@ router.get('/:id/jobs', requireAuth, async (req, res) => {
 
     const [jobs, total] = await Promise.all([
       ImageGenerationJob.find(filter)
-        .populate('workboardId', 'name')
         .populate('resultImages')
         .populate('resultVideos')
         .populate('resultAudios')
@@ -550,7 +550,8 @@ router.get('/:id/jobs', requireAuth, async (req, res) => {
     res.json({
       success: true,
       data: {
-        jobs,
+        // 작업에 적힌 판은 요청한 사람의 판정으로 붙인다 (#1437)
+        jobs: await attachBoards(req.user, jobs, 'label', ['workboardId']),
         pagination: {
           page: parseInt(page),
           limit: parseInt(limit),
@@ -589,14 +590,14 @@ router.get('/:id/conversations', requireAuth, async (req, res) => {
         .sort({ createdAt: -1 })
         .skip(skip)
         .limit(parseInt(limit))
-        .populate('workboardId', 'name workboardType outputFormat')
         .lean(),
       ConversationJob.countDocuments(filter),
     ]);
     res.json({
       success: true,
       data: {
-        conversations: items,
+        // 대화에 적힌 판은 요청한 사람의 판정으로 붙인다 (#1437)
+        conversations: await attachBoards(req.user, items, 'label', ['workboardId']),
         pagination: {
           current: parseInt(page),
           pages: Math.ceil(total / parseInt(limit)),
