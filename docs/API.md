@@ -392,7 +392,7 @@ SSE 이벤트 (`event:` + JSON `data:`):
 |:---:|---|---|:---:|
 | `POST` | `/images/upload` | 레퍼런스 이미지 업로드 (multipart) | Yes |
 | `GET` | `/images/uploaded` | 업로드 이미지 목록 | Yes |
-| `GET` | `/images/uploaded/:id` | 업로드 이미지 상세 | Yes |
+| `GET` | `/images/uploaded/:id` | 업로드 이미지 상세 — 내가 올린 이미지 한 건이다 (다른 사람의 이미지는 `403`). 참조 기록의 `referencedBy[].jobId` 는 작업의 id 다 | Yes |
 | `PUT` | `/images/uploaded/:id` | 업로드 이미지 수정 (태그 등) | Yes |
 | `DELETE` | `/images/uploaded/:id` | 업로드 이미지 삭제 | Yes |
 | `GET` | `/images/attachments` | 첨부로 쓸 수 있는 미디어를 id 로 읽는다 — 아래 "첨부를 id 로 읽기" | Yes |

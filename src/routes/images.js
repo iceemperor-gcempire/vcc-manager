@@ -533,9 +533,9 @@ router.get('/generated', requireAuth, async (req, res) => {
 
 router.get('/uploaded/:id', requireAuth, async (req, res) => {
   try {
-    const image = await UploadedImage.findById(req.params.id)
-      .populate('referencedBy.jobId', 'createdAt status inputData.prompt');
-    
+    // "이 작업이 참조함" 기록(referencedBy)은 저장된 id 그대로 싣는다 — 그 작업의 문서를 붙여 읽지 않는다 (#1419)
+    const image = await UploadedImage.findById(req.params.id);
+
     if (!image) {
       return res.status(404).json({ message: 'Image not found' });
     }

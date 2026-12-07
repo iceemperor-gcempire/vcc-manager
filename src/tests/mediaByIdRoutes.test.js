@@ -5,6 +5,7 @@
  *   저장한 프롬프트의 대표 이미지    GET · POST /api/prompt-data, GET · PUT /api/prompt-data/:id, POST /api/prompt-data/:id/use,
  *                                GET /api/projects/:id/prompt-data, GET /api/tags/search
  *   첨부를 id 로 다시 읽기         GET /api/images/attachments
+ *   올린 이미지 한 건              GET /api/images/uploaded/:id — 참조 기록에 적힌 작업은 id 그대로 싣는다
  *
  * 고정하는 것:
  *   1. 응답에 실리는 주소는 응답할 때 푼 이미지 문서의 것이다. 문서에 적혀 있던 주소 글은 응답에 실리지 않는다
@@ -827,5 +828,30 @@ describe('GET /api/images/attachments — 첨부를 id 로 다시 읽는다', ()
     const res = await lookup('image', [oid()]);
     expect(res.status).toBe(401);
     expect(mediaQueries).toEqual([]);
+  });
+});
+
+describe('GET /api/images/uploaded/:id — 올린 이미지 한 건', () => {
+  // 조회 흉내는 문서를 바로 준다 (조회 객체가 아니다) — 라우트가 그 뒤에 붙여 읽기를 이어 부르면 요청이 실패한다
+  const found = (doc) => jest.spyOn(BY_NAME.UploadedImage, 'findById').mockImplementation(async () => doc);
+
+  test('"이 작업이 참조함" 기록에 적힌 작업은 저장된 id 그대로 실린다 — 그 작업의 문서를 붙여 읽지 않는다', async () => {
+    const image = mediaOf('UploadedImage', owner, 'reference/own.png');
+    const jobIds = [oid(), oid()];
+    image.referencedBy = jobIds.map((jobId) => ({ jobId }));
+    found(image);
+    const res = await ask('get', `/api/images/uploaded/${image._id}`);
+    expect(res.status).toBe(200);
+    expect(res.body.image.referencedBy.map((ref) => ref.jobId)).toEqual(jobIds.map(String));
+    expect(liveAddressesIn(res.body)).toEqual({ 'image.url': '/uploads/reference/own.png' });
+  });
+
+  test('다른 사람의 이미지는 403 이고 문서를 싣지 않는다', async () => {
+    const image = mediaOf('UploadedImage', reader, 'reference/others.png');
+    image.referencedBy = [{ jobId: oid() }];
+    found(image);
+    const res = await ask('get', `/api/images/uploaded/${image._id}`);
+    expect(res.status).toBe(403);
+    expect(res.body).not.toHaveProperty('image');
   });
 });
