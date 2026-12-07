@@ -6,12 +6,16 @@
  *   1. 응답으로 나갈 꼴에는 그 칸이 없고, 나머지 칸은 그대로다 — 직접 실을 때도, 다른 문서에 붙어 실릴 때도
  *   2. 문서 자체 · toObject() · 키를 읽는 함수(serverApiKey)에는 그대로 있다 — 실행 · 점검 · 고치기가 읽는 값이다
  *   3. 백업에 적는 줄에는 그대로 있다 — 백업은 lean 으로 읽고(변환을 지나지 않는다), 문서를 받아도 toObject() 로 바꾼다
- *   4. lean 으로 읽은 서버는 그 변환을 지나지 않는다 — 서버 모델을 lean 으로 읽는 자리를 표로 적어 둔다.
- *      응답에 실을 서버를 lean 으로 읽을 때는 이름으로 고른 칸만 읽는다
+ *   4. lean 으로 읽은 서버는 그 변환을 지나지 않는다 — 응답에 실을 서버를 lean 으로 읽을 때는 이름으로 고른 칸만 읽는다.
+ *      그 자리를 표 둘로 적어 둔다: 서버 모델에서 바로 이어 쓴 lean 조회, 그리고 서버 모델을 다른 이름에 넘기는 자리
+ *      (넘겨받은 이름으로 하는 조회는 첫째 표가 보지 못하므로, 넘기는 자리를 고정하고 그쪽이 어떻게 읽는지를 옆에 적는다)
  * 라우트의 응답 본문은 responseShapeRoutes.test.js 가 요청마다 센다.
  *
- * **못 보는 것 (4).** 서버 모델에서 한 식으로 이어 쓴 조회만 본다 (`Server.find(…).lean()`). 조회를 변수에 담았다가 lean 을
- * 부른 것, 다른 문서를 lean 으로 읽으며 붙여 읽은 서버(`populate('serverId', …)` — 고른 칸을 적는다)는 따라가지 않는다.
+ * **못 보는 것 (4).** 첫째 표는 서버 모델을 담은 이름에서 한 식으로 이어 쓴 조회만 본다 (`Server.find(…).lean()`). 조회를 변수에
+ * 담았다가 lean 을 부른 것, 계산한 이름으로 부른 것(`Server[이름](…)`)은 따라가지 않는다. 둘째 표는 넘기는 자리만 적고
+ * 넘겨받은 쪽의 조회는 읽지 않는다 — 옆에 적은 설명은 사람이 읽어 확인한 것이다. 다른 문서를 lean 으로 읽으며 붙여 읽은
+ * 서버(`populate('serverId', …)` — 고른 칸을 적는다)는 두 표 모두 보지 않는다. 서버 모델을 들이는 꼴
+ * (`const 이름 = require('…/models/Server')`)은 workboardUseGuard.test.js 가 고정한다.
  */
 const fs = require('fs');
 const os = require('os');
@@ -19,9 +23,11 @@ const path = require('path');
 const crypto = require('crypto');
 const traverse = require('@babel/traverse').default;
 
-// 이 파일에서만 쓰는 지어낸 키 — 백업 모듈은 불러올 때 이 값을 읽고, 저장할 키의 암호화도 따로 정한 키가 없으면 이 값을 쓴다
-const previousKey = process.env.BACKUP_ENCRYPTION_KEY;
-process.env.BACKUP_ENCRYPTION_KEY = crypto.randomBytes(32).toString('hex');
+// 이 파일에서만 쓰는 지어낸 키 둘 — 백업 모듈은 불러올 때 백업 키를 읽고, 저장할 키의 암호화는 설정 키를 먼저 읽는다.
+// 둘 다 여기서 정한다 (돌리는 환경에 어느 하나가 다른 꼴로 들어 있어도 결과가 같게)
+const KEY_NAMES = ['BACKUP_ENCRYPTION_KEY', 'CONFIG_ENCRYPTION_KEY'];
+const previousKeys = KEY_NAMES.map((name) => process.env[name]);
+for (const name of KEY_NAMES) process.env[name] = crypto.randomBytes(32).toString('hex');
 
 const { ROOT, listSourceFiles, parse } = require('../../scripts/log-call-rule');
 const Workboard = require('../models/Workboard');
@@ -37,7 +43,9 @@ const { SERVER_STATUS_FIELDS } = require('../services/workboardView');
 const { fullDoc, fullPerson, fullBoard, sent, marksIn } = require('./setup/fullDocument');
 
 afterAll(() => {
-  if (previousKey === undefined) delete process.env.BACKUP_ENCRYPTION_KEY; else process.env.BACKUP_ENCRYPTION_KEY = previousKey;
+  KEY_NAMES.forEach((name, index) => {
+    if (previousKeys[index] === undefined) delete process.env[name]; else process.env[name] = previousKeys[index];
+  });
 });
 
 const PLAIN = 'plain-key-for-this-test';
@@ -143,14 +151,15 @@ describe('백업에 적는 줄에는 그대로 있다', () => {
   });
 });
 
-describe('서버 모델을 lean 으로 읽는 자리', () => {
+describe('서버 모델을 lean 으로 읽는 자리 — 바로 이어 쓴 조회와, 모델을 다른 이름에 넘기는 자리', () => {
   const rel = (file) => path.relative(ROOT, file).split(path.sep).join('/');
   const flat = (code, node) => code.slice(node.start, node.end).replace(/\s+/g, ' ');
   const isChain = (node) => ['CallExpression', 'OptionalCallExpression', 'MemberExpression', 'OptionalMemberExpression'].includes(node.type);
+  const isMember = (node) => ['MemberExpression', 'OptionalMemberExpression'].includes(node.type);
+  const sourceFiles = () => listSourceFiles(['src']).filter((found) => !rel(found).startsWith('src/tests/'));
 
-  /** 한 파일에서, 서버 모델에서 이어 쓴 조회 가운데 lean 을 부른 것 — 소스에 적힌 그대로 */
-  function leanServerReads(code) {
-    const tree = parse(code);
+  /** 서버 모델을 담은 이름들 — `const 이름 = require('…/models/Server')` */
+  function serverModelBindings(tree) {
     const models = new Set();
     traverse(tree, {
       VariableDeclarator(at) {
@@ -160,6 +169,13 @@ describe('서버 모델을 lean 으로 읽는 자리', () => {
         if (/(^|\/)models\/Server(\.js)?$/.test(source)) models.add(at.scope.getBinding(id.name));
       },
     });
+    return models;
+  }
+
+  /** 한 파일에서, 서버 모델에서 이어 쓴 조회 가운데 lean 을 부른 것 — 소스에 적힌 그대로 */
+  function leanServerReads(code) {
+    const tree = parse(code);
+    const models = serverModelBindings(tree);
     const rows = [];
     if (models.size === 0) return rows;
     traverse(tree, {
@@ -179,6 +195,23 @@ describe('서버 모델을 lean 으로 읽는 자리', () => {
     return rows;
   }
 
+  /**
+   * 한 파일에서, 서버 모델을 값으로 넘기는 자리 — `Server.이름` 으로 이어 쓰지도 `new Server(…)` 로 만들지도 않는 쓰임.
+   * 객체에 담는 자리는 그 객체를 통째로 적는다 (어느 표의 어느 줄인지 보이게).
+   */
+  function serverModelHandoffs(code) {
+    const rows = [];
+    for (const binding of serverModelBindings(parse(code))) {
+      for (const ref of binding.referencePaths) {
+        const { parent } = ref;
+        if (isMember(parent) && parent.object === ref.node) continue;
+        if (parent.type === 'NewExpression' && parent.callee === ref.node) continue;
+        rows.push(flat(code, parent.type === 'ObjectProperty' ? ref.parentPath.parent : parent));
+      }
+    }
+    return rows;
+  }
+
   test('수집기 — 서버 모델에서 이어 쓴 lean 조회만 잡는다', () => {
     const head = "const Server = require('../models/Server');\nconst Workboard = require('../models/Workboard');\n";
     expect(leanServerReads(`${head}async function a() { return await Server.find({}).select('name').lean(); }`)).toEqual(["Server.find({}).select('name').lean()"]);
@@ -188,9 +221,18 @@ describe('서버 모델을 lean 으로 읽는 자리', () => {
     expect(leanServerReads("const Server = require('./other');\nasync function a() { await Server.find({}).lean(); }")).toEqual([]);
   });
 
-  test('그 자리는 정해져 있다', () => {
+  test('수집기 — 서버 모델을 값으로 넘기는 자리만 잡는다', () => {
+    const head = "const Server = require('../models/Server');\nconst Workboard = require('../models/Workboard');\n";
+    expect(serverModelHandoffs(`${head}const TABLE = [{ name: 'Server', model: Server }, { name: 'Workboard', model: Workboard }];`)).toEqual(["{ name: 'Server', model: Server }"]);
+    expect(serverModelHandoffs(`${head}readAll(Server);\nconst Model = Server;\nmodule.exports = { Server };`)).toEqual(['readAll(Server)', 'Model = Server', '{ Server }']);
+    expect(serverModelHandoffs(`${head}async function a() { await Server.find({}).lean(); await Server?.findById(id); return new Server({}); }`)).toEqual([]);
+    expect(serverModelHandoffs(`${head}readAll(Workboard);`)).toEqual([]);
+    expect(serverModelHandoffs("const Server = require('./other');\nreadAll(Server);")).toEqual([]);
+  });
+
+  test('바로 이어 쓴 lean 조회는 정해져 있다', () => {
     const table = {};
-    for (const file of listSourceFiles(['src']).filter((found) => !rel(found).startsWith('src/tests/'))) {
+    for (const file of sourceFiles()) {
       const rows = leanServerReads(fs.readFileSync(file, 'utf8'));
       if (rows.length > 0) table[rel(file)] = rows;
     }
@@ -202,6 +244,22 @@ describe('서버 모델을 lean 으로 읽는 자리', () => {
         // 프로젝트 가져오기의 서버 후보 — 이름으로 고른 칸만 읽어 싣는다
         "Server.find({ isActive: true }).select('name serverType serverUrl').lean()",
       ],
+    });
+  });
+
+  test('모델을 다른 이름에 넘기는 자리는 정해져 있다 — 넘겨받은 이름으로 하는 조회는 위 표에 잡히지 않는다', () => {
+    const table = {};
+    for (const file of sourceFiles()) {
+      const rows = serverModelHandoffs(fs.readFileSync(file, 'utf8'));
+      if (rows.length > 0) table[rel(file)] = rows;
+    }
+    // 줄이 생기면: 넘겨받은 쪽이 그 모델을 어떻게 읽는지 본다 — lean 으로 읽어 응답에 싣는다면 이름으로 고른 칸만 읽는다
+    expect(table).toEqual({
+      // 백업 대상 표 — 백업이 lean 커서로 통째로 읽어 파일에 적는다 (위 "백업에 적는 줄에는 그대로 있다"). 응답에 싣지 않는다.
+      // 복원은 이 이름으로 문서가 있는지 보고 쓴다 (읽은 문서를 싣지 않는다)
+      'src/services/backupCollections.js': ["{ name: 'Server', model: Server, encryptFields: ['configuration.apiKey'] }"],
+      // 주인이 없어진 문서의 점검 표 — 수를 세고, 견본은 lean 으로 읽되 이름으로 고른 칸(_id · 주인 칸 · name)만 읽는다
+      'src/services/integrityService.js': ["{ Model: Server, field: 'createdBy' }"],
     });
   });
 });
