@@ -36,7 +36,8 @@ const PATH = /^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*$/;
 const plainOf = (value) => (typeof value.toJSON === 'function' ? value.toJSON() : value);
 
 // 경로 끝의 값을 바꾼 사본을 만든다. 길 위의 목록은 원소마다 따라 들어가고, 길 위의 객체는 새로 만든다 (받은 것은 고치지 않는다).
-// 길이 끊기면(칸이 없다 · 객체가 아니다) 그 자리는 받은 그대로 둔다
+// 길이 끊기면 그 자리에서 멈춘다: 객체가 아닌 값은 받은 그대로 두고, 다음 칸이 없는 문서는 응답으로 나갈 꼴로 돌려준다 —
+// 칸이 있는 문서와 없는 문서가 같은 모양(일반 객체)으로 나온다
 function mapAt(node, names, change) {
   if (Array.isArray(node)) return node.map((item) => mapAt(item, names, change));
   if (names.length === 0) return change(node);
@@ -44,7 +45,7 @@ function mapAt(node, names, change) {
   const source = plainOf(node);
   if (source === null || typeof source !== 'object' || Array.isArray(source)) return node;
   const [name, ...rest] = names;
-  if (!Object.prototype.hasOwnProperty.call(source, name)) return node;
+  if (!Object.prototype.hasOwnProperty.call(source, name)) return source;
   return { ...source, [name]: mapAt(source[name], rest, change) };
 }
 

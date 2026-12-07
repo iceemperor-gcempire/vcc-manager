@@ -290,6 +290,27 @@ describe('Mongoose 문서를 받았을 때', () => {
     expect(job instanceof ImageGenerationJob).toBe(true);
   });
 
+  test('판의 칸이 없는 문서도 응답으로 나갈 꼴로 돌려준다 — 문서 그대로 돌려주지 않는다', async () => {
+    // 칸이 있는 문서와 없는 문서가 같은 모양으로 나온다. 돌려받은 값을 펼치거나 칸을 더해 실어도 문서의 안쪽 값
+    // (스키마가 응답으로 나갈 꼴에서 빼는 칸까지 든 값)이 따라 나가지 않는다
+    const COPY = '만들 때 적어 둔 판의 워크플로 사본';
+    const withBoard = new ImageGenerationJob({ userId: member._id, workboardId: open._id, inputData: { prompt: 'p' }, workflowData: COPY });
+    const without = new ImageGenerationJob({ userId: member._id, inputData: { prompt: 'p' }, workflowData: COPY });
+    const out = await attachBoards(member, [withBoard, without], 'label', ['workboardId']);
+    expect(out.map((item) => item instanceof ImageGenerationJob)).toEqual([false, false]);
+    expect(out.map((item) => JSON.stringify({ ...item }).includes(COPY))).toEqual([false, false]);
+    expect(Object.keys(out[1])).not.toContain('workboardId');
+    expect(JSON.stringify(out[1])).toBe(JSON.stringify(without));
+    // 받은 문서는 그대로다
+    expect(without instanceof ImageGenerationJob).toBe(true);
+    expect(without.workflowData).toBe(COPY);
+    // 감싼 값 안의 문서도 같다 (통합 목록의 한 줄)
+    const [row] = await attachBoards(member, [{ kind: 'generation', item: without }], 'label', ['item.workboardId']);
+    expect(row.item instanceof ImageGenerationJob).toBe(false);
+    expect(JSON.stringify({ ...row.item }).includes(COPY)).toBe(false);
+    expect(JSON.stringify(row.item)).toBe(JSON.stringify(without));
+  });
+
   test('안쪽 문서의 목록도 따라 들어간다 — 파이프라인의 단계', async () => {
     const pipeline = new Pipeline({
       name: '정의',
