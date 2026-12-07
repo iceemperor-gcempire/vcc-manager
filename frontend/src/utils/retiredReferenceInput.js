@@ -55,5 +55,5 @@ export function withoutRetiredStepInput({ inputs, fields }) {
  */
 export function retiredStepInputNotice(stepNumbers) {
   if (!Array.isArray(stepNumbers) || stepNumbers.length === 0) return null;
-  return `${stepNumbers.join(', ')}단계에 예전 방식으로 넣은 참조 이미지는 불러오지 않았습니다. 저장하면 지워지니, 필요하면 그 단계의 이미지 칸에 다시 넣어 주세요.`;
+  return `${stepNumbers.join(', ')}단계에 예전 방식으로 넣은 참조 이미지는 불러오지 않았습니다. 저장하면 지워집니다. 참조 이미지는 이미지 칸이 있는 작업판에서 그 칸에 넣을 수 있습니다.`;
 }
