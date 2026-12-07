@@ -97,29 +97,6 @@ export function clearContinueJobData() {
   try { store().removeItem(KEY); } catch { /* 저장소를 못 쓰는 환경 */ }
 }
 
-// 작업 입력 최상위의 참고 이미지(inputData.referenceImages)는 v5 에서 없앴다 (#1422). 옛 작업에는 값이 저장돼 있다.
-// 계속하기는 그 값을 폼에 옮기지 않고, 원본 작업에 참고 이미지가 있었으면 한 줄 알린다.
-// 읽는 값은 저장된 작업의 입력이다 — 그 칸은 목록이거나 null 이고, 서버가 "값이 실렸다"로 읽는 것은 항목이 있는 목록이다
-// (실제 스키마로 확인한 표: 백엔드 src/tests/attachmentReferenceCast.test.js)
-const RETIRED_REFERENCE_KEY = 'referenceImages';
-const RETIRED_REFERENCE_NOTICE = '이전 작업의 참고 이미지는 예전 방식으로 넣은 것이라 불러오지 않았습니다.';
-
-/**
- * 계속하기에서 띄울 알림 — 원본 작업에 옛 참고 이미지가 있었을 때만 글을 돌려준다.
- * @param {object} args
- * @param {object} args.inputData 원본 작업의 inputData
- * @param {Array<{type: string}>} args.fields 대상 작업판의 additionalInputFields
- * @returns {string|null}
- */
-export function retiredReferenceNotice({ inputData, fields }) {
-  const stored = inputData?.[RETIRED_REFERENCE_KEY];
-  if (!Array.isArray(stored) || stored.length === 0) return null;
-  const hasImageField = (fields || []).some((field) => field?.type === 'image');
-  return hasImageField
-    ? `${RETIRED_REFERENCE_NOTICE} 필요하면 이미지를 다시 첨부해 주세요.`
-    : `${RETIRED_REFERENCE_NOTICE} 이 작업판에는 이미지를 첨부하는 항목이 없습니다.`;
-}
-
 // 옛 작업은 값을 inputData 최상위에 두었다. 지금 작업도 백엔드가 aiModel · imageSize 를 최상위에 적는다 (#1174 · #1221).
 const LEGACY_TOP_LEVEL_KEYS = ['aiModel', 'imageSize', 'imageSizes', 'stylePreset', 'upscaleMethod', 'referenceImageMethod'];
 

@@ -61,7 +61,8 @@ import PromptGeneratorDialog from '../components/PromptGeneratorDialog';
 import { MONO } from '../theme';
 import { isPromptHidden } from '../utils/promptVisibility';
 import { workboardServerText } from '../utils/workboardResponseText';
-import { restorableAdditionalParams, retiredReferenceNotice, readContinueJobData, clearContinueJobData } from '../utils/continueJob';
+import { restorableAdditionalParams, readContinueJobData, clearContinueJobData } from '../utils/continueJob';
+import { retiredReferenceNotice } from '../utils/retiredReferenceInput';
 import { BRAND_GRADIENTS } from '../utils/brandGradients';
 import config from '../config';
 import { ATTACHMENT_FIELD_TYPES } from '../templates/capabilities';
@@ -1074,7 +1075,7 @@ function ImageGeneration() {
         }
 
         toast.success('이전 작업 설정을 불러왔습니다');
-        // 옛 작업의 참고 이미지는 옮겨 오지 않는다 (#1422) — 있었으면 알린다
+        // 옛 작업의 참조 이미지는 옮겨 오지 않는다 (#1422) — 있었으면 알린다
         const retiredNotice = retiredReferenceNotice({ inputData: jobInputData, fields: workboardData.additionalInputFields });
         if (retiredNotice) toast(retiredNotice, { icon: '⚠️', duration: 8000 });
       } else {

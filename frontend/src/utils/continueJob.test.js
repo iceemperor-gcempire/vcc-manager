@@ -7,14 +7,11 @@
  * 핵심은 sameWorkboard 플래그다 — 이게 없으면 ImageGeneration 이 #673 의
  * 크로스 안전조건을 같은 작업판에도 적용해, 작업판 기본값이 히스토리의 실사용 모델을 덮는다.
  */
-import fs from 'node:fs';
-import path from 'node:path';
 import {
   buildSameWorkboardContinue,
   buildCrossWorkboardContinue,
   buildWorkboardPickerContinue,
   restorableAdditionalParams,
-  retiredReferenceNotice,
 } from './continueJob';
 
 const job = {
@@ -123,85 +120,5 @@ describe('계속하기 칸 값 복원 (#1304)', () => {
   test('칸이 없는 판 · 값이 없는 작업도 빈 결과로 끝난다', () => {
     expect(restorableAdditionalParams({ inputData: imageJobInput, fields: undefined, allowBaseModelPrefill: true }).values).toEqual({});
     expect(restorableAdditionalParams({ inputData: {}, fields: [{ name: 'steps' }], allowBaseModelPrefill: true })).toEqual({ values: {}, skipped: [] });
-  });
-});
-
-describe('옛 참고 이미지 알림 (#1422)', () => {
-  const ID = 'a'.repeat(24);
-  const imageBoard = [{ name: 'start_image', type: 'image' }, { name: 'steps', type: 'number' }];
-  const plainBoard = [{ name: 'steps', type: 'number' }, { name: 'clip', type: 'video' }];
-  const WITH_FIELD = '이전 작업의 참고 이미지는 예전 방식으로 넣은 것이라 불러오지 않았습니다. 필요하면 이미지를 다시 첨부해 주세요.';
-  const WITHOUT_FIELD = '이전 작업의 참고 이미지는 예전 방식으로 넣은 것이라 불러오지 않았습니다. 이 작업판에는 이미지를 첨부하는 항목이 없습니다.';
-
-  // 저장된 작업의 그 칸은 목록이거나 null 이다
-  test.each([
-    ['입력이 없다', undefined],
-    ['칸이 없다', { prompt: 'p' }],
-    ['null', { referenceImages: null }],
-    ['빈 목록 — 지금 만드는 작업이 저장하는 값', { referenceImages: [] }],
-  ])('참고 이미지가 없던 작업은 알리지 않는다 — %s', (_label, inputData) => {
-    for (const fields of [imageBoard, plainBoard, [], undefined]) {
-      expect(retiredReferenceNotice({ inputData, fields })).toBeNull();
-    }
-  });
-
-  test.each([
-    ['한 장', [{ imageId: ID, method: 'reference', _id: 'b'.repeat(24) }]],
-    ['여러 장', [{ imageId: ID }, { imageId: 'c'.repeat(24) }]],
-    ['id 없이 저장된 항목', [{ _id: 'b'.repeat(24) }]],
-    ['빈 항목', [null]],
-  ])('참고 이미지가 있던 작업은 알린다 — %s', (_label, referenceImages) => {
-    const inputData = { prompt: 'p', referenceImages };
-    expect(retiredReferenceNotice({ inputData, fields: imageBoard })).toBe(WITH_FIELD);
-    // 이미지를 첨부하는 항목이 없는 판 — 다시 넣으라고 하지 않는다
-    for (const fields of [plainBoard, [], undefined]) {
-      expect(retiredReferenceNotice({ inputData, fields })).toBe(WITHOUT_FIELD);
-    }
-  });
-
-  test('이름이 같은 칸의 값(additionalParams)은 옛 값이 아니다 — 칸 값 복원이 되살린다', () => {
-    const fields = [{ name: 'referenceImages', type: 'image' }];
-    const inputData = { referenceImages: [], additionalParams: { referenceImages: [{ imageId: ID }] } };
-    expect(retiredReferenceNotice({ inputData, fields })).toBeNull();
-    expect(restorableAdditionalParams({ inputData, fields, allowBaseModelPrefill: true }).values).toEqual({ referenceImages: [{ imageId: ID }] });
-  });
-
-  test('옛 값은 칸 값으로 옮기지 않는다 — 이름이 같은 칸이 있어도', () => {
-    const fields = [{ name: 'referenceImages', type: 'image' }];
-    const inputData = { referenceImages: [{ imageId: ID }] };
-    expect(restorableAdditionalParams({ inputData, fields, allowBaseModelPrefill: true })).toEqual({ values: {}, skipped: [] });
-    expect(retiredReferenceNotice({ inputData, fields })).toBe(WITH_FIELD);
-  });
-});
-
-describe('소스 검사 — 화면은 작업 요청에 옛 참고 이미지 칸을 싣지 않는다 (#1422)', () => {
-  const root = path.resolve(__dirname, '..');
-  const files = [];
-  const walk = (dir) => {
-    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-      const full = path.join(dir, entry.name);
-      if (entry.isDirectory()) walk(full);
-      else if (/\.js$/.test(entry.name) && !/\.test\.js$/.test(entry.name)) files.push(full);
-    }
-  };
-  walk(root);
-  const read = (relative) => fs.readFileSync(path.join(root, relative), 'utf8');
-
-  test('검사할 파일을 찾았다', () => { expect(files.length).toBeGreaterThan(150); });
-
-  test('그 이름을 적는 파일은 셋이다', () => {
-    const users = files.filter((file) => fs.readFileSync(file, 'utf8').includes('referenceImages')).map((file) => path.relative(root, file)).sort();
-    expect(users).toEqual([
-      'components/PromptGeneratorPanel.js',     // AI 프롬프트 창이 칸마다 고른 이미지를 담는 자기 상태의 이름 — 작업 입력이 아니다
-      'components/common/JobHistoryPanel.js',   // 옛 작업의 상세에 저장된 값을 보여 준다
-      'utils/continueJob.js',                   // 계속하기 알림
-    ]);
-  });
-
-  test('생성 화면은 폼 값을 그대로 요청에 싣고, 계속하기에서 알림 함수를 한 번 부른다', () => {
-    const page = read('pages/ImageGeneration.js');
-    expect(page.split('...processedFormData').length - 1).toBe(1);
-    expect(page.split('retiredReferenceNotice({ inputData: jobInputData, fields: workboardData.additionalInputFields })').length - 1).toBe(1);
-    expect(page.split('retiredReferenceNotice').length - 1).toBe(2);   // 가져오는 줄과 부르는 줄
   });
 });
