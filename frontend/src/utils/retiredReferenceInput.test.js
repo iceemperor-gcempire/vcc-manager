@@ -101,7 +101,7 @@ describe('파이프라인 편집기 — 단계 입력에서 옛 참조 이미지
   });
 
   test('알림은 값을 뺀 단계가 있을 때만, 그 단계의 번호와 함께 낸다', () => {
-    const TAIL = '단계에 예전 방식으로 넣은 참조 이미지는 불러오지 않았습니다. 저장하면 지워집니다. 참조 이미지는 이미지 칸이 있는 작업판에서 그 칸에 넣을 수 있습니다.';
+    const TAIL = '단계에 예전 방식으로 넣은 참조 이미지는 불러오지 않았습니다. 저장하면 지워집니다.';
     expect(retiredStepInputNotice([])).toBeNull();
     expect(retiredStepInputNotice(undefined)).toBeNull();
     expect(retiredStepInputNotice([2])).toBe(`2${TAIL}`);
