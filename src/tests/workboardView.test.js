@@ -12,6 +12,9 @@
  *   4. 꼴은 칸을 고르기만 한다 — 이름을 바꾸지 않고, 없는 칸을 채우지 않고, 식별자와 빈 값은 그대로 둔다
  *   5. 통째로 붙여 읽힌 문서를 받아도 인증에 쓰는 칸 · 저장된 키는 꼴을 거친 값에 없다 (꼴에 그 칸이 없다).
  *      값은 응답으로 나갈 꼴(toJSON)로 바꿔 읽는다 — 날짜처럼 글로 나가는 값, 제 꼴을 따로 내놓는 객체는 그 꼴대로 본다 (4 의 테스트)
+ *   6. 다루는 값의 범위 — 안쪽 꼴이 놓인 자리 가운데 문서가 붙지 않는 자리(입력 칸의 정의와 그 안의 설정 · 서버의 점검 상태)에
+ *      모델의 쓰기는 객체가 아닌 값을 저장하지 않는다. 실제 스키마로 써 본 결과를 표로 적어 둔다 (Mongoose 를 올려 달라지면
+ *      그 표가 깨진다). 범위 밖의 값(모델을 거치지 않고 적힌 값)을 꼴이 어떻게 다루는지도 한 건 적어 둔다
  * 라우트가 누구에게 무엇을 싣는지는 responseShapeRoutes.test.js 가, 서버 문서의 저장된 키는 serverStoredKey.test.js 가 본다.
  *
  * **못 보는 것.** 스키마의 종류와 견주는 검사(2)는 저장된 값이 그 종류대로 나간다고 본다. 스키마가 값의 꼴을 바꾸는 장치 —
@@ -328,6 +331,120 @@ describe('꼴은 칸을 고르기만 한다', () => {
     boardCard(source);
     boardDetail(source);
     expect(source).toEqual(copy);
+  });
+});
+
+describe('다루는 값의 범위 — 안쪽 꼴이 놓인 자리 가운데 문서가 붙지 않는 자리에는 객체가 놓인다', () => {
+  const hex = 'a'.repeat(24);
+  // 객체가 아닌 값 — 식별자 꼴의 글 · 글 · 수 · 참 거짓
+  const NOT_OBJECTS = [hex, '글', 7, true];
+  const newId = () => new mongoose.Types.ObjectId();
+  const field = (extra = {}) => ({ name: 'a', label: 'A', type: 'string', ...extra });
+  const boardWith = (fields) => new Workboard({ name: '판', workflowData: '{}', serverId: newId(), createdBy: newId(), additionalInputFields: fields });
+  const serverWith = (extra = {}) => new Server({ name: '서버', serverType: 'ComfyUI', serverUrl: 'http://comfy.invalid', createdBy: newId(), ...extra });
+
+  /**
+   * 꼴을 스키마에 겹쳐 따라가며, 안쪽 꼴이 놓인 자리 가운데 문서가 붙지 않는 자리를 모은다 — 묶인 칸과 안에 든 정의(하위 스키마).
+   * 다른 문서를 가리키는 칸은 뺀다 (붙이지 않으면 식별자가 놓이는 자리다 — 꼴은 그 식별자를 그대로 둔다).
+   */
+  function interiorSpots(shape, schema, skip = [], prefix = '', at = '') {
+    return Object.keys(shape).flatMap((name) => {
+      if (skip.includes(name) || shape[name] === true) return [];
+      const path = `${prefix}${name}`;
+      const type = schema.path(path);
+      if (!type) {
+        return schema.pathType(path) === 'nested'
+          ? [`${at}${path}`, ...interiorSpots(shape[name], schema, [], `${path}.`, at)]
+          : [`${at}${path} — 스키마에 없는 자리`];
+      }
+      if (type.schema) {
+        const spot = `${at}${path}${type.instance === 'Array' ? '[]' : ''}`;
+        return [spot, ...interiorSpots(shape[name], type.schema, [], '', `${spot}.`)];
+      }
+      return refOf(type) ? [] : [`${at}${path} — 안쪽 꼴이 놓일 자리가 아니다`];
+    });
+  }
+
+  // 그 자리에 값을 쓰는 법 — [쓴 문서, 응답으로 나갈 꼴에서 그 자리를 읽는 법]
+  const setting = (key) => {
+    const read = (json) => json.additionalInputFields[0][key];
+    return {
+      만들기: (value) => [boardWith([field({ [key]: value })]), read],
+      '칸에 넣기': (value) => { const doc = boardWith([field()]); doc.additionalInputFields[0][key] = value; return [doc, read]; },
+      '경로로 넣기': (value) => { const doc = boardWith([field()]); doc.set(`additionalInputFields.0.${key}`, value); return [doc, read]; },
+      '목록 바꾸기': (value) => { const doc = boardWith([]); doc.additionalInputFields = [field({ [key]: value })]; return [doc, read]; },
+    };
+  };
+  const WRITES = {
+    board: {
+      'additionalInputFields[]': {
+        만들기: (value) => [boardWith([value]), (json) => json.additionalInputFields],
+        '목록 바꾸기': (value) => { const doc = boardWith([]); doc.additionalInputFields = [value]; return [doc, (json) => json.additionalInputFields]; },
+        '목록에 더하기': (value) => { const doc = boardWith([]); doc.additionalInputFields.push(value); return [doc, (json) => json.additionalInputFields]; },
+      },
+      'additionalInputFields[].options[]': {
+        만들기: (value) => [boardWith([field({ options: [value] })]), (json) => json.additionalInputFields[0].options],
+        '목록 바꾸기': (value) => { const doc = boardWith([field()]); doc.additionalInputFields[0].options = [value]; return [doc, (json) => json.additionalInputFields[0].options]; },
+        '목록에 더하기': (value) => { const doc = boardWith([field()]); doc.additionalInputFields[0].options.push(value); return [doc, (json) => json.additionalInputFields[0].options]; },
+      },
+      'additionalInputFields[].validation': setting('validation'),
+      'additionalInputFields[].imageConfig': setting('imageConfig'),
+      'additionalInputFields[].videoConfig': setting('videoConfig'),
+      'additionalInputFields[].audioConfig': setting('audioConfig'),
+    },
+    server: {
+      healthCheck: {
+        만들기: (value) => [serverWith({ healthCheck: value }), (json) => json.healthCheck],
+        '칸에 넣기': (value) => { const doc = serverWith(); doc.healthCheck = value; return [doc, (json) => json.healthCheck]; },
+        '경로로 넣기': (value) => { const doc = serverWith(); doc.set('healthCheck', value); return [doc, (json) => json.healthCheck]; },
+      },
+    },
+  };
+  // 검증이 막으면 저장되지 않는다(받지 않는다). 지나면 응답으로 나갈 꼴의 그 자리를 본다 — 쓴 값이 거기 없으면 버린 것이다
+  const outcome = ([doc, read], value) => {
+    if (doc.validateSync()) return '받지 않는다';
+    const out = read(sent(doc));
+    return out === value || (Array.isArray(out) && out.includes(value)) ? '남는다' : '버린다';
+  };
+  const tried = (writes, value) => Object.fromEntries(Object.entries(writes)
+    .map(([spot, ways]) => [spot, Object.fromEntries(Object.entries(ways).map(([way, write]) => [way, outcome(write(value), value)]))]));
+
+  test('그런 자리는 정해져 있다 — 꼴에 안쪽 꼴을 새로 놓으면 아래 표에 쓰는 법을 더한다', () => {
+    expect(interiorSpots(SHAPES.BOARD_DETAIL, Workboard.schema, DERIVED)).toEqual(Object.keys(WRITES.board));
+    expect(interiorSpots(SHAPES.SERVER_STATUS, Server.schema)).toEqual(Object.keys(WRITES.server));
+    expect(interiorSpots(SHAPES.GUIDE_LABEL, PromptGuide.schema)).toEqual([]);
+  });
+
+  test.each(NOT_OBJECTS)('모델의 쓰기는 그 자리에 객체가 아닌 값(%j)을 저장하지 않는다 — 버리거나 받지 않는다', (value) => {
+    // Mongoose 를 올려 이 표가 달라지면: "남는다"가 생긴 자리의 값을 꼴이 어떻게 싣는지부터 본다 (아래 테스트)
+    expect(tried(WRITES.board, value)).toEqual({
+      'additionalInputFields[]': { 만들기: '받지 않는다', '목록 바꾸기': '받지 않는다', '목록에 더하기': '받지 않는다' },
+      'additionalInputFields[].options[]': { 만들기: '받지 않는다', '목록 바꾸기': '받지 않는다', '목록에 더하기': '받지 않는다' },
+      'additionalInputFields[].validation': { 만들기: '버린다', '칸에 넣기': '받지 않는다', '경로로 넣기': '받지 않는다', '목록 바꾸기': '버린다' },
+      'additionalInputFields[].imageConfig': { 만들기: '버린다', '칸에 넣기': '받지 않는다', '경로로 넣기': '받지 않는다', '목록 바꾸기': '버린다' },
+      'additionalInputFields[].videoConfig': { 만들기: '버린다', '칸에 넣기': '받지 않는다', '경로로 넣기': '받지 않는다', '목록 바꾸기': '버린다' },
+      'additionalInputFields[].audioConfig': { 만들기: '버린다', '칸에 넣기': '받지 않는다', '경로로 넣기': '받지 않는다', '목록 바꾸기': '버린다' },
+    });
+    expect(tried(WRITES.server, value)).toEqual({
+      healthCheck: { 만들기: '버린다', '칸에 넣기': '받지 않는다', '경로로 넣기': '받지 않는다' },
+    });
+  });
+
+  test('견줌 — 값을 받는 자리에 쓰면 "남는다"로 읽힌다 (위 표가 무엇을 쓰든 같은 답을 내는 것이 아니다)', () => {
+    expect(outcome([boardWith([field({ description: '글' })]), (json) => json.additionalInputFields[0].description], '글')).toBe('남는다');
+    expect(outcome([boardWith([field({ defaultValue: hex })]), (json) => json.additionalInputFields[0].defaultValue], hex)).toBe('남는다');
+    expect(outcome([boardWith([field({ options: [{ key: 'k', value: 'v' }] })]), (json) => json.additionalInputFields[0].options.map((option) => option.key)], 'k')).toBe('남는다');
+  });
+
+  test('범위 밖 — 모델을 거치지 않고 적힌 값은 문서로 읽어도 그대로이고, 꼴은 그것을 가려내지 않는다', () => {
+    // 스키마는 읽을 때 값을 고치지 않는다
+    const read = Workboard.hydrate({ _id: hex, name: '판', additionalInputFields: [{ name: 'a', label: 'A', type: 'string', validation: hex, imageConfig: '글', videoConfig: 7 }] });
+    expect(sent(read).additionalInputFields[0]).toMatchObject({ validation: hex, imageConfig: '글', videoConfig: 7 });
+    const [shown] = sent(boardCard(read)).additionalInputFields;
+    // 식별자 꼴의 글은 붙이지 않은 식별자와 구별하지 못한다 — 그대로 나간다. 그 밖의 값은 싣지 않는다
+    expect(shown.validation).toBe(hex);
+    expect(shown).not.toHaveProperty('imageConfig');
+    expect(shown).not.toHaveProperty('videoConfig');
   });
 });
 
