@@ -5,20 +5,19 @@
 // 하나에 적혀 있어야 한다 (workboardView.test.js 가 스키마를 읽어 견준다 — 칸을 새로 만들면 어느 쪽인지 정해야 지난다).
 //
 // 안쪽에 칸이 있는 값(입력 칸의 정의 · 묶인 칸 · 붙여 읽은 문서)은 안쪽의 칸도 이름으로 적는다. 값을 그대로 싣는 칸(WHOLE)은
-// 글 · 수 · 날짜 · 식별자와 그 목록처럼 안쪽이 없는 값에만 쓴다 (테스트가 스키마의 종류와 견준다). 다른 것은 둘이다 —
-// 입력 칸의 기본값(defaultValue)은 스키마가 꼴을 정하지 않은 값이라 관리자가 적은 그대로 나가고, 라우트가 계산해 얹는 값
-// (BOARD_DERIVED)은 만드는 함수가 꼴을 정한다.
+// 글 · 수 · 날짜 · 식별자와 그 목록처럼 안쪽이 없는 값에만 쓴다 (테스트가 스키마의 종류와 견준다). 다른 것은 하나다 —
+// 입력 칸의 기본값(defaultValue)은 스키마가 꼴을 정하지 않은 값이라 관리자가 적은 그대로 나간다. 라우트가 계산해 얹는 값
+// (BOARD_DERIVED)은 스키마에 없는 칸이라, 같은 테스트가 만드는 함수의 실제 결과와 견준다.
 //
 // 꼴은 칸을 고르기만 한다. 이름을 바꾸지 않고, 없는 칸을 채워 넣지 않는다 (읽지 않은 칸은 응답에도 없다).
 // 붙여 읽은 문서(서버 · 가이드)는 그 문서의 꼴로 다시 고르고, 붙이지 않은 식별자는 그대로 둔다.
 //
 // 관리자에게 싣는 응답은 이 파일의 일이 아니다 — 관리 화면 · 구성 스크립트가 문서의 나머지 칸을 읽는다. 누구에게 싣는지는
-// 라우트가 요청한 사용자를 보고 정하고, 관리자가 아닌 사용자에게는 여기의 함수를 거쳐 싣는다. 관리자용 응답에서 이 파일이
-// 지키는 것은 하나다: 저장된 서버 키는 서버 문서를 싣는 어느 응답에도 싣지 않는다 — 서버 문서를 싣는 줄은 모두
-// withoutStoredKey 를 거친다 (조회에서 그 칸을 빼고 읽는 것과 따로, 싣는 줄에서 한 번 더 뺀다).
+// 라우트가 요청한 사용자를 보고 정하고, 관리자가 아닌 사용자에게는 여기의 함수를 거쳐 싣는다.
 //
-// 문서는 응답으로 나갈 꼴(toJSON)로 바꿔 읽는다. 문서마다 스키마가 정한 것 — 사용자 문서가 인증에 쓰는 칸을 빼는 것 — 이
-// 붙여 읽은 문서에도 그대로 걸린다 (toObject 로 바꾸면 걸리지 않는다).
+// 문서는 응답으로 나갈 꼴(toJSON)로 바꿔 읽는다. 문서마다 스키마가 정한 것 — 사용자 문서는 인증에 쓰는 칸을, 서버 문서는
+// 저장된 키를 뺀다 — 이 붙여 읽은 문서에도 그대로 걸린다 (toObject 로 바꾸면 걸리지 않는다). 관리자에게도 싣지 않는 그 칸들은
+// 그래서 이 파일이 아니라 그 스키마가 지킨다.
 
 const mongoose = require('mongoose');
 
@@ -35,7 +34,7 @@ const SERVER_NOT_SHOWN = {
   description: '관리자가 적은 메모',
   serverUrl: '서버 주소',
   isActive: '일반 사용자의 목록에는 켜진 서버만 실린다',
-  'configuration.apiKey': '저장된 키 — 관리자에게도 싣지 않는다',
+  'configuration.apiKey': '저장된 키 — 관리자에게도 싣지 않는다 (서버 스키마가 응답으로 나갈 꼴에서 뺀다)',
   'configuration.timeout': '연결 설정',
   'healthCheck.lastChecked': '읽는 화면이 없다',
   'healthCheck.errorMessage': '점검이 남긴 오류 글',
@@ -107,13 +106,18 @@ const BOARD_CARD = {
   createdAt: WHOLE,
   updatedAt: WHOLE,
 };
-// 상세 — 판을 여는 화면. 카드에 더해 지침과, 워크플로에서 계산한 값 둘
-const BOARD_DERIVED = ['omitConditionedFields', 'supportedInputs'];
+// 라우트가 워크플로에서 계산해 상세에 얹는 값 — 스키마에 없는 칸이다
+const BOARD_DERIVED = {
+  // 조건에 따라 빠지는 입력 칸의 이름들 (getOmitConditionedFieldNames)
+  omitConditionedFields: WHOLE,
+  // 워크플로가 쓰는 내장 입력 — 참 · 거짓 (getSupportedBuiltinInputs)
+  supportedInputs: { prompt: WHOLE, negativePrompt: WHOLE, seed: WHOLE, lora: WHOLE },
+};
+// 상세 — 판을 여는 화면. 카드에 더해 지침과, 계산해 얹는 값
 const BOARD_DETAIL = {
   ...BOARD_CARD,
   promptGeneratorInstructions: WHOLE,
-  omitConditionedFields: WHOLE,
-  supportedInputs: WHOLE,
+  ...BOARD_DERIVED,
 };
 // 싣지 않는 칸과 사유 (스키마의 맨 위 칸)
 const BOARD_NOT_SHOWN = {
@@ -180,21 +184,6 @@ const seesWhole = (user) => !!(user && user.isAdmin);
  */
 const shownTo = (user, value, view) => (seesWhole(user) ? value : view(value));
 
-/**
- * 관리자에게 싣는 서버 문서 — 저장된 키만 뺀 나머지. 서버 문서를 응답에 싣는 줄은 모두 이 함수를 거친다
- * (읽어 오는 자리는 조회에서도 그 칸을 빼고 읽는다 — 둘 중 하나가 빠져도 키는 나가지 않는다).
- * @param {*} server 서버 문서 · 평범한 객체 · 그것들의 목록
- */
-function withoutStoredKey(server) {
-  if (server === null || server === undefined) return server;
-  if (Array.isArray(server)) return server.map((item) => withoutStoredKey(item));
-  const plain = plainOf(server);
-  if (plain === null || typeof plain !== 'object') return plain;
-  if (!plain.configuration || typeof plain.configuration !== 'object') return plain;
-  const { apiKey: _stored, ...configuration } = plain.configuration;
-  return { ...plain, configuration };
-}
-
 // 조회가 읽을 칸 — 꼴에 적힌 이름과 같다 (`_id` 는 늘 읽힌다). 안쪽 꼴은 점으로 이은 경로로 적는다
 const fieldsOf = (shape, prefix = '') => Object.keys(shape)
   .filter((name) => prefix || name !== '_id')
@@ -211,7 +200,6 @@ module.exports = {
   guideLabel,
   seesWhole,
   shownTo,
-  withoutStoredKey,
   SERVER_LABEL_FIELDS,
   SERVER_STATUS_FIELDS,
   GUIDE_LABEL_FIELDS,

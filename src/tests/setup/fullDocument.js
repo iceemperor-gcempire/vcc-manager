@@ -2,8 +2,8 @@
  * 스키마의 모든 칸에 값을 채운 문서 — 응답에 싣는 꼴의 테스트가 "가장 넓게 읽힌 문서"로 쓴다 (#1437).
  *
  * 조회가 칸을 고르지 않고 읽었고, 붙여 읽는 문서(서버 · 가이드 · 만든 사람 · 접근 그룹)까지 통째로 붙었다고 치고 만든다.
- * 꼴 함수는 이런 문서를 받아도 꼴에 적힌 칸만 내보내야 한다. 붙는 사용자 문서에는 인증에 쓰는 칸까지 들어 있다 —
- * 그 칸은 관리자에게 싣는 응답에도 없어야 한다 (credentialMarksIn).
+ * 꼴 함수는 이런 문서를 받아도 꼴에 적힌 칸만 내보내야 한다. 붙는 사용자 문서에는 인증에 쓰는 칸까지, 서버 문서에는
+ * 저장된 키까지 들어 있다 — 그 칸들은 관리자에게 싣는 응답에도 없어야 한다 (keysNamed 로 이름을 찾는다).
  *
  * 글 칸에는 그 칸을 알아볼 표식(`§모델:경로§`)을 넣는다 — 응답의 글에서 어느 칸의 값이 실렸는지 찾을 수 있다.
  * 값이 정해진 칸(enum)에는 표식을 넣지 못한다 — 그런 칸은 경로로 본다 (pathsOf).
@@ -49,13 +49,13 @@ function filled(schema, model, prefix = '') {
   return out;
 }
 
-// 사용자 문서에서 인증에 쓰는 칸 — 어느 응답에도 싣지 않는다 (models/User 의 CREDENTIAL_FIELDS 와 같은 글 칸)
-const CREDENTIAL_PATHS = ['password', 'googleId', 'passwordResetToken'];
-
-/** 통째로 읽힌 사용자 문서 — 조회가 칸을 고르지 않아 인증에 쓰는 칸까지 들어 있다 (저장하지 않는다) */
+/**
+ * 통째로 읽힌 사용자 문서 — 조회가 칸을 고르지 않아 인증에 쓰는 칸(User.CREDENTIAL_FIELDS)까지 들어 있다 (저장하지 않는다).
+ * 그 칸들은 어느 응답에도 싣지 않는다 — 글이 아닌 칸(날짜)도 있어 응답에서는 이름으로 찾는다 (keysNamed)
+ */
 function fullPerson(User) {
   const fields = { email: mark('User', 'email'), nickname: mark('User', 'nickname') };
-  for (const path of CREDENTIAL_PATHS) fields[path] = mark('User', path);
+  for (const path of User.CREDENTIAL_FIELDS) fields[path] = valueFor(User.schema.path(path), 'User', path);
   return new User(fields);
 }
 
@@ -119,17 +119,31 @@ function hiddenMarksIn(value) {
     ...Object.keys(SHAPES.BOARD_NOT_SHOWN),
     ...Object.keys(SHAPES.INPUT_FIELD_NOT_SHOWN).map((path) => `additionalInputFields[].${path}`),
   ];
+  // 그 칸 자체이거나 그 칸의 안쪽 (경로는 `.` 이나 `[` 로 이어진다)
+  const under = (found, path) => found === path || found.startsWith(`${path}.`) || found.startsWith(`${path}[`);
   return marksIn(value).filter((found) => (
     /^(user|group):/i.test(found)
     || (found.startsWith('Server:') && found !== 'Server:name')
     || (found.startsWith('PromptGuide:') && found !== 'PromptGuide:title')
-    || board.some((name) => found === `Workboard:${name}` || found.startsWith(`Workboard:${name}[`))
+    || board.some((name) => under(found, `Workboard:${name}`))
   ));
 }
 
-/** 표식 가운데 사용자 문서의 인증에 쓰는 칸의 것 — 관리자에게 싣는 응답에도 없어야 한다 */
-const credentialMarksIn = (value) => marksIn(value).filter((found) => CREDENTIAL_PATHS.some((path) => found === `User:${path}`));
+/**
+ * 값 안에서 그 이름의 칸이 나오는 경로. 값의 종류와 무관하게 이름으로 찾는다 — 표식을 넣지 못하는 칸(날짜 · 수)까지 잡는다.
+ * 응답으로 나간 꼴(sent · res.body)에서 센다.
+ * @param {*} value
+ * @param {string[]} names 찾을 칸 이름
+ */
+function keysNamed(value, names, prefix = '') {
+  if (Array.isArray(value)) return [...new Set(value.flatMap((item) => keysNamed(item, names, `${prefix}[]`)))];
+  if (value === null || typeof value !== 'object') return [];
+  return Object.keys(value).flatMap((name) => {
+    const path = prefix ? `${prefix}.${name}` : name;
+    return [...(names.includes(name) ? [path] : []), ...keysNamed(value[name], names, path)];
+  });
+}
 
 module.exports = {
-  mark, fullDoc, fullPerson, fullBoard, sent, pathsOf, marksIn, hiddenMarksIn, credentialMarksIn, CREDENTIAL_PATHS,
+  mark, fullDoc, fullPerson, fullBoard, sent, pathsOf, marksIn, hiddenMarksIn, keysNamed,
 };

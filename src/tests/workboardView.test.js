@@ -5,13 +5,18 @@
  *   1. 스키마의 칸은 모두 "싣는다"(꼴) 와 "싣지 않는다"(사유) 둘 중 하나에 적혀 있다 — 칸을 새로 만들면 이 검사가 깨지고,
  *      어느 쪽인지 정해야 지난다. 관리자로만 화면을 확인하면 일반 사용자에게 그 칸이 가지 않는 것을 놓친다
  *   2. 값을 그대로 싣는 칸(WHOLE)은 안쪽이 없는 값(글 · 수 · 참 거짓 · 날짜 · 식별자와 그 목록)에만 놓인다 — 안쪽이 있는 값
- *      (입력 칸의 정의 · 묶인 칸 · 붙여 읽는 문서)은 안쪽의 칸까지 이름으로 적혀 있다. 스키마의 종류와 견준다
+ *      (입력 칸의 정의 · 묶인 칸 · 붙여 읽는 문서)은 안쪽의 칸까지 이름으로 적혀 있다. 스키마의 종류와 견주고,
+ *      스키마에 없는 칸(라우트가 계산해 얹는 값)은 만드는 함수의 실제 결과와 견준다
  *   3. 가장 넓게 읽힌 문서(스키마의 모든 칸 + 통째로 붙은 서버 · 가이드 · 만든 사람 · 접근 그룹)를 넣어도 꼴에 적힌 칸만 나간다 —
  *      나가는 경로를 통째로 적어 둔다
  *   4. 꼴은 칸을 고르기만 한다 — 이름을 바꾸지 않고, 없는 칸을 채우지 않고, 식별자와 빈 값은 그대로 둔다
- *   5. 저장된 서버 키는 관리자용 응답에도 싣지 않는다
- *   6. 문서는 응답으로 나갈 꼴(toJSON)로 읽는다 — 붙은 사용자 문서의 인증에 쓰는 칸은 꼴을 거친 값에도, 키만 뺀 서버 문서에도 없다
- * 라우트가 누구에게 무엇을 싣는지는 responseShapeRoutes.test.js 가 본다.
+ *   5. 통째로 붙여 읽힌 문서를 받아도 인증에 쓰는 칸 · 저장된 키는 꼴을 거친 값에 없다 (꼴에 그 칸이 없다).
+ *      값은 응답으로 나갈 꼴(toJSON)로 바꿔 읽는다 — 날짜처럼 글로 나가는 값, 제 꼴을 따로 내놓는 객체는 그 꼴대로 본다 (4 의 테스트)
+ * 라우트가 누구에게 무엇을 싣는지는 responseShapeRoutes.test.js 가, 서버 문서의 저장된 키는 serverStoredKey.test.js 가 본다.
+ *
+ * **못 보는 것.** 스키마의 종류와 견주는 검사(2)는 저장된 값이 그 종류대로 나간다고 본다. 스키마가 값의 꼴을 바꾸는 장치 —
+ * 경로에 건 변환 · getter, 갈래 스키마(discriminator), 가상 칸 — 와 `refPath` 로 붙는 문서는 따라가지 않는다. 그런 것을
+ * 이 세 스키마에 달면 그 칸이 일반 사용자에게 어떤 꼴로 나가는지 이 파일에 테스트를 더한다.
  */
 const mongoose = require('mongoose');
 const Workboard = require('../models/Workboard');
@@ -20,11 +25,12 @@ const PromptGuide = require('../models/PromptGuide');
 const User = require('../models/User');
 const Group = require('../models/Group');
 const {
-  boardCard, boardDetail, serverStatus, guideLabel, seesWhole, shownTo, withoutStoredKey,
+  boardCard, boardDetail, serverStatus, guideLabel, seesWhole, shownTo,
   SERVER_LABEL_FIELDS, SERVER_STATUS_FIELDS, GUIDE_LABEL_FIELDS, SHAPES,
 } = require('../services/workboardView');
+const { getOmitConditionedFieldNames, getSupportedBuiltinInputs } = require('../utils/workflowDirectives');
 const {
-  fullDoc, fullPerson, fullBoard, sent, pathsOf, marksIn, hiddenMarksIn, credentialMarksIn, CREDENTIAL_PATHS,
+  fullDoc, fullPerson, fullBoard, sent, pathsOf, marksIn, hiddenMarksIn, keysNamed,
 } = require('./setup/fullDocument');
 
 const sorted = (list) => [...list].sort();
@@ -32,6 +38,8 @@ const sorted = (list) => [...list].sort();
 const shapePaths = (shape, prefix = '') => Object.keys(shape)
   .flatMap((name) => (shape[name] === true ? [`${prefix}${name}`] : shapePaths(shape[name], `${prefix}${name}.`)));
 const topOf = (schema) => [...new Set(Object.keys(schema.paths).map((path) => path.split('.')[0]))];
+// 라우트가 계산해 얹는 칸의 이름
+const DERIVED = Object.keys(SHAPES.BOARD_DERIVED);
 // 스키마의 경로 — 안에 든 정의(하위 스키마)의 경로까지 점으로 잇는다
 const nestedPaths = (schema, prefix = '') => Object.keys(schema.paths).flatMap((path) => {
   const inner = schema.paths[path].schema;
@@ -65,7 +73,7 @@ function wholeOnInterior(shape, schema, skip = [], prefix = '', at = '') {
 
 describe('스키마의 칸은 모두 "싣는다"와 "싣지 않는다" 둘 중 하나에 적혀 있다', () => {
   test('작업판 — 맨 위 칸', () => {
-    const shown = Object.keys(SHAPES.BOARD_DETAIL).filter((name) => !SHAPES.BOARD_DERIVED.includes(name));
+    const shown = Object.keys(SHAPES.BOARD_DETAIL).filter((name) => !DERIVED.includes(name));
     const notShown = Object.keys(SHAPES.BOARD_NOT_SHOWN);
     expect(shown.filter((name) => notShown.includes(name))).toEqual([]);
     // 스키마에 칸이 새로 생겼으면: 일반 사용자의 화면 · MCP 도구가 읽는 칸이면 꼴에, 아니면 "싣지 않는다"에 사유와 함께 적는다
@@ -79,7 +87,7 @@ describe('스키마의 칸은 모두 "싣는다"와 "싣지 않는다" 둘 중 �
     const detail = Object.keys(SHAPES.BOARD_DETAIL);
     expect(card.filter((name) => !detail.includes(name))).toEqual([]);
     expect(sorted(detail.filter((name) => !card.includes(name)))).toEqual(['omitConditionedFields', 'promptGeneratorInstructions', 'supportedInputs']);
-    expect(sorted(SHAPES.BOARD_DERIVED)).toEqual(['omitConditionedFields', 'supportedInputs']);
+    expect(sorted(DERIVED)).toEqual(['omitConditionedFields', 'supportedInputs']);
     // 판에 붙는 서버 · 가이드는 그 문서의 꼴 그대로다 — 같은 문서를 자리마다 다르게 싣지 않는다
     expect(SHAPES.BOARD_CARD.serverId).toBe(SHAPES.SERVER_LABEL);
     expect(SHAPES.BOARD_CARD.promptGuideIds).toBe(SHAPES.GUIDE_LABEL);
@@ -97,10 +105,36 @@ describe('스키마의 칸은 모두 "싣는다"와 "싣지 않는다" 둘 중 �
 
   test('값을 그대로 싣는 칸은 안쪽이 없는 값에만 놓인다 — 안쪽이 있는 값은 안쪽의 칸까지 이름으로 적는다', () => {
     // 다른 것은 하나 — 입력 칸의 기본값. 스키마가 꼴을 정하지 않은 값이라 관리자가 적은 그대로 나간다.
-    // (계산한 값 둘은 스키마의 칸이 아니다 — 만드는 함수가 꼴을 정한다)
-    expect(wholeOnInterior(SHAPES.BOARD_DETAIL, Workboard.schema, SHAPES.BOARD_DERIVED)).toEqual(['additionalInputFields.defaultValue']);
+    // (계산한 값 둘은 스키마의 칸이 아니다 — 아래에서 만드는 함수의 결과와 견준다)
+    expect(wholeOnInterior(SHAPES.BOARD_DETAIL, Workboard.schema, DERIVED)).toEqual(['additionalInputFields.defaultValue']);
     expect(wholeOnInterior(SHAPES.SERVER_STATUS, Server.schema)).toEqual([]);
     expect(wholeOnInterior(SHAPES.GUIDE_LABEL, PromptGuide.schema)).toEqual([]);
+  });
+
+  test('계산해 얹는 값 — 만드는 함수의 실제 결과가 꼴에 적힌 이름 그대로이고, 그대로 싣는 값에는 안쪽이 없다', () => {
+    // 실제 워크플로처럼 읽히는 본문 (두 함수가 제 갈래를 지난다) · 읽히지 않는 본문 · 빈 값
+    const workflows = [
+      JSON.stringify({
+        1: { class_type: 'LoraTagLoader', inputs: { text: '{{##prompt##}}', negative: '{{##negative_prompt##}}' } },
+        2: { class_type: 'KSampler', inputs: { seed: '{{##seed##}}' }, _vcc: { omitInputsUnless: { image: '{{##face_attached##}}', mask: ['{{##mask_attached##}}', '{{##mode##}}'] } } },
+      }),
+      '{ "3": { "class_type": "LoraTagLoader", "inputs": { "seed": {{##seed##}} } } }',
+      '',
+      undefined,
+    ];
+    const leaf = (value) => ['string', 'number', 'boolean'].includes(typeof value);
+    for (const workflow of workflows) {
+      const supported = getSupportedBuiltinInputs(workflow);
+      expect(sorted(Object.keys(supported))).toEqual(sorted(Object.keys(SHAPES.BOARD_DERIVED.supportedInputs)));
+      expect(Object.values(supported).every((value) => typeof value === 'boolean')).toBe(true);
+      const omitted = getOmitConditionedFieldNames(workflow);
+      expect(Array.isArray(omitted) && omitted.every(leaf)).toBe(true);
+    }
+    expect(getSupportedBuiltinInputs(workflows[0])).toEqual({ prompt: true, negativePrompt: true, seed: true, lora: true });
+    expect(sorted(getOmitConditionedFieldNames(workflows[0]))).toEqual(['face', 'mask']);
+    // 그대로 싣는 값(WHOLE)은 이름 목록 하나뿐이다 — 안쪽이 있는 값은 안쪽까지 이름으로 적혀 있다
+    expect(SHAPES.BOARD_DERIVED.omitConditionedFields).toBe(true);
+    expect(Object.values(SHAPES.BOARD_DERIVED.supportedInputs).every((kind) => kind === true)).toBe(true);
   });
 
   test('서버 — 스키마 경로', () => {
@@ -189,13 +223,20 @@ describe('가장 넓게 읽힌 문서에서도 꼴에 적힌 칸만 나간다', 
   });
 
   test('상세 — 카드에 지침과 계산한 값이 더해진다', () => {
-    const payload = { ...board.toObject(), omitConditionedFields: ['face'], supportedInputs: { prompt: true } };
+    const supportedInputs = { prompt: true, negativePrompt: false, seed: true, lora: false };
+    const payload = { ...board.toObject(), omitConditionedFields: ['face'], supportedInputs };
     expect(pathsOf(sent(boardDetail(payload)))).toEqual([
       ...CARD_PATHS,
       'promptGeneratorInstructions',
       'omitConditionedFields[]',
       'supportedInputs.prompt',
+      'supportedInputs.negativePrompt',
+      'supportedInputs.seed',
+      'supportedInputs.lora',
     ]);
+    // 계산한 값에 꼴에 없는 칸이 섞여 와도 싣지 않는다
+    const widened = { ...payload, supportedInputs: { ...supportedInputs, workflow: { 1: { note: '§Workboard:workflowData§' } } } };
+    expect(sent(boardDetail(widened)).supportedInputs).toEqual(supportedInputs);
   });
 
   test('서버 목록의 한 줄 · 가이드의 표시', () => {
@@ -290,29 +331,29 @@ describe('꼴은 칸을 고르기만 한다', () => {
   });
 });
 
-describe('문서는 응답으로 나갈 꼴로 읽는다', () => {
-  test('붙은 사용자 문서의 인증에 쓰는 칸은 어디에도 없다 — 그 문서에는 들어 있다', () => {
+describe('통째로 붙여 읽힌 문서를 받아도 — 인증에 쓰는 칸 · 저장된 키는 꼴을 거친 값에 없다', () => {
+  test('붙은 사용자 문서의 인증에 쓰는 칸은 꼴을 거친 값 어디에도 없다 — 그 문서에는 들어 있다', () => {
     const server = fullDoc(Server);
     server.createdBy = fullPerson(User);
     const board = fullBoard({ Workboard, Server, PromptGuide, User, Group });
     // 평범한 객체로 바꾸면(toObject) 그 칸들이 남는다 — 사용자 스키마가 빼는 것은 응답으로 나갈 꼴(toJSON)에서다
-    expect(credentialMarksIn(server.toObject())).toEqual(CREDENTIAL_PATHS.map((path) => `User:${path}`).sort());
-    expect(credentialMarksIn(board.toObject())).not.toEqual([]);
-    expect(credentialMarksIn(withoutStoredKey(server))).toEqual([]);
-    expect(credentialMarksIn(withoutStoredKey([server]))).toEqual([]);
-    expect(credentialMarksIn([boardCard(board), boardDetail(board), serverStatus(server), guideLabel(board.promptGuideIds[0])])).toEqual([]);
-    // 응답으로 나갈 꼴에서 온 값이다 — 그 문서를 그대로 실었을 때와 같은 칸을 가진다
-    const { configuration: _a, ...rest } = sent(withoutStoredKey(server));
-    const { configuration: _b, ...wire } = sent(server);
-    expect(rest).toEqual(wire);
+    expect(sorted(keysNamed(sent(server.toObject()), User.CREDENTIAL_FIELDS))).toEqual(sorted(User.CREDENTIAL_FIELDS.map((name) => `createdBy.${name}`)));
+    expect(keysNamed(sent(board.toObject()), User.CREDENTIAL_FIELDS)).not.toEqual([]);
+    const shown = sent([boardCard(board), boardDetail(board), serverStatus(server), guideLabel(board.promptGuideIds[0])]);
+    expect(keysNamed(shown, User.CREDENTIAL_FIELDS)).toEqual([]);
+    expect(marksIn(shown).filter((found) => found.startsWith('User:'))).toEqual([]);
+  });
+
+  test('붙은 서버 문서의 저장된 키도 같다', () => {
+    const board = fullBoard({ Workboard, Server, PromptGuide, User, Group });
+    expect(marksIn(sent(board.toObject()))).toContain('Server:configuration.apiKey');
+    const shown = sent([boardCard(board), boardDetail(board), serverStatus(board.serverId)]);
+    expect(JSON.stringify(shown)).not.toContain('apiKey');
   });
 
   test('평범한 객체 안에 든 문서도 같게 읽는다', () => {
     const server = fullDoc(Server);
     server.createdBy = fullPerson(User);
-    const out = withoutStoredKey({ _id: 'a'.repeat(24), name: '서버', createdBy: fullPerson(User), configuration: { apiKey: 'enc:x' } });
-    // 평범한 객체는 그대로 둔다 — 그 안의 문서는 응답에 실릴 때 제 꼴로 바뀐다
-    expect(credentialMarksIn(sent(out))).toEqual([]);
     expect(sent(boardCard({ _id: 'a'.repeat(24), serverId: server })).serverId).toEqual({ _id: String(server._id), name: server.name, serverType: server.serverType });
   });
 });
@@ -336,48 +377,5 @@ describe('누구에게 싣는가', () => {
     expect(shownTo({ isAdmin: false }, doc, boardCard)).toEqual({ _id: hex, name: '판' });
     expect(shownTo(undefined, doc, boardCard)).toEqual({ _id: hex, name: '판' });
     expect(shownTo({ isAdmin: false }, [doc], boardCard)).toEqual([{ _id: hex, name: '판' }]);
-  });
-});
-
-describe('저장된 서버 키는 관리자용 응답에도 싣지 않는다 — withoutStoredKey', () => {
-  test('문서에서 키만 뺀다 — 나머지는 응답으로 나가던 그대로', () => {
-    const server = fullDoc(Server);
-    server.createdBy = fullPerson(User);
-    // 견줄 대상은 그 문서가 응답으로 나갈 꼴이다 (res.json 이 싣던 것)
-    const wire = sent(server);
-    const out = sent(withoutStoredKey(server));
-    expect(wire.configuration).toHaveProperty('apiKey');
-    expect(out.configuration).toEqual({ timeout: wire.configuration.timeout });
-    expect(marksIn(out)).not.toContain('Server:configuration.apiKey');
-    const { configuration: _a, ...restOut } = out;
-    const { configuration: _b, ...restWire } = wire;
-    expect(restOut).toEqual(restWire);
-    expect(restOut.createdBy).toMatchObject({ nickname: '§User:nickname§' });
-  });
-
-  test('목록도 받는다 — 원소마다 뺀다', () => {
-    const servers = [fullDoc(Server), fullDoc(Server)];
-    const out = sent(withoutStoredKey(servers));
-    expect(out).toHaveLength(2);
-    expect(JSON.stringify(out)).not.toContain('apiKey');
-    expect(out.map((server) => server._id)).toEqual(servers.map((server) => String(server._id)));
-    expect(withoutStoredKey([])).toEqual([]);
-    expect(withoutStoredKey([null, { name: '서버', configuration: { apiKey: 'enc:x' } }])).toEqual([null, { name: '서버', configuration: {} }]);
-  });
-
-  test('평범한 객체 · 설정이 없는 문서 · 빈 값', () => {
-    expect(withoutStoredKey({ name: '서버', configuration: { apiKey: 'enc:x', timeout: 5 } })).toEqual({ name: '서버', configuration: { timeout: 5 } });
-    expect(withoutStoredKey({ name: '서버' })).toEqual({ name: '서버' });
-    expect(withoutStoredKey(null)).toBeNull();
-    expect(withoutStoredKey(undefined)).toBeUndefined();
-    // 문서가 아닌 값은 그대로 둔다 (붙여 읽지 않은 식별자 · 제 꼴을 빈 값으로 내놓는 객체)
-    expect(withoutStoredKey('a'.repeat(24))).toBe('a'.repeat(24));
-    expect(withoutStoredKey({ toJSON: () => null })).toBeNull();
-  });
-
-  test('받은 문서를 고치지 않는다 — 저장된 값은 그대로다', () => {
-    const server = new Server({ name: '서버', serverType: 'ComfyUI', serverUrl: 'http://comfy.invalid', configuration: { apiKey: 'enc:x' } });
-    withoutStoredKey(server);
-    expect(server.configuration.apiKey).toBe('enc:x');
   });
 });

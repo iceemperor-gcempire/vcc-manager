@@ -20,7 +20,7 @@ const { buildWorkboardModelFilters } = require('../utils/workboardModelFilters')
 const { resolveModelLicense } = require('../constants/modelLicense');
 const { normalizeModelFolders } = require('../utils/modelFolders');
 const {
-  serverStatus, seesWhole, shownTo, withoutStoredKey, SERVER_STATUS_FIELDS,
+  serverStatus, seesWhole, shownTo, SERVER_STATUS_FIELDS,
 } = require('../services/workboardView');
 
 // 판 없이 온 일반 사용자에게 답하는 문구 — 모델 목록의 기본 모드 · 상세 모드가 같이 쓴다
@@ -96,10 +96,9 @@ router.get('/', requireAuth, async (req, res) => {
       ? await listing.populate('createdBy', 'email nickname').select('-configuration.apiKey') // API 키는 보안상 제외
       : await listing.select(SERVER_STATUS_FIELDS);
 
-    // 저장된 키는 조회에서 빼고 읽었고, 싣는 줄에서도 한 번 더 뺀다
     res.json({
       success: true,
-      data: { servers: shownTo(req.user, withoutStoredKey(servers), serverStatus) }
+      data: { servers: shownTo(req.user, servers, serverStatus) }
     });
   } catch (error) {
     logError(`서버 목록 조회 오류:`, error);
@@ -125,10 +124,9 @@ router.get('/:id', requireAdmin, async (req, res) => {
       });
     }
 
-    // 저장된 키는 조회에서 빼고 읽었고, 싣는 줄에서도 한 번 더 뺀다 (#1437)
     res.json({
       success: true,
-      data: { server: withoutStoredKey(server) }
+      data: { server }
     });
   } catch (error) {
     logError(`서버 상세 조회 오류:`, error);
@@ -200,10 +198,10 @@ router.post('/', requireAdmin, validateBody(serverCreateSchema), async (req, res
     
     await server.populate('createdBy', 'email nickname');
     
-    // 방금 저장한 문서에는 저장된 키가 들어 있다 — 응답에는 싣지 않는다 (#1437)
+    // 방금 저장한 문서에는 저장된 키가 들어 있다 — 응답으로 나갈 꼴에서 서버 스키마가 뺀다 (#1437)
     res.status(201).json({
       success: true,
-      data: { server: withoutStoredKey(server), healthCheck: server.healthCheck || null },
+      data: { server, healthCheck: server.healthCheck || null },
       message: '서버가 성공적으로 생성되었습니다.'
     });
   } catch (error) {
@@ -295,7 +293,7 @@ router.put('/:id', requireAdmin, validateBody(serverUpdateSchema), async (req, r
     
     res.json({
       success: true,
-      data: { server: withoutStoredKey(server), healthCheck },
+      data: { server, healthCheck },
       message: '서버가 성공적으로 수정되었습니다.'
     });
   } catch (error) {

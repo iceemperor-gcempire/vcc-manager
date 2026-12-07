@@ -67,7 +67,17 @@ const serverSchema = new mongoose.Schema({
     required: true
   }
 }, {
-  timestamps: true
+  timestamps: true,
+  // 응답으로 내보낼 때(res.json · JSON.stringify)는 저장된 키를 뺀다 (#1437) — 사용자 스키마의 인증 칸과 같은 식이다.
+  // 서버 문서를 직접 싣든 다른 문서에 붙여 싣든, 라우트가 빼는 것을 잊어도 나가지 않게 모델에서 막는다.
+  // 문서 자체(serverApiKey 가 읽는 값)와 toObject(), lean() 조회 · 백업(lean 커서)은 그대로다 —
+  // lean 으로 읽어 내보내는 곳은 이름으로 고른 칸만 읽는다
+  toJSON: {
+    transform(doc, ret) {
+      if (ret.configuration && typeof ret.configuration === 'object') delete ret.configuration.apiKey;
+      return ret;
+    },
+  },
 });
 
 // 인덱스 설정
