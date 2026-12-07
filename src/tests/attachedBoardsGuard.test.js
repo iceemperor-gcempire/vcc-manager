@@ -7,22 +7,32 @@
  *   1. 작업판을 가리키는 칸 — 스키마에서 읽는다. 새 칸이 생기면 응답에 어떻게 싣는지 정해야 지난다
  *   2. 그 칸을 붙여 읽는 자리 — 관리자 전용 라우트와 채팅 탭의 파일뿐이다
  *   3. `attachBoards` 를 부르는 자리 — 응답을 싣는 줄에서, 처리기가 받은 요청의 사용자(`req.user`)로, 꼴과 경로를 글로 적어
- *   4. 붙여 읽는 경로는 글로 적는다 — 읽지 못하는 자리는 표에 사유와 함께
+ *   4. 붙여 읽기는 이 검사가 끝까지 읽는 꼴로 적는다 — `populate('칸', '고른 칸')` · `populate({ path, select, populate })` 와 그 목록.
+ *      **끝까지 읽지 못한 호출을 읽은 것으로 치지 않는다**: 경로를 읽지 못한 자리, 읽지 않는 선택지 · 인자(`options` · `model` ·
+ *      `match` · 셋째 자리부터의 인자 등)를 준 자리, 고른 칸을 이름의 목록으로 적지 않은 자리(글이 아니다 · 빈 글이다 · 빼는 칸
+ *      `-칸` 이나 숨긴 칸을 더하는 `+칸` 이 섞였다)가 각각 표에 적힌다
  *   5. 서버 · 사용자 · 가이드 · 그룹을 붙여 읽을 때는 고른 칸을 적는다 — 통째로 붙이는 자리와, 관리자 전용이 아닌 자리에서
  *      사용자 문서를 붙이는 자리는 표에 사유와 함께
  *   6. 작업을 붙여 읽는 자리 — lean 으로 읽으며 통째로 붙이지 않는다 (작업 스키마의 응답으로 나갈 꼴을 지나지 않는다)
+ *   7. lean 을 값으로 주는 자리(`{ lean: true }`) — 판정 파일의 읽기 선택지뿐이다. 조회의 선택지로 주면 이어 쓴 `lean()` 을 읽는
+ *      이 검사와 lean 표(setup/leanReads.js)가 그 읽기를 문서로 읽은 것으로 안다
+ *   8. 다른 모음을 붙이는 집계가 없다 — 단계의 이름(`$lookup` 등)도, 집계를 조립하는 호출(`.lookup(…)` 등)도
+ *   9. 스키마가 알아서 붙이는 것(가상 칸의 참조 · 자동 붙이기)이 없고, 모델을 계산해 가리키는 칸은 정해져 있다
  *
  * **못 보는 것.**
  *   - 실행해 보지 않는다 — 무엇이 실리는지는 attachedBoards.test.js · attachedBoardsRoutes.test.js · attachedBoardsRecords.test.js 가
- *     응답 본문으로 본다
+ *     응답 본문으로 본다. 그래서 **자리는 그대로 두고 싣는 값만 바꾼 것**은 여기서 드러나지 않는다: `attachBoards` 를 부르는
+ *     응답에 판정을 지나지 않은 다른 값을 나란히 더 싣는 것, 표에 적힌 조회(관리자에게 싣는 갈래의 만든 사람 등)의 결과를 다른
+ *     갈래의 응답에 싣는 것 — 응답 본문 테스트가 본다
  *   - `populate` 라는 이름으로 부른 호출과, 그 이름의 칸으로 넘겨 준 목록(`populate: [['칸', '고른 칸']]`)만 읽는다. 계산한 이름으로
- *     부른 것, 다른 이름의 칸 · 자리 인자로 넘긴 목록, 스키마에 걸어 둔 자동 붙이기(autopopulate · 가상 칸)는 보지 않는다 —
- *     이 저장소에는 그런 것이 없다
+ *     부른 것, 다른 이름의 칸 · 자리 인자로 넘긴 목록은 보지 않는다 — 이 저장소에는 그런 것이 없다
  *   - lean 인지는 그 호출이 놓인 한 식 안에서만 본다. 조회를 변수에 담았다가 뒤에서 lean 을 부른 것, 넘겨받은 목록을 거는 쪽이
- *     lean 으로 읽는 것은 lean 으로 적히지 않는다 (지금 목록을 받는 쪽 — 내 콘텐츠 목록 — 은 문서로 읽는다)
+ *     lean 으로 읽는 것은 lean 으로 적히지 않는다 (지금 목록을 받는 쪽 — 내 콘텐츠 목록 — 은 문서로 읽는다). 값으로 준 lean 은
+ *     7번의 표가 보는데, 칸의 이름을 계산해 적은 것(`{ [이름]: true }`)은 보지 못한다
  *   - 경로가 어느 모델의 칸인지는 이름으로 가린다 (같은 이름의 칸이 여러 모델에 있다) — 어느 스키마에도 없는 이름이면 깨진다
  *   - 프로젝트 · 파이프라인 · 태그 · 결과물을 붙여 읽는 자리는 이 검사의 범위가 아니다
- *   - 집계 조회(`aggregate`)가 다른 모음을 붙이는 단계(`$lookup` 등)는 읽지 못한다 — 소스에 그런 단계가 없다는 것만 고정한다
+ *   - 집계 조회(`aggregate`)가 다른 모음을 붙이는 단계(`$lookup` 등)는 읽지 못한다 — 소스에 그런 단계의 이름을 적은 글과
+ *     조립하는 호출이 없다는 것만 고정한다. 단계의 이름을 계산해 만든 것, 넘겨받은 단계 목록을 그대로 건 것은 보지 못한다
  *   - 기록에 저장해 둔 글(대화가 그때 모델에 보낸 글 · 작업이 실제로 보낸 워크플로)은 붙여 읽는 것이 아니다 — 이 검사가 보지 않고,
  *     attachedBoardsRecords.test.js 가 무엇이 실리는지 적어 둔다
  *
@@ -40,6 +50,7 @@ const {
   rel, sourceFiles, read, CHAT_FILES, ast, flat, literal, isMember, isCall, memberName, routeAround, routeName, isAdminRoute,
   importProblems, importedUses,
 } = require('./setup/sourceScan');
+const { leanOptionsOf } = require('./setup/leanReads');
 const { ATTACH_KINDS } = require('../services/attachedBoards');
 
 const HOME = 'src/services/attachedBoards.js';
@@ -76,22 +87,73 @@ for (const name of mongoose.modelNames().sort()) {
 const BOARD_PATHS = [...new Set(Object.values(BOARD_REFS).flat())];
 const pointsTo = (at, model) => REFS.has(at) && REFS.get(at).has(model);
 
+// 스키마가 알아서 붙이는 것(다른 모델을 가리키는 가상 칸 · 자동 붙이기 선택지)과, 모델을 계산해 가리키는 칸 — 안쪽 스키마까지 읽는다
+const VIRTUAL_REFS = [];
+const AUTO_POPULATED = [];
+const COMPUTED_REFS = {};
+function schemaJoinsOf(model, schema, prefix = '') {
+  for (const [name, virtual] of Object.entries(schema.virtuals)) {
+    const options = virtual.options || {};
+    if (options.ref !== undefined || options.refPath !== undefined) VIRTUAL_REFS.push(`${model}.${prefix}${name}`);
+  }
+  schema.eachPath((name, type) => {
+    const at = `${prefix}${name}`;
+    if (type.$isMongooseDocumentArray || type.$isSingleNested) { schemaJoinsOf(model, type.schema, `${at}.`); return; }
+    const inner = type.$isMongooseArray ? (type.embeddedSchemaType || type.caster) : type;
+    const options = (inner && inner.options) || {};
+    if ([type.options || {}, options].some((given) => given.autopopulate !== undefined)) AUTO_POPULATED.push(`${model}.${at}`);
+    if (options.refPath !== undefined) {
+      // 모델 이름을 적는 칸이 정해진 값만 받으면 그 값들이 가리킬 수 있는 모델이다
+      const named = typeof options.refPath === 'string' ? mongoose.model(model).schema.path(options.refPath) : null;
+      const models = named && Array.isArray(named.enumValues) && named.enumValues.length > 0 ? named.enumValues.join(' · ') : '(정해지지 않은 값)';
+      COMPUTED_REFS[`${model}.${at}`] = `refPath ${typeof options.refPath === 'string' ? `'${options.refPath}'` : '(함수)'} — ${models}`;
+    } else if (options.ref !== undefined && typeof options.ref !== 'string') {
+      COMPUTED_REFS[`${model}.${at}`] = 'ref (함수)';
+    }
+  });
+}
+for (const name of mongoose.modelNames().sort()) schemaJoinsOf(name, mongoose.model(name).schema);
+
 // ── 수집기 ──
 const shown = (code, node) => (node === undefined || node === null ? null : (literal(node) !== null ? `'${literal(node)}'` : flat(code, node)));
 const keyOf = (prop) => (prop.type !== 'ObjectProperty' || prop.computed ? null : prop.key.type === 'Identifier' ? prop.key.name : literal(prop.key));
 
+// 객체로 적은 붙여 읽기에서 이 검사가 읽는 선택지 — 그 밖의 선택지(options · model · match …)는 읽지 않는다
+const READ_OPTIONS = ['path', 'select', 'populate'];
+// 고른 칸을 이름의 목록으로 적은 글이면 그 이름들, 아니면 null — 적지 않았다 · 글이 아니다 · 빈 글이다(Mongoose 는 통째로 읽는다) ·
+// 빼는 칸(`-칸` — 나머지가 전부 읽힌다)이나 숨긴 칸을 더하는 꼴(`+칸`)이 섞였다
+const FIELD_NAME = /^[A-Za-z_$][\w$]*(\.[A-Za-z_$][\w$]*)*$/;
+function namesOf(node) {
+  const text = node === undefined || node === null ? null : literal(node);
+  if (text === null) return null;
+  const names = text.split(/\s+/).filter(Boolean);
+  return names.length > 0 && names.every((name) => FIELD_NAME.test(name)) ? names : null;
+}
+
 /**
- * 붙여 읽기 호출의 인자를 읽는다 — `populate('칸', '고른 칸')` · `populate('칸 칸')` · `populate({ path, select, populate })` · 그 목록.
+ * 붙여 읽기 호출의 인자(목록)를 읽는다 — `populate('칸', '고른 칸')` · `populate('칸 칸')` · `populate({ path, select, populate })` · 그 목록.
  * 안쪽 붙이기(`populate:` 선택지)는 붙은 문서에서 다시 붙이는 것이라 따로 한 줄이 된다 (`바깥 › 안`).
- * 읽지 못하면 `{ unreadable }` 로 돌려준다.
+ *
+ * **끝까지 읽지 못한 호출을 읽은 것으로 돌려주지 않는다.** 경로를 읽지 못하면 `{ unreadable }`. 경로는 읽었는데 읽지 않는 것이
+ * 더 있으면 그 줄의 `extra` 에 무엇인지 적는다 — 객체의 다른 선택지, 셋째 자리부터의 인자(모델 · 조건 · 선택지), 목록이나 객체
+ * 뒤에 더 준 인자, 펼친 인자. `names` 는 고른 칸을 이름의 목록으로 적었을 때의 그 이름들이다 (namesOf).
  */
-function specsOf(code, first, second, outer = '') {
+function specsOf(code, args, outer = '') {
   const named = (at) => (outer ? `${outer} › ${at}` : at);
+  const [first, second, ...rest] = args;
   if (!first) return [{ unreadable: '(인자 없음)' }];
+  if (first.type === 'SpreadElement') return [{ unreadable: `populate(${flat(code, first)})` }];
+  const spread = args.some((arg) => arg && arg.type === 'SpreadElement') ? ['펼친 인자'] : [];
   if (literal(first) !== null) {
-    return literal(first).split(/\s+/).filter(Boolean).map((at) => ({ path: at, label: named(at), select: shown(code, second) }));
+    const paths = literal(first).split(/\s+/).filter(Boolean);
+    if (paths.length === 0) return [{ unreadable: `populate(${flat(code, first)})` }];
+    const extra = [...(rest.length > 0 ? ['셋째 자리부터의 인자'] : []), ...spread];
+    return paths.map((at) => ({ path: at, label: named(at), select: shown(code, second), names: namesOf(second), extra }));
   }
-  if (first.type === 'ArrayExpression') return first.elements.flatMap((element) => specsOf(code, element, undefined, outer));
+  // 목록 · 객체 뒤에 더 준 인자는 읽지 않는다 (Mongoose 는 목록의 경로 모두에 그 고른 칸을 건다)
+  const after = [...(args.length > 1 ? ['목록 · 객체 뒤의 인자'] : []), ...spread];
+  const withAfter = (rows) => rows.map((row) => (row.unreadable !== undefined ? row : { ...row, extra: [...row.extra, ...after] }));
+  if (first.type === 'ArrayExpression') return withAfter(first.elements.flatMap((element) => specsOf(code, [element], outer)));
   if (first.type === 'ObjectExpression') {
     const props = new Map();
     for (const prop of first.properties) {
@@ -100,8 +162,11 @@ function specsOf(code, first, second, outer = '') {
     }
     const at = props.has('path') ? literal(props.get('path')) : null;
     if (at === null) return [{ unreadable: flat(code, first) }];
-    const own = { path: at, label: named(at), select: shown(code, props.get('select')) };
-    return [own, ...(props.has('populate') ? specsOf(code, props.get('populate'), undefined, named(at)) : [])];
+    const own = {
+      path: at, label: named(at), select: shown(code, props.get('select')), names: namesOf(props.get('select')),
+      extra: [...props.keys()].filter((key) => !READ_OPTIONS.includes(key)),
+    };
+    return withAfter([own, ...(props.has('populate') ? specsOf(code, [props.get('populate')], named(at)) : [])]);
   }
   return [{ unreadable: flat(code, first) }];
 }
@@ -119,7 +184,7 @@ function chainNames(at) {
 
 /**
  * 한 파일의 붙여 읽기 — 호출(`….populate(…)`)과, 목록으로 넘겨 주는 경로(`populate: [['칸', '고른 칸'], …]`).
- * @returns {Array<{ route, admin, lean, path?, label?, select?, unreadable? }>}
+ * @returns {Array<{ route, admin, lean, path?, label?, select?, names?, extra?, unreadable? }>}
  */
 function populates(code, fromRel) {
   const rows = [];
@@ -130,8 +195,7 @@ function populates(code, fromRel) {
       let specs = null;
       let lean = false;
       if (isCall(node) && isMember(node.callee) && memberName(node.callee) === 'populate') {
-        const [first, second] = node.arguments;
-        specs = first && first.type === 'SpreadElement' ? [{ unreadable: `populate(${flat(code, first)})` }] : specsOf(code, first, second);
+        specs = specsOf(code, node.arguments);
         lean = chainNames(at).includes('lean');
       } else if (node.type === 'ObjectProperty' && at.parentPath.isObjectExpression() && keyOf(node) === 'populate'
         && !at.findParent((up) => isCall(up.node) && isMember(up.node.callee) && memberName(up.node.callee) === 'populate')) {
@@ -139,9 +203,10 @@ function populates(code, fromRel) {
         // 목록의 목록을 글로 적은 것만 읽는다. 변수 · 펼친 값으로 넘기면 읽지 못한 자리로 적는다
         // (붙여 읽기 호출 안의 `populate:` 는 안쪽 붙이기다 — 그 호출을 읽을 때 같이 읽는다)
         const listed = node.value.type === 'ArrayExpression' && node.value.elements.every((element) => element && element.type === 'ArrayExpression');
+        // 받는 쪽이 `populate(...원소)` 로 건다 — 원소가 곧 그 호출의 인자 목록이다
         specs = !listed ? [{ unreadable: `populate: ${flat(code, node.value)}` }] : node.value.elements.flatMap((element) => {
-          const [first, second] = element.elements;
-          return !first || first.type === 'SpreadElement' ? [{ unreadable: `populate: ${flat(code, element)}` }] : specsOf(code, first, second);
+          const [first] = element.elements;
+          return !first || first.type === 'SpreadElement' ? [{ unreadable: `populate: ${flat(code, element)}` }] : specsOf(code, element.elements);
         });
       }
       if (!specs) return;
@@ -153,7 +218,7 @@ function populates(code, fromRel) {
 }
 const line = (row) => (row.unreadable !== undefined
   ? `${row.route} — ${row.unreadable}`
-  : `${row.route} — ${row.label} ${row.select === null ? '통째로' : row.select}${row.lean ? ' (lean)' : ''}`);
+  : `${row.route} — ${row.label} ${row.select === null ? '통째로' : row.select}${row.lean ? ' (lean)' : ''}${row.extra.length > 0 ? ` [읽지 않는 것: ${row.extra.join(' · ')}]` : ''}`);
 
 /** 소스 전체에서, 고른 줄만 — 파일마다. 채팅 탭의 파일은 줄을 적지 않고 파일 이름만 모은다 */
 function tableOf(pick) {
@@ -248,6 +313,45 @@ describe('수집기', () => {
     expect(lines(inRoute('await list(Model, { populate: [] });'))).toEqual([]);
     // 받는 쪽의 기본값(`{ populate = [] }`)은 넘겨 주는 자리가 아니다
     expect(lines('async function list(Model, { populate = [] }) { return Model.find({}); }')).toEqual([]);
+  });
+
+  test('붙여 읽기 — 읽지 않는 선택지 · 인자를 준 줄에는 그렇다고 적는다', () => {
+    // 객체의 다른 선택지 — 붙는 문서만 lean 으로 읽거나(options), 붙일 모델을 바꾸거나(model), 조건을 건다(match)
+    expect(lines(inRoute("await Image.findById(id).populate({ path: 'jobId', options: { lean: true } });"))).toEqual(['get /x — jobId 통째로 [읽지 않는 것: options]']);
+    expect(lines(inRoute("await doc.populate({ path: 'promptGuideIds', select: 'title', model: 'Other', match: { isActive: true } });")))
+      .toEqual(["get /x — promptGuideIds 'title' [읽지 않는 것: model · match]"]);
+    // 안쪽 붙이기의 선택지도 같다
+    expect(lines(inRoute("await Run.findOne({}).populate({ path: 'steps.imageGenerationJobId', select: 'status', populate: { path: 'resultImages', options: { lean: true } } });"))).toEqual([
+      "get /x — steps.imageGenerationJobId 'status'", 'get /x — steps.imageGenerationJobId › resultImages 통째로 [읽지 않는 것: options]',
+    ]);
+    // 자리 인자 — 셋째 자리부터는 모델 · 조건 · 선택지다
+    expect(lines(inRoute("await doc.populate('serverId', 'name', Other);"))).toEqual(["get /x — serverId 'name' [읽지 않는 것: 셋째 자리부터의 인자]"]);
+    expect(lines(inRoute("await doc.populate('serverId', ...rest);"))).toEqual(['get /x — serverId ...rest [읽지 않는 것: 펼친 인자]']);
+    // 목록 · 객체 뒤에 더 준 인자 — Mongoose 는 목록의 경로 모두에 그 고른 칸을 건다
+    expect(lines(inRoute("await doc.populate(['serverId', 'createdBy'], '-name');"))).toEqual([
+      'get /x — serverId 통째로 [읽지 않는 것: 목록 · 객체 뒤의 인자]', 'get /x — createdBy 통째로 [읽지 않는 것: 목록 · 객체 뒤의 인자]',
+    ]);
+    expect(lines(inRoute("await doc.populate({ path: 'serverId', select: 'name' }, 'name', Other);"))).toEqual(["get /x — serverId 'name' [읽지 않는 것: 목록 · 객체 뒤의 인자]"]);
+    // 넘겨 주는 목록의 원소는 받는 쪽 호출의 인자다
+    expect(lines(inRoute("await list(Model, { populate: [['jobId', 'createdAt', Other]] });"))).toEqual(["get /x — jobId 'createdAt' [읽지 않는 것: 셋째 자리부터의 인자]"]);
+    expect(lines(inRoute("await list(Model, { populate: [[{ path: 'jobId', options: { lean: true } }]] });"))).toEqual(['get /x — jobId 통째로 [읽지 않는 것: options]']);
+    // 경로가 빈 글이면 읽지 못한 자리다
+    expect(lines(inRoute("await doc.populate('');"))).toEqual(["get /x — populate('')"]);
+    expect(lines(inRoute('await doc.populate([...paths]);'))).toEqual(['get /x — populate(...paths)']);
+  });
+
+  test('붙여 읽기 — 고른 칸을 이름의 목록으로 적었는지 가린다', () => {
+    const namesIn = (call) => populates(inRoute(`await doc.${call};`), SAMPLE).map((row) => row.names);
+    expect(namesIn("populate('serverId', 'name serverType')")).toEqual([['name', 'serverType']]);
+    expect(namesIn("populate({ path: 'jobId', select: 'createdAt inputData.prompt _id' })")).toEqual([['createdAt', 'inputData.prompt', '_id']]);
+    expect(namesIn("populate('serverId createdBy', `name`)")).toEqual([['name'], ['name']]);
+    // 적지 않았다(통째로) · 빈 글 · 빼는 칸 · 숨긴 칸을 더하는 꼴 · 글이 아닌 값 — 이름의 목록이 아니다
+    for (const call of [
+      "populate('serverId')", "populate('serverId', '')", "populate('serverId', '  ')",
+      "populate('serverId', '-configuration')", "populate('serverId', 'name -configuration')", "populate('jobId', '+workflowData')", "populate('jobId', 'status +workflowData')",
+      "populate('serverId', FIELDS)", "populate('serverId', ['name'])", "populate('serverId', { name: 1 })", 'populate({ path: \'serverId\', select: `name ${more}` })',
+      "populate('serverId', 'steps.0.name')",
+    ]) expect([call, namesIn(call)]).toEqual([call, [null]]);
   });
 
   test('붙여 읽기 — 관리자 전용 라우트와 라우트 밖을 가린다', () => {
@@ -414,17 +518,45 @@ describe('attachBoards 를 부르는 자리', () => {
   });
 });
 
-describe('붙여 읽는 경로는 글로 적는다', () => {
-  test('읽지 못하는 자리는 정해져 있다', () => {
-    const table = {};
-    for (const file of files) {
-      const rows = populates(read(file), rel(file)).filter((row) => row.unreadable !== undefined);
-      if (rows.length > 0) table[rel(file)] = rows.map(line);
-    }
-    expect(table).toEqual({
+describe('붙여 읽기는 이 검사가 끝까지 읽는 꼴로 적는다', () => {
+  test('경로를 읽지 못하는 자리는 정해져 있다', () => {
+    const found = tableOf((row) => row.unreadable !== undefined);
+    expect(found.ours).toEqual({
       // 내 콘텐츠 목록의 도우미(listMediaPage) — 부르는 쪽이 목록으로 넘겨 준 경로를 건다. 넘겨 주는 목록은 아래 표들이 읽는다
       'src/routes/images.js': ['(라우트 밖) — populate(...args)'],
     });
+    expect(found.chat).toEqual([]);
+  });
+
+  test('읽지 않는 선택지 · 인자를 준 자리가 없다', () => {
+    // 줄이 생기면: 그 선택지가 무엇을 바꾸는지 본다 — `options: { lean: true }` 는 붙는 문서만 lean 으로 읽고(스키마의 응답으로
+    // 나갈 꼴을 지나지 않는다), `model` · 셋째 자리의 인자는 붙일 모델을 바꾸고(아래 표들은 칸의 이름으로 모델을 가린다),
+    // `match` 는 붙일 문서를 고른다. 이 검사가 읽는 꼴로 바꿔 적을 수 없으면 그 줄을 사유와 함께 여기에 적는다
+    const found = tableOf((row) => row.path !== undefined && row.extra.length > 0);
+    expect(found.ours).toEqual({});
+    expect(found.chat).toEqual([]);
+  });
+
+  test('고른 칸은 이름의 목록을 글로 적는다 — 그렇지 않은 자리는 정해져 있다', () => {
+    // 글이 아닌 값은 무엇이 읽히는지 이 검사가 알지 못하고, 빈 글 · 빼는 칸(`-칸`)은 나머지를 전부 읽는다.
+    // 줄이 생기면: 이름의 목록을 글로 적을 수 있는지부터 본다. 값을 넘겨받아야 하면 그 값이 어디서 정해지는지 사유로 적는다
+    const found = tableOf((row) => row.path !== undefined && row.select !== null && row.names === null);
+    expect(found.ours).toEqual({
+      // 꼴 파일이 꼴에서 만든 이름의 목록 (workboardView.test.js 가 값을 고정한다)
+      'src/routes/dashboard.js': ['get /workboard-usage — serverId SERVER_LABEL_FIELDS (lean)'],
+      'src/routes/workboards.js': [
+        'get / — promptGuideIds GUIDE_LABEL_FIELDS',
+        // 관리자에게는 관리 화면이 읽는 칸까지, 다른 사용자에게는 꼴 파일의 이름 목록
+        "get / — serverId whole ? 'name serverType serverUrl isActive' : SERVER_LABEL_FIELDS",
+        'get /:id — promptGuideIds GUIDE_LABEL_FIELDS',
+      ],
+      // 판정 파일의 읽기 — 부르는 쪽이 준 서버 칸의 이름(이름의 목록인지 받을 때 확인한다 — checkedOptions)에 판정이 읽는 칸을 더한다
+      'src/services/workboardUse.js': [
+        "(라우트 밖) — serverId selectOf(read.serverFields, ['isActive'])",
+        '(라우트 밖) — serverId selectOf(read.serverFields, [])',
+      ],
+    });
+    expect(found.chat).toEqual([]);
   });
 
   test('모든 경로가 스키마에 있는 칸이다', () => {
@@ -441,15 +573,90 @@ describe('붙여 읽는 경로는 글로 적는다', () => {
 describe('집계 조회로 붙이는 자리', () => {
   // 집계 단계로 다른 모음의 문서를 붙이면 populate 를 읽는 이 검사를 지나지 않고, 스키마의 응답으로 나갈 꼴도 지나지 않는다
   const JOIN_STAGES = ['$lookup', '$graphLookup', '$unionWith'];
+  // 집계를 조립하는 호출 — Mongoose 가 안에서 그 단계를 만든다 (소스에는 단계의 이름이 글로 남지 않는다)
+  const JOIN_CALLS = ['lookup', 'graphLookup', 'unionWith'];
+  function joinsOf(code) {
+    const used = JOIN_STAGES.filter((stage) => code.includes(stage));
+    if (!JOIN_CALLS.some((name) => code.includes(name))) return used;
+    traverse(ast(code), {
+      enter(at) {
+        const { node } = at;
+        if (isCall(node) && isMember(node.callee) && JOIN_CALLS.includes(memberName(node.callee))) used.push(`.${memberName(node.callee)}(…)`);
+      },
+    });
+    return used;
+  }
+
+  test('수집기 — 단계의 이름을 적은 글과 조립하는 호출을 읽는다', () => {
+    expect(joinsOf("Job.aggregate([{ $lookup: { from: 'workboards' } }, { $unionWith: 'servers' }]);")).toEqual(['$lookup', '$unionWith']);
+    expect(joinsOf("Job.aggregate().match({}).lookup(options)\n  ?.graphLookup(more).unionWith('servers');").sort()).toEqual(['.graphLookup(…)', '.lookup(…)', '.unionWith(…)']);
+    expect(joinsOf("Job.aggregate([{ $match: {} }, { $group: { _id: '$status' } }]); const lookup = table.lookupOf(id);")).toEqual([]);
+  });
 
   test('없다 — 생기면 그 길에 실리는 문서를 이 검사가 읽지 못한다', () => {
+    // 이름만 같은 다른 호출(주소를 찾는 호출 등)이 걸리면 그 줄을 사유와 함께 적는다
     const table = {};
     for (const file of files) {
-      const code = read(file);
-      const used = JOIN_STAGES.filter((stage) => code.includes(stage));
+      const used = joinsOf(read(file));
       if (used.length > 0) table[rel(file)] = used;
     }
     expect(table).toEqual({});
+  });
+});
+
+describe('lean 을 값으로 주는 자리', () => {
+  const ours = {};
+  const chat = [];
+  for (const file of files) {
+    const rows = leanOptionsOf(read(file));
+    if (rows.length === 0) continue;
+    if (CHAT_FILES.includes(rel(file))) chat.push(rel(file)); else ours[rel(file)] = rows;
+  }
+
+  test('수집기 — 객체에 적은 칸(줄여 적은 것 · 따옴표로 적은 것)과 칸에 적는 줄을 읽는다', () => {
+    expect(leanOptionsOf('Job.find({}, null, { lean: true });')).toEqual(['Job.find — lean: true']);
+    expect(leanOptionsOf("query.setOptions({ 'lean': flag });")).toEqual(["query.setOptions — 'lean': flag"]);
+    expect(leanOptionsOf("doc.populate({ path: 'jobId', options: { lean } });")).toEqual(['(호출의 인자가 아니다) — lean']);
+    expect(leanOptionsOf('const options = {}; options.lean = true; options[`lean`] = on;')).toEqual(['(칸에 적는다) — options.lean = true', '(칸에 적는다) — options[`lean`] = on']);
+    // 이어 쓴 lean() · 받는 쪽의 이름 풀기 · 읽기만 하는 줄은 값으로 주는 것이 아니다
+    expect(leanOptionsOf('const { lean } = options; const found = read.lean ? Job.find({}).lean() : null; const clean = { cleaned: true };')).toEqual([]);
+  });
+
+  test('판정 파일의 읽기 선택지뿐이다 — 조회의 선택지로 주지 않는다', () => {
+    // 조회에 선택지로 준 lean(`find(조건, null, { lean: true })` · `setOptions({ lean: true })` · `populate({ path, options: { lean: true } })`)은
+    // 이어 쓴 `lean()` 을 읽는 이 검사의 (lean) 표시와 lean 표(서버의 저장된 키 · 작업에 적어 둔 워크플로 사본)가 lean 으로 보지 못한다.
+    // 줄이 생기면: 이어 쓴 `.lean()` 으로 바꿔 적는다
+    expect(ours).toEqual({
+      'src/routes/pipelines.js': ['loadWorkboards — lean: true'],
+      'src/routes/projects.js': ['loadWorkboard — lean: true'],
+      'src/routes/sequenceRuns.js': ['loadWorkboards — lean: true', 'loadWorkboards — lean: true'],
+      'src/routes/sequences.js': ['loadWorkboards — lean: true'],
+      'src/routes/texts.js': ['loadWorkboard — lean: true'],
+      // 판정 파일에 넘길 읽기 선택지를 먼저 만들어 둔다 (서버 칸은 꼴에 따라 더한다)
+      'src/services/attachedBoards.js': ['(호출의 인자가 아니다) — lean: true'],
+      'src/services/targetWorkboardInstructions.js': ['loadWorkboard — lean: true'],
+      // 받은 선택지를 정해 둔 꼴로 바꾸는 자리 (checkedOptions) — 읽기는 그 값으로 이어 쓴 `lean()` 을 부른다
+      'src/services/workboardUse.js': ['(호출의 인자가 아니다) — lean: given.lean === true'],
+    });
+    expect(chat).toEqual([]);
+  });
+});
+
+describe('스키마가 알아서 붙이는 것', () => {
+  test('없다 — 다른 모델을 가리키는 가상 칸 · 자동 붙이기 선택지와 그 플러그인', () => {
+    expect({ VIRTUAL_REFS, AUTO_POPULATED }).toEqual({ VIRTUAL_REFS: [], AUTO_POPULATED: [] });
+    // eslint-disable-next-line global-require
+    const { dependencies } = require('../../package.json');
+    expect(Object.keys(dependencies).filter((name) => /autopopulate/i.test(name))).toEqual([]);
+  });
+
+  test('모델을 계산해 가리키는 칸은 정해져 있다 — 가리킬 수 있는 모델과 함께', () => {
+    // 이 칸을 붙여 읽으면 어느 모델의 표에도 들지 않는다 (아래 표들은 칸의 이름으로 모델을 가린다).
+    // 줄이 생기거나 가리킬 수 있는 모델이 늘면: 그 모델이 판 · 서버 · 사용자 · 가이드 · 그룹 · 작업이 아닌지 본다
+    expect(COMPUTED_REFS).toEqual({
+      // 프롬프트 데이터의 대표 이미지 — 올린 이미지나 생성물
+      'PromptData.representativeImage.imageId': "refPath 'representativeImage.imageType' — UploadedImage · GeneratedImage",
+    });
   });
 });
 
@@ -517,9 +724,8 @@ describe('작업을 붙여 읽는 자리', () => {
       .filter((row) => row.path !== undefined && pointsTo(row.path, 'ImageGenerationJob'))
       .map((row) => ({ ...row, file: rel(file) })));
     expect(rows.filter((row) => row.lean && row.select === null).map((row) => `${row.file}: ${line(row)}`)).toEqual([]);
-    // 고른 칸을 글로 적은 것만 읽을 수 있다 — 글이 아닌 것은 여기서 드러난다
-    expect(rows.filter((row) => row.select !== null && !row.select.startsWith("'")).map((row) => `${row.file}: ${line(row)}`)).toEqual([]);
-    const named = (row) => row.select.slice(1, -1).split(/\s+/);
-    expect(rows.filter((row) => row.select !== null && named(row).some((name) => name.replace(/^\+/, '') === 'workflowData')).map((row) => `${row.file}: ${line(row)}`)).toEqual([]);
+    // 고른 칸은 이름의 목록을 글로 적은 것만 읽을 수 있다 — 글이 아닌 값 · 빼는 칸 · 숨긴 칸을 더하는 꼴은 여기서 드러난다
+    expect(rows.filter((row) => row.select !== null && row.names === null).map((row) => `${row.file}: ${line(row)}`)).toEqual([]);
+    expect(rows.filter((row) => row.names !== null && row.names.includes('workflowData')).map((row) => `${row.file}: ${line(row)}`)).toEqual([]);
   });
 });

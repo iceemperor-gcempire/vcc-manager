@@ -5,7 +5,8 @@
  * 그 뒤에 접근이 빠진 판은 `{ _id }` 만, 지워진 판은 null 로 실린다. 기록 자체(프롬프트 · 결과 · 상태)는 그대로다.
  * 관리자는 접근 그룹과 무관하게 표시를 받는다 (남의 기록을 읽는 길에서도 같다).
  * **이 파일의 모든 요청은 `ask` 를 지나고, 거기서 어느 응답에도 실리지 않는 것을 센다.** 다르게 세는 것은 하나다 — 대화에 저장해 둔
- * 글(그때 모델에 보낸 글)은 지금의 판정을 지나지 않는 값이라, 그 글을 싣는 테스트가 글을 건네면 그 자리만 빼고 센다.
+ * 글(그때 모델에 보낸 글)은 지금의 판정을 지나지 않는 값이라, 그 글을 싣는 테스트가 **자리와 글**을 건네면 그 자리에 그 글 그대로
+ * 놓인 것만 빼고 센다. 같은 글이 다른 자리에 또 실리거나 그 자리의 글이 달라지면 그대로 걸린다.
  *
  * 모델 · 판정 파일 · 접근 판정 · 꼴 파일은 실물이고 조회만 흉내 낸다. 작업판 조회는 고른 칸을 평가하지 않고 "가장 넓게 읽힌
  * 문서"를 돌려준다 — 조회가 무엇을 읽어 왔든 나가는 것은 표시 꼴의 칸뿐이어야 한다.
@@ -137,18 +138,37 @@ afterEach(() => jest.restoreAllMocks());
  * 그리고 작업이 만들 때 적어 둔 판의 워크플로 사본(작업 문서의 `workflowData` 칸 — 통째로 읽은 작업에는 들어 있다).
  */
 const HIDDEN_NAMES = [...User.CREDENTIAL_FIELDS, 'createdBy', 'allowedGroupIds', 'workflowData', 'additionalInputFields'];
-async function ask(url, { stored = [] } = {}) {
+async function ask(url, { stored = {} } = {}) {
   const res = await request(app).get(url);
   const text = JSON.stringify(res.body);
   expect({ url, apiKey: count(text, 'apiKey'), cipher: count(text, 'enc:'), copy: count(text, WORKFLOW_COPY) }).toEqual({ url, apiKey: 0, cipher: 0, copy: 0 });
   expect({ url, named: keysNamed(res.body, HIDDEN_NAMES) }).toEqual({ url, named: [] });
-  expect(hiddenMarksIn(outsideStored(text, stored))).toEqual([]);
+  expect({ url, hidden: hiddenOutside(res.body, stored) }).toEqual({ url, hidden: [] });
+  // 건넨 자리마다 건넨 글이 실려 있다 — 건넨 것이 실제 응답과 어긋나면 여기서 드러난다
+  const placed = Object.fromEntries(textsIn(res.body));
+  expect({ url, stored: Object.fromEntries(Object.keys(stored).map((at) => [at, placed[at]])) }).toEqual({ url, stored });
   return res;
 }
-// 저장해 둔 글(stored)은 그 글이 통째로 놓인 자리만 뺀다 — 같은 표식이 다른 자리(붙어 온 판 등)에 실리면 그대로 걸린다
-function outsideStored(text, stored) {
-  return [...stored].sort((a, b) => b.length - a.length)
-    .reduce((left, value) => left.split(JSON.stringify(value).slice(1, -1)).join(''), text);
+// 응답 본문의 글을 자리마다 편다 — [자리, 글]. 칸의 이름도 글이다 (값이 칸의 이름으로 실리는 응답이 있다 — 실행 입력의 표시 이름)
+function textsIn(value, at = '') {
+  if (typeof value === 'string') return [[at, value]];
+  if (Array.isArray(value)) return value.flatMap((item, index) => textsIn(item, `${at}[${index}]`));
+  if (value === null || typeof value !== 'object') return [];
+  return Object.keys(value).flatMap((name) => {
+    const inner = at ? `${at}.${name}` : name;
+    return [[`${inner} (칸 이름)`, name], ...textsIn(value[name], inner)];
+  });
+}
+/**
+ * 일반 사용자에게 싣지 않는 칸의 표식이 실린 자리 — [자리, 표식들].
+ * 저장해 둔 글(stored: 자리 → 글)은 **그 자리에 그 글 그대로** 놓였을 때만 뺀다. 글을 응답 전체에서 지우고 세지 않는다 —
+ * 그러면 같은 글이 다른 칸에 또 실리거나 그 글을 품은 더 긴 글이 실려도 지워져 버린다.
+ */
+function hiddenOutside(body, stored = {}) {
+  return textsIn(body)
+    .filter(([at, text]) => stored[at] !== text)
+    .map(([at, text]) => [at, hiddenMarksIn(text)])
+    .filter(([, marks]) => marks.length > 0);
 }
 
 const bare = (board) => ({ _id: idText(board) });
@@ -390,7 +410,13 @@ describe('단건 — 주인과 관리자만 읽는다', () => {
     // 대화 상세 화면이 대화 주인에게 따로 보여 준다 (셋이 다 없으면 시스템 메시지를 보여 준다). 그 판에 접근할 수 없게 된 뒤에도,
     // 가이드의 응답이 본문을 싣지 않아도 내 대화의 기록으로 남는다 — 작업의 "실제로 보낸 워크플로"와 같은 자리다.
     // 이 값을 줄이거나 가리기로 하면 화면(대화 상세)과 문서(API.md 의 "저장해 둔 값")를 함께 고치고 이 테스트를 바꾼다
-    const stored = Object.values(STORED);
+    // 저장해 둔 글이 놓이는 자리 — 시스템 메시지와 세 층
+    const storedAt = (base) => ({
+      [`${base}.messages[0].content`]: STORED.system,
+      [`${base}.targetWorkboardInstructions`]: STORED.target,
+      [`${base}.workboardSystemPrompt`]: STORED.task,
+      [`${base}.worldviewContext`]: STORED.context,
+    });
     const kept = (got) => ({
       messages: got.messages.map((message) => [message.role, message.content]),
       layers: [got.targetWorkboardInstructions, got.workboardSystemPrompt, got.worldviewContext],
@@ -405,17 +431,27 @@ describe('단건 — 주인과 관리자만 읽는다', () => {
     for (const workboardId of [open._id, revoked._id, GONE]) {
       const doc = storedConversation(workboardId);
       jest.spyOn(ConversationJob, 'findById').mockImplementation(() => queryOf(doc));
-      const one = await ask(`/api/conversations/${doc._id}`, { stored });
+      const one = await ask(`/api/conversations/${doc._id}`, { stored: storedAt('data') });
       expect(kept(one.body.data)).toEqual(expected);
       jest.spyOn(ConversationJob, 'find').mockImplementation(() => queryOf([doc]));
       jest.spyOn(ConversationJob, 'countDocuments').mockResolvedValue(1);
-      const listed = await ask('/api/conversations/my', { stored });
+      const listed = await ask('/api/conversations/my', { stored: storedAt('data.conversations[0]') });
       expect(listed.body.data.conversations.map(kept)).toEqual([expected]);
     }
-    // 뺀 것은 그 글이 통째로 놓인 자리뿐이다 — 같은 표식이 그 글 밖에 실리면 건넨 뒤에도 걸린다
-    const leaked = JSON.stringify({ messages: [{ content: STORED.system }], workboardId: { promptGuideIds: [{ content: mark('PromptGuide', 'content') }] } });
-    expect(hiddenMarksIn(outsideStored(leaked, stored))).toEqual(['PromptGuide:content']);
-    expect(hiddenMarksIn(outsideStored(JSON.stringify({ messages: [{ content: STORED.system }] }), stored))).toEqual([]);
+    // 빼는 것은 건넨 자리에 건넨 글 그대로 놓인 것뿐이다
+    const at = { 'messages[0].content': STORED.system };
+    const HIDDEN = ['PromptGuide:content'];
+    expect(hiddenOutside({ messages: [{ content: STORED.system }] }, at)).toEqual([]);
+    // 같은 표식이 다른 자리(붙어 온 판 등)에 실리면 걸린다
+    expect(hiddenOutside({ messages: [{ content: STORED.system }], workboardId: { promptGuideIds: [{ content: mark('PromptGuide', 'content') }] } }, at))
+      .toEqual([['workboardId.promptGuideIds[0].content', HIDDEN]]);
+    // 같은 글이 다른 자리에 또 실려도, 그 글을 품은 더 긴 글이 실려도 걸린다
+    expect(hiddenOutside({ messages: [{ content: STORED.system }], preview: STORED.system }, at)).toEqual([['preview', HIDDEN]]);
+    expect(hiddenOutside({ messages: [{ content: STORED.system }, { content: `요약: ${STORED.system}` }] }, at)).toEqual([['messages[1].content', HIDDEN]]);
+    // 건넨 자리의 글이 달라져도 걸린다
+    expect(hiddenOutside({ messages: [{ content: `${STORED.system}\n덧붙인 글` }] }, at)).toEqual([['messages[0].content', HIDDEN]]);
+    // 칸의 이름으로 실린 표식도 본다
+    expect(hiddenOutside({ labels: { [mark('PromptGuide', 'content')]: { type: 'string' } } })).toEqual([['labels.§PromptGuide:content§ (칸 이름)', HIDDEN]]);
     // 저장해 둔 글을 건네지 않으면 같은 응답이 걸린다
     const doc = storedConversation(open._id);
     jest.spyOn(ConversationJob, 'findById').mockImplementation(() => queryOf(doc));

@@ -9,10 +9,13 @@
  * (`require('…/models/<모델>').find(…)`)에서 **한 식으로 이어 쓴** 조회만 본다. 조회를 변수에 담았다가 lean 을 부른 것,
  * 계산한 이름으로 부른 것(`모델[이름](…)`), 모델을 다른 이름에 넘겨받아 하는 조회, 다른 문서를 lean 으로 읽으며 붙여 읽은
  * 문서(`populate(…)`)는 따라가지 않는다.
+ * 이어 쓴 `lean()` 만 본다 — 조회의 선택지로 준 lean(`find(조건, null, { lean: true })` · `setOptions({ lean: true })` ·
+ * `populate({ path, options: { lean: true } })`)은 lean 으로 보지 못한다. 그런 자리가 없다는 것은 lean 을 값으로 주는 자리
+ * (leanOptionsOf)를 attachedBoardsGuard.test.js 가 표로 적어 고정한다.
  */
 const traverse = require('@babel/traverse').default;
 const { parse } = require('../../../scripts/log-call-rule');
-const { rel, sourceFiles, flat, isMember, isCall } = require('./sourceScan');
+const { rel, sourceFiles, ast, flat, literal, isMember, isCall, memberName } = require('./sourceScan');
 
 const isChain = (node) => isCall(node) || isMember(node);
 
@@ -59,6 +62,31 @@ function leanReadsOf(code, modelName) {
   return rows;
 }
 
+/**
+ * 한 파일에서, lean 을 **값으로 주는** 자리 — 객체에 적은 칸(`{ lean: … }`)과 칸에 적는 줄(`x.lean = …`).
+ * 그 객체를 인자로 받는 호출이 있으면 그 호출의 이름과 함께 적는다. 칸의 이름을 계산해 적은 것(`{ [이름]: true }`)은 보지 못한다.
+ */
+function leanOptionsOf(code) {
+  const rows = [];
+  if (!code.includes('lean')) return rows;
+  traverse(ast(code), {
+    ObjectProperty(at) {
+      if (!at.parentPath.isObjectExpression()) return;
+      const { key, computed } = at.node;
+      if ((!computed && key.type === 'Identifier' ? key.name : literal(key)) !== 'lean') return;
+      const holder = at.parentPath;
+      const call = holder.parentPath;
+      const given = isCall(call.node) && call.node.arguments.includes(holder.node) ? flat(code, call.node.callee) : '(호출의 인자가 아니다)';
+      rows.push(`${given} — ${flat(code, at.node)}`);
+    },
+    AssignmentExpression(at) {
+      const { left } = at.node;
+      if (isMember(left) && memberName(left) === 'lean') rows.push(`(칸에 적는다) — ${flat(code, at.node)}`);
+    },
+  });
+  return rows;
+}
+
 /** 백엔드 소스 전체에서 — 파일마다의 줄 */
 function leanReadTable(modelName, read) {
   const table = {};
@@ -69,4 +97,4 @@ function leanReadTable(modelName, read) {
   return table;
 }
 
-module.exports = { modelBindings, leanReadsOf, leanReadTable };
+module.exports = { modelBindings, leanReadsOf, leanReadTable, leanOptionsOf };
