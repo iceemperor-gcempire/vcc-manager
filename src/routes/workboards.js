@@ -646,7 +646,8 @@ router.get('/:id', requireAuth, async (req, res) => {
 
     // 조건부 생략 대상 필드 (#774) — 생성 화면의 미첨부 안내 문구 분기용.
     // 프론트가 workflowData 를 파싱하지 않도록 백엔드가 계산해 내려준다.
-    const payload = workboard.toObject();
+    // 응답으로 나갈 꼴(toJSON)로 바꾼다 — 붙여 읽은 문서에 스키마의 toJSON 설정이 그대로 걸린다
+    const payload = workboard.toJSON();
     payload.omitConditionedFields = getOmitConditionedFieldNames(workboard.workflowData);
     // 워크플로가 실제로 쓰는 내장 입력 (#820) — 쓰지 않는 칸은 화면에서 감춘다
     payload.supportedInputs = getSupportedBuiltinInputs(workboard.workflowData);

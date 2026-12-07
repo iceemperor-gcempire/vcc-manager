@@ -14,7 +14,11 @@
 //
 // 관리자에게 싣는 응답은 이 파일의 일이 아니다 — 관리 화면 · 구성 스크립트가 문서의 나머지 칸을 읽는다. 누구에게 싣는지는
 // 라우트가 요청한 사용자를 보고 정하고, 관리자가 아닌 사용자에게는 여기의 함수를 거쳐 싣는다. 관리자용 응답에서 이 파일이
-// 지키는 것은 하나다: 저장된 서버 키는 어느 응답에도 싣지 않는다 (withoutStoredKey).
+// 지키는 것은 하나다: 저장된 서버 키는 서버 문서를 싣는 어느 응답에도 싣지 않는다 — 서버 문서를 싣는 줄은 모두
+// withoutStoredKey 를 거친다 (조회에서 그 칸을 빼고 읽는 것과 따로, 싣는 줄에서 한 번 더 뺀다).
+//
+// 문서는 응답으로 나갈 꼴(toJSON)로 바꿔 읽는다. 문서마다 스키마가 정한 것 — 사용자 문서가 인증에 쓰는 칸을 빼는 것 — 이
+// 붙여 읽은 문서에도 그대로 걸린다 (toObject 로 바꾸면 걸리지 않는다).
 
 const mongoose = require('mongoose');
 
@@ -130,8 +134,9 @@ const BOARD_NOT_SHOWN = {
 const OBJECT_ID = /^[a-f0-9]{24}$/i;
 // 붙여 읽지 않은 칸의 값 — 식별자
 const isId = (value) => value instanceof mongoose.Types.ObjectId || (typeof value === 'string' && OBJECT_ID.test(value));
-// Mongoose 문서는 평범한 객체로 바꿔 읽는다 (붙여 읽은 문서까지 함께 바뀐다)
-const plainOf = (value) => (typeof value.toObject === 'function' ? value.toObject() : value);
+// 문서는 응답으로 나갈 꼴로 바꿔 읽는다 — JSON 으로 실릴 때 불리는 것(toJSON)을 같게 부른다.
+// Mongoose 문서는 붙여 읽은 문서까지 함께 바뀌고, 문서마다 스키마의 toJSON 설정이 걸린다
+const plainOf = (value) => (typeof value.toJSON === 'function' ? value.toJSON() : value);
 
 /**
  * 꼴에 적힌 칸만 고른다.
@@ -144,6 +149,8 @@ function shaped(value, shape) {
   if (Array.isArray(value)) return value.map((item) => shaped(item, shape)).filter((item) => item !== undefined);
   if (typeof value !== 'object') return undefined;
   const source = plainOf(value);
+  // 응답으로 나갈 꼴이 객체가 아닌 값(날짜는 글로 나간다)은 칸을 고를 것이 없다
+  if (source === null || typeof source !== 'object' || Array.isArray(source)) return undefined;
   const out = {};
   for (const name of Object.keys(shape)) {
     if (!Object.prototype.hasOwnProperty.call(source, name) || source[name] === undefined) continue;
@@ -174,12 +181,15 @@ const seesWhole = (user) => !!(user && user.isAdmin);
 const shownTo = (user, value, view) => (seesWhole(user) ? value : view(value));
 
 /**
- * 관리자에게 싣는 서버 문서 — 저장된 키만 뺀 나머지. 방금 저장한 문서를 응답에 실을 때 쓴다
- * (읽어 오는 자리는 조회에서 그 칸을 빼고 읽는다).
+ * 관리자에게 싣는 서버 문서 — 저장된 키만 뺀 나머지. 서버 문서를 응답에 싣는 줄은 모두 이 함수를 거친다
+ * (읽어 오는 자리는 조회에서도 그 칸을 빼고 읽는다 — 둘 중 하나가 빠져도 키는 나가지 않는다).
+ * @param {*} server 서버 문서 · 평범한 객체 · 그것들의 목록
  */
 function withoutStoredKey(server) {
   if (server === null || server === undefined) return server;
+  if (Array.isArray(server)) return server.map((item) => withoutStoredKey(item));
   const plain = plainOf(server);
+  if (plain === null || typeof plain !== 'object') return plain;
   if (!plain.configuration || typeof plain.configuration !== 'object') return plain;
   const { apiKey: _stored, ...configuration } = plain.configuration;
   return { ...plain, configuration };

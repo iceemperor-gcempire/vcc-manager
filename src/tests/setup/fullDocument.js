@@ -2,7 +2,8 @@
  * 스키마의 모든 칸에 값을 채운 문서 — 응답에 싣는 꼴의 테스트가 "가장 넓게 읽힌 문서"로 쓴다 (#1437).
  *
  * 조회가 칸을 고르지 않고 읽었고, 붙여 읽는 문서(서버 · 가이드 · 만든 사람 · 접근 그룹)까지 통째로 붙었다고 치고 만든다.
- * 꼴 함수는 이런 문서를 받아도 꼴에 적힌 칸만 내보내야 한다.
+ * 꼴 함수는 이런 문서를 받아도 꼴에 적힌 칸만 내보내야 한다. 붙는 사용자 문서에는 인증에 쓰는 칸까지 들어 있다 —
+ * 그 칸은 관리자에게 싣는 응답에도 없어야 한다 (credentialMarksIn).
  *
  * 글 칸에는 그 칸을 알아볼 표식(`§모델:경로§`)을 넣는다 — 응답의 글에서 어느 칸의 값이 실렸는지 찾을 수 있다.
  * 값이 정해진 칸(enum)에는 표식을 넣지 못한다 — 그런 칸은 경로로 본다 (pathsOf).
@@ -48,6 +49,16 @@ function filled(schema, model, prefix = '') {
   return out;
 }
 
+// 사용자 문서에서 인증에 쓰는 칸 — 어느 응답에도 싣지 않는다 (models/User 의 CREDENTIAL_FIELDS 와 같은 글 칸)
+const CREDENTIAL_PATHS = ['password', 'googleId', 'passwordResetToken'];
+
+/** 통째로 읽힌 사용자 문서 — 조회가 칸을 고르지 않아 인증에 쓰는 칸까지 들어 있다 (저장하지 않는다) */
+function fullPerson(User) {
+  const fields = { email: mark('User', 'email'), nickname: mark('User', 'nickname') };
+  for (const path of CREDENTIAL_PATHS) fields[path] = mark('User', path);
+  return new User(fields);
+}
+
 /** 그 모델의 모든 칸을 채운 문서 (저장하지 않는다) */
 function fullDoc(Model) {
   const doc = new Model(filled(Model.schema, Model.modelName));
@@ -62,15 +73,14 @@ function fullDoc(Model) {
  * @param {Array} [options.groupIds] 접근 그룹을 붙여 읽지 않은 꼴(식별자)로 둔다 — 판정을 지나는 길에서 쓴다
  */
 function fullBoard({ Workboard, Server, PromptGuide, User, Group }, { groupIds } = {}) {
-  const person = () => new User({ email: mark('User', 'email'), nickname: mark('User', 'nickname') });
   const server = fullDoc(Server);
-  server.createdBy = person();
+  server.createdBy = fullPerson(User);
   const guide = fullDoc(PromptGuide);
-  guide.createdBy = person();
+  guide.createdBy = fullPerson(User);
   const board = fullDoc(Workboard);
   board.serverId = server;
   board.promptGuideIds = [guide];
-  board.createdBy = person();
+  board.createdBy = fullPerson(User);
   board.allowedGroupIds = groupIds || [new Group({ name: mark('Group', 'name'), description: mark('Group', 'description') })];
   return board;
 }
@@ -117,4 +127,9 @@ function hiddenMarksIn(value) {
   ));
 }
 
-module.exports = { mark, fullDoc, fullBoard, sent, pathsOf, marksIn, hiddenMarksIn };
+/** 표식 가운데 사용자 문서의 인증에 쓰는 칸의 것 — 관리자에게 싣는 응답에도 없어야 한다 */
+const credentialMarksIn = (value) => marksIn(value).filter((found) => CREDENTIAL_PATHS.some((path) => found === `User:${path}`));
+
+module.exports = {
+  mark, fullDoc, fullPerson, fullBoard, sent, pathsOf, marksIn, hiddenMarksIn, credentialMarksIn, CREDENTIAL_PATHS,
+};

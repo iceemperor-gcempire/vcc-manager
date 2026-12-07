@@ -10,6 +10,7 @@
  *      나가는 경로를 통째로 적어 둔다
  *   4. 꼴은 칸을 고르기만 한다 — 이름을 바꾸지 않고, 없는 칸을 채우지 않고, 식별자와 빈 값은 그대로 둔다
  *   5. 저장된 서버 키는 관리자용 응답에도 싣지 않는다
+ *   6. 문서는 응답으로 나갈 꼴(toJSON)로 읽는다 — 붙은 사용자 문서의 인증에 쓰는 칸은 꼴을 거친 값에도, 키만 뺀 서버 문서에도 없다
  * 라우트가 누구에게 무엇을 싣는지는 responseShapeRoutes.test.js 가 본다.
  */
 const mongoose = require('mongoose');
@@ -22,7 +23,9 @@ const {
   boardCard, boardDetail, serverStatus, guideLabel, seesWhole, shownTo, withoutStoredKey,
   SERVER_LABEL_FIELDS, SERVER_STATUS_FIELDS, GUIDE_LABEL_FIELDS, SHAPES,
 } = require('../services/workboardView');
-const { fullDoc, fullBoard, sent, pathsOf, marksIn, hiddenMarksIn } = require('./setup/fullDocument');
+const {
+  fullDoc, fullPerson, fullBoard, sent, pathsOf, marksIn, hiddenMarksIn, credentialMarksIn, CREDENTIAL_PATHS,
+} = require('./setup/fullDocument');
 
 const sorted = (list) => [...list].sort();
 // 꼴에 적힌 경로 — 안쪽 꼴은 점으로 잇는다
@@ -272,6 +275,10 @@ describe('꼴은 칸을 고르기만 한다', () => {
     expect(boardCard([5, { _id: hex, workflowData: '{}' }, '글'])).toEqual([{ _id: hex }]);
     expect(boardCard(5)).toBeUndefined();
     expect(boardCard('글')).toBeUndefined();
+    // 응답으로 나갈 꼴이 객체가 아닌 값 — 날짜(글로 나간다), 제 꼴을 빈 값 · 글로 내놓는 객체
+    expect(boardCard({ _id: hex, serverId: new Date(0) })).toEqual({ _id: hex });
+    expect(boardCard({ _id: hex, serverId: { toJSON: () => null }, promptGuideIds: [{ toJSON: () => 'http://comfy.invalid' }] })).toEqual({ _id: hex, promptGuideIds: [] });
+    expect(boardCard(new Date(0))).toBeUndefined();
   });
 
   test('받은 값을 고치지 않는다', () => {
@@ -280,6 +287,33 @@ describe('꼴은 칸을 고르기만 한다', () => {
     boardCard(source);
     boardDetail(source);
     expect(source).toEqual(copy);
+  });
+});
+
+describe('문서는 응답으로 나갈 꼴로 읽는다', () => {
+  test('붙은 사용자 문서의 인증에 쓰는 칸은 어디에도 없다 — 그 문서에는 들어 있다', () => {
+    const server = fullDoc(Server);
+    server.createdBy = fullPerson(User);
+    const board = fullBoard({ Workboard, Server, PromptGuide, User, Group });
+    // 평범한 객체로 바꾸면(toObject) 그 칸들이 남는다 — 사용자 스키마가 빼는 것은 응답으로 나갈 꼴(toJSON)에서다
+    expect(credentialMarksIn(server.toObject())).toEqual(CREDENTIAL_PATHS.map((path) => `User:${path}`).sort());
+    expect(credentialMarksIn(board.toObject())).not.toEqual([]);
+    expect(credentialMarksIn(withoutStoredKey(server))).toEqual([]);
+    expect(credentialMarksIn(withoutStoredKey([server]))).toEqual([]);
+    expect(credentialMarksIn([boardCard(board), boardDetail(board), serverStatus(server), guideLabel(board.promptGuideIds[0])])).toEqual([]);
+    // 응답으로 나갈 꼴에서 온 값이다 — 그 문서를 그대로 실었을 때와 같은 칸을 가진다
+    const { configuration: _a, ...rest } = sent(withoutStoredKey(server));
+    const { configuration: _b, ...wire } = sent(server);
+    expect(rest).toEqual(wire);
+  });
+
+  test('평범한 객체 안에 든 문서도 같게 읽는다', () => {
+    const server = fullDoc(Server);
+    server.createdBy = fullPerson(User);
+    const out = withoutStoredKey({ _id: 'a'.repeat(24), name: '서버', createdBy: fullPerson(User), configuration: { apiKey: 'enc:x' } });
+    // 평범한 객체는 그대로 둔다 — 그 안의 문서는 응답에 실릴 때 제 꼴로 바뀐다
+    expect(credentialMarksIn(sent(out))).toEqual([]);
+    expect(sent(boardCard({ _id: 'a'.repeat(24), serverId: server })).serverId).toEqual({ _id: String(server._id), name: server.name, serverType: server.serverType });
   });
 });
 
@@ -306,16 +340,29 @@ describe('누구에게 싣는가', () => {
 });
 
 describe('저장된 서버 키는 관리자용 응답에도 싣지 않는다 — withoutStoredKey', () => {
-  test('방금 저장한 문서에서 키만 뺀다 — 나머지 칸은 그대로', () => {
+  test('문서에서 키만 뺀다 — 나머지는 응답으로 나가던 그대로', () => {
     const server = fullDoc(Server);
-    const whole = sent(server.toObject());
+    server.createdBy = fullPerson(User);
+    // 견줄 대상은 그 문서가 응답으로 나갈 꼴이다 (res.json 이 싣던 것)
+    const wire = sent(server);
     const out = sent(withoutStoredKey(server));
-    expect(whole.configuration).toHaveProperty('apiKey');
-    expect(out.configuration).toEqual({ timeout: whole.configuration.timeout });
+    expect(wire.configuration).toHaveProperty('apiKey');
+    expect(out.configuration).toEqual({ timeout: wire.configuration.timeout });
     expect(marksIn(out)).not.toContain('Server:configuration.apiKey');
     const { configuration: _a, ...restOut } = out;
-    const { configuration: _b, ...restWhole } = whole;
-    expect(restOut).toEqual(restWhole);
+    const { configuration: _b, ...restWire } = wire;
+    expect(restOut).toEqual(restWire);
+    expect(restOut.createdBy).toMatchObject({ nickname: '§User:nickname§' });
+  });
+
+  test('목록도 받는다 — 원소마다 뺀다', () => {
+    const servers = [fullDoc(Server), fullDoc(Server)];
+    const out = sent(withoutStoredKey(servers));
+    expect(out).toHaveLength(2);
+    expect(JSON.stringify(out)).not.toContain('apiKey');
+    expect(out.map((server) => server._id)).toEqual(servers.map((server) => String(server._id)));
+    expect(withoutStoredKey([])).toEqual([]);
+    expect(withoutStoredKey([null, { name: '서버', configuration: { apiKey: 'enc:x' } }])).toEqual([null, { name: '서버', configuration: {} }]);
   });
 
   test('평범한 객체 · 설정이 없는 문서 · 빈 값', () => {
@@ -323,6 +370,9 @@ describe('저장된 서버 키는 관리자용 응답에도 싣지 않는다 —
     expect(withoutStoredKey({ name: '서버' })).toEqual({ name: '서버' });
     expect(withoutStoredKey(null)).toBeNull();
     expect(withoutStoredKey(undefined)).toBeUndefined();
+    // 문서가 아닌 값은 그대로 둔다 (붙여 읽지 않은 식별자 · 제 꼴을 빈 값으로 내놓는 객체)
+    expect(withoutStoredKey('a'.repeat(24))).toBe('a'.repeat(24));
+    expect(withoutStoredKey({ toJSON: () => null })).toBeNull();
   });
 
   test('받은 문서를 고치지 않는다 — 저장된 값은 그대로다', () => {

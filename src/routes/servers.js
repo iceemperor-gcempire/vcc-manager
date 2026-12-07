@@ -96,9 +96,10 @@ router.get('/', requireAuth, async (req, res) => {
       ? await listing.populate('createdBy', 'email nickname').select('-configuration.apiKey') // API 키는 보안상 제외
       : await listing.select(SERVER_STATUS_FIELDS);
 
+    // 저장된 키는 조회에서 빼고 읽었고, 싣는 줄에서도 한 번 더 뺀다
     res.json({
       success: true,
-      data: { servers: shownTo(req.user, servers, serverStatus) }
+      data: { servers: shownTo(req.user, withoutStoredKey(servers), serverStatus) }
     });
   } catch (error) {
     logError(`서버 목록 조회 오류:`, error);
@@ -124,9 +125,10 @@ router.get('/:id', requireAdmin, async (req, res) => {
       });
     }
 
+    // 저장된 키는 조회에서 빼고 읽었고, 싣는 줄에서도 한 번 더 뺀다 (#1437)
     res.json({
       success: true,
-      data: { server }
+      data: { server: withoutStoredKey(server) }
     });
   } catch (error) {
     logError(`서버 상세 조회 오류:`, error);

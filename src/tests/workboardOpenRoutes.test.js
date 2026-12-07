@@ -61,7 +61,8 @@ function boardDoc(extra = {}) {
   };
   const doc = { ...plain };
   doc.populate = jest.fn(async () => doc);
-  doc.toObject = () => ({ ...plain });
+  // 응답에 실을 때는 응답으로 나갈 꼴(toJSON)을 지난다
+  doc.toJSON = () => ({ ...plain });
   return doc;
 }
 
