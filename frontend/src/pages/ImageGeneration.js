@@ -60,7 +60,7 @@ import AudioSelectDialog from '../components/common/AudioSelectDialog';
 import PromptGeneratorDialog from '../components/PromptGeneratorDialog';
 import { MONO } from '../theme';
 import { isPromptHidden } from '../utils/promptVisibility';
-import { workboardServerText } from '../utils/workboardServerText';
+import { workboardServerText } from '../utils/workboardResponseText';
 import { restorableAdditionalParams, readContinueJobData, clearContinueJobData } from '../utils/continueJob';
 import { BRAND_GRADIENTS } from '../utils/brandGradients';
 import config from '../config';
@@ -1181,7 +1181,7 @@ function ImageGeneration() {
     );
   }
 
-  // 서버 표시 — 응답에 서버 주소가 실려 있으면(관리자) 그 host 를, 아니면 서버의 이름을 적는다 (#1437)
+  // 서버 표시 — 응답에 서버 주소 칸이 실려 있으면(관리자) 그 host 를, 실려 있지 않으면 서버의 이름을 적는다 (#1437)
   const serverText = workboardServerText(workboardData);
 
   return (
