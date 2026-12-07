@@ -107,8 +107,8 @@ function carriesRetiredReferenceInput(inputData) {
  * 단계 입력(칸 이름 → 값)에 없어진 입력의 값이 실렸는가 — 실행 루프의 생성 단계가 본다 (파이프라인과 작업 절차가 함께 쓰는 루프다).
  * 단계 입력에서 그 이름의 값은, 판에 그 이름의 칸이 있으면 그 칸의 값이다 (칸 값으로 실행된다 — 칸의 종류는 가리지 않는다).
  * 그런 칸이 없는 판에서는 예전에 작업 입력의 최상위로 옮겨 실었다 — 이제 옮기지 않으므로 값이 있으면 받지 않는다.
- * 작업 절차는 단계 입력을 판의 칸으로 만들어 넘긴다 (utils/sequenceInputs) — 판에 없는 이름의 값은 그 입력에 실리지 않는다.
- * 화면의 파이프라인 편집기가 같은 규칙으로 그 값을 폼에서 뺀다 (frontend/src/utils/retiredReferenceInput.js — 사례 표를 함께 읽는다).
+ * 작업 절차는 단계 입력을 판의 칸으로 만들어 넘긴다 (utils/sequenceInputs) — 판에 그 이름의 칸이 없으면, 정의나 실행 기록에 그 이름으로 적힌 값은 그 입력에 실리지 않는다.
+ * 화면의 파이프라인 편집기는 칸 목록이 배열로 실린 판의 단계에서 그 값을 폼에서 뺀다 (frontend/src/utils/retiredReferenceInput.js — 사례 표를 함께 읽고, 범위는 그 파일 머리말에 있다).
  */
 function stepCarriesRetiredReferenceInput(workboard, stepInput) {
   const named = (workboard?.additionalInputFields || []).some((field) => field?.name === RETIRED_REFERENCE_KEY);

@@ -4,6 +4,10 @@
 //   - 계속하기: 옛 작업에 저장된 값을 폼에 옮기지 않고 한 줄 알린다
 //   - 파이프라인 편집기: 판에 그 이름의 칸이 없는 단계에 남은 값을 폼에 싣지 않고 한 줄 알린다 — 편집기는 그 값을 그리지 않으면서
 //     저장할 때는 단계 입력을 통째로 다시 보내므로, 싣지 않아야 저장할 때 정의에서 빠진다
+//
+// 편집기의 이 처리는 저장할 정의를 다듬는 편의다 — 실행을 막는 것은 서버의 판정이고, 여기서 빼지 못한 값은 실행할 때 서버가 안내와 함께 멈춘다.
+// 편집기가 판정하는 범위: 칸 목록이 배열로 응답에 실린 판의 단계 (단계의 종류는 가리지 않는다 — 글 단계에서도 뺀다).
+// 판정은 불러올 때 한 번, 그때 응답에 실린 칸 목록으로 한다. 칸 목록이 배열로 실리지 않은 단계는 받은 그대로 둔다.
 
 const RETIRED_REFERENCE_KEY = 'referenceImages';
 const CONTINUE_NOTICE = '이전 작업에 예전 방식으로 넣은 참조 이미지는 불러오지 않았습니다.';
@@ -28,10 +32,10 @@ export function retiredReferenceNotice({ inputData, fields }) {
 
 /**
  * 파이프라인 편집기가 불러온 단계 입력에서 옛 참조 이미지 값을 뺀다.
- * 서버의 단계 판정과 같은 규칙이다 (stepCarriesRetiredReferenceInput): 판에 그 이름의 칸이 없는데 그 이름으로 값이 실려 있으면 뺀다.
- * 칸의 종류는 가리지 않는다 — 그 이름의 칸이 있으면 그 칸의 값이다. 두 쪽이 같은 사례 표를 읽는다
- * (src/tests/fixtures/retiredStepInputCases.json).
- * 판의 칸을 받지 못한 단계(접근할 수 없는 판 · 없는 판)는 판정하지 않고 받은 그대로 둔다.
+ * 판에 그 이름의 칸이 없는데 그 이름으로 값이 실려 있으면 뺀다. 칸의 종류는 가리지 않는다 — 그 이름의 칸이 있으면 그 칸의 값이다.
+ * 서버의 단계 판정(stepCarriesRetiredReferenceInput)과 사례 표를 함께 읽는다 (src/tests/fixtures/retiredStepInputCases.json) —
+ * 표의 범위는 칸 목록이 배열인 판이다.
+ * 칸 목록이 배열로 실리지 않은 단계(접근할 수 없는 판 · 없는 판이 그렇다)는 판정하지 않고 받은 그대로 둔다.
  * @param {object} args
  * @param {object} args.inputs 단계 입력 (칸 이름 → 값)
  * @param {Array<{name: string}>} [args.fields] 그 단계 작업판의 additionalInputFields
