@@ -178,7 +178,7 @@ VCC Manager 의 REST API 엔드포인트 목록. 모든 요청의 기본 URL 은
   - 대화의 대상 판: `targetWorkboardId`
 - **작업 절차의 단계**(`GET /sequences` · `GET /sequences/:id` 의 `steps[].workboard`)는 요청한 사용자의 **실행** 판정으로 읽는다. 판정이 판의 문서를 내주면 `{ _id, name, description, outputFormat }` 이다 (한 건 조회는 `serverId`(식별자) · `serverType` · `allowedModelTypes` 까지) — 꺼진 판 · 서버를 쓸 수 없는 판은 접근할 수 있는 판이라 이 꼴로 실리고, 막힌 이유는 그 단계의 `blocked` 에 실린다. 접근할 수 없는 판은 `{ _id }`, 없는 판은 `null` 이다. 관리자의 `?view=manage` 응답은 이 판정을 거치지 않고 단계의 판을 읽는다
 - **이 판정이 다루는 것은 응답을 만들 때 판의 문서에서 읽어 붙이는 값이다.** 실행이 자기 기록에 **적어 둔 값**은 판 · 서버 · 프롬프트 가이드에서 온 것이어도 이 판정을 지나지 않는다 — 그 기록을 누가 읽는지 · 어느 칸을 싣는지는 그 기록의 조회가 정한다. 적어 둔 값은 그 뒤에 판의 접근 권한이 바뀌거나 판 · 가이드가 고쳐져도 기록에 남아 있다. 적어 두는 값:
-  - 작업: 입력값(`inputData` — `POST /jobs/generate` 요청이 보내지 않은 부정 프롬프트 · 이미지 크기에는 판의 기본값이 적힌다), 입력을 채워 만든 워크플로(`resolvedWorkflowData` — 아래 "작업 응답의 작업판과 워크플로"), 오류 문구(`error.message`)
+  - 작업: 입력값(`inputData` — `POST /jobs/generate` 요청이 보내지 않은 부정 프롬프트 · 이미지 크기에는 판의 기본값이 적힌다), 입력을 채워 만든 워크플로(`resolvedWorkflowData` — 아래 "작업 응답의 작업판과 워크플로"), 오류 문구(`error.message`). 실행에 쓰려고 적어 두는 판의 사본(워크플로 본문 `workflowData` · 실행 명세 `runSpec`)도 작업 문서에 있다 — 응답에는 싣지 않는다 (아래 같은 제목의 절)
   - 생성물(이미지 · 영상 · 오디오): 생성에 쓴 값(`generationParams`)
   - 대화: 그때 모델에 보낸 메시지(`messages[]` — 시스템 메시지가 여기 든다)와 `targetWorkboardInstructions` · `workboardSystemPrompt` · `worldviewContext` (아래 "`POST /jobs/generate-prompt` — 대상 작업판 지침"), 서버 종류와 모델(`serverType` · `model`), 오류 문구(`error.message`)
   - 저장한 글: 모델(`model`)
@@ -232,7 +232,7 @@ VCC Manager 의 REST API 엔드포인트 목록. 모든 요청의 기본 URL 은
 
 **작업 응답의 작업판과 워크플로** (#1437)
 - 작업을 읽는 응답(`GET /jobs/my` · `GET /jobs/:id` · `GET /projects/:id/jobs` · `GET /history`)의 `workboardId` 자리에는 요청한 사용자가 지금 접근할 수 있는 판의 이름표가 붙어 온다 — 접근할 수 없는 판은 `{ _id }`, 지워진 판은 `null` 이다 (작업판 절의 "다른 문서에 붙어 오는 작업판"). 생성물 한 건 조회에 붙어 오는 작업(`jobId`)의 `workboardId` 는 저장된 식별자다
-- 작업을 만들 때 적어 둔 **판의 워크플로 본문**(`workflowData`)은 작업의 응답에 싣지 않는다 — 작업 스키마가 응답으로 나갈 꼴에서 빼고, 관리자의 응답과 생성물 한 건 조회에 붙어 오는 작업(`jobId`)에서도 같다. 백업 파일에는 들어 있다 (백업의 서명 링크 발급 `POST /admin/backup/:id/signed-url` 과 내려받기 `GET /admin/backup/download/:id` 는 관리자의 로그인 세션에서만 된다)
+- 작업을 만들 때 적어 둔 **판의 워크플로 본문**(`workflowData`)과 **실행 명세**(`runSpec` — 워커가 읽는 값: 그때의 판의 입력 칸 정의 · 출력 종류 · 서버의 식별자, 첨부를 읽을 수 있는 소유자 범위)는 작업의 응답에 싣지 않는다 — 작업 스키마가 응답으로 나갈 꼴에서 빼고, 관리자의 응답과 생성물 한 건 조회에 붙어 오는 작업(`jobId`)에서도 같다. 백업 파일에는 들어 있다 (백업의 서명 링크 발급 `POST /admin/backup/:id/signed-url` 과 내려받기 `GET /admin/backup/download/:id` 는 관리자의 로그인 세션에서만 된다)
 - **입력을 채워 만든 워크플로**(`resolvedWorkflowData`)는 판의 워크플로에 그 작업의 입력을 채운 것이다. 적는 자리는 둘이다 — ComfyUI 에 보내기 직전(만든 워크플로), 채운 글이 JSON 으로 읽히지 않아 실패했을 때(그 글). 이 칸이 없는 작업도 있다. **이 칸을 읽으면 판의 워크플로를 읽게 된다.** 이 칸을 싣는 응답: 작업 한 건 조회(`GET /jobs/:id` — 작업 주인과 관리자가 읽는다), 생성물 한 건 조회의 `jobId`(`GET /images/generated/:id` · `/images/videos/:id` · `/images/audios/:id` — 그 생성물의 주인과 관리자가 읽는다), 관리자의 작업 목록(`GET /admin/jobs`). `GET /jobs/my` · `GET /projects/:id/jobs` · `GET /history` 의 작업에는 두 워크플로 칸이 없다
 
 ### `POST /jobs/generate` 요청 예시

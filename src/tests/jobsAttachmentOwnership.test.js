@@ -184,7 +184,7 @@ describe('POST /api/jobs/generate — 첨부 참조 (#959)', () => {
   });
 });
 
-// 필수 첨부 검사는 **대기열에 들어갈 입력**에서, 읽는 쪽이 쓰는 함수로 "id 가 나오는가"를 본다 (#1422).
+// 필수 첨부 검사는 **작업으로 만들 입력**에서, 읽는 쪽이 쓰는 함수로 "id 가 나오는가"를 본다 (#1422).
 // 값이 있기만 하면 통과시키면 읽을 것이 없는 채로 실행된다
 describe('POST /api/jobs/generate — 필수 첨부 (#758 · #1422)', () => {
   const required = { ...wb, additionalInputFields: [{ name: 'start_image', label: '시작 이미지', type: 'image', required: true }] };

@@ -62,11 +62,13 @@ src/
 ```javascript
 const addImageGenerationJob = async (userId, workboardId, inputData) => {
   // 1. Workboard 조회 및 검증
-  // 2. ImageGenerationJob 생성
-  // 3. Bull Queue에 작업 추가
+  // 2. ImageGenerationJob 생성 — 입력과, 그때의 작업판의 워크플로 본문 · 실행 명세(runSpec)를 적는다
+  // 3. Bull Queue에 작업 추가 — 대기열 항목에는 작업의 식별자만 싣는다
   // 4. 사용량 통계 업데이트
 }
 ```
+
+워커(`processImageGeneration`)는 대기열 항목의 식별자로 시작을 승인받고, 그때 돌려받은 작업 문서에서 입력과 작업판의 사본(워크플로 본문 · 입력 칸 정의 · 출력 종류)을 읽는다 (`src/services/jobRun.js`). 워커는 작업판 문서를 다시 읽지 않는다 — 대기 중인 작업은 넣을 때 적어 둔 사본으로 실행된다. 서버의 종류 · 주소 · 키는 실행하는 자리에서 서버 문서에서 읽는다.
 
 ### 2.2 워크플로우 데이터 주입
 ```javascript
