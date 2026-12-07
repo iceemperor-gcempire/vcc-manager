@@ -159,7 +159,7 @@ VCC Manager MCP 서버가 제공하는 도구(Tool) 목록과 파라미터 명�
 | `status` | 작업 상태 |
 | `message` | 결과 메시지 |
 | `matching.sourceJob` | 원본 작업 ID |
-| `matching.sourceWorkboard` | 원본 작업판 이름. 이 키의 사용자가 지금 접근할 수 없는 판이면 그 판의 식별자다 — 그런 작업은 `targetWorkboardId` 로 접근할 수 있는 판을 주면 이어 간다. `targetWorkboardId` 를 생략하면 원본 판을 여는 데서 거절된다 (`403`) |
+| `matching.sourceWorkboard` | 원본 작업판 이름. 이 키의 사용자가 지금 접근할 수 없는 판이면 그 판의 식별자이고, `targetWorkboardId` 를 생략한 호출은 원본 판을 여는 데서 거절된다 (`403`) |
 | `matching.targetWorkboard` | 대상 작업판 이름 |
 | `matching.crossWorkboard` | 크로스 작업판 여부 |
 | `matching.matchedFields` | 매칭된 필드 목록 |

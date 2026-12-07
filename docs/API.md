@@ -166,7 +166,7 @@ VCC Manager 의 REST API 엔드포인트 목록. 모든 요청의 기본 URL 은
   - 작업의 `workboardId`: `GET /jobs/my` · `GET /jobs/:id` · `GET /projects/:id/jobs`
   - 대화의 `workboardId`: `GET /conversations/my` · `GET /conversations/:id` · `GET /projects/:id/conversations`
   - 저장한 글의 `workboardId`: `GET /texts/generated` · `GET /texts/generated/:id`
-  - 히스토리 줄의 `item.workboardId`: `GET /history` 의 작업 · 대화 · 저장한 글의 줄. 실행 기록의 줄은 요약이고(`stepStatuses` 등) 단계의 판을 싣지 않는다
+  - 히스토리 줄의 `item.workboardId`: `GET /history`. 실행 기록의 줄은 요약이고(`stepStatuses` 등) 단계의 판을 싣지 않는다
   - 실행 기록 단계의 `steps[].workboardId`: `GET /projects/:projectId/pipeline-runs` · `GET /projects/:projectId/pipeline-runs/:runId` · `GET /sequence-runs` · `GET /sequence-runs/:runId`
 - **파이프라인 정의의 단계**(`steps[].workboardId`)와 AI 프롬프트 판(`steps[].promptEnhance.workboardId`)에는 이름표보다 많은 칸이 붙는다. 목록(`GET /projects/:projectId/pipelines`)은 이름표에 `description` · `isActive` · `serverId`(저장된 식별자)를 더한다. 한 건 조회(`GET /projects/:projectId/pipelines/:id`)는 거기에 입력 칸의 정의(`additionalInputFields[]` — 위 "응답에 싣는 칸"의 꼴) · `promptGeneratorInstructions` 를 더하고, 연결된 서버가 있으면 `serverId` 자리에 그 서버의 표시 `{ _id, name, serverType }` 를 싣는다
 - **저장된 식별자가 실리는 자리** — 아래 응답의 `workboardId` 는 판의 표시가 아니라 그 문서에 적힌 식별자다
@@ -183,7 +183,7 @@ VCC Manager 의 REST API 엔드포인트 목록. 모든 요청의 기본 URL 은
   - 대화: 그때 모델에 보낸 메시지(`messages[]` — 시스템 메시지가 여기 든다)와 `targetWorkboardInstructions` · `workboardSystemPrompt` · `worldviewContext` (아래 "`POST /jobs/generate-prompt` — 대상 작업판 지침"), 서버 종류와 모델(`serverType` · `model`), 오류 문구(`error.message`)
   - 저장한 글: 모델(`model`)
   - 실행 기록: 단계의 결과(`steps[].output` — AI 프롬프트로 늘려 쓴 `enhancedPrompt` 포함)와 오류 문구(`error.message` · `steps[].error.message`)
-  - 히스토리 색인: 줄의 종류(`mediaType` — 줄을 처음 쓸 때 정한다. 생성 작업의 줄은 그때의 판의 출력 종류를 먼저 본다)와 검색에 쓰는 글. 검색에 쓰는 글에는 그 줄을 쓸 때의 판 이름이 든다 — 기록을 만들 때 쓰고, 작업의 메모를 고칠 때와 색인을 다시 쓸 때 그때의 이름으로 다시 쓴다. `GET /history?q=` 가 그 글에서 찾고, 그 글은 응답에 싣지 않는다
+  - 히스토리 색인: 줄의 종류(`mediaType` — 줄을 처음 쓸 때 정한다. 생성 작업의 줄은 그때의 판의 출력 종류를 먼저 본다)와, 생성 작업 · 대화 · 채팅 줄의 검색에 쓰는 글에 든 판 이름. `GET /history?q=` 가 그 글에서 찾고, 그 글은 응답에 싣지 않는다
 - 관리자 전용 목록은 이 판정 없이 조회에서 판을 붙여 읽는다: `GET /admin/jobs` 의 `workboardId` 는 `{ _id, name }`, `GET /conversations/all` 의 `workboardId` 는 `{ _id, name, workboardType, outputFormat }` 이다
 
 **작업판 즐겨찾기** (#1216) — 대시보드의 "즐겨찾기 작업판" 칸과 목록·생성 화면의 별 버튼이 쓴다. 프로젝트 즐겨찾기와 같은 `{ success, data }` 형식이다.
@@ -233,7 +233,7 @@ VCC Manager 의 REST API 엔드포인트 목록. 모든 요청의 기본 URL 은
 **작업 응답의 작업판과 워크플로** (#1437)
 - 작업을 읽는 응답(`GET /jobs/my` · `GET /jobs/:id` · `GET /projects/:id/jobs` · `GET /history`)의 `workboardId` 자리에는 요청한 사용자가 지금 접근할 수 있는 판의 이름표가 붙어 온다 — 접근할 수 없는 판은 `{ _id }`, 지워진 판은 `null` 이다 (작업판 절의 "다른 문서에 붙어 오는 작업판"). 생성물 한 건 조회에 붙어 오는 작업(`jobId`)의 `workboardId` 는 저장된 식별자다
 - 작업을 만들 때 적어 둔 **판의 워크플로 본문**(`workflowData`)은 작업의 응답에 싣지 않는다 — 작업 스키마가 응답으로 나갈 꼴에서 빼고, 관리자의 응답과 생성물 한 건 조회에 붙어 오는 작업(`jobId`)에서도 같다. 백업 파일에는 들어 있다 (백업의 서명 링크 발급 `POST /admin/backup/:id/signed-url` 과 내려받기 `GET /admin/backup/download/:id` 는 관리자의 로그인 세션에서만 된다)
-- **입력을 채워 만든 워크플로**(`resolvedWorkflowData`)는 판의 워크플로에 그 작업의 입력을 채운 것이다. 적는 자리는 둘이다 — ComfyUI 에 보내기 직전(만든 워크플로), 채운 글이 JSON 으로 읽히지 않아 실패했을 때(그 글). 이 칸이 없는 작업도 있다. **이 칸을 읽으면 판의 워크플로를 읽게 된다.** 이 칸을 싣는 응답: 작업 한 건 조회(`GET /jobs/:id` — 작업 주인과 관리자가 읽는다), 생성물 한 건 조회의 `jobId`(`GET /images/generated/:id` · `/images/videos/:id` · `/images/audios/:id` — 그 생성물의 주인과 관리자가 읽는다), 관리자의 작업 목록(`GET /admin/jobs`)과 작업판 통계(`GET /workboards/:id/stats` 의 `recentJobs[]`). `GET /jobs/my` · `GET /projects/:id/jobs` · `GET /history` 의 작업에는 두 워크플로 칸이 없다
+- **입력을 채워 만든 워크플로**(`resolvedWorkflowData`)는 판의 워크플로에 그 작업의 입력을 채운 것이다. 적는 자리는 둘이다 — ComfyUI 에 보내기 직전(만든 워크플로), 채운 글이 JSON 으로 읽히지 않아 실패했을 때(그 글). 이 칸이 없는 작업도 있다. **이 칸을 읽으면 판의 워크플로를 읽게 된다.** 이 칸을 싣는 응답: 작업 한 건 조회(`GET /jobs/:id` — 작업 주인과 관리자가 읽는다), 생성물 한 건 조회의 `jobId`(`GET /images/generated/:id` · `/images/videos/:id` · `/images/audios/:id` — 그 생성물의 주인과 관리자가 읽는다), 관리자의 작업 목록(`GET /admin/jobs`). `GET /jobs/my` · `GET /projects/:id/jobs` · `GET /history` 의 작업에는 두 워크플로 칸이 없다
 
 ### `POST /jobs/generate` 요청 예시
 
