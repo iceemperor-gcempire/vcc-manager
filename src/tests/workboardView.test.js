@@ -4,11 +4,12 @@
  * 일반 사용자용 응답에 싣는 칸은 그 파일에 이름으로 적힌 것뿐이다. 여기서 고정하는 것:
  *   1. 스키마의 칸은 모두 "싣는다"(꼴) 와 "싣지 않는다"(사유) 둘 중 하나에 적혀 있다 — 칸을 새로 만들면 이 검사가 깨지고,
  *      어느 쪽인지 정해야 지난다. 관리자로만 화면을 확인하면 일반 사용자에게 그 칸이 가지 않는 것을 놓친다
- *   2. 가장 넓게 읽힌 문서(스키마의 모든 칸 + 통째로 붙은 서버 · 가이드 · 만든 사람 · 접근 그룹)를 넣어도 꼴에 적힌 칸만 나간다 —
- *      나가는 경로를 통째로 적어 둔다. 입력 칸의 정의(additionalInputFields)는 원소를 통째로 싣기 때문에, 그 안에 칸이 새로
- *      생기면 일반 사용자에게 바로 나간다 — 그때 이 목록이 깨진다
- *   3. 꼴은 칸을 고르기만 한다 — 이름을 바꾸지 않고, 없는 칸을 채우지 않고, 식별자와 빈 값은 그대로 둔다
- *   4. 저장된 서버 키는 관리자용 응답에도 싣지 않는다
+ *   2. 값을 그대로 싣는 칸(WHOLE)은 안쪽이 없는 값(글 · 수 · 참 거짓 · 날짜 · 식별자와 그 목록)에만 놓인다 — 안쪽이 있는 값
+ *      (입력 칸의 정의 · 묶인 칸 · 붙여 읽는 문서)은 안쪽의 칸까지 이름으로 적혀 있다. 스키마의 종류와 견준다
+ *   3. 가장 넓게 읽힌 문서(스키마의 모든 칸 + 통째로 붙은 서버 · 가이드 · 만든 사람 · 접근 그룹)를 넣어도 꼴에 적힌 칸만 나간다 —
+ *      나가는 경로를 통째로 적어 둔다
+ *   4. 꼴은 칸을 고르기만 한다 — 이름을 바꾸지 않고, 없는 칸을 채우지 않고, 식별자와 빈 값은 그대로 둔다
+ *   5. 저장된 서버 키는 관리자용 응답에도 싣지 않는다
  * 라우트가 누구에게 무엇을 싣는지는 responseShapeRoutes.test.js 가 본다.
  */
 const mongoose = require('mongoose');
@@ -21,13 +22,43 @@ const {
   boardCard, boardDetail, serverStatus, guideLabel, seesWhole, shownTo, withoutStoredKey,
   SERVER_LABEL_FIELDS, SERVER_STATUS_FIELDS, GUIDE_LABEL_FIELDS, SHAPES,
 } = require('../services/workboardView');
-const { fullDoc, fullBoard, sent, pathsOf, marksIn } = require('./setup/fullDocument');
+const { fullDoc, fullBoard, sent, pathsOf, marksIn, hiddenMarksIn } = require('./setup/fullDocument');
 
 const sorted = (list) => [...list].sort();
 // 꼴에 적힌 경로 — 안쪽 꼴은 점으로 잇는다
 const shapePaths = (shape, prefix = '') => Object.keys(shape)
   .flatMap((name) => (shape[name] === true ? [`${prefix}${name}`] : shapePaths(shape[name], `${prefix}${name}.`)));
 const topOf = (schema) => [...new Set(Object.keys(schema.paths).map((path) => path.split('.')[0]))];
+// 스키마의 경로 — 안에 든 정의(하위 스키마)의 경로까지 점으로 잇는다
+const nestedPaths = (schema, prefix = '') => Object.keys(schema.paths).flatMap((path) => {
+  const inner = schema.paths[path].schema;
+  return inner ? nestedPaths(inner, `${prefix}${path}.`) : [`${prefix}${path}`];
+});
+
+// 안쪽이 없는 값 — 글 · 수 · 참 거짓 · 날짜 · 식별자와 그 목록. 다른 문서를 가리키는 칸(ref)은 붙여 읽으면 문서가 되므로 안쪽이 있다
+const PLAIN = ['String', 'Number', 'Boolean', 'Date', 'ObjectId'];
+const elementOf = (type) => type.$embeddedSchemaType || type.caster;
+const refOf = (type) => type.options?.ref || elementOf(type)?.options?.ref;
+const isPlain = (type) => !refOf(type)
+  && (PLAIN.includes(type.instance) || (type.instance === 'Array' && !type.schema && PLAIN.includes(elementOf(type)?.instance)));
+/**
+ * 꼴을 스키마에 겹쳐 따라가며, 값을 그대로 싣는 칸(WHOLE) 가운데 안쪽이 있는 값에 놓인 것을 모은다.
+ * 안쪽 꼴은 스키마의 같은 자리로 따라 들어간다 — 묶인 칸 · 안에 든 정의(하위 스키마) · 붙여 읽는 문서(가리키는 모델의 스키마).
+ */
+function wholeOnInterior(shape, schema, skip = [], prefix = '', at = '') {
+  return Object.keys(shape).flatMap((name) => {
+    if (skip.includes(name)) return [];
+    const path = `${prefix}${name}`;
+    const type = schema.path(path);
+    if (shape[name] === true) return type && isPlain(type) ? [] : [`${at}${path}`];
+    if (!type) {
+      return schema.pathType(path) === 'nested' ? wholeOnInterior(shape[name], schema, [], `${path}.`, at) : [`${at}${path} — 스키마에 없는 자리`];
+    }
+    if (type.schema) return wholeOnInterior(shape[name], type.schema, [], '', `${at}${path}.`);
+    const ref = refOf(type);
+    return ref ? wholeOnInterior(shape[name], mongoose.model(ref).schema, [], '', `${at}${path}.`) : [`${at}${path} — 안쪽 꼴이 놓일 자리가 아니다`];
+  });
+}
 
 describe('스키마의 칸은 모두 "싣는다"와 "싣지 않는다" 둘 중 하나에 적혀 있다', () => {
   test('작업판 — 맨 위 칸', () => {
@@ -49,6 +80,24 @@ describe('스키마의 칸은 모두 "싣는다"와 "싣지 않는다" 둘 중 �
     // 판에 붙는 서버 · 가이드는 그 문서의 꼴 그대로다 — 같은 문서를 자리마다 다르게 싣지 않는다
     expect(SHAPES.BOARD_CARD.serverId).toBe(SHAPES.SERVER_LABEL);
     expect(SHAPES.BOARD_CARD.promptGuideIds).toBe(SHAPES.GUIDE_LABEL);
+  });
+
+  test('작업판 — 입력 칸의 정의 안쪽', () => {
+    const shown = shapePaths(SHAPES.INPUT_FIELD);
+    const notShown = Object.keys(SHAPES.INPUT_FIELD_NOT_SHOWN);
+    expect(shown.filter((path) => notShown.includes(path))).toEqual([]);
+    // 입력 칸의 정의에 칸이 새로 생겼으면: 입력 폼을 만드는 데 읽는 칸이면 꼴에, 아니면 "싣지 않는다"에 사유와 함께 적는다
+    expect(sorted([...shown, ...notShown])).toEqual(sorted(nestedPaths(Workboard.schema.path('additionalInputFields').schema)));
+    expect(Object.values(SHAPES.INPUT_FIELD_NOT_SHOWN).every((why) => typeof why === 'string' && why.length > 0)).toBe(true);
+    expect(SHAPES.BOARD_CARD.additionalInputFields).toBe(SHAPES.INPUT_FIELD);
+  });
+
+  test('값을 그대로 싣는 칸은 안쪽이 없는 값에만 놓인다 — 안쪽이 있는 값은 안쪽의 칸까지 이름으로 적는다', () => {
+    // 다른 것은 하나 — 입력 칸의 기본값. 스키마가 꼴을 정하지 않은 값이라 관리자가 적은 그대로 나간다.
+    // (계산한 값 둘은 스키마의 칸이 아니다 — 만드는 함수가 꼴을 정한다)
+    expect(wholeOnInterior(SHAPES.BOARD_DETAIL, Workboard.schema, SHAPES.BOARD_DERIVED)).toEqual(['additionalInputFields.defaultValue']);
+    expect(wholeOnInterior(SHAPES.SERVER_STATUS, Server.schema)).toEqual([]);
+    expect(wholeOnInterior(SHAPES.GUIDE_LABEL, PromptGuide.schema)).toEqual([]);
   });
 
   test('서버 — 스키마 경로', () => {
@@ -78,8 +127,7 @@ describe('가장 넓게 읽힌 문서에서도 꼴에 적힌 칸만 나간다', 
   const board = fullBoard({ Workboard, Server, PromptGuide, User, Group });
   const whole = sent(board.toObject());
 
-  // 카드로 나가는 경로 전부. 입력 칸의 정의는 원소를 통째로 싣는다 — 그 안에 칸이 새로 생겨 이 목록이 깨졌으면,
-  // 일반 사용자에게 실어도 되는 칸인지 보고 적는다 (싣지 않으려면 꼴 파일에서 골라내야 한다)
+  // 카드로 나가는 경로 전부
   const CARD_PATHS = [
     '_id',
     'name',
@@ -99,7 +147,6 @@ describe('가장 넓게 읽힌 문서에서도 꼴에 적힌 칸만 나간다', 
     'additionalInputFields[].defaultValue',
     'additionalInputFields[].placeholder',
     'additionalInputFields[].description',
-    'additionalInputFields[].formatString',
     'additionalInputFields[].validation.min',
     'additionalInputFields[].validation.max',
     'additionalInputFields[].validation.maxLength',
@@ -161,15 +208,16 @@ describe('가장 넓게 읽힌 문서에서도 꼴에 적힌 칸만 나간다', 
     // 서버 · 가이드에서 나가는 글은 이름과 제목뿐이다
     expect(out.filter((found) => found.startsWith('Server:'))).toEqual(['Server:name']);
     expect(out.filter((found) => found.startsWith('PromptGuide:'))).toEqual(['PromptGuide:title']);
-    // 판의 "싣지 않는다"에 적힌 칸은 하나도 없다
-    const hidden = Object.keys(SHAPES.BOARD_NOT_SHOWN);
-    expect(out.filter((found) => hidden.some((name) => found === `Workboard:${name}` || found.startsWith(`Workboard:${name}[`)))).toEqual([]);
-    // 견줄 대상이 비어 있지 않다 — 통째로 읽힌 문서에는 그 값들이 있다
-    const all = marksIn(whole);
-    expect(all).toEqual(expect.arrayContaining([
+    // "싣지 않는다"에 적힌 칸은 하나도 없다 — 판의 맨 위 칸도, 입력 칸의 정의 안쪽의 것도 (라우트 테스트와 같은 목록으로 센다)
+    expect(hiddenMarksIn(out)).toEqual([]);
+    // 견줄 대상이 비어 있지 않다 — 통째로 읽힌 문서에는 그 값들이 있고, 같은 목록이 그것들을 잡는다
+    const expected = [
       'Workboard:workflowData', 'Workboard:serverUrl', 'Workboard:llmExtraParams', 'Workboard:loraWhitelist[]',
+      'Workboard:additionalInputFields[].formatString',
       'Server:serverUrl', 'Server:configuration.apiKey', 'Server:healthCheck.errorMessage', 'PromptGuide:content', 'Group:name',
-    ]));
+    ];
+    expect(marksIn(whole)).toEqual(expect.arrayContaining(expected));
+    expect(hiddenMarksIn(whole)).toEqual(expect.arrayContaining(expected));
   });
 });
 

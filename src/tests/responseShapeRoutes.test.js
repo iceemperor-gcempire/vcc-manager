@@ -38,10 +38,10 @@ const PromptGuide = require('../models/PromptGuide');
 const User = require('../models/User');
 const Group = require('../models/Group');
 const {
-  boardCard, boardDetail, serverStatus, guideLabel, SHAPES,
+  boardCard, boardDetail, serverStatus, guideLabel,
 } = require('../services/workboardView');
 const { getOmitConditionedFieldNames, getSupportedBuiltinInputs } = require('../utils/workflowDirectives');
-const { fullDoc, fullBoard, sent, pathsOf, marksIn } = require('./setup/fullDocument');
+const { fullDoc, fullBoard, sent, pathsOf, marksIn, hiddenMarksIn: hiddenMarks } = require('./setup/fullDocument');
 
 const MODELS = { Workboard, Server, PromptGuide, User, Group };
 const GROUP = new mongoose.Types.ObjectId();
@@ -61,17 +61,6 @@ function queryOf(result) {
   return chain;
 }
 const called = (chain, name) => chain.calls.filter((call) => call[0] === name).map((call) => call.slice(1));
-
-// 응답의 글에 든 표식 가운데 일반 사용자에게 싣지 않는 칸의 것
-const HIDDEN_BOARD = Object.keys(SHAPES.BOARD_NOT_SHOWN);
-function hiddenMarks(body) {
-  return marksIn(body).filter((found) => (
-    /^(user|group):/i.test(found)
-    || (found.startsWith('Server:') && found !== 'Server:name')
-    || (found.startsWith('PromptGuide:') && found !== 'PromptGuide:title')
-    || HIDDEN_BOARD.some((name) => found === `Workboard:${name}` || found.startsWith(`Workboard:${name}[`))
-  ));
-}
 
 function createApp() {
   const app = express();

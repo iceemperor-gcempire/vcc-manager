@@ -4,8 +4,10 @@
 // 스키마에 칸이 새로 생겨도 여기 적기 전에는 나가지 않는다. 스키마의 칸은 모두 "싣는다"(꼴) 와 "싣지 않는다"(사유) 둘 중
 // 하나에 적혀 있어야 한다 (workboardView.test.js 가 스키마를 읽어 견준다 — 칸을 새로 만들면 어느 쪽인지 정해야 지난다).
 //
-// 값을 그대로 싣는 칸(WHOLE)은 그 안의 것까지 싣는다 — 입력 칸 정의(additionalInputFields)의 원소에 칸이 생기면 여기 적지
-// 않아도 함께 나간다. 그 안의 경로는 테스트가 목록으로 적어 둔다 (생기면 테스트가 깨진다 — 실을지 정하고 목록을 고친다).
+// 안쪽에 칸이 있는 값(입력 칸의 정의 · 묶인 칸 · 붙여 읽은 문서)은 안쪽의 칸도 이름으로 적는다. 값을 그대로 싣는 칸(WHOLE)은
+// 글 · 수 · 날짜 · 식별자와 그 목록처럼 안쪽이 없는 값에만 쓴다 (테스트가 스키마의 종류와 견준다). 다른 것은 둘이다 —
+// 입력 칸의 기본값(defaultValue)은 스키마가 꼴을 정하지 않은 값이라 관리자가 적은 그대로 나가고, 라우트가 계산해 얹는 값
+// (BOARD_DERIVED)은 만드는 함수가 꼴을 정한다.
 //
 // 꼴은 칸을 고르기만 한다. 이름을 바꾸지 않고, 없는 칸을 채워 넣지 않는다 (읽지 않은 칸은 응답에도 없다).
 // 붙여 읽은 문서(서버 · 가이드)는 그 문서의 꼴로 다시 고르고, 붙이지 않은 식별자는 그대로 둔다.
@@ -55,6 +57,29 @@ const GUIDE_NOT_SHOWN = {
 };
 
 // ── 작업판 ───────────────────────────────────────────────────
+// 입력 칸의 정의 — 생성 화면 · MCP 도구가 입력 폼을 만드는 데 읽는다
+const INPUT_FIELD = {
+  name: WHOLE,
+  label: WHOLE,
+  type: WHOLE,
+  required: WHOLE,
+  options: { key: WHOLE, value: WHOLE },
+  defaultValue: WHOLE,
+  placeholder: WHOLE,
+  description: WHOLE,
+  validation: { min: WHOLE, max: WHOLE, maxLength: WHOLE, pattern: WHOLE },
+  audioOfVideoField: WHOLE,
+  anchorSizeField: WHOLE,
+  anchorFitField: WHOLE,
+  imageConfig: { maxImages: WHOLE },
+  videoConfig: { maxVideos: WHOLE },
+  audioConfig: { maxAudios: WHOLE },
+};
+// 입력 칸의 정의에서 싣지 않는 칸과 사유 (정의 안의 경로)
+const INPUT_FIELD_NOT_SHOWN = {
+  formatString: '워크플로에 값을 끼워 넣는 자리의 이름 — 입력 폼이 아니라 워크플로 쪽의 것이다 (관리 화면이 읽는다)',
+};
+
 // 카드 — 목록의 한 줄, 즐겨찾기, 프로젝트에 걸린 판, 대시보드
 const BOARD_CARD = {
   _id: WHOLE,
@@ -64,8 +89,7 @@ const BOARD_CARD = {
   outputFormat: WHOLE,
   isActive: WHOLE,
   serverId: SERVER_LABEL,
-  // 입력 칸의 정의 — 원소를 통째로 싣는다 (화면이 이 정의로 입력 폼을 그린다)
-  additionalInputFields: WHOLE,
+  additionalInputFields: INPUT_FIELD,
   // 모델 고르기 안내 — MCP 의 작업판 도구가 읽는다. 걸러진 목록 자체는 서버의 모델 목록 응답이 싣는다
   allowedModelTypes: WHOLE,
   allowedModelFolders: WHOLE,
@@ -183,7 +207,7 @@ module.exports = {
   GUIDE_LABEL_FIELDS,
   // 꼴과 분류 — 테스트가 스키마와 견준다
   SHAPES: {
-    BOARD_CARD, BOARD_DETAIL, BOARD_DERIVED, BOARD_NOT_SHOWN,
+    BOARD_CARD, BOARD_DETAIL, BOARD_DERIVED, BOARD_NOT_SHOWN, INPUT_FIELD, INPUT_FIELD_NOT_SHOWN,
     SERVER_LABEL, SERVER_STATUS, SERVER_NOT_SHOWN,
     GUIDE_LABEL, GUIDE_NOT_SHOWN,
   },

@@ -9,6 +9,7 @@
  * 스키마에 칸이 새로 생기면 따로 손대지 않아도 이 문서에 들어간다.
  */
 const mongoose = require('mongoose');
+const { SHAPES } = require('../../services/workboardView');
 
 const mark = (model, path) => `§${model}:${path}§`;
 
@@ -97,4 +98,23 @@ function marksIn(value) {
   return [...new Set([...text.matchAll(/§([^§]+)§/g)].map((found) => found[1]))].sort();
 }
 
-module.exports = { mark, fullDoc, fullBoard, sent, pathsOf, marksIn };
+/**
+ * 표식 가운데 일반 사용자에게 싣지 않는 칸의 것. 꼴 파일의 "싣지 않는다" 목록에서 만든다 — 테스트마다 따로 적지 않는다.
+ *   - 작업판: 맨 위 칸(BOARD_NOT_SHOWN)과 입력 칸의 정의 안쪽(INPUT_FIELD_NOT_SHOWN)
+ *   - 붙여 읽는 문서: 서버는 이름, 가이드는 제목 밖의 것 전부
+ *   - 만든 사람 · 접근 그룹의 것 전부
+ */
+function hiddenMarksIn(value) {
+  const board = [
+    ...Object.keys(SHAPES.BOARD_NOT_SHOWN),
+    ...Object.keys(SHAPES.INPUT_FIELD_NOT_SHOWN).map((path) => `additionalInputFields[].${path}`),
+  ];
+  return marksIn(value).filter((found) => (
+    /^(user|group):/i.test(found)
+    || (found.startsWith('Server:') && found !== 'Server:name')
+    || (found.startsWith('PromptGuide:') && found !== 'PromptGuide:title')
+    || board.some((name) => found === `Workboard:${name}` || found.startsWith(`Workboard:${name}[`))
+  ));
+}
+
+module.exports = { mark, fullDoc, fullBoard, sent, pathsOf, marksIn, hiddenMarksIn };
