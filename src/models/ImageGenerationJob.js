@@ -134,7 +134,7 @@ const imageGenerationJobSchema = new mongoose.Schema({
   // 문서 자체와 toObject(), lean() 조회 · 백업(lean 커서)은 그대로다 — lean 으로 읽어 내보내는 곳은 이름으로 고른 칸만 읽는다.
   // 입력을 채워 만든 워크플로(`resolvedWorkflowData`)는 작업 상세 화면이 작업 주인에게 보여 주는 값이라 싣는다.
   // 판의 워크플로에 입력을 채운 것이라, 그 칸을 읽는 사람은 판의 워크플로를 읽는다 — 여기서 빼는 것은 만들 때마다 적어 두는 사본이다.
-  // 그 칸에 적는 자리와 때는 jobStoredWorkflow.test.js 의 표에 있다
+  // 그 칸에 적는 자리와 때는 jobStoredWorkflow.test.js 가 고정한다 (자리는 표로, 때는 워커의 처리기를 돌려서)
   toJSON: {
     transform(doc, ret) {
       delete ret.workflowData;

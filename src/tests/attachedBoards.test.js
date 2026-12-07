@@ -301,6 +301,11 @@ describe('Mongoose 문서를 받았을 때', () => {
     expect(out.map((item) => JSON.stringify({ ...item }).includes(COPY))).toEqual([false, false]);
     expect(Object.keys(out[1])).not.toContain('workboardId');
     expect(JSON.stringify(out[1])).toBe(JSON.stringify(without));
+    // 한 건으로 건네도 같다 (작업 한 건 조회)
+    const one = await attachBoards(member, without, 'label', ['workboardId']);
+    expect(one instanceof ImageGenerationJob).toBe(false);
+    expect(JSON.stringify({ ...one }).includes(COPY)).toBe(false);
+    expect(JSON.stringify(one)).toBe(JSON.stringify(without));
     // 받은 문서는 그대로다
     expect(without instanceof ImageGenerationJob).toBe(true);
     expect(without.workflowData).toBe(COPY);
