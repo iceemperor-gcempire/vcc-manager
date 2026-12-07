@@ -5,7 +5,10 @@
  * (services/workboardView 의 "싣지 않는다"), 그 사본도 작업의 응답으로 나가지 않게 작업 스키마가 응답으로 나갈 꼴에서 뺀다.
  * 싣는 줄마다 빼는 것이 아니라 스키마 한 곳에서 뺀다 (서버 스키마가 저장된 키를 빼는 것과 같다). 여기서 고정하는 것:
  *   1. 응답으로 나갈 꼴에는 그 칸이 없고, 나머지 칸은 그대로다 — 직접 실을 때도, 생성물에 붙어 실릴 때도
- *   2. 실제로 보낸 워크플로(`resolvedWorkflowData`)는 실린다 — 작업 상세 화면이 작업 주인에게 보여 주는 값이다
+ *   2. 입력을 치환해 만든 워크플로(`resolvedWorkflowData`)는 실린다 — 작업 상세 화면이 작업 주인에게 보여 주는 값이다.
+ *      **그 칸에는 치환이 만든 값만 적는다**: 보내기 직전에 만든 워크플로, 또는 치환한 글이 JSON 으로 읽히지 않아 실패했을 때의 그 글.
+ *      치환이 값을 만들지 못하고 실패한 작업에는 아무것도 적지 않는다 — 판의 본문을 그대로 옮겨 적으면 1 에서 뺀 값이 이 칸으로 나간다.
+ *      적는 자리를 표로 적어 두고, 워커의 처리기를 실제로 실패시켜 본다
  *   3. 문서 자체 · toObject() · 백업에 적는 줄에는 그대로 있다
  *   4. 그 칸을 빼고 읽은 문서도 던지지 않는다
  *   5. lean 으로 읽은 작업은 그 변환을 지나지 않는다 — 응답에 실을 작업을 lean 으로 읽을 때는 이름으로 고른 칸만 읽는다.
@@ -14,6 +17,9 @@
  *
  * **못 보는 것 (5).** 표는 작업 모델에서 한 식으로 이어 쓴 조회만 본다 (찾는 코드와 그 한계는 setup/leanReads.js). 다른 문서를
  * lean 으로 읽으며 붙여 읽는 작업(`populate('steps.imageGenerationJobId', …)`)은 attachedBoardsGuard.test.js 가 고른 칸을 본다.
+ * **못 보는 것 (2).** 적는 자리의 표는 칸 이름을 그대로 적은 식만 본다 (`{ resolvedWorkflowData: 값 }` · `x.resolvedWorkflowData = 값`).
+ * 계산한 이름(`{ [name]: 값 }`) · 펼쳐 넣는 객체(`{ ...fields }`)로 적는 것은 보지 못한다 — 그 칸은 그런 꼴로 적지 않는다.
+ * 표는 적힌 식을 글로 견줄 뿐이라, 그 식이 무엇을 담는지는 아래 "치환에 실패한 작업"이 처리기를 돌려 본다.
  */
 const fs = require('fs');
 const crypto = require('crypto');
@@ -32,6 +38,10 @@ const { BACKUP_COLLECTIONS } = require('../services/backupCollections');
 const { SHAPES } = require('../services/workboardView');
 const { fullDoc, sent, marksIn, keysNamed } = require('./setup/fullDocument');
 const { leanReadsOf, leanReadTable } = require('./setup/leanReads');
+const traverse = require('@babel/traverse').default;
+const { ast, flat, literal, isMember, memberName, sourceFiles, rel, read } = require('./setup/sourceScan');
+const queueService = require('../services/queueService');
+const comfyUIService = require('../services/comfyUIService');
 
 afterAll(() => {
   KEY_NAMES.forEach((name, index) => {
@@ -145,5 +155,113 @@ describe('작업 모델을 lean 으로 읽는 자리 — 바로 이어 쓴 조�
         "ImageGenerationJob.findById(jobId).select('status').lean()",
       ],
     });
+  });
+});
+
+describe('치환해 만든 워크플로 칸(resolvedWorkflowData)을 적는 자리', () => {
+  const FIELD = 'resolvedWorkflowData';
+  // 그 이름의 칸에 값을 적는 식 — `{ resolvedWorkflowData: 값 }` · `x.resolvedWorkflowData = 값`. 구조 분해로 읽는 것은 적는 것이 아니다
+  const writesOf = (code) => {
+    const rows = [];
+    traverse(ast(code), {
+      ObjectProperty(at) {
+        if (at.parentPath.isObjectPattern()) return;
+        const { key, computed, value } = at.node;
+        const name = !computed && key.type === 'Identifier' ? key.name : literal(key);
+        if (name === FIELD) rows.push(flat(code, value));
+      },
+      AssignmentExpression(at) {
+        const { left, right } = at.node;
+        if (isMember(left) && memberName(left) === FIELD) rows.push(flat(code, right));
+      },
+    });
+    return rows;
+  };
+
+  test('수집기 — 그 이름의 칸에 적는 식만 잡는다', () => {
+    expect(writesOf('await Job.findByIdAndUpdate(id, { resolvedWorkflowData: built });')).toEqual(['built']);
+    expect(writesOf("await Job.updateOne({ _id: id }, { $set: { 'resolvedWorkflowData': a || b } });")).toEqual(['a || b']);
+    expect(writesOf('job.resolvedWorkflowData = board.workflowData; job.other["resolvedWorkflowData"] = x;')).toEqual(['board.workflowData', 'x']);
+    expect(writesOf('const resolvedWorkflowData = 1; fn({ resolvedWorkflowData });')).toEqual(['resolvedWorkflowData']);
+    // 읽는 것 · 조회에서 빼는 글 · 다른 칸
+    expect(writesOf("const { resolvedWorkflowData } = job; query.select('-resolvedWorkflowData'); show(job.resolvedWorkflowData); x = { workflowData: 1 };")).toEqual([]);
+  });
+
+  test('치환이 만든 값만 적는다 — 판의 워크플로 본문을 그대로 옮겨 적는 자리가 없다', () => {
+    const table = {};
+    for (const file of sourceFiles()) {
+      const rows = writesOf(read(file));
+      if (rows.length > 0) table[rel(file)] = rows;
+    }
+    // 줄이 생기거나 달라지면: 그 값이 **입력을 치환해 만든 것**인지 본다. 판의 문서에서 읽은 본문(`workflowData`)을 적지 않는다
+    expect(table).toEqual({
+      // 스키마의 칸 정의
+      'src/models/ImageGenerationJob.js': ['{ type: String, required: false }'],
+      'src/services/queueService.js': [
+        // 치환한 글이 JSON 으로 읽히지 않아 실패했을 때 — 치환이 만든 그 글 (있을 때만 적는다)
+        'injectError.resolvedWorkflowString',
+        // 보내기 직전 — 치환해 만든 워크플로
+        'JSON.stringify(workflowJson)',
+      ],
+    });
+  });
+});
+
+describe('치환에 실패한 작업 — 판의 워크플로 본문을 작업에 옮겨 적지 않는다', () => {
+  const BOARD_TEXT = 'BOARD-WORKFLOW-BODY';
+  const OWNER = 'a'.repeat(24);
+  const JOB = 'b'.repeat(24);
+  let update;
+  beforeEach(() => {
+    update = jest.spyOn(ImageGenerationJob, 'findByIdAndUpdate').mockResolvedValue(null);
+    for (const level of ['log', 'warn', 'error']) jest.spyOn(console, level).mockImplementation(() => {});
+  });
+  afterEach(() => jest.restoreAllMocks());
+
+  // 워커가 ComfyUI 판의 작업을 넘기는 처리기 — 이미지 · 영상 · 오디오가 같은 함수다
+  const handler = queueService.SERVICE_MAP['ComfyUI:image'];
+  const run = (workboardData) => handler({
+    workboardData: { serverUrl: 'http://comfy.invalid', outputFormat: 'image', ...workboardData },
+    inputData: { prompt: '내 프롬프트', userId: OWNER },
+    job: { progress: jest.fn() },
+    jobId: JOB,
+    attachmentOwners: [OWNER],
+  });
+
+  test('세 출력 종류가 같은 처리기를 쓴다', () => {
+    expect(queueService.SERVICE_MAP['ComfyUI:video']).toBe(handler);
+    expect(queueService.SERVICE_MAP['ComfyUI:audio']).toBe(handler);
+  });
+
+  test('치환을 준비하다 던졌으면(만든 글이 없다) 아무것도 적지 않는다', async () => {
+    // 치환이 칸을 읽다가 던진다 — 워크플로를 읽기도 전이라 치환한 글이 없다
+    const broken = { name: 'steps', type: 'string', get formatString() { throw new Error('칸을 읽다 실패'); } };
+    const workflowData = `{"1":{"note":"${BOARD_TEXT}","text":"{{##prompt##}}"}}`;
+    const submit = jest.spyOn(comfyUIService, 'submitWorkflow');
+    await expect(run({ workflowData, additionalInputFields: [broken] })).rejects.toThrow('칸을 읽다 실패');
+    expect(update).not.toHaveBeenCalled();
+    expect(submit).not.toHaveBeenCalled();
+  });
+
+  test('치환한 글이 JSON 으로 읽히지 않았으면 그 글을 적는다 — 치환이 만든 값이다', async () => {
+    // 따옴표 없이 적은 자리 — 치환한 뒤에도 JSON 이 아니다
+    const workflowData = `{"1":{"note":"${BOARD_TEXT}","text": {{##prompt##}} }}`;
+    const submit = jest.spyOn(comfyUIService, 'submitWorkflow');
+    await expect(run({ workflowData, additionalInputFields: [] })).rejects.toThrow(/Workflow JSON parse failed/);
+    expect(submit).not.toHaveBeenCalled();
+    expect(update.mock.calls).toEqual([[JOB, { resolvedWorkflowData: workflowData.replace('{{##prompt##}}', '내 프롬프트') }]]);
+    expect(update.mock.calls[0][1].resolvedWorkflowData).not.toBe(workflowData);
+  });
+
+  test('치환에 성공하면 보내기 직전에, 보낼 워크플로를 적는다', async () => {
+    const workflowData = `{"1":{"note":"${BOARD_TEXT}","text":"{{##prompt##}}"}}`;
+    const order = [];
+    update.mockImplementation(async () => { order.push('적는다'); return null; });
+    const submit = jest.spyOn(comfyUIService, 'submitWorkflow').mockImplementation(async () => { order.push('보낸다'); return { images: [] }; });
+    await run({ workflowData, additionalInputFields: [] });
+    expect(order).toEqual(['적는다', '보낸다']);
+    const sentWorkflow = submit.mock.calls[0][1];
+    expect(sentWorkflow).toEqual({ 1: { note: BOARD_TEXT, text: '내 프롬프트' } });
+    expect(update.mock.calls).toEqual([[JOB, { resolvedWorkflowData: JSON.stringify(sentWorkflow) }]]);
   });
 });
