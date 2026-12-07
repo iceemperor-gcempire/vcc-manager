@@ -274,3 +274,51 @@ describe('파이프라인 저장 — 단계에 적는 판 (#1431)', () => {
 
   // 저장되는 식별자의 꼴(대문자 · 목록 · 객체)과 고치기(PATCH) 경로는 pipelineStepBoardIds.test.js 가 실제 스키마로 본다
 });
+
+// 단계 입력에 든 서명 주소 (#1419) — 저장하는 길은 서명을 떼고 저장 경로로 적는다 (생성 요청 · 작업 절차의 실행 입력과 같다).
+// 서명 주소는 그 글을 가진 사람이 파일을 받는 값이라, 정의에 적혀 그 정의를 읽는 사람에게 실리지 않게 한다
+describe('파이프라인 저장 — 단계 입력에 든 서명 주소 (#1419)', () => {
+  const IMAGE = 'e'.repeat(24);
+  const CLIP = '9'.repeat(24);
+  const signed = (file) => `/api/files/${file}?expires=1900000000&sig=abcdef0123456789`;
+  const sentInputs = {
+    reference: [{ imageId: IMAGE, image: { _id: IMAGE, url: signed('reference/sent.png'), originalName: 'sent.png' } }],
+    clip: [{ videoId: CLIP, video: { url: signed('videos/sent.mp4'), thumbnailUrl: signed('videos/sent.jpg') } }],
+    kept: '/uploads/reference/already-stored.png',
+    note: '주소가 아닌 글',
+    seed: 7,
+  };
+  const storedInputs = {
+    reference: [{ imageId: IMAGE, image: { _id: IMAGE, url: '/uploads/reference/sent.png', originalName: 'sent.png' } }],
+    clip: [{ videoId: CLIP, video: { url: '/uploads/videos/sent.mp4', thumbnailUrl: '/uploads/videos/sent.jpg' } }],
+    kept: '/uploads/reference/already-stored.png',
+    note: '주소가 아닌 글',
+    seed: 7,
+  };
+  let app;
+  beforeAll(() => { app = createApp(); });
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockCurrentUser = { _id: 'u1', isAdmin: false, groupIds: ['g1'] };
+    Workboard.find.mockImplementation(({ _id: { $in: ids } }) => ({ lean: async () => BOARDS.filter((b) => ids.map(String).includes(b._id)) }));
+    Pipeline.create.mockImplementation(async (doc) => ({ _id: 'pl1', ...doc }));
+  });
+
+  test('만들 때 — 서명 주소는 저장 경로로 적고, 그 밖의 값은 받은 그대로 적는다. 응답에도 서명이 없다', async () => {
+    const res = await post(app, [{ workboardId: VIDEO, inputs: sentInputs }]);
+    expect(res.status).toBe(201);
+    expect(Pipeline.create.mock.calls[0][0].steps[0].inputs).toEqual(storedInputs);
+    expect(res.body.data.pipeline.steps[0].inputs).toEqual(storedInputs);
+    expect(JSON.stringify(res.body)).not.toContain('sig=');
+  });
+
+  test('고칠 때도 같다', async () => {
+    const pipeline = { _id: 'pl1', steps: [], markModified: jest.fn(), save: jest.fn(async () => {}) };
+    Pipeline.findOne.mockResolvedValue(pipeline);
+    const res = await request(app).patch('/api/projects/p1/pipelines/pl1').send({ steps: [{ workboardId: VIDEO, inputs: sentInputs }] });
+    expect(res.status).toBe(200);
+    expect(pipeline.save).toHaveBeenCalledTimes(1);
+    expect(pipeline.steps[0].inputs).toEqual(storedInputs);
+    expect(JSON.stringify(res.body)).not.toContain('sig=');
+  });
+});

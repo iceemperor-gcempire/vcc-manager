@@ -28,10 +28,10 @@ const ID = { mine: hex(1), shared: hex(2), revoked: hex(3), open: hex(4), gone: 
 
 const member = { _id: 'u1', isAdmin: false, groupIds: ['g1'] };
 
-// 프로젝트 문서 흉내 — 응답에 실을 때 toObject 를 지난다
+// 프로젝트 문서 흉내 — 응답에 실을 때 toJSON 을 지난다
 const project = (id, extra = {}) => {
   const plain = { _id: id, name: `프로젝트 ${id.slice(-1)}`, userId: 'u1', isPublic: false, allowedGroupIds: [], tagId: { _id: `tag-${id.slice(-1)}`, name: 't', color: '#000' }, ...extra };
-  return { ...plain, toObject: () => ({ ...plain }) };
+  return { ...plain, toJSON: () => ({ ...plain }) };
 };
 const DOCS = {
   [ID.mine]: project(ID.mine),

@@ -8,6 +8,7 @@ const { startPipelineRun, retryPipelineRun } = require('../services/pipelineRunS
 const historyService = require('../services/historyService');
 const { deletePipelineRunById } = require('../services/historyDeletion');
 const { attachBoards } = require('../services/attachedBoards');
+const { signedMediaAt } = require('../utils/mediaAddress');
 const { logError } = require('../utils/logError');
 
 const router = express.Router({ mergeParams: true });
@@ -73,7 +74,11 @@ router.get('/:runId', requireAuth, async (req, res) => {
       })
       .lean();
     if (!run) return res.status(404).json({ success: false, message: 'Run 을 찾을 수 없습니다' });
-    res.json({ success: true, data: { run: await attachBoards(req.user, run, 'label', ['steps.workboardId']) } });
+    // lean 으로 읽은 값은 스키마의 변환을 지나지 않는다 — 단계 작업에 붙여 읽은 결과물의 주소를 싣는 줄에서 서명한다 (#1419)
+    res.json({
+      success: true,
+      data: { run: signedMediaAt(await attachBoards(req.user, run, 'label', ['steps.workboardId']), ['steps.imageGenerationJobId.resultImages']) },
+    });
   } catch (error) {
     logError(`Get pipeline run error:`, error);
     res.status(500).json({ success: false, message: error.message });

@@ -6,6 +6,7 @@ const Project = require('../models/Project');
 const { loadWorkboards } = require('../services/workboardUse');
 const { attachBoards } = require('../services/attachedBoards');
 const { normalizePromptEnhance, findPromptEnhanceProblem } = require('../utils/promptEnhance');
+const { reverseUploadUrls } = require('../utils/signedUrl');
 const { logError } = require('../utils/logError');
 
 const router = express.Router({ mergeParams: true });
@@ -25,7 +26,8 @@ function toStepDoc(s, boards) {
   return {
     workboardId: boards.step,
     autoInject: s.autoInject !== false,
-    inputs: (s.inputs && typeof s.inputs === 'object') ? s.inputs : {},
+    // 입력에 든 서명 주소는 저장 경로로 되돌려 적는다 (#1419) — 생성 요청 · 작업 절차의 실행 입력과 같다
+    inputs: (s.inputs && typeof s.inputs === 'object') ? reverseUploadUrls(s.inputs) : {},
     contextDocIds: Array.isArray(s.contextDocIds) ? s.contextDocIds : [],
     systemPromptDocId: s.systemPromptDocId || undefined,
     promptEnhance: promptEnhance && { ...promptEnhance, workboardId: boards.enhancer || undefined },

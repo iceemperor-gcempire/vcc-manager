@@ -27,6 +27,7 @@ const { BUILTIN_TAG_NAMES, BUILTIN_TAG_META } = require('../constants/builtinTag
 const { validateBody, tagCreateSchema, tagUpdateSchema } = require('../utils/validation');
 const { isBuiltinTagName } = require('../services/deletionGuards');
 const { removeTagFromOwnedItems } = require('../services/tagCleanup');
+const { promptDataShown } = require('../services/mediaById');
 
 // 세계관 역할 태그 (#396) — 이제는 단순히 name="세계관" 인 태그 조회/생성 (#400 일반화)
 router.get('/worldview', requireAuth, async (req, res) => {
@@ -220,7 +221,7 @@ router.get('/search', requireAuth, async (req, res) => {
       results: {
         generatedImages,
         uploadedImages,
-        promptData
+        promptData: await promptDataShown(req.user._id, promptData)
       }
     });
   } catch (error) {

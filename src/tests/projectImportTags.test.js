@@ -6,6 +6,8 @@
  *
  * 태그 · 프로젝트 · 문서는 조회 조건을 평가하는 메모리 모델이다. 새로 만든 태그의 식별자는 실제처럼 ObjectId 로 둔다 —
  * 푸는 곳이 돌려준 값(글자)과 구분된다.
+ *
+ * 가져온 파이프라인의 단계 입력에 든 서명 주소를 저장 경로로 되돌려 적는 것도 여기서 본다 (#1419) — 가져오기를 끝까지 도는 틀이 이 파일에 있다.
  */
 const express = require('express');
 const request = require('supertest');
@@ -21,7 +23,6 @@ jest.mock('../middleware/auth', () => ({
     req.user = mockCurrentUser; return next();
   },
 }));
-jest.mock('../utils/signedUrl', () => ({ reverseSignedUrl: (u) => u, convertToSignedUrls: (x) => x, generateSignedUrl: (u) => u }));
 jest.mock('../models/Tag', () => require('./setup/memoryModel').mockModel('Tag'));
 jest.mock('../models/Project', () => require('./setup/memoryModel').mockModel('Project'));
 jest.mock('../models/UploadedText', () => require('./setup/memoryModel').mockModel('UploadedText'));
@@ -41,6 +42,8 @@ const Tag = require('../models/Tag');
 const Project = require('../models/Project');
 const UploadedText = require('../models/UploadedText');
 const Server = require('../models/Server');
+const Workboard = require('../models/Workboard');
+const Pipeline = require('../models/Pipeline');
 const { BUILTIN_TAG_NAMES } = require('../constants/builtinTags');
 
 const hex = (pair) => pair.repeat(12);
@@ -162,6 +165,43 @@ describe('가져온 문서의 태그 — 가져오는 사람의 태그이고, �
     expect(res.status).toBe(201);
     expect(UploadedText.docs[0].tags).toStrictEqual([idOf(tagNamed('가져온 것')), T.importerMemo]);
     expect(tagLines()).toEqual([`[tagAccess] project import document: asked=3 usable=2 dropped=1 droppedIds=${T.otherMemo}`]);
+  });
+});
+
+// 가져온 파이프라인의 단계 입력 (#1419) — 파일에 서명 주소가 적혀 있어도 저장 경로로 되돌려 적는다 (파이프라인을 저장하는 길과 같다)
+describe('가져온 파이프라인의 단계 입력에 든 서명 주소', () => {
+  test('서명 주소는 저장 경로로 적고, 그 밖의 값은 파일에 적힌 그대로 적는다', async () => {
+    const SERVER = hex('5e');
+    const IMAGE = hex('1a');
+    Server.find.mockReturnValue({ select: () => ({ lean: async () => [{ _id: SERVER, name: '서버', serverType: 'ComfyUI', serverUrl: 'http://comfy.invalid' }] }) });
+    Workboard.create.mockImplementation(async (fields) => ({ _id: new mongoose.Types.ObjectId(), ...fields }));
+    Pipeline.create.mockImplementation(async (fields) => ({ _id: new mongoose.Types.ObjectId(), ...fields }));
+    const res = await importProject([], {
+      data: {
+        projectExportVersion: 1,
+        project: { name: '가져온 프로젝트' },
+        workboards: [{ server: { name: '서버', serverType: 'ComfyUI' }, workboard: { name: '판', outputFormat: 'image' } }],
+        documents: [],
+        pipelines: [{
+          name: '파이프라인',
+          steps: [{
+            workboardIndex: 0,
+            inputs: {
+              reference: [{ imageId: IMAGE, image: { url: '/api/files/reference/sent.png?expires=1900000000&sig=abcdef0123456789' } }],
+              kept: '/uploads/reference/already-stored.png',
+              note: '주소가 아닌 글',
+            },
+          }],
+        }],
+      },
+    });
+    expect(res.status).toBe(201);
+    expect(Pipeline.create).toHaveBeenCalledTimes(1);
+    expect(Pipeline.create.mock.calls[0][0].steps[0].inputs).toEqual({
+      reference: [{ imageId: IMAGE, image: { url: '/uploads/reference/sent.png' } }],
+      kept: '/uploads/reference/already-stored.png',
+      note: '주소가 아닌 글',
+    });
   });
 });
 

@@ -2,7 +2,7 @@ const express = require('express');
 const { logError, val } = require('../utils/logError');
 const { requireAuth, requireAdmin,
   buildProjectAccessFilter, buildProjectManageFilter, buildProjectListFilter } = require('../middleware/auth');
-const { reverseSignedUrl } = require('../utils/signedUrl');
+const { reverseUploadUrls } = require('../utils/signedUrl');
 const Project = require('../models/Project');
 const Tag = require('../models/Tag');
 const GeneratedImage = require('../models/GeneratedImage');
@@ -26,6 +26,7 @@ const { listFavorites, toggleFavorite, favoriteIdsOf, forgetFavorite } = require
 const { loadWorkboard, loadWorkboards, refusalOf } = require('../services/workboardUse');
 const { boardCard, SERVER_LABEL_FIELDS } = require('../services/workboardView');
 const { attachBoards } = require('../services/attachedBoards');
+const { pinChange, projectShown, promptDataShown, COVER_KINDS } = require('../services/mediaById');
 const historyService = require('../services/historyService');
 const { withJobListFields } = require('../services/historyItems');
 const router = express.Router();
@@ -38,6 +39,8 @@ const ATTACH_REFUSALS = {
   missing: { message: '작업판을 찾을 수 없습니다' },
   no_access: { message: '이 작업판에 접근할 권한이 없습니다' },
 };
+// 표지로 걸 수 없는 값의 답 (#1419) — 없는 이미지 · 남의 이미지 · 꼴이 틀린 값에 같은 문구다
+const COVER_OWN_ONLY = '표지는 내가 올리거나 만든 이미지로만 정할 수 있습니다';
 // 프로젝트의 작업판 목록에 읽는 칸. additionalInputFields 도 읽는다 — 파이프라인 빌더의 단계 추가 시 customField 정보 필요 (#400 후속).
 // 싣는 것은 카드 꼴이다 (#1437) — 판정에만 쓴 칸은 꼴에 없어 실리지 않는다. 문서로 읽어 꼴 함수가 평범한 객체로 바꾼다 —
 // 스키마 기본값이 채워진 값이 실린다 (활성 칸이 없는 옛 판은 켜진 판이다)
@@ -52,7 +55,7 @@ router.get('/favorites', requireAuth, async (req, res) => {
 
     // 각 프로젝트의 콘텐츠 카운트 조회
     const projectsWithCounts = await Promise.all(projects.map(async (project) => ({
-      ...project.toObject(),
+      ...(await projectShown(project)),
       counts: await buildProjectCounts(req.user._id, project.tagId._id),
     })));
 
@@ -103,7 +106,7 @@ router.get('/', requireAuth, async (req, res) => {
     // 각 프로젝트의 콘텐츠 카운트 조회 (보는 사람의 콘텐츠만 — 결과물은 개인 소유)
     // access: 'owner' | 'public' | 'shared' — 화면이 구역을 나누고 편집 메뉴를 가리는 데 쓴다 (#924)
     const projectsWithCounts = await Promise.all(projects.map(async (project) => ({
-      ...project.toObject(),
+      ...(await projectShown(project)),
       access: String(project.userId) === String(req.user._id) ? 'owner' : (project.isPublic ? 'public' : 'shared'),
       counts: await buildProjectCounts(req.user._id, project.tagId._id),
     })));
@@ -177,7 +180,7 @@ router.post('/', requireAuth, validateBody(projectCreateSchema), async (req, res
     await project.save();
     await project.populate('tagId', 'name color');
 
-    res.status(201).json({ success: true, data: { project } });
+    res.status(201).json({ success: true, data: { project: await projectShown(project) } });
   } catch (error) {
     logError(`Create project error:`, error);
     res.status(500).json({ success: false, message: '프로젝트 생성 실패' });
@@ -205,7 +208,7 @@ router.get('/:id', requireAuth, async (req, res) => {
       success: true,
       data: {
         project: {
-          ...project.toObject(),
+          ...(await projectShown(project)),
           counts,
           isFavorite
         }
@@ -245,25 +248,17 @@ router.put('/:id', requireAuth, validateBody(projectUpdateSchema), async (req, r
     // 빈 배열로 되돌리면 다시 개인 전용이 된다.
     if (Array.isArray(allowedGroupIds)) project.allowedGroupIds = allowedGroupIds;
 
-    if (coverImage === null) {
-      project.coverImage = undefined;
-    } else if (coverImage && typeof coverImage === 'object') {
-      // MediaGrid에서 imageType이 모델명(GeneratedImage/UploadedImage)으로 올 수 있으므로 정규화
-      let normalizedType = coverImage.imageType;
-      if (normalizedType === 'GeneratedImage') normalizedType = 'generated';
-      else if (normalizedType === 'UploadedImage') normalizedType = 'uploaded';
-
-      project.coverImage = {
-        url: reverseSignedUrl(coverImage.url),
-        imageId: coverImage.imageId,
-        imageType: normalizedType
-      };
-    }
+    // 표지 (#1419) — 걸 수 있는 것은 요청한 사람 자신의 이미지다 (관리자도 같다). 지금 걸린 것을 그대로 다시 보낸 요청은
+    // 걸린 값을 그대로 둔다. 적는 것은 이미지의 id · 종류 · 건 사람이다
+    const cover = await pinChange({ sent: coverImage, stored: project.coverImage, user: req.user, kinds: COVER_KINDS });
+    if (cover.refused) return res.status(400).json({ success: false, message: COVER_OWN_ONLY });
+    if (cover.clear) project.coverImage = undefined;
+    if (cover.pin) project.coverImage = { ...cover.pin, setBy: req.user._id };
 
     await project.save();
     await project.populate('tagId', 'name color');
 
-    res.json({ success: true, data: { project } });
+    res.json({ success: true, data: { project: await projectShown(project) } });
   } catch (error) {
     logError(`Update project error:`, error);
     res.status(500).json({ success: false, message: '프로젝트 수정 실패' });
@@ -502,7 +497,7 @@ router.get('/:id/prompt-data', requireAuth, async (req, res) => {
     res.json({
       success: true,
       data: {
-        promptDataList,
+        promptDataList: await promptDataShown(req.user._id, promptDataList),
         pagination: {
           page: parseInt(page),
           limit: parseInt(limit),
@@ -871,7 +866,8 @@ router.post('/import', requireAdmin, async (req, res) => {
         .map((st) => ({
           workboardId: created.workboards[st.workboardIndex]._id,
           autoInject: st.autoInject !== false,
-          inputs: st.inputs || {},
+          // 입력에 든 서명 주소는 저장 경로로 되돌려 적는다 (#1419) — 파이프라인을 저장하는 길과 같다
+          inputs: reverseUploadUrls(st.inputs || {}),
           contextDocIds: (st.contextDocIndexes || [])
             .map((di) => created.docs[di]?._id)
             .filter(Boolean),
