@@ -368,8 +368,9 @@ async function handleComfyUIWorkflow({ workboardData, inputData, job, jobId, sig
       uploadedImageMap
     ));
   } catch (injectError) {
-    // 치환해 만든 글이 있으면(JSON 으로 읽히지 않아 실패했다) 그것을 남긴다 — 어디서 읽히지 않았는지 작업 상세에서 본다.
-    // 만든 글이 없으면 아무것도 적지 않는다. 이 칸은 작업의 응답에 실리는 칸이다 — 판의 워크플로 본문을 그대로 옮겨 적지 않는다 (#1437)
+    // 입력을 채워 만든 글이 있으면(JSON 으로 읽히지 않아 실패했다) 그것을 남긴다 — 어디서 읽히지 않았는지 작업 상세에서 본다.
+    // 만든 글이 없으면 아무것도 적지 않는다 — 만든 것이 없는 작업에 판의 본문을 "요청한 워크플로"로 남기지 않는다 (#1437).
+    // 이 칸은 작업 주인의 응답에 실리고, 만든 글에는 판의 워크플로가 들어 있다 (채울 자리가 없는 본문이면 본문과 같다)
     if (typeof injectError.resolvedWorkflowString === 'string') {
       try {
         await ImageGenerationJob.findByIdAndUpdate(jobId, {

@@ -5,10 +5,13 @@
  * (services/workboardView 의 "싣지 않는다"), 그 사본도 작업의 응답으로 나가지 않게 작업 스키마가 응답으로 나갈 꼴에서 뺀다.
  * 싣는 줄마다 빼는 것이 아니라 스키마 한 곳에서 뺀다 (서버 스키마가 저장된 키를 빼는 것과 같다). 여기서 고정하는 것:
  *   1. 응답으로 나갈 꼴에는 그 칸이 없고, 나머지 칸은 그대로다 — 직접 실을 때도, 생성물에 붙어 실릴 때도
- *   2. 입력을 치환해 만든 워크플로(`resolvedWorkflowData`)는 실린다 — 작업 상세 화면이 작업 주인에게 보여 주는 값이다.
- *      **그 칸에는 치환이 만든 값만 적는다**: 보내기 직전에 만든 워크플로, 또는 치환한 글이 JSON 으로 읽히지 않아 실패했을 때의 그 글.
- *      치환이 값을 만들지 못하고 실패한 작업에는 아무것도 적지 않는다 — 판의 본문을 그대로 옮겨 적으면 1 에서 뺀 값이 이 칸으로 나간다.
- *      적는 자리를 표로 적어 두고, 워커의 처리기를 실제로 실패시켜 본다
+ *   2. 입력을 채워 만든 워크플로(`resolvedWorkflowData`)는 실린다 — 작업 상세 화면이 작업 주인에게 보여 주는 값이다
+ *      ("요청 워크플로우 JSON"). **판의 워크플로에 입력을 채운 것이라, 이 칸을 읽는 사람은 판의 워크플로를 읽는다** — 채울 자리가
+ *      하나도 없는 본문이면 만든 글이 본문과 글자까지 같다. 판의 워크플로를 작업 주인에게 가리는 칸이 아니다: 그것은 이 칸을
+ *      누구에게 싣는가로 정해지고, 지금은 작업 주인과 관리자다 (1 이 빼는 것은 작업을 만들 때마다 적어 두는 사본이다).
+ *      여기서 고정하는 것은 그 칸에 **적는 자리와 때**다: 보내기 직전에 만든 워크플로, 또는 채운 글이 JSON 으로 읽히지 않아
+ *      실패했을 때의 그 글. 워크플로를 만들지 못하고 실패한 작업에는 아무것도 적지 않는다 — 만든 것이 없는 작업에 판의 본문을
+ *      "요청한 워크플로"로 남기지 않는다. 적는 자리를 표로 적어 두고, 워커의 처리기를 실제로 실패시켜 본다
  *   3. 문서 자체 · toObject() · 백업에 적는 줄에는 그대로 있다
  *   4. 그 칸을 빼고 읽은 문서도 던지지 않는다
  *   5. lean 으로 읽은 작업은 그 변환을 지나지 않는다 — 응답에 실을 작업을 lean 으로 읽을 때는 이름으로 고른 칸만 읽는다.
@@ -193,7 +196,8 @@ describe('치환해 만든 워크플로 칸(resolvedWorkflowData)을 적는 자�
       const rows = writesOf(read(file));
       if (rows.length > 0) table[rel(file)] = rows;
     }
-    // 줄이 생기거나 달라지면: 그 값이 **입력을 치환해 만든 것**인지 본다. 판의 문서에서 읽은 본문(`workflowData`)을 적지 않는다
+    // 줄이 생기거나 달라지면: 그 값이 **이 작업이 입력을 채워 만든 것**인지 본다. 만든 것이 없는데 판의 문서에서 읽은
+    // 본문(`workflowData`)을 적지 않는다
     expect(table).toEqual({
       // 스키마의 칸 정의
       'src/models/ImageGenerationJob.js': ['{ type: String, required: false }'],
@@ -207,7 +211,7 @@ describe('치환해 만든 워크플로 칸(resolvedWorkflowData)을 적는 자�
   });
 });
 
-describe('치환에 실패한 작업 — 판의 워크플로 본문을 작업에 옮겨 적지 않는다', () => {
+describe('워크플로를 만들다 실패한 작업 — 만든 글이 있을 때만 적는다', () => {
   const BOARD_TEXT = 'BOARD-WORKFLOW-BODY';
   const OWNER = 'a'.repeat(24);
   const JOB = 'b'.repeat(24);
@@ -251,6 +255,14 @@ describe('치환에 실패한 작업 — 판의 워크플로 본문을 작업에
     expect(submit).not.toHaveBeenCalled();
     expect(update.mock.calls).toEqual([[JOB, { resolvedWorkflowData: workflowData.replace('{{##prompt##}}', '내 프롬프트') }]]);
     expect(update.mock.calls[0][1].resolvedWorkflowData).not.toBe(workflowData);
+  });
+
+  test('채울 자리가 없는 본문이 JSON 으로 읽히지 않으면 적히는 글은 본문과 같다 — 판의 워크플로를 가리는 칸이 아니다', async () => {
+    // 입력을 채운 글에는 판의 워크플로가 들어 있다 (성공한 작업의 "보낼 워크플로"도 그렇다). 채울 자리가 없으면 글자까지 같다.
+    // 판의 워크플로를 작업 주인에게 싣지 않기로 하면 고칠 곳은 이 칸을 싣는 쪽(작업 스키마의 응답으로 나갈 꼴)이다 — 적는 쪽이 아니다
+    const workflowData = `{"1":{"note":"${BOARD_TEXT}" "text":"고정된 글"}}`;   // 쉼표가 빠졌다
+    await expect(run({ workflowData, additionalInputFields: [] })).rejects.toThrow(/Workflow JSON parse failed/);
+    expect(update.mock.calls).toEqual([[JOB, { resolvedWorkflowData: workflowData }]]);
   });
 
   test('치환에 성공하면 보내기 직전에, 보낼 워크플로를 적는다', async () => {
