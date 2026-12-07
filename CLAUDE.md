@@ -29,9 +29,8 @@ VCC Manager는 ComfyUI 워크플로우 기반 이미지/비디오 생성 관리 
 1. **UI 에 영향 있는 변경이 들어간 마이너 이상 릴리스는 UI 풀 테스트 필수** — 알파에서 iOS 시뮬레이터 레이아웃 검사(`e2e/ios-sim/README.md`)를 390·440px 두 폭으로, 로그인 뒤 화면과 `--public` 둘 다 돌리고 결과 요약을 `dev` → `main` PR 에 붙인다. 데스크톱 e2e 는 모바일 깨짐을 못 잡는다 (#1053·#1054)
 2. **오픈소스 라이선스 고지 갱신** (#1063) — `pnpm run licenses:update` 로 `docs/THIRD_PARTY_LICENSES.md` 를 다시 만들어 commit. 허용형 목록 밖 라이선스가 새로 들어왔으면 실패하니, 조건을 확인해 `scripts/third-party-license-review.json` 에 판단을 남기고 다시 돌린다. 알파를 `--no-cache` 로 빌드한 뒤 웹 `/third-party-licenses.txt` 와 백엔드·MCP 컨테이너의 `/app/THIRD_PARTY_LICENSES.txt` 가 비어 있지 않은지 확인하고, 구성별 패키지 수·검토 항목을 `dev` → `main` PR 에 붙인다
    - 고지 원문은 빌드할 때 만들어진다 (세 Dockerfile). 저장소의 목록 문서는 사람이 읽는 사본이다
-   - **고지는 빌드 도구가 알아서 만들어 주는 것에 기대지 않고 이 단계에서 확인한다.** 예전에는 고지 작성이 절차에 없었고 CRA 가 설정 없이 만들던 `*.js.LICENSE.txt` 에 기대고 있었다. 그래서 #526 Vite 전환 때 빠졌는데 넉 달 동안 아무도 몰랐다 (#1063)
+   - **고지는 빌드 도구가 알아서 만들어 주는 것에 기대지 않고 이 단계에서 확인한다.**
 3. **MCP 통합 테스트** (#1178) — 알파 MCP 에 **MCP 용 키(`vccm_`)** 로 `pnpm --dir mcp-server test:integration` 을 `MCP_TEST_RUN_GENERATE=1` 까지 돌리고 결과(통과 수, 고른 판, 기본값·목록 없는 판)를 `dev` → `main` PR 에 붙인다. 실행법은 `mcp-server/README.md` "통합 테스트". 만든 시험 작업은 알파 정리 목록에 넣는다
-   - MCP `generate` 가 배포 판에서 첫 호출에 막혀 있었는데 (#1088), 이 테스트가 작업판·생성 도구를 부르지 않았고 릴리스 절차에도 없어서 몇 달 동안 아무도 몰랐다
 4. 업데이트 로그 작성 (`docs/updatelogs/v{major}.md`) 및 commit.
 5. `dev` → `main` PR 생성 및 머지
 6. `main` 브랜치에서 버전 태그 생성
@@ -135,15 +134,13 @@ docker-compose logs -f backend
 | **QA** | 알파 (dev 반영 후, 릴리스 전) | **웹 UI·문서에 적힌 경로 그대로.** `docs/TEST_CHECKLIST.md`, e2e. 문서대로 안 되면 문서나 구현의 결함 → 이슈 | 문서대로 발급한 계정·키 |
 | **실사용·리그레션** | 알파(dev 직결)·프로덕션(main) | 각 세션의 **상시 MCP 연결**과 작업판 동기화. 알파 반영 직후·프로덕션 배포 직후에 확인 | `secrets.env` 상시 키 + headersHelper (매뉴얼에 있는 구성만) |
 
-- **MCP 도구(`mcp-server/src/tools/*`)를 고친 PR 은 머지 전에 알파에서 실호출로 확인하고 결과를 PR 본문에 적는다** (#1178). 그 브랜치로 일회용 MCP 컨테이너를 띄워 알파 백엔드에 붙이고 통합 테스트를 돌린다. 단위 테스트만으로는 부족하다 — #1088 은 단위 테스트가 다 통과한 상태에서 알파 실호출로 남은 결함이 드러났다
+- **MCP 도구(`mcp-server/src/tools/*`)를 고친 PR 은 머지 전에 알파에서 실호출로 확인하고 결과를 PR 본문에 적는다** (#1178). 그 브랜치로 일회용 MCP 컨테이너를 띄워 알파 백엔드에 붙이고 통합 테스트를 돌린다.
 - **MCP 도구는 실사용 경로다.** 개발 테스트에 쓰지 않는다. user 스코프는 프로덕션을 가리키고, 이 저장소 세션은
   local 스코프로 알파 MCP 에 붙어 있다 — 쓰기 전에 어느 인스턴스인지 확인한다
 - **실사용 키를 바꾸면 MCP 를 재연결하고 실제 호출로 확인한다.** MCP 서버는 세션을 연 키를 세션 내내 쓰고,
   폐기되면 도구 응답 안에 401 을 담아 돌려줘서 클라이언트 자동 재시도가 걸리지 않는다
 - **프로덕션에 테스트 데이터를 만들지 않는다.** 프로덕션은 배포 후 리그레션 확인(읽기·정상 사용)만
 - **프로덕션의 배포와 작업판 갱신은 프로덕션 세션 전담이다** (#1234). 이 저장소의 개발 세션은 릴리스(dev→main·태그·Release)까지 하고, union-chat 으로 "vX.Y.Z 배포하고 작업판 갱신해 달라"고 요청한다. 관리자 키가 이 머신에 있어도 프로덕션에 sync `--apply`·판 import 를 직접 하지 않는다. 조회와 dry-run 확인은 된다. 절차는 공용 위키 `wiki/infra/vcc-manager-prod-deploy` 와 `vcc-workboard-sync` 스킬
-- 2026-10-03 에 셋 다 어겼다: MCP 로 개발 테스트를 해 프로덕션에 이미지 2장, 알파 키 교체 후 재연결 안 해 MCP 401,
-  거꾸로 개발 테스트(가입 제한)에 "우회 금지"를 적용해 멈춤
 
 ### 패키지 매니저는 pnpm 전용
 
@@ -166,55 +163,11 @@ pnpm --dir frontend test     # 하위 프로젝트
 - **npm 으로 패키지를 추가하면 실패한다** — pnpm 프로젝트에서 `npm install` 은
   `Cannot read properties of null` 로 죽는다. 에러 메시지가 원인을 안 알려주니 주의
 
-### 프론트엔드 단위 테스트 (vitest, #808)
-
-그동안 프론트엔드에 테스트 러너가 없어 UI 로직을 가드할 방법이 없었다 (`sanitizeHtml.test.js` 는
-실행되지 않는 고아 파일이었다). 작업 히스토리 이원화 정리(#794)처럼 회귀 위험이 큰 리팩터의
-전제 조건이라 연결했다.
-
-```bash
-pnpm run test:frontend     # 프론트만
-pnpm run test:all          # 백엔드(jest) + 프론트(vitest)
-pnpm --dir frontend test:watch
-```
-
-- 설정은 `frontend/vite.config.js` 의 `test` 블록 — 빌드와 같은 esbuild loader 를 쓰므로
-  `.js` 안의 JSX 도 그대로 처리된다
-- `frontend/src/setupTests.js` 에서 jest-dom matcher 등록 + 테스트 간 DOM cleanup
-- **프론트엔드는 pnpm 프로젝트다** (`pnpm-lock.yaml`). npm 으로 패키지를 추가하면 실패한다
-
-**무엇을 테스트하나** — 렌더링 스냅샷이 아니라 **계약과 판정 로직**을 고정한다.
-`utils/continueJob` 처럼 여러 화면이 공유하는 순수 모듈이 우선순위다. 실제로 그 계약이
-두 번 깨졌다 (#762 → #792).
-
-### E2E 테스트 (Playwright, #359)
-critical user journey 자동 회귀 검증. `e2e/` 디렉토리 + `playwright.config.js` 참고.
-
-```bash
-# 첫 실행 — Playwright 브라우저 다운로드
-pnpm exec playwright install chromium
-
-# 승인 · 관리자가 필요한 테스트는 가입한 테스트 계정(@example.com)을 백엔드 컨테이너에서
-# `node src/scripts/grantTestAdmin.js` 로 관리자로 만든다 (e2e/helpers/auth.js 가 한다, #1413).
-# 가입 요청으로 관리자를 만드는 길은 없다 — 그런 분기를 다시 넣지 않는다.
-
-# 헤드리스 실행 (docker-compose 가 떠 있어야 함)
-pnpm run test:e2e
-
-# UI 모드 / 헤드 모드
-pnpm run test:e2e:ui
-pnpm run test:e2e:headed
-```
-
-**유지보수 정책** — UI 변경 시 함께 갱신:
+### 테스트 실행 — 프론트엔드 단위 테스트 · E2E · iOS 시뮬레이터
+- 실행법 · 설정 · 무엇을 테스트하나 · 유지보수 정책은 `docs/TESTING.md` 에 있다. 명령: `pnpm run test:frontend` (프론트만) · `pnpm run test:all` (백엔드 + 프론트) · `pnpm run test:e2e` · `pnpm run test:ios-sim`
 - 셀렉터 / 네비게이션 흐름 / 라벨 텍스트 등이 바뀌면 관련 e2e spec 도 동시 수정. 별도 후속 작업으로 미루지 말 것.
-- 핵심 user journey 추가 (예: 신규 페이지, 새 인증 흐름) 시 smoke 1개 이상 추가 권장.
-- PR 머지 전 로컬에서 `pnpm run test:e2e` 통과 확인.
 - 테스트가 깨졌을 때 \"테스트가 잘못됨\" 으로 무조건 spec 만 고치지 말 것 — UI 실제 동작 검증 후 spec / 실 동작 어느 쪽이 맞는지 결정.
-
-### iOS 시뮬레이터 레이아웃 검사 (#1057)
-실제 iOS Safari(WebKit)에서 `App.js` 의 모든 화면을 열어 가로 넘침·제목 줄 수를 재고 스크린샷을 남긴다 (`pnpm run test:ios-sim`). 절차·판정·종료 코드는 `e2e/ios-sim/README.md`.
-- **로그인 방식이 곧 페이즈다.** 시뮬레이터에서 직접 로그인하면 QA, 개발용 쿠키(`e2e/ios-sim/dev-login-cookie.js`, localhost 전용)를 심으면 개발 중 테스트다
+- 가입 요청으로 관리자를 만드는 길은 없다 — 그런 분기를 다시 넣지 않는다.
 - `App.js` 에 `:param` 화면을 추가하면 `layout-check.js` 의 `PARAM_SAMPLES` 에 견본 규칙도 넣는다 — 안 넣으면 "측정 못 함"(종료 코드 2)으로 드러난다
 
 ### 환경 변수 파일
@@ -237,7 +190,7 @@ pnpm run test:e2e:headed
 - **운영 주소를 저장소와 GitHub 에 적지 않는다** (#1312). 이 저장소는 공개다. 코드·문서·테스트·커밋 메시지·이슈·PR·댓글·릴리스 노트에 우리 알파·프로덕션의 도메인 이름, IP 주소, 호스트 이름, 머신 이름, 로컬 경로를 쓰지 않는다. 어디서 시험했는지는 "알파", "프로덕션", `localhost:3136` 으로 충분하다. 예시 주소가 필요하면 `example.com` 을 쓴다.
 - **테스트·예시에 쓰는 모델 이름은 아래 순서로 고르고, 사용자 승인을 받은 뒤에 넣는다** (#1312).
   1. 그 테스트가 다루는 작업판 종류의 **기본 모델**을 먼저 쓴다 — Anima 판이면 Anima 기본 모델, Krea2 판이면 Krea2 기본 모델. 기본 모델은 `workboards/comfyui/` 판 파일의 베이스 모델 기본값이다
-  2. 그런 기본 모델이 없으면, 남은 모델 중 **이름에 성인 요소가 없는 것**을 고른다. 서버 모델 목록이나 커뮤니티 사이트에서 눈에 띄는 이름을 그대로 가져오지 않는다 — 성인용 모델 이름이 테스트 파일에 들어간 적이 있다
+  2. 그런 기본 모델이 없으면, 남은 모델 중 **이름에 성인 요소가 없는 것**을 고른다. 서버 모델 목록이나 커뮤니티 사이트에서 눈에 띄는 이름을 그대로 가져오지 않는다
   3. 어느 쪽이든 **쓰려는 이름 목록을 사용자에게 보여 주고 승인받은 뒤** 커밋한다. 2번 판단은 틀릴 수 있어서 자동 검사로 대신하지 못한다
 - .env.example 이 변경되었다면 프로덕션 환경인 .env.production.example 도 같이 고려할 것.
 - 환경 변수가 추가/변경/삭제되면 아래 파일들도 함께 반영할 것:
@@ -245,46 +198,6 @@ pnpm run test:e2e:headed
   - `docker-compose.prod.yml` (프로덕션용)
   - `scripts/deploy-prod.sh` (배포 스크립트 — 환경변수 참조 및 안내 메시지)
   - `scripts/stop-prod.sh` (중지 스크립트)
-
----
-
-## 주요 디렉토리 구조
-
-```
-/
-├── src/                    # 백엔드 소스
-│   ├── server.js           # Express 엔트리포인트
-│   ├── config/             # DB / passport 등 부트스트랩 설정
-│   ├── models/             # MongoDB 모델
-│   ├── routes/             # API 라우트
-│   ├── services/           # 비즈니스 로직 (provider 별 service 포함)
-│   ├── middleware/         # Express 미들웨어
-│   ├── migrations/         # MongoDB 일회성 마이그레이션 스크립트
-│   ├── tests/              # Jest 단위 테스트
-│   └── utils/              # 유틸리티 (signedUrl 등)
-├── frontend/src/           # 프론트엔드 소스
-│   ├── components/         # React 컴포넌트
-│   │   ├── common/         # 공통 컴포넌트
-│   │   └── admin/          # 관리자 컴포넌트
-│   ├── pages/              # 페이지 컴포넌트
-│   │   └── admin/          # 관리자 전용 페이지
-│   ├── contexts/           # React Context (AuthContext 등)
-│   ├── templates/          # 작업판 템플릿 JSON + capability matrix
-│   ├── services/           # API 서비스
-│   ├── config/             # 프론트엔드 설정 (버전 등)
-│   └── utils/              # 유틸리티
-├── mcp-server/             # MCP 서버
-│   └── src/
-│       ├── server.js       # McpServer 팩토리
-│       ├── httpTransport.js # Streamable HTTP 진입점
-│       ├── tools/          # MCP 도구 정의 (workboards, jobs, media)
-│       └── utils/          # API 클라이언트
-├── claude/
-│   └── skills/             # Claude Code skill 파일
-│       └── vcc-manager/    # /vcc-manager 슬래시 커맨드
-├── docs/                   # 프로젝트 문서
-└── uploads/                # 업로드 파일 저장소
-```
 
 ---
 
@@ -304,33 +217,10 @@ pnpm run test:e2e:headed
 
 ### UI 스타일 규칙 (#543, #554 — 디자인 v2)
 - **색·간격·폰트는 반드시 theme 토큰 경유** (`frontend/src/theme.js`). **새 hex 리터럴 추가 금지** — 필요한 색이 토큰에 없으면 theme/공용 모듈에 토큰을 추가한 뒤 사용. (예외: `templates/capabilities.js` 의 서버 브랜드 컬러)
-- 공용 모듈 사용 (사본 생성 금지): 모노스페이스 `import { MONO } from '../theme'`, 브랜드 그라데이션 `utils/brandGradients`, 상대시각 `utils/relativeTime`, 확인 다이얼로그 `components/common/ConfirmDialog` (`window.confirm` 금지)
 - spacing 단위는 4px (`theme.spacing(1)` = 4px) — 디자인 mockup 의 px 값은 **px/4 로 환산** (8px 관성 주의)
-- **폰트 규칙의 범위** (#730): 본문 텍스트는 `variant` 또는 타입 스케일 값(24/18/15/14/13.5/12.5/11.5/11)만 쓴다. **아이콘 크기 지정용 `fontSize` 는 예외** — MUI 는 SVG 아이콘 크기를 `fontSize` 로 주므로 타이포와 무관하다. `rem` 문자열은 쓰지 않는다 (v2 는 px 기준)
 - **텍스트는 라이트·다크 양쪽에서 WCAG AA 충족** (본문 4.5:1). 토큰을 바꾸면 **두 모드 모두** 측정할 것 (#727)
-- 틴트(`.light`) 위에 의미색 글씨를 얹을 때는 `toneText(theme, key)` 사용 — 라이트는 `.dark`, 다크는 `.main`
 - **디자인 결정이 기준 문서와 달라지면**, 그 PR 에서 `docs/design-v2/TOKENS.md` (토큰) 또는 `docs/design-v2/FEATURE-INVENTORY.md` (기능 범위) 를 함께 갱신할 것 (코드↔문서 동기화 유지의 핵심)
-
-**디자인 기준 문서**
-- `docs/design-v2/TOKENS.md` — 토큰 스펙 (구현 단일 소스는 `frontend/src/theme.js`, 어긋나면 코드가 정답)
-- `docs/design-v2/FEATURE-INVENTORY.md` — 실제 존재하는 기능 목록. **여기 없는 기능은 디자인하지 않는다**
-- `frontend/src/components/common/` — 공용 컴포넌트 라이브러리
-- ⚠️ `docs/design/design_handoff_vcc_manager/` (v1 핸드오프) 는 **2026-06-12 폐기** (#554) — 앱에 없는 기능이 다수 포함되어 기준 자격 상실. 이력 보존용이며 **새 작업의 기준으로 쓰지 말 것**
-
-### 공통 컴포넌트 활용 (`frontend/src/components/common/`)
-- `ImageSelectDialog`: 이미지 선택 다이얼로그
-- `ImageViewerDialog`: 이미지 뷰어
-- `VideoViewerDialog`: 비디오 뷰어
-- `Pagination`: 페이지네이션
-- `TagInput`: 태그 입력
-- `WorkboardSelectDialog`: 작업판 선택 다이얼로그 (히스토리 → 다른 작업판 이어가기)
-- `JobHistoryPanel`: 작업 히스토리 공용 패널
-- `MediaGrid`: 이미지/비디오 그리드 뷰
-- `ProjectEditDialog`: 프로젝트 편집 다이얼로그
-- `ProjectTagChip`: 프로젝트 전용 태그 칩
-- `PromptDataFormDialog`: 프롬프트 데이터 입력 폼
-- `PromptDataPanel`: 프롬프트 데이터 표시 패널
-- `UpdateLogDialog`: 업데이트 로그 뷰어 (대시보드)
+- 그 밖(공용 모듈 · 폰트 규칙의 범위 · 틴트 위의 글씨 · 디자인 기준 문서 · 공용 컴포넌트 목록)은 `docs/design-v2/UI_RULES.md` 에 있다. **화면을 고치기 전에 읽는다.**
 
 ---
 
@@ -441,7 +331,7 @@ pnpm run test:e2e:headed
 - **쓰이고 있는 것**: 실행 중인 작업이 참조하는 것, 다른 문서가 가리키는 것은 남기고 사유를 돌려준다
 - **딸린 것**: 옵션(예: `deleteJob`)을 켜지 않으면 딸린 기록은 남는다. 켜면 지운 것에 딸린 것만 지운다. 파일 삭제 · 사용 횟수 같은 부수 효과는 실제로 지운 것만큼만 일어난다
 - **중간 실패**: 찾기 · 검증에서 실패하면 아무것도 지우지 않는다
-- 본보기는 `src/tests/imagesBulkDelete.test.js`. 이 사고의 경위: 검색 조건이 오류로 늘 실패해서 가려져 있던 "화면보다 넓게 지우는" 결함이, 검색을 고치는 순간 살아날 뻔했다
+- 본보기는 `src/tests/imagesBulkDelete.test.js`.
 
 ### 시스템 요소 추가
 - 명시적으로 요청되지 않는 한 인프라 구성 요소(nginx, 신규 서비스, 타임아웃 시스템)를 추가하지 말 것
@@ -497,6 +387,9 @@ updatelog 가 아니라 **GitHub 이슈의 version label 검색** 으로 확인.
 - `workboards/README.md` - 배포용 작업판 (import 로 바로 등록 가능한 완성품)
 - `docs/API.md` - API 문서
 - `docs/CODE_INVARIANTS.md` - 소스 검사가 지키는 구조 규칙의 전문 (미디어 주소의 서명 · 첨부 참조 · 요청으로 받은 식별자 · 작업판 판정 · 응답에 싣는 칸). **그 구조에 닿는 코드를 고치기 전에 읽는다**
+- `docs/TESTING.md` - 프론트엔드 단위 테스트 · E2E · iOS 시뮬레이터 레이아웃 검사의 실행법과 유지보수 정책
+- `docs/design-v2/UI_RULES.md` - UI 스타일 규칙과 공용 컴포넌트 목록의 전문. **화면을 고치기 전에 읽는다**
+- `docs/RULES_BACKGROUND.md` - 이 문서의 규칙이 생긴 경위 (사고 기록)
 - `docs/MCP_SERVER_API.md` - MCP Server 도구 호출 명세
 - `docs/AGENT_WORKBOARD_SETUP.md` - AI 에이전트가 서버·작업판을 등록하는 절차. **API·라우트·템플릿을 바꾸면 이 문서의 요청 예시도 함께 고치고, 알파에서 문서대로 실행해 확인한다** (QA 경로)
 - `docs/AGENT_SKILL_INTEGRATION.md` - 모델별 프롬프트 스킬을 프롬프트 가이드로 넣을지 MCP 로 처리할지 판단
