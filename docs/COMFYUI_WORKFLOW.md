@@ -42,16 +42,16 @@ src/
     steps: 28,
     cfg: 8,
     sampler: "euler",
-    scheduler: "simple"
+    scheduler: "simple",
+    start_image: [{ imageId: "이미지 ID" }] // 작업판의 이미지 칸 — 칸 이름으로 넣는다
   },
-  referenceImages: [], // 참조 이미지 배열
   // ... 기타 파라미터
 }
 ```
 
 ### 처리 과정
 1. **입력 검증**: 필수 필드 확인 (`workboardId`, `prompt`, `aiModel`)
-2. **참조 이미지 검증**: 업로드된 이미지 권한 확인
+2. **첨부 확인**: 첨부 칸에 적힌 이미지 · 영상 · 오디오가 요청한 사용자의 것인지 확인
 3. **작업 데이터 준비**: `inputData` 객체 생성
 4. **큐 작업 추가**: `addImageGenerationJob()` 호출
 

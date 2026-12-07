@@ -256,6 +256,10 @@ VCC Manager 의 REST API 엔드포인트 목록. 모든 요청의 기본 URL 은
 - top-level `aiModel` 은 그 판의 모델 칸(`type: baseModel`) 값으로, `imageSize` 는 크기 칸(`image_size`) 값으로 받는다 (#1174). 같은 칸을 `additionalParams` 로도 보내면 **칸 값이 먼저**다. 모델 폴더 검사·실행·작업 기록이 같은 값을 쓴다
 - 크기를 보내지 않으면(빈 값 포함) **판의 크기 칸 기본값**으로 생성한다. 판에 크기 칸이나 기본값이 없으면 ComfyUI 판은 `1024x1024` 다 (#1221 — 전에는 `512x512` 로 떨어졌다). 작업 기록의 `imageSize` 도 실제로 쓴 값이다
 - 문자열과 `{ key, value }` 형태 둘 다 받는다 (`value` 를 쓴다)
+- 이미지 · 영상 · 오디오는 그 판의 첨부 칸(`type` 이 `image` · `video` · `audio` 인 칸)에 미디어 id 로 넣는다 — `additionalParams` 에 `{ "칸 이름": [{ "imageId": "<id>" }] }` (영상은 `videoId`, 오디오는 `audioId`). 요청한 사용자가 올렸거나 만든 미디어의 id 다
+- **최상위 `referenceImages` 는 v5 부터 받지 않는다** (#1422). 그 칸은 없거나 `null` · 빈 배열(`[]`)일 때 받는다. 그 밖의 값이 실린 요청은 `400` 이고(작업판 판정 · 프롬프트 확인 다음에 본다), 옮기는 법이 응답의 `message` 에 적혀 온다. 이미지는 위처럼 판의 이미지 칸에 넣는다 — 이미지 칸의 이름이 `referenceImages` 인 판도 `additionalParams.referenceImages` 로 보낸다
+  - 재시도(`POST /jobs/:id/retry`)도 같은 판정을 지난다: 그 칸에 값이 저장된 옛 작업은 `400` 이다
+  - 파이프라인 · 작업 절차의 이미지 단계 입력에 그 이름으로 적힌 값은, 판에 그 이름의 칸이 있으면 그 칸의 값이다. 그런 칸이 없는 판이면 그 단계가 같은 안내로 실패한다
 
 `workboardId` 의 `serverId.serverType` 와 `outputFormat` 으로 백엔드의 `SERVICE_MAP` 이 dispatch 한다 (v1.8.0).
 
