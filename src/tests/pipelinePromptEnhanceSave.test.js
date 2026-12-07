@@ -245,6 +245,21 @@ describe('파이프라인 저장 — 단계에 적는 판 (#1431)', () => {
     ['꺼 둔 AI 프롬프트에 적힌 없는 판',
       [{ workboardId: VIDEO, promptEnhance: { enabled: false, workboardId: NOWHERE } }],
       '1단계: AI 프롬프트에 쓸 텍스트 판을 찾을 수 없습니다'],
+    ['식별자로 읽히지 않는 판 — 목록',
+      [{ workboardId: [VIDEO] }, { workboardId: VIDEO }],
+      '각 단계에 workboardId 필수'],
+    ['식별자로 읽히지 않는 AI 프롬프트 판 — 수',
+      [{ workboardId: VIDEO, promptEnhance: { enabled: true, workboardId: 5 } }],
+      '1단계: AI 프롬프트에 쓸 텍스트 판을 찾을 수 없습니다'],
+    ['식별자로 읽히지 않는 AI 프롬프트 판 — 조건 객체',
+      [{ workboardId: VIDEO, promptEnhance: { enabled: true, workboardId: { $ne: null } } }],
+      '1단계: AI 프롬프트에 쓸 텍스트 판을 찾을 수 없습니다'],
+    ['텍스트 단계 + 없는 AI 프롬프트 판',
+      [{ workboardId: TEXT, promptEnhance: { enabled: true, workboardId: NOWHERE } }],
+      '1단계: 텍스트 단계에는 AI 프롬프트 늘려 쓰기를 켤 수 없습니다'],
+    ['글 판이 아닌 AI 프롬프트 판 — 접근할 수 있는 판이라 이름이 붙는다',
+      [{ workboardId: VIDEO, promptEnhance: { enabled: true, workboardId: IMAGE_AS_ENHANCER } }],
+      `1단계: AI 프롬프트에는 텍스트 판만 쓸 수 있습니다 (${BOARDS.find((b) => b._id === IMAGE_AS_ENHANCER).name})`],
   ])('순서 — %s', async (_name, steps, message) => {
     const res = await post(app, steps);
     expect([res.status, res.body.message]).toEqual([400, message]);
