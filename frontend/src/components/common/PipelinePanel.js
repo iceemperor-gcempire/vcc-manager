@@ -1530,7 +1530,7 @@ export function StepInputsForm({ workboard, values, onChange, projectId }) {
 
 // 파이프라인 단계의 사전 입력 설정 다이얼로그 (#397 후속). 인라인 expand 도입 후
 // 거의 사용 안 됨 — 호환성 위해 유지. StepInputsForm 을 내부에 사용.
-function StepInputsDialog({ open, step, onClose, onSave }) {
+export function StepInputsDialog({ open, step, onClose, onSave }) {
   const wb = step?.workboard;
   const [values, setValues] = useState({});
 
@@ -1631,7 +1631,7 @@ function StepInputsDialog({ open, step, onClose, onSave }) {
     <Dialog open={open} onClose={onClose} maxWidth="sm" fullWidth>
       <DialogTitle>
         단계 입력 설정
-        {wb.name && <Typography variant="caption" color="text.secondary" display="block">{wb.name}</Typography>}
+        {attachedBoardName(wb) && <Typography variant="caption" color="text.secondary" display="block">{attachedBoardName(wb)}</Typography>}
       </DialogTitle>
       <DialogContent dividers>
         {fields.length === 0 ? (

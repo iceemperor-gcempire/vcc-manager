@@ -49,10 +49,10 @@ import { CustomImageField, CustomVideoField, CustomAudioField } from './ImageGen
 import { useContinueJob } from '../hooks/useContinueJob';
 import { MONO } from '../theme';
 import { relativeTime } from '../utils/relativeTime';
-import { attachedBoardName, attachedBoardWithheld } from '../utils/workboardResponseText';
+import { attachedBoardName } from '../utils/workboardResponseText';
 import {
   runStatusMeta, runProgress, retryStartIndex, isRunInProgress, blockedSummary,
-  initialRunValues, applyRunPrefill, missingRequiredInputs, buildRunInputs, describeRunInput,
+  initialRunValues, applyRunPrefill, missingRequiredInputs, buildRunInputs, describeRunInput, stepContinuations,
 } from '../utils/sequenceRuns';
 
 // 작업 절차 (#952) — 운영자가 정해 둔 순서대로 작업판을 이어서 실행한다.
@@ -553,8 +553,8 @@ function RunStepList({ run, onContinue, onCross, onTextContinue }) {
   return (
     <Stepper activeStep={steps.findIndex((s) => s.status === 'running')} orientation="vertical">
       {steps.map((step, idx) => {
-        const job = step.imageGenerationJobId && typeof step.imageGenerationJobId === 'object' ? step.imageGenerationJobId : null;
-        const conversation = step.conversationJobId && typeof step.conversationJobId === 'object' ? step.conversationJobId : null;
+        // 이어 갈 판은 단계에 붙어 온 판으로 읽는다 (#1437) — 딸려 온 작업 · 대화에 적힌 식별자로 가르지 않는다
+        const { job, continueJob, conversationPath } = stepContinuations(step);
         const images = job?.resultImages || [];
         const videos = job?.resultVideos || [];
         return (
@@ -602,10 +602,10 @@ function RunStepList({ run, onContinue, onCross, onTextContinue }) {
                       </Stack>
                     )}
                   </Box>
-                  {(job || conversation) && (
+                  {(job || conversationPath) && (
                     <Box sx={{ display: 'flex', gap: 1, px: 1.5, py: 1, borderTop: '1px dashed', borderColor: 'divider', flexWrap: 'wrap' }}>
                       {job && (
-                        <Button size="small" variant="outlined" startIcon={<RefreshIcon />} onClick={() => onContinue(job)}>
+                        <Button size="small" variant="outlined" startIcon={<RefreshIcon />} onClick={() => onContinue(continueJob)}>
                           계속하기
                         </Button>
                       )}
@@ -614,9 +614,9 @@ function RunStepList({ run, onContinue, onCross, onTextContinue }) {
                           다른 작업판으로
                         </Button>
                       )}
-                      {/* 지금 접근할 수 없는 판(식별자만 붙어 온다)의 대화는 잇지 못한다 (#1437) */}
-                      {conversation && !attachedBoardWithheld(step.workboardId) && (
-                        <Button size="small" variant="outlined" startIcon={<ChatIcon />} onClick={() => onTextContinue(conversation)}>
+                      {/* 표시가 실린 판의 대화만 잇는다 — 지금 접근할 수 없는 판 · 지워진 판의 대화는 잇지 못한다 (#1437) */}
+                      {conversationPath && (
+                        <Button size="small" variant="outlined" startIcon={<ChatIcon />} onClick={() => onTextContinue(conversationPath)}>
                           대화 이어가기
                         </Button>
                       )}
@@ -743,7 +743,7 @@ function RunDetail({ runId, onBack, onRerun }) {
           run={run}
           onContinue={continueSameWorkboard}
           onCross={setCrossJob}
-          onTextContinue={(conversation) => navigate(`/prompt-generate/${conversation.workboardId}?conversationId=${conversation._id}`)}
+          onTextContinue={(path) => navigate(path)}
         />
       </Stack>
 

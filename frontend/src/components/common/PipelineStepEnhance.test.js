@@ -20,7 +20,7 @@ vi.mock('../../services/api', () => {
   };
 });
 
-import { StepLaneCard } from './PipelinePanel';
+import { StepLaneCard, StepInputsDialog } from './PipelinePanel';
 import { workboardAPI } from '../../services/api';
 
 const renderCard = (step, props = {}) => {
@@ -124,6 +124,18 @@ describe('StepLaneCard — 접근할 수 없는 판 (#1437)', () => {
     expect(screen.queryByText('(이름 불러오는 중)')).toBeNull();
     // 어떤 판인지 모른다 — 늘려 쓰기 설정을 그리지 않고, 판의 상세도 청하지 않는다
     expect(screen.queryByLabelText('AI 프롬프트로 먼저 늘려 쓰기')).toBeNull();
+    expect(requested()).toEqual([]);
+  });
+
+  // 접힌 카드의 "입력 설정" 창 — 이름 줄도 같은 함수로 읽는다 (식별자만 실린 판의 이름 줄이 비지 않는다)
+  test.each([
+    ['접근할 수 없는 판', { _id: 'w1' }, '접근할 수 없는 작업판'],
+    ['표시가 실린 판', { _id: 'w1', name: '영상 판', outputFormat: 'video', additionalInputFields: [] }, '영상 판'],
+  ])('입력 설정 창의 이름 줄 — %s', (_label, workboard, shown) => {
+    render(<StepInputsDialog open step={{ workboardId: 'w1', workboard, inputs: {} }} onClose={() => {}} onSave={() => {}} />);
+    expect(screen.getByText('단계 입력 설정')).toBeInTheDocument();
+    expect(screen.getByText(shown)).toBeInTheDocument();
+    expect(screen.getByText('설정 가능한 입력 필드가 없습니다.')).toBeInTheDocument();
     expect(requested()).toEqual([]);
   });
 });

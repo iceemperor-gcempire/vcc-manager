@@ -148,6 +148,30 @@ describe('JobHistory 페이지 렌더 스모크 (#902)', () => {
     expect(screen.queryByText('아직 작업 기록이 없습니다.')).not.toBeInTheDocument();
   });
 
+  // 지금 접근할 수 없는 판은 식별자만 붙어 온다 (#1437) — 지워진 판과 섞어 종류 이름으로 뭉개지 않는다
+  test('식별자만 붙어 온 판의 줄은 "접근할 수 없는 작업판"으로 적고, 그 판의 대화에는 이어가기가 없다', async () => {
+    const { historyAPI } = await import('../services/api');
+    const at = (hour) => `2026-08-30T${hour}:00:00.000Z`;
+    const media = { inputData: { prompt: 'p', tags: [] }, resultImages: [], resultVideos: [], resultAudios: [] };
+    const talk = { status: 'completed', model: 'gpt', messages: [{ role: 'assistant', content: 'hi' }] };
+    historyAPI.list.mockImplementationOnce(async () => ({ data: { success: true, data: { hasMore: false, nextBefore: null, items: [
+      { kind: 'generation', mediaType: 'image', occurredAt: at('10'), item: { _id: 'job-w', status: 'completed', createdAt: at('10'), workboardId: { _id: 'wb-9' }, ...media } },
+      { kind: 'conversation', mediaType: 'text', occurredAt: at('09'), item: { _id: 'conv-w', createdAt: at('09'), workboardId: { _id: 'wb-8' }, ...talk } },
+      // 지워진 판 — 예전처럼 종류 이름이다
+      { kind: 'generation', mediaType: 'video', occurredAt: at('08'), item: { _id: 'job-gone', status: 'failed', createdAt: at('08'), workboardId: null, ...media } },
+      { kind: 'conversation', mediaType: 'text', occurredAt: at('07'), item: { _id: 'conv-gone', createdAt: at('07'), workboardId: null, ...talk } },
+      // 표시가 실린 판의 대화 — 이어가기가 있다
+      { kind: 'conversation', mediaType: 'text', occurredAt: at('06'), item: { _id: 'conv-ok', createdAt: at('06'), workboardId: { _id: 'wb-2', name: 'GPT' }, ...talk } },
+    ] } } }));
+    renderPage();
+    expect(await screen.findAllByText('접근할 수 없는 작업판')).toHaveLength(2);
+    expect(screen.getByText('영상 생성')).toBeInTheDocument();
+    expect(screen.getByText('텍스트 생성')).toBeInTheDocument();
+    expect(screen.getByText('GPT')).toBeInTheDocument();
+    expect(screen.getAllByRole('button', { name: '이어가기' })).toHaveLength(1);
+    expect(screen.getByText('GPT').closest('.MuiPaper-root').textContent).toContain('이어가기');
+  });
+
   test('대화 행에 삭제 버튼이 있다 (#1188)', async () => {
     renderPage();
     await screen.findByText('GPT');

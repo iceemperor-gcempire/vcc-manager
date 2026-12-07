@@ -15,8 +15,14 @@
  *   3. 이름이 실린 값에서는 그 이름을 읽어 적던 화면의 식(`board?.name || 없을 때의 글`)과 같은 글이 나온다.
  *   4. 식별자만 실린 값은 접근할 수 없는 판이다 — 지워진 판 · 꺼진 판의 글로 적지 않는다.
  * 응답이 실제로 그 꼴(표시 · 식별자만 · null)로 오는 것은 백엔드의 attachedBoards*.test.js 가 본다.
+ *
+ * 맨 아래의 소스 검사는 화면이 이 규칙을 지나쳐 읽는 자리를 막는다 — 붙어 온 판의 이름을 직접 읽는 식, 작업판의 상세를 청하는 자리,
+ * 실행 상세의 이어 가기. **못 보는 것**: 글자를 견주는 검사다 (이름을 다른 변수에 옮겨 담아 읽는 것 · 계산한 이름은 보지 못한다).
+ * 채팅 탭의 화면(components/chat · pages/Chat.js)은 다른 작업 줄기에서 고치는 중이라 이 검사가 줄을 고정하지 않는다.
  */
 import { describe, it, expect } from 'vitest';
+import fs from 'node:fs';
+import path from 'node:path';
 import {
   workboardServerText, workboardCreatorText,
   attachedBoardShown, attachedBoardWithheld, attachedBoardName, withheldStepLabels, WITHHELD_BOARD_TEXT,
@@ -178,5 +184,61 @@ describe('다른 문서에 붙어 온 작업판', () => {
     it('단계가 없거나 읽지 못하는 값이어도 죽지 않는다', () => {
       for (const steps of [undefined, null, [], [null], [undefined], [{}]]) expect(withheldStepLabels(steps)).toEqual([]);
     });
+  });
+});
+
+describe('소스 검사 — 화면이 붙어 온 판을 읽는 자리', () => {
+  const root = path.resolve(__dirname, '..');
+  const files = [];
+  const walk = (dir) => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) walk(full);
+      else if (/\.js$/.test(entry.name) && !/\.test\.js$/.test(entry.name)) files.push(full);
+    }
+  };
+  walk(root);
+  const rel = (file) => path.relative(root, file).split(path.sep).join('/');
+  const isChat = (file) => rel(file).startsWith('components/chat/') || rel(file) === 'pages/Chat.js';
+  const sources = files.filter((file) => !isChat(file)).map((file) => [rel(file), fs.readFileSync(file, 'utf8')]);
+
+  it('검사할 파일을 찾았다', () => { expect(sources.length).toBeGreaterThan(150); });
+
+  it('기록에 붙어 온 판의 이름은 이 파일의 함수로 읽는다 — `x.workboardId?.name` 을 직접 읽지 않는다', () => {
+    // 직접 읽으면 식별자만 실린 판(지금 접근할 수 없는 판)이 지워진 판 · 이름 없는 판의 글로 적힌다
+    const direct = /workboardId\s*\??\.\s*name\b/;
+    expect(direct.test('job.workboardId?.name')).toBe(true);
+    expect(direct.test('conv.workboardId.name || fallback')).toBe(true);
+    expect(direct.test('attachedBoardName(job.workboardId, fallback)')).toBe(false);
+    expect(sources.filter(([, code]) => direct.test(code)).map(([name]) => name)).toEqual([]);
+  });
+
+  it('작업판의 상세를 청하는 자리는 정해져 있다', () => {
+    const table = {};
+    for (const [name, code] of sources) {
+      const count = code.split('workboardAPI.getById(').length - 1;
+      if (count > 0) table[name] = count;
+    }
+    // 줄이 생기면: 그 식별자가 어디서 왔는지 본다. 기록에 붙어 온 판이면 식별자만 실린 판은 청하지 않게 가른다 (거절된다)
+    expect(table).toEqual({
+      // 글 생성 패널 · 생성 화면의 자기 판 — 주소에서 온 식별자다
+      'components/PromptGeneratorPanel.js': 1,
+      'pages/ImageGeneration.js': 1,
+      'pages/PromptGeneration.js': 1,
+      // 파이프라인 편집기 — 늘려 쓰기의 글 판(식별자만 붙어 온 판은 청하지 않는다)과 이 단계의 판(표시가 실린 판일 때만 그려지는 자리다).
+      // PipelineStepEnhance.test.js 가 청한 식별자를 센다
+      'components/common/PipelinePanel.js': 2,
+      // 계속하기 — 식별자만 붙어 온 판은 청하기 전에 선택 화면으로 보낸다 (useContinueJob.withheld.test.js)
+      'hooks/useContinueJob.js': 1,
+    });
+  });
+
+  it('실행 상세의 계속하기 · 대화 이어가기는 단계에 붙어 온 판으로 가른 값을 넘긴다', () => {
+    // 단계에 딸려 온 작업 · 대화를 그대로 넘기면 거기 적힌 식별자로 판의 상세 · 화면을 청하게 된다 (utils/sequenceRuns 의 stepContinuations)
+    const code = Object.fromEntries(sources)['pages/Sequences.js'];
+    const passed = (name) => [...code.matchAll(new RegExp(`\\b${name}\\(([^)]*)\\)`, 'g'))].map((m) => m[1]);
+    expect(passed('onContinue')).toEqual(['continueJob']);
+    expect(passed('onTextContinue')).toEqual(['conversationPath']);
+    expect(code).toContain('= stepContinuations(step)');
   });
 });
