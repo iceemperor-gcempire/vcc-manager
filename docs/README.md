@@ -11,6 +11,7 @@
 ## 개발
 - [DEVELOPMENT.md](./DEVELOPMENT.md) — 개발 환경, 아키텍처, 기능 설명
 - [API.md](./API.md) — REST API 엔드포인트 및 스키마
+- [CODE_INVARIANTS.md](./CODE_INVARIANTS.md) — 소스 검사가 지키는 구조 규칙 (미디어 주소의 서명 · 첨부 참조 · 요청으로 받은 식별자 · 작업판 판정 · 응답에 싣는 칸)
 - [COMFYUI_WORKFLOW.md](./COMFYUI_WORKFLOW.md) — ComfyUI 워크플로우 처리 로직
 - [COMFYUI_WORKFLOW_AUTHORING.md](./COMFYUI_WORKFLOW_AUTHORING.md) — 작업판용 ComfyUI 워크플로 **작성** 가이드
 - [LORA_METADATA.md](./LORA_METADATA.md) — LoRA 메타데이터 / Civitai 연동

@@ -301,7 +301,7 @@ describe('서명을 만드는 이름', () => {
   });
 
   // 받은 값의 서명 주소를 저장 경로로 되돌려 적는 자리 — 생성 요청의 입력, 파이프라인 단계의 입력(저장 · 가져오기)과
-  // 그 늘려 쓰기의 입력, 작업 절차의 실행 입력. 문서(CLAUDE.md 7절)의 목록이 이 표다
+  // 그 늘려 쓰기의 입력, 작업 절차의 실행 입력. 문서(docs/CODE_INVARIANTS.md 7절)의 목록이 이 표다
   test('저장 전에 서명을 떼는 함수의 이름이 적힌 파일', () => {
     expect(mentioning('reverseUploadUrls')).toEqual([
       'src/routes/pipelines.js',
