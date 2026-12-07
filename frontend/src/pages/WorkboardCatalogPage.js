@@ -90,7 +90,10 @@ function WorkboardDetailDialog({ workboard, open, onClose, onSelect }) {
           <IconButton aria-label="복사" size="small" onClick={copyId}><ContentCopy fontSize="inherit" /></IconButton>
         </Box>
         <Typography variant="caption" color="text.secondary" display="block">서버: {workboard.serverId?.name || '미설정'}</Typography>
-        <Typography variant="caption" color="text.secondary" display="block">생성자: {workboard.createdBy?.nickname || '알 수 없음'}</Typography>
+        {/* 만든 사람은 관리자가 받는 목록에만 실린다 (#1437) — 실리지 않은 응답에는 줄을 그리지 않는다 */}
+        {workboard.createdBy && (
+          <Typography variant="caption" color="text.secondary" display="block">생성자: {workboard.createdBy.nickname || '알 수 없음'}</Typography>
+        )}
         <Typography variant="caption" color="text.secondary" display="block">버전: v{workboard.version || 1}</Typography>
         {workboard.createdAt && (
           <Typography variant="caption" color="text.secondary" display="block">생성일: {new Date(workboard.createdAt).toLocaleDateString()}</Typography>

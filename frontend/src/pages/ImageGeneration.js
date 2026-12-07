@@ -60,6 +60,7 @@ import AudioSelectDialog from '../components/common/AudioSelectDialog';
 import PromptGeneratorDialog from '../components/PromptGeneratorDialog';
 import { MONO } from '../theme';
 import { isPromptHidden } from '../utils/promptVisibility';
+import { workboardServerText } from '../utils/workboardServerText';
 import { restorableAdditionalParams, readContinueJobData, clearContinueJobData } from '../utils/continueJob';
 import { BRAND_GRADIENTS } from '../utils/brandGradients';
 import config from '../config';
@@ -1180,8 +1181,8 @@ function ImageGeneration() {
     );
   }
 
-  // 서버 표시 — 서버의 이름 (글 생성 화면과 같다). 서버 주소는 작업판 응답에 실리지 않는다 (#1437)
-  const serverName = workboardData?.serverId?.name || '서버 미설정';
+  // 서버 표시 — 응답에 서버 주소가 실려 있으면(관리자) 그 host 를, 아니면 서버의 이름을 적는다 (#1437)
+  const serverText = workboardServerText(workboardData);
 
   return (
     <Container maxWidth="lg" sx={{ mt: 4, mb: 8 }}>
@@ -1224,7 +1225,7 @@ function ImageGeneration() {
               <ContentCopy fontSize="inherit" />
             </IconButton>
             <Typography variant="caption" sx={{ color: 'text.tertiary' }}>
-              {serverName} · v{workboardData?.version || 1} · 사용횟수 {workboardData?.usageCount || 0}회
+              {serverText.text} · v{workboardData?.version || 1} · 사용횟수 {workboardData?.usageCount || 0}회
             </Typography>
           </Box>
         </Box>
@@ -1501,14 +1502,14 @@ function ImageGeneration() {
 
               <Box sx={{ mt: 2, mb: 3.5, display: 'flex', flexDirection: 'column', gap: 1.5 }}>
                 {[
-                  ['서버', serverName],
-                  ['버전', `v${workboardData?.version || 1}`],
-                  ['사용횟수', `${workboardData?.usageCount || 0}회`],
-                  ['대기 큐', queueStatsText],
-                ].map(([k, v]) => (
+                  ['서버', serverText.text, serverText.isAddress],
+                  ['버전', `v${workboardData?.version || 1}`, false],
+                  ['사용횟수', `${workboardData?.usageCount || 0}회`, false],
+                  ['대기 큐', queueStatsText, false],
+                ].map(([k, v, mono]) => (
                   <Box key={k} sx={{ display: 'flex', justifyContent: 'space-between', gap: 2 }}>
                     <Typography variant="body2" sx={{ color: 'text.tertiary' }}>{k}</Typography>
-                    <Typography variant="body2" sx={{ textAlign: 'right' }}>
+                    <Typography variant="body2" sx={{ fontFamily: mono ? MONO : undefined, fontSize: mono ? 12 : undefined, textAlign: 'right' }}>
                       {v}
                     </Typography>
                   </Box>
