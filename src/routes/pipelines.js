@@ -49,19 +49,27 @@ async function validateSteps(user, steps) {
   // 정의에 적는 판은 "알아보기"로 판정한다 (#802 · #1431) — 있는가 · 접근할 수 있는가. 꺼진 판은 이미 적혀 있던 정의를
   // 고칠 수 있도록 여기서 막지 않는다 (실행할 때 막힌다).
   const judged = await loadWorkboards(user, [...ids, ...enhancerIds], 'reference', { lean: true });
-  const boardOf = (id) => judged.of(id).workboard;
+  // 막혔는지는 판정의 이유(block)로 읽는다 — 문서가 있고 없고로 읽지 않는다 (접근할 수 없는 판은 문서가 돌아오지 않는다).
+  // 알아보기에서 막히는 이유는 둘뿐이다: 없다 · 접근할 수 없다
+  const blockOf = (id) => judged.of(id).block;
   // 식별자로 읽히지 않는 값은 판을 고르지 않은 것이다 — 판정이 읽지 못한 값을 정의에 적지 않는다
   if (ids.some((id) => !judged.of(id).id)) return { ok: false, message: '각 단계에 workboardId 필수' };
   // 단계 판 존재 검사는 예전 그대로다 — 전부 없을 때만 막는다 (늘려 쓰기와 무관한 동작은 바꾸지 않는다).
   // 없는 판은 판정이 조회한 그 식별자로 남는다
-  if (!ids.some((id) => boardOf(id))) {
+  if (ids.every((id) => blockOf(id) === 'missing')) {
     return { ok: false, message: '존재하지 않는 작업판이 있습니다' };
   }
-  // 읽힌 판 가운데 판정에 막힌 것 — 알아보기에서 읽힌 판이 막히는 이유는 접근뿐이다
-  const denied = judged.all.filter((entry) => entry.workboard && entry.block).map((entry) => entry.workboard);
+  // 접근할 수 없는 판은 어느 단계인지로 알린다 — 판의 이름을 싣지 않는다
+  const denied = [];
+  steps.forEach((s, i) => {
+    if (blockOf(s.workboardId) === 'no_access') denied.push(`${i + 1}단계`);
+    if (enhances[i]?.workboardId && blockOf(enhances[i].workboardId) === 'no_access') denied.push(`${i + 1}단계의 AI 프롬프트 판`);
+  });
   if (denied.length > 0) {
-    return { ok: false, message: `접근 권한이 없는 작업판이 포함되어 있습니다: ${denied.map((w) => w.name).join(', ')}` };
+    return { ok: false, message: `접근 권한이 없는 작업판이 포함되어 있습니다: ${denied.join(', ')}` };
   }
+  // 여기까지 온 판은 접근할 수 있거나 없는 판이다 — 문서는 접근할 수 있는 판의 것만 읽힌다
+  const boardOf = (id) => judged.of(id).workboard;
   for (let i = 0; i < steps.length; i++) {
     if (!enhances[i]?.workboardId) continue;
     const problem = findPromptEnhanceProblem({

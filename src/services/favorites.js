@@ -2,7 +2,9 @@
 //
 // 규칙은 셋이다.
 //  1. 지금 볼 수 있는 것만 싣는다. 볼 수 없게 된 것(권한이 거둬진 것 · 꺼진 판)은 저장 목록에 남겨 두고 싣지만 않는다 —
-//     다시 볼 수 있게 되면 그대로 돌아온다. 지워진 것은 저장 목록에서도 뺀다
+//     다시 볼 수 있게 되면 그대로 돌아온다. 지워진 것은 저장 목록에서도 뺀다.
+//     **지워졌는가는 문서가 있고 없고로 읽지 않는다** — 볼 수 없는 것은 문서를 돌려받지 못할 수 있다 (작업판 판정은 접근할 수
+//     없는 판의 문서를 내주지 않는다). 종류마다 "지워졌다"를 따로 답한다 (gone)
 //  2. 빼기는 늘 된다 — 볼 수 없게 된 것도 뺄 수 있다
 //  3. 넣는 것은 볼 수 있는 것만, 개수 제한은 지금 보이는 것으로 센다 — 감춰진 것이 칸을 차지하지 않는다
 //
@@ -24,8 +26,9 @@ const PROJECT_JUDGED = 'userId isPublic allowedGroupIds';
 
 /**
  * 종류마다: 저장하는 칸 · 개수 제한 · 판정.
- * one(user, id)        → { doc, visible } — 넣어도 되는지 볼 때
- * many(user, ids, read) → [{ id, doc, visible }] — 물은 순서, 지워진 것은 doc 이 null
+ * one(user, id)        → { doc, visible } — 넣어도 되는지 볼 때. doc 은 볼 수 있을 때만 쓴다
+ * many(user, ids, read) → [{ id, doc, visible, gone }] — 물은 순서. gone 은 지워진 것(저장 목록에서 뺄 것)이고,
+ *   doc 은 볼 수 있을 때만 쓴다 — 볼 수 없는 것의 doc 은 있을 수도 없을 수도 있다
  *   read 를 주지 않으면 판정에 쓰는 칸만 읽는다
  */
 const KINDS = {
@@ -39,7 +42,8 @@ const KINDS = {
     },
     async many(user, ids, read) {
       const judged = await loadWorkboards(user, ids, 'open', read || { fields: WORKBOARD_JUDGED });
-      return judged.all.map(({ id, workboard, block }) => ({ id, doc: workboard, visible: !block }));
+      // 지워진 것은 판정이 "없다"고 답한 것뿐이다 — 접근할 수 없는 판도 문서 없이 돌아온다
+      return judged.all.map(({ id, workboard, block }) => ({ id, doc: workboard, visible: !block, gone: block === 'missing' }));
     },
   },
   project: {
@@ -57,7 +61,7 @@ const KINDS = {
       const byId = new Map(found.map((doc) => [String(doc._id), doc]));
       return ids.map((id) => {
         const doc = byId.get(id) || null;
-        return { id, doc, visible: userHasProjectAccess(user, doc) };
+        return { id, doc, visible: userHasProjectAccess(user, doc), gone: !doc };
       });
     },
   },
@@ -100,7 +104,7 @@ async function listFavorites(user, kind, read) {
   if (!stored || stored.length === 0) return { items: [], ids: [] };
 
   const judged = await spec.many(user, stored, read);
-  const gone = judged.filter((entry) => !entry.doc).map((entry) => entry.id);
+  const gone = judged.filter((entry) => entry.gone).map((entry) => entry.id);
   if (gone.length > 0) {
     // 남겨 두면 보이지 않는 칸이 저장 목록에 쌓인다
     await User.updateOne({ _id: user._id }, { $pull: { [spec.field]: { $in: gone } } });

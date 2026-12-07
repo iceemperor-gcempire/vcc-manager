@@ -107,7 +107,10 @@ describe('파이프라인 저장 — promptEnhance (#1212)', () => {
   test('접근 권한이 없는 텍스트 판은 꺼져 있어도 400 (#802)', async () => {
     const res = await post(app, [{ workboardId: VIDEO, promptEnhance: { enabled: false, workboardId: HIDDEN_TEXT } }]);
     expect(res.status).toBe(400);
-    expect(res.body.message).toContain('남의 LLM');
+    // 어느 단계의 판인지로 알린다 — 접근할 수 없는 판의 이름은 싣지 않는다 (#1437)
+    expect(res.body.message).toBe('접근 권한이 없는 작업판이 포함되어 있습니다: 1단계의 AI 프롬프트 판');
+    expect(JSON.stringify(res.body)).not.toContain('남의 LLM');
+    expect(Pipeline.create).not.toHaveBeenCalled();
   });
 
   test('없는 텍스트 판은 400', async () => {
@@ -153,7 +156,28 @@ describe('파이프라인 저장 — 단계에 적는 판 (#1431)', () => {
   test('접근할 수 없는 판이 섞여 있으면 400 — 저장하지 않는다', async () => {
     const res = await post(app, [{ workboardId: VIDEO }, { workboardId: HIDDEN_VIDEO }, { workboardId: HIDDEN_OFF }]);
     expect(res.status).toBe(400);
-    expect(res.body.message).toBe('접근 권한이 없는 작업판이 포함되어 있습니다: 남의 영상 판, 남의 꺼진 판');
+    // 어느 단계인지로 알린다 — 접근할 수 없는 판의 이름은 싣지 않는다 (#1437)
+    expect(res.body.message).toBe('접근 권한이 없는 작업판이 포함되어 있습니다: 2단계, 3단계');
+    expect(JSON.stringify(res.body)).not.toContain('남의');
+    expect(Pipeline.create).not.toHaveBeenCalled();
+  });
+
+  test('접근할 수 없는 판은 단계의 판이든 AI 프롬프트 판이든 자리마다 알린다 — 없는 판과 섞여 있어도', async () => {
+    const res = await post(app, [
+      { workboardId: GONE },
+      { workboardId: HIDDEN_VIDEO, promptEnhance: { enabled: true, workboardId: HIDDEN_TEXT } },
+      { workboardId: VIDEO, promptEnhance: { enabled: false, workboardId: HIDDEN_TEXT } },
+    ]);
+    expect(res.status).toBe(400);
+    expect(res.body.message).toBe('접근 권한이 없는 작업판이 포함되어 있습니다: 2단계, 2단계의 AI 프롬프트 판, 3단계의 AI 프롬프트 판');
+    expect(JSON.stringify(res.body)).not.toContain('남의');
+    expect(Pipeline.create).not.toHaveBeenCalled();
+  });
+
+  test('접근할 수 없는 판 하나만 적어도 "없는 판"으로 답하지 않는다 — 접근이 이유다', async () => {
+    const res = await post(app, [{ workboardId: HIDDEN_VIDEO }]);
+    expect(res.status).toBe(400);
+    expect(res.body.message).toBe('접근 권한이 없는 작업판이 포함되어 있습니다: 1단계');
     expect(Pipeline.create).not.toHaveBeenCalled();
   });
 

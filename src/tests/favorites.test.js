@@ -288,6 +288,93 @@ describe.each(KINDS)('즐겨찾기 — $kind', ({ kind, field, max, Model, visib
   });
 });
 
+// 저장 목록에서 빼는 것은 되돌릴 수 없다 — 권한이 돌아와도 즐겨찾기는 돌아오지 않는다. 그래서 "지워졌다"는 판정의 이유로만
+// 읽는다 (#1437): 작업판 판정은 접근할 수 없는 판의 문서를 내주지 않으므로, 문서가 없다는 것만으로는 지워진 판이 아니다
+describe('작업판: 저장 목록에서 빼는 것은 지워진 판뿐이다', () => {
+  const gone2 = hex(8);
+  const off = hex(5);
+  const adminOnly = hex(6);
+  const boards = () => [
+    { _id: ID.a, name: '보이는 판', isActive: true, allowedGroupIds: ['g1'] },
+    { _id: ID.b, name: '접근 그룹이 바뀐 판', isActive: true, allowedGroupIds: ['g9'] },
+    { _id: off, name: '꺼진 판', isActive: false, allowedGroupIds: ['g1'] },
+    { _id: adminOnly, name: '관리자만 보는 판', isActive: true, allowedGroupIds: [] },
+    { _id: ID.c, name: '접근할 수 없고 꺼진 판', isActive: false, allowedGroupIds: ['g9'] },
+  ];
+  const everything = [ID.a, ID.gone, ID.b, off, adminOnly, gone2, ID.c];
+  const kept = [ID.a, ID.b, off, adminOnly, ID.c];
+  const storedOf = (id) => users.find((user) => user._id === id).favoriteWorkboards.map(String);
+
+  test('지워진 판만 빼고, 볼 수 없는 판은 이유가 무엇이든 남긴다 — 저장한 순서도 그대로다', async () => {
+    users[0].favoriteWorkboards = [...everything];
+    items.get(Workboard).push(...boards());
+    expect((await listFavorites(member, 'workboard')).ids).toEqual([ID.a]);
+    expect(User.updateOne).toHaveBeenCalledTimes(1);
+    expect(User.updateOne).toHaveBeenCalledWith({ _id: 'u1' }, { $pull: { favoriteWorkboards: { $in: [ID.gone, gone2] } } });
+    expect(storedOf('u1')).toEqual(kept);
+    // 다시 읽어도 더 빠지지 않는다
+    expect((await listFavorites(member, 'workboard')).ids).toEqual([ID.a]);
+    expect(User.updateOne).toHaveBeenCalledTimes(1);
+    expect(storedOf('u1')).toEqual(kept);
+  });
+
+  test.each([
+    ['그룹이 없는 사용자', { _id: 'u1', isAdmin: false, groupIds: [] }],
+    ['그룹 칸이 없는 사용자', { _id: 'u1', isAdmin: false }],
+    ['그룹이 전부 다른 사용자', { _id: 'u1', isAdmin: false, groupIds: ['g7'] }],
+  ])('%s — 아무 판도 보이지 않아도 저장 목록은 그대로다', async (_name, user) => {
+    users[0].favoriteWorkboards = [...kept];
+    items.get(Workboard).push(...boards());
+    expect(await listFavorites(user, 'workboard')).toEqual({ items: [], ids: [] });
+    expect(storedOf('u1')).toEqual(kept);
+    expect(User.updateOne).not.toHaveBeenCalled();
+  });
+
+  test('권한이 돌아오면 그대로 돌아온다 — 볼 수 없던 동안 빠지지 않았다', async () => {
+    users[0].favoriteWorkboards = [ID.b, ID.a];
+    items.get(Workboard).push(...boards());
+    expect((await listFavorites(member, 'workboard')).ids).toEqual([ID.a]);
+    expect((await listFavorites({ ...member, groupIds: ['g1', 'g9'] }, 'workboard')).ids).toEqual([ID.b, ID.a]);
+    expect(User.updateOne).not.toHaveBeenCalled();
+  });
+
+  test('볼 수 없는 판의 문서는 목록에 실리지 않는다 — 실리는 것은 볼 수 있는 판의 문서뿐이다', async () => {
+    users[0].favoriteWorkboards = [...kept];
+    items.get(Workboard).push(...boards());
+    const { items: listed } = await listFavorites(member, 'workboard', { fields: 'name' });
+    expect(listed.map((doc) => doc.name)).toEqual(['보이는 판']);
+  });
+
+  test('넣을 때 칸을 세는 길은 저장 목록을 고치지 않는다 — 볼 수 없는 판 · 지워진 판이 섞여 있어도', async () => {
+    const filler = Array.from({ length: 12 - everything.length }, (_, i) => hex(200 + i));
+    const full = [...everything, ...filler];
+    users[0].favoriteWorkboards = [...full];
+    items.get(Workboard).push(...boards(), ...filler.map((id) => ({ _id: id, isActive: true, allowedGroupIds: ['g1'] })), { _id: ID.d, isActive: true, allowedGroupIds: ['g1'] });
+    expect(await toggleFavorite(member, 'workboard', ID.d)).toEqual({ outcome: 'added', favoriteCount: 13 });
+    // 넣은 것 하나만 늘었다 — 빠진 것이 없다
+    expect(storedOf('u1')).toEqual([...full, ID.d]);
+    expect(User.updateOne).toHaveBeenCalledTimes(1);
+    expect(User.updateOne).toHaveBeenCalledWith({ _id: 'u1' }, { $addToSet: { favoriteWorkboards: ID.d } });
+  });
+
+  test('판을 읽다 실패하면 아무것도 빼지 않는다', async () => {
+    users[0].favoriteWorkboards = [...everything];
+    Workboard.find.mockImplementation(() => chain(Promise.reject(new Error('조회 실패'))));
+    await expect(listFavorites(member, 'workboard')).rejects.toThrow('조회 실패');
+    expect(User.updateOne).not.toHaveBeenCalled();
+    expect(storedOf('u1')).toEqual(everything);
+  });
+
+  test('남의 저장 목록은 건드리지 않는다 — 같은 지워진 판이 들어 있어도', async () => {
+    users[0].favoriteWorkboards = [ID.a, ID.gone];
+    users[1].favoriteWorkboards = [ID.gone, ID.b];
+    items.get(Workboard).push(...boards());
+    await listFavorites(member, 'workboard');
+    expect(storedOf('u1')).toEqual([ID.a]);
+    expect(storedOf('a1')).toEqual([ID.gone, ID.b]);
+  });
+});
+
 describe('종류마다 다른 것 — 볼 수 있는가의 판정', () => {
   test('작업판: 관리자는 접근 그룹과 무관하게 보지만, 꺼진 판은 관리자에게도 싣지 않는다', async () => {
     users.find((user) => user._id === 'a1').favoriteWorkboards = [ID.a, ID.b, ID.c];
