@@ -3,7 +3,8 @@
  *
  * 서명 주소는 그 글을 가진 사람이 로그인 없이 파일을 받는 값이다. 서명은 src/utils/mediaAddress.js 의 함수가, 응답 본문을
  * 만드는 동안, 미디어 문서의 주소 칸(`url` · `thumbnailUrl`)에 붙인다. 여기서 소스와 스키마를 읽어 고정하는 것:
- *   1. 서명을 만드는 이름이 적힌 파일 — 서명 함수 · HMAC 호출 · 서명 모듈이 내보내는 이름
+ *   1. 서명을 만드는 이름이 적힌 파일 — 서명 함수 · HMAC 호출 · 서명 모듈이 내보내는 이름. 저장 전에 서명을 떼는 함수
+ *      (`reverseUploadUrls`)의 이름이 적힌 파일과, 파일마다 그 이름을 쓰는 자리의 수
  *   2. 주소 모듈(mediaAddress.js)에서 들여온 이름이 나오는 자리 — 스키마의 선택지, 길에 거는 줄, 문서 하나를 응답에 실을 꼴로
  *      바꾸는 호출(`forResponse(() => 문서.toJSON())`), 주소 하나를 만드는 호출(`addressOf`), lean 으로 읽은 값을 싣는 줄의
  *      `signedMediaAt`
@@ -17,7 +18,7 @@
  *
  * **읽는 것은 소스에 이름을 그대로 적은 코드와, 올려 본 스키마다.** 주소 모듈 · mediaById 에서 맨 위에 이름 그대로 풀어 들여온
  * 이름(`const { 이름 } = require(…)`), `populate` 라는 이름으로 부른 호출에 글로 적은 경로, 한 식 안에서 이어 부른 `lean()`,
- * `json` 이라는 이름의 칸에 값을 넣는 줄, 파일에 적힌 글자(1번).
+ * `json` 이라는 이름의 칸에 값을 넣는 줄, 파일에 적힌 글자와 파일 맨 위에서 만든 이름을 가리키는 자리의 수(1번).
  * 붙여 읽기의 경로를 글로 적지 않은 호출과 lean 을 값으로 주는 자리는 attachedBoardsGuard.test.js 가 표로 적어 둔다.
  * 실행해 보지 않는다 — 응답에 실제로 실리는 주소는 mediaAddress.test.js · mediaAddressRoutes.test.js · mediaByIdRoutes.test.js 가
  * 응답 본문으로 본다.
@@ -311,6 +312,26 @@ describe('서명을 만드는 이름', () => {
       SIGNER,
     ]);
     expect(mentioning('reverseSignedUrl')).toEqual([SIGNER]);
+  });
+
+  // 그 이름을 쓰는 자리의 수 — 파일 맨 위에서 들여온(서명 모듈은 정의한) 이름을 가리키는 자리. 부르는 호출과 이름째 넘기는 자리를 함께 센다.
+  // 이름이 적힌 파일마다 센다: 들여오기만 하고 쓰지 않으면 0, 다른 이름으로 들여오면 0 이다
+  const usesOf = (name) => Object.fromEntries(mentioning(name).map((file) => {
+    let uses = 0;
+    traverse(ast(read(file)), { Program(at) { uses = at.scope.getBinding(name)?.referencePaths.length ?? 0; } });
+    return [file, uses];
+  }));
+
+  test('저장 전에 서명을 떼는 함수를 쓰는 자리 — 파일마다의 수', () => {
+    expect(usesOf('reverseUploadUrls')).toEqual({
+      'src/routes/pipelines.js': 1,
+      'src/routes/projects.js': 1,
+      'src/routes/sequenceRuns.js': 1,
+      'src/services/generationRequest.js': 1,
+      'src/utils/promptEnhance.js': 1,
+      // 서명 모듈: 목록의 원소마다 · 일반 객체의 칸마다 자기를 다시 쓰는 둘, 내보내는 하나
+      [SIGNER]: 3,
+    });
   });
 
   test('서명 모듈이 내보내는 이름', () => {
