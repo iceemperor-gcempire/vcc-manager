@@ -49,6 +49,7 @@ import { CustomImageField, CustomVideoField, CustomAudioField } from './ImageGen
 import { useContinueJob } from '../hooks/useContinueJob';
 import { MONO } from '../theme';
 import { relativeTime } from '../utils/relativeTime';
+import { attachedBoardName, attachedBoardWithheld } from '../utils/workboardResponseText';
 import {
   runStatusMeta, runProgress, retryStartIndex, isRunInProgress, blockedSummary,
   initialRunValues, applyRunPrefill, missingRequiredInputs, buildRunInputs, describeRunInput,
@@ -120,7 +121,7 @@ function StepPath({ steps }) {
           >
             <StepNumber index={i} tone={s.blocked ? 'warning.main' : 'primary.main'} />
             <Typography variant="caption" noWrap sx={{ fontWeight: 600 }}>
-              {s.workboard?.name || '(삭제된 작업판)'}
+              {attachedBoardName(s.workboard, '(삭제된 작업판)')}
             </Typography>
           </Box>
           {i < steps.length - 1 && <ArrowForwardIcon fontSize="small" sx={{ color: 'text.tertiary' }} />}
@@ -231,7 +232,7 @@ function StepInputCard({ step, index, values, onChange, showMissing }) {
       <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, px: 2, py: 1.25, borderBottom: 1, borderColor: 'divider' }}>
         <StepNumber index={index} />
         <Box sx={{ flex: 1, minWidth: 0 }}>
-          <Typography variant="subtitle2" noWrap>{step.workboard?.name || '(삭제된 작업판)'}</Typography>
+          <Typography variant="subtitle2" noWrap>{attachedBoardName(step.workboard, '(삭제된 작업판)')}</Typography>
           {step.note && (
             <Typography variant="caption" color="text.secondary" sx={{ display: 'block', whiteSpace: 'pre-wrap' }}>
               {step.note}
@@ -413,7 +414,7 @@ function StepDots({ steps }) {
         return (
           <Box
             key={idx}
-            title={s.workboardId?.name}
+            title={attachedBoardName(s.workboardId)}
             sx={{
               width: 22, height: 22, borderRadius: '50%', border: 1,
               borderColor: color || 'divider', bgcolor: color || 'transparent', color: color ? 'common.white' : 'text.secondary',
@@ -567,7 +568,7 @@ function RunStepList({ run, onContinue, onCross, onTextContinue }) {
                         : <Box component="span" sx={{ fontFamily: MONO, fontSize: 12, color: 'text.secondary' }}>{idx + 1}</Box>
               }
             >
-              <Typography variant="subtitle2">{step.workboardId?.name || '(삭제된 작업판)'}</Typography>
+              <Typography variant="subtitle2">{attachedBoardName(step.workboardId, '(삭제된 작업판)')}</Typography>
               {step.startedAt && step.completedAt && (
                 <Typography variant="caption" color="text.secondary">
                   {formatDuration(step.startedAt, step.completedAt)}
@@ -613,7 +614,8 @@ function RunStepList({ run, onContinue, onCross, onTextContinue }) {
                           다른 작업판으로
                         </Button>
                       )}
-                      {conversation && (
+                      {/* 지금 접근할 수 없는 판(식별자만 붙어 온다)의 대화는 잇지 못한다 (#1437) */}
+                      {conversation && !attachedBoardWithheld(step.workboardId) && (
                         <Button size="small" variant="outlined" startIcon={<ChatIcon />} onClick={() => onTextContinue(conversation)}>
                           대화 이어가기
                         </Button>

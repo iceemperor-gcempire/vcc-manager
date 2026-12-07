@@ -66,6 +66,7 @@ import { formatDuration } from '../../utils/formatDuration';   // #879 공용 �
 import JobMemoDialog from './JobMemoDialog';   // #879
 import { useContinueJob } from '../../hooks/useContinueJob';
 import { relativeTime } from '../../utils/relativeTime';
+import { attachedBoardName } from '../../utils/workboardResponseText';
 import {
   buildWorkboardPickerContinue,
   storeContinueJobData,
@@ -364,7 +365,7 @@ function JobCard({ job, onView, onRetry, onCancel, onDelete, onImageView, onCont
                 whiteSpace: 'nowrap'
               }}
             >
-              작업판: {job.workboardId?.name || '알 수 없음'}
+              작업판: {attachedBoardName(job.workboardId, '알 수 없음')}
             </Typography>
             {populatedTags.length > 0 && (
               <Box display="flex" gap={0.5} flexWrap="wrap">
@@ -741,7 +742,7 @@ export function JobDetailDialog({ job, open, onClose, onImageView }) {
           </Grid>
           <Grid item xs={6}>
             <Typography variant="body2" color="text.secondary">작업판</Typography>
-            <Typography variant="body1">{job.workboardId?.name || '알 수 없음'}</Typography>
+            <Typography variant="body1">{attachedBoardName(job.workboardId, '알 수 없음')}</Typography>
           </Grid>
           <Grid item xs={6}>
             <Typography variant="body2" color="text.secondary">AI 모델</Typography>

@@ -68,6 +68,7 @@ import EmptyState from '../components/common/EmptyState';
 import { MONO } from '../theme';
 import { relativeTime } from '../utils/relativeTime';
 import { formatDuration } from '../utils/formatDuration';   // #879
+import { attachedBoardShown } from '../utils/workboardResponseText';
 import JobMemoDialog from '../components/common/JobMemoDialog';   // #879
 import { buildHistorySubtitle, canContinueHistoryItem, MEDIA_ITEM_TYPES } from '../utils/historyItems';
 import { isSelectable, selectableIds, selectionKey, pickSelected, toggleId, toggleAll, pruneSelection } from '../utils/historySelection';   // #902
@@ -174,7 +175,9 @@ function convToItem(conv) {
     tokens: conv.usage?.totalTokens,
     preview: lastA?.content || '',
     status: mapStatus(conv.status),
-    workboardId: conv.workboardId?._id || null,
+    // 이어가기에 쓸 판 — 텍스트 판의 대화는 표시가 실린 판만이다. 지금 접근할 수 없는 판은 식별자만 붙어 오고,
+    // 그 판으로는 잇지 못한다 (#1437). 채팅 화면의 대화는 채팅 화면이 잇는다 — 판은 거기서 본다
+    workboardId: ((conv.kind === 'chat' || attachedBoardShown(conv.workboardId)) && conv.workboardId?._id) || null,
     raw: conv,
   };
 }
