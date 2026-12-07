@@ -12,6 +12,7 @@ import {
   buildCrossWorkboardContinue,
   buildWorkboardPickerContinue,
   restorableAdditionalParams,
+  storedAttachments,
 } from './continueJob';
 
 const job = {
@@ -120,5 +121,99 @@ describe('계속하기 칸 값 복원 (#1304)', () => {
   test('칸이 없는 판 · 값이 없는 작업도 빈 결과로 끝난다', () => {
     expect(restorableAdditionalParams({ inputData: imageJobInput, fields: undefined, allowBaseModelPrefill: true }).values).toEqual({});
     expect(restorableAdditionalParams({ inputData: {}, fields: [{ name: 'steps' }], allowBaseModelPrefill: true })).toEqual({ values: {}, skipped: [] });
+  });
+});
+
+// 저장된 입력의 첨부에는 id 와 함께 그때의 미디어 문서(주소 포함)가 적혀 있다. 폼에는 그 값을 옮기지 않는다 —
+// 화면이 id 로 미디어를 다시 찾아 넣는다. 그래서 첨부 칸은 값이 아니라 id 로만 나온다
+describe('계속하기 — 첨부 칸은 값이 아니라 id 로 나온다 (#1419)', () => {
+  const A = 'a'.repeat(24);
+  const B = 'b'.repeat(24);
+  const C = 'c'.repeat(24);
+  const fields = [
+    { name: 'start_image', type: 'image' }, { name: 'clip', type: 'video' }, { name: 'voice', type: 'audio' },
+    { name: 'steps', type: 'number' }, { name: 'note', type: 'string' },
+  ];
+  const inputData = {
+    prompt: 'p',
+    additionalParams: {
+      start_image: [
+        { imageId: A, image: { _id: A, url: '/uploads/reference/STORED-a.png' } },
+        { imageId: B, image: { _id: B, url: '/api/files/reference/STORED-b.png?expires=1&sig=00' } },
+      ],
+      clip: [{ videoId: C, video: { _id: C, url: '/uploads/videos/STORED-c.mp4', thumbnailUrl: '/uploads/videos/STORED-c.jpg' } }],
+      voice: [],
+      steps: 8,
+      note: 'memo',
+    },
+  };
+  const both = (args) => ({
+    restored: restorableAdditionalParams({ allowBaseModelPrefill: true, ...args }),
+    attachments: storedAttachments(args),
+  });
+
+  test('첨부 칸은 values 에 없고, 종류와 적힌 순서의 id 로 따로 나온다', () => {
+    const { restored, attachments } = both({ inputData, fields });
+    expect(restored).toEqual({ values: { steps: 8, note: 'memo' }, skipped: [] });
+    expect(attachments).toEqual({
+      start_image: { type: 'image', ids: [A, B] },
+      clip: { type: 'video', ids: [C] },
+    });   // voice 는 적힌 id 가 없어 싣지 않는다
+  });
+
+  test('두 결과 어디에도 저장된 주소가 실리지 않는다', () => {
+    const text = JSON.stringify(both({ inputData, fields }));
+    expect(text).not.toContain('STORED-');
+    expect(text).not.toContain('/uploads/');
+    expect(text).not.toContain('/api/files/');
+  });
+
+  test('한 칸은 둘 중 한쪽에만 나온다', () => {
+    const { restored, attachments } = both({ inputData, fields });
+    const shared = Object.keys(restored.values).filter((name) => name in attachments);
+    expect(shared).toEqual([]);
+  });
+
+  test('칸의 종류는 대상 작업판의 것이다 — 이름이 같은 영상 칸이면 영상으로 읽는다', () => {
+    const { attachments } = both({ inputData, fields: [{ name: 'start_image', type: 'video' }] });
+    // 영상 칸은 옛 화면이 imageId 로 저장한 값도 읽는다 (서버와 같은 규칙) — 그 id 가 영상인지는 조회가 가른다
+    expect(attachments).toEqual({ start_image: { type: 'video', ids: [A, B] } });
+  });
+
+  test('대상 작업판에 없는 첨부 칸은 버린 이름으로만 나온다', () => {
+    const { restored, attachments } = both({ inputData, fields: [{ name: 'steps', type: 'number' }] });
+    expect(restored.values).toEqual({ steps: 8 });
+    expect(restored.skipped.sort()).toEqual(['clip', 'note', 'start_image', 'voice']);
+    expect(attachments).toEqual({});
+  });
+
+  test.each([
+    ['글 하나', A, [A]],
+    ['객체 하나', { imageId: A }, [A]],
+    ['id 만 적힌 목록 (MCP · API 로 만든 작업)', [{ imageId: A }, { imageId: B }], [A, B]],
+    ['글의 목록', [A, B], [A, B]],
+    ['같은 id 가 두 번', [{ imageId: A }, { imageId: A }], [A, A]],
+    ['id 를 읽을 수 없는 원소가 섞였다', [{ imageId: A }, {}, null, 7, { url: '/uploads/reference/x.png' }], [A]],
+  ])('저장된 값의 꼴 — %s', (_label, raw, ids) => {
+    const { restored, attachments } = both({ inputData: { additionalParams: { start_image: raw } }, fields });
+    expect(attachments).toEqual({ start_image: { type: 'image', ids } });
+    expect(restored.values).toEqual({});
+  });
+
+  test.each([
+    ['빈 목록', []],
+    ['읽을 id 가 없는 목록', [{}, { url: '/uploads/reference/x.png' }]],
+    ['빈 객체', {}],
+    ['수', 7],
+  ])('읽을 id 가 없으면 그 칸은 어디에도 싣지 않는다 — %s', (_label, raw) => {
+    const { restored, attachments } = both({ inputData: { additionalParams: { start_image: raw } }, fields });
+    expect(attachments).toEqual({});
+    expect(restored).toEqual({ values: {}, skipped: [] });
+  });
+
+  test('칸 목록이 없는 판 · 입력이 없는 작업은 빈 결과다', () => {
+    expect(storedAttachments({ inputData, fields: undefined })).toEqual({});
+    expect(storedAttachments({ inputData: undefined, fields })).toEqual({});
+    expect(storedAttachments({ inputData: {}, fields })).toEqual({});
   });
 });

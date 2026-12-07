@@ -121,6 +121,22 @@ describe('attachmentIdOf — 값에서 id 를 꺼내는 한 가지 규칙', () =
     expect(attachmentIdOf(oid, 'image')).toBe(X);
     expect(attachmentIdOf({ videoId: oid }, 'video')).toBe(X);
   });
+
+  // 화면도 저장된 입력의 첨부에서 id 를 읽는다 — 계속하기에서 그 id 로 미디어를 다시 찾아 폼을 채운다 (#1419).
+  // 두 쪽이 같은 사례 표를 읽는다 (frontend/src/utils/attachedMedia.test.js): 한쪽의 규칙만 바뀌면 그쪽이 깨진다.
+  // 표의 값은 JSON 으로 적을 수 있는 것이다 — 화면이 받는 저장된 입력이 그렇다
+  describe('화면과 함께 읽는 사례 표', () => {
+    const cases = require('./fixtures/attachmentIdCases.json');
+
+    test('표가 비어 있지 않고 세 종류를 모두 다룬다', () => {
+      expect(cases.length).toBeGreaterThan(20);
+      expect([...new Set(cases.map((c) => c.type))].sort()).toEqual(['audio', 'image', 'string', 'video']);
+    });
+
+    test.each(cases.map((c) => [c.name, c]))('%s', (_name, c) => {
+      expect(attachmentIdOf(c.entry, c.type)).toBe(c.id);
+    });
+  });
 });
 
 describe('attachmentEntriesOf · attachmentIdsOf · referenceImageIdsOf', () => {

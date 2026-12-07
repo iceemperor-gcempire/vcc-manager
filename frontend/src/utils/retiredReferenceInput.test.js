@@ -7,7 +7,7 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
-import { restorableAdditionalParams } from './continueJob';
+import { restorableAdditionalParams, storedAttachments } from './continueJob';
 import { retiredReferenceNotice, withoutRetiredStepInput, retiredStepInputNotice } from './retiredReferenceInput';
 
 const ID = 'a'.repeat(24);
@@ -44,17 +44,28 @@ describe('계속하기 — 옛 참조 이미지 알림', () => {
     }
   });
 
-  test('이름이 같은 칸의 값(additionalParams)은 옛 값이 아니다 — 칸 값 복원이 되살린다', () => {
+  // 첨부 칸의 값은 적힌 id 로 되살린다 (#1419) — 화면이 그 id 로 미디어를 다시 찾아 폼에 넣는다
+  test('이름이 같은 칸의 값(additionalParams)은 옛 값이 아니다 — 칸 값 복원이 되살린다 (첨부 칸은 id 로)', () => {
     const fields = [{ name: 'referenceImages', type: 'image' }];
     const inputData = { referenceImages: [], additionalParams: { referenceImages: [{ imageId: ID }] } };
     expect(retiredReferenceNotice({ inputData, fields })).toBeNull();
-    expect(restorableAdditionalParams({ inputData, fields, allowBaseModelPrefill: true }).values).toEqual({ referenceImages: [{ imageId: ID }] });
+    expect(storedAttachments({ inputData, fields })).toEqual({ referenceImages: { type: 'image', ids: [ID] } });
+    expect(restorableAdditionalParams({ inputData, fields, allowBaseModelPrefill: true })).toEqual({ values: {}, skipped: [] });
+  });
+
+  test('이름이 같은 칸이 첨부 칸이 아니면 그 칸의 값으로 되살린다', () => {
+    const fields = [{ name: 'referenceImages', type: 'string' }];
+    const inputData = { referenceImages: [], additionalParams: { referenceImages: 'memo' } };
+    expect(retiredReferenceNotice({ inputData, fields })).toBeNull();
+    expect(storedAttachments({ inputData, fields })).toEqual({});
+    expect(restorableAdditionalParams({ inputData, fields, allowBaseModelPrefill: true }).values).toEqual({ referenceImages: 'memo' });
   });
 
   test('옛 값은 칸 값으로 옮기지 않는다 — 이름이 같은 칸이 있어도', () => {
     const fields = [{ name: 'referenceImages', type: 'image' }];
     const inputData = { referenceImages: [{ imageId: ID }] };
     expect(restorableAdditionalParams({ inputData, fields, allowBaseModelPrefill: true })).toEqual({ values: {}, skipped: [] });
+    expect(storedAttachments({ inputData, fields })).toEqual({});
     expect(retiredReferenceNotice({ inputData, fields })).toBe(WITH_FIELD);
   });
 });
