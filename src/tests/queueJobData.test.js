@@ -1,5 +1,6 @@
 /**
- * 대기열에 넣는 작업 데이터 (#1411 · #1422) — 실제 queueService 코드를 Bull 만 흉내 내어 돌린다.
+ * 대기열에 넣는 작업 데이터 (#1411 · #1422) — 실제 queueService 코드를 돌린다. 이 파일 맨 위에 jest.mock 으로 적은 모듈(대기열 · Redis ·
+ * 판과 서버의 조회 · 모델 서버를 부르는 함수)은 흉내다.
  *
  * - 넣을 때: 대기열 항목에는 작업의 식별자 하나만 싣는다. 실행할 것은 작업 문서에 적어 둔다 — 서버는 식별자만 적고,
  *   주소 · 키 · 제한 시간은 문서에도 적지 않는다
@@ -206,6 +207,15 @@ describe('실행할 때 — 작업 문서에서 읽고, 서버는 그 자리에�
     const run = work(ImageGenerationJob.put({ spec: { serverId: bad, serverUrl: OLD_URL, apiKey: 'older' } }));
     await expect(run).rejects.toThrow('작업을 실행할 서버 정보를 찾을 수 없습니다');
     await expect(run).rejects.not.toThrow('zz-raw-input-zz');
+    expect(Server.findById).not.toHaveBeenCalled();
+    expect(geminiService.generateImage).not.toHaveBeenCalled();
+  });
+
+  // 객체를 적은 글이면 명세로 읽는다 — 칸이 하나도 없어도. 그 명세에는 서버의 식별자가 없으니 위와 같은 자리에서 멈춘다
+  test('명세가 빈 객체(`{}`)면 서버 식별자가 없는 명세다 — 같은 고정 문구로 멈춘다', async () => {
+    const id = ImageGenerationJob.put({ spec: null, runSpec: '{}' });
+    expect(ImageGenerationJob.storedRow(id).runSpec).toBe('{}');
+    await expect(work(id)).rejects.toThrow('작업을 실행할 서버 정보를 찾을 수 없습니다');
     expect(Server.findById).not.toHaveBeenCalled();
     expect(geminiService.generateImage).not.toHaveBeenCalled();
   });

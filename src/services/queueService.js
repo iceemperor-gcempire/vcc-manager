@@ -501,8 +501,8 @@ const processImageGeneration = async (job) => {
     // 실패로 끝내고, 사유에 대신 쓸 자리를 남긴다. 실행 명세를 읽기 전에 본다 — 그런 작업에는 명세도 없고, 다시 시도해도 이 안내에서 멈춘다
     if (carriesRetiredReferenceInput(inputData)) throw new RetiredInputError();
 
-    // 넣을 때 적어 둔 판의 사본과 허용 소유자 (#1422). 명세가 없는 문서는 이 구조를 넣기 전에 대기열에 들어간 작업이다 —
-    // 돌리지 않고, 다시 시도하라는 안내를 사유로 실패로 끝낸다 (대기열에 실려 있는 값으로 돌리지 않는다)
+    // 넣을 때 적어 둔 판의 사본과 허용 소유자 (#1422). 명세가 없거나 객체를 적은 글로 읽히지 않는 문서는 돌리지 않고, 다시 시도하라는
+    // 안내를 사유로 실패로 끝낸다 — 이 구조를 넣기 전에 대기열에 들어간 작업의 문서가 그렇다 (대기열 항목에 실려 있는 값으로 돌리지 않는다)
     const { workboardData: queued, attachmentOwnerIds } = storedSpecOf(start.job);
 
     // 서버 종류 · 주소 · 키는 적어 두지 않는다 — 지금 서버 문서에서 함께 읽어 이 실행 동안만 들고 있는다 (#1411)
@@ -518,7 +518,7 @@ const processImageGeneration = async (job) => {
     console.log(`[dispatch] job ${val(jobId)} → ${val(key)}`);
 
     // 첨부를 읽을 수 있는 소유자 — 대기열에 넣을 때 정해 작업 문서에 적어 둔 범위다 (#1422). 처리기는 파일을 읽기 직전에 이 범위로 다시 확인한다.
-    // 명세에 그 값이 없으면 작업 주인의 미디어만 읽는다
+    // 명세의 그 값을 대기열 입구와 같은 함수로 읽는다: 가리지 않는 범위('any')는 그대로, 목록은 식별자 꼴인 것만, 하나도 없으면 작업 주인 한 사람
     const attachmentOwners = resolveAttachmentOwners(attachmentOwnerIds, inputData.userId);
 
     const generationResult = await handler({ workboardData, inputData, job, jobId, signal: aborter.signal, attachmentOwners });
@@ -1415,17 +1415,18 @@ const addImageGenerationJob = async (userId, workboardId, inputData, marker = {}
     if (carriesRetiredReferenceInput(inputData)) throw new RetiredInputError();
 
     // 첨부를 쓸 수 있는 소유자 (#1422). 작업을 만드는 길이 여럿이라(생성 · 재시도 · 파이프라인 · 작업 절차 · 채팅 도구) 각자 확인하고 오지만,
-    // 모두가 지나는 이 자리에서 **작업으로 만들 그 입력으로** 한 번 더 확인한다 — 확인을 빠뜨린 길이 생겨도 남의 미디어가 실행되지 않는다.
-    // 호출하는 쪽이 범위를 정해 주지 않으면 작업 주인 한 사람이다. 관리자가 넣는 작업만 가리지 않는다
+    // 모두가 지나는 이 자리에서 **작업으로 만들 그 입력으로** 한 번 더 확인한다 — 확인을 빠뜨린 길이 생겨도 허용 범위 밖의 미디어가 실행되지 않는다.
+    // 호출하는 쪽이 범위를 정해 주지 않으면 작업 주인 한 사람이다. 가리지 않는 범위('any' — 관리자가 넣는 작업)면 이 확인을 하지 않는다
     const attachmentOwners = resolveAttachmentOwners(marker.attachmentOwnerIds, userId);
     if (attachmentOwners !== ANY_OWNER) {
       const unusable = await findUnusableAttachments({ workboard, inputData, ownerIds: attachmentOwners, label: 'enqueue' });
       if (unusable.length > 0) throw new AttachmentRefusedError(unusable);
     }
 
-    // 저장될 값과 견준다 (#1422). 작업 입력은 저장될 때 스키마에 맞춰 꼴이 바뀌고, 워커 · 재시도 · 계속하기는 그 저장된 값을 읽는다 —
-    // 받은 값과 저장될 값에서 읽히는 첨부가 다르면, 위에서(그리고 넣는 쪽이) 확인한 것과 다른 것이 실행된다. 꼴마다 규칙을 두지 않고,
-    // 실제 스키마로 바꿔 본 값과 견주어 다르면 받지 않는다. 소유가 아니라 꼴의 문제라 관리자가 넣는 작업도 같다
+    // 스키마로 바꿔 본 값과 견준다 (#1422). 작업 입력은 저장될 때 스키마에 맞춰 꼴이 바뀌고, 워커 · 재시도 · 계속하기는 그 저장된 값을 읽는다.
+    // 꼴마다 규칙을 두지 않고, 받은 값과 실제 스키마로 바꿔 본 값에서 읽히는 첨부가 다르면 받지 않는다 — 스키마가 꼴을 바꾸는 입력
+    // (저장되지 않는 최상위 칸에 적힌 첨부)을 걸러 내는 문이다. 견주는 것은 그 두 값이다: 아래에서 태그 칸을 덮어 저장하고 저장 형식을 지나
+    // 다시 읽어 온 문서는 여기서 만들지 않는다 (attachmentOwnership.findStoredAttachmentMismatch). 소유가 아니라 꼴의 문제라 관리자가 넣는 작업도 같다
     const storedInputData = require('./historyService').storedFormOf(ImageGenerationJob, { userId, workboardId: workboard._id, inputData }).inputData;
     const mismatched = findStoredAttachmentMismatch({ workboard, inputData, storedInputData, label: 'enqueue-shape' });
     if (mismatched.length > 0) throw new AttachmentRefusedError(mismatched);
