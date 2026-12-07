@@ -4,7 +4,7 @@ const { logFields, val } = require('../utils/logError');
 
 // 작업 입력의 첨부 참조를 다루는 한 곳 (#959 · #1422).
 //
-// 작업판 첨부 필드(이미지·영상·오디오)와 참조 이미지는 미디어 id 로 들어오고, 큐는 그 id 로 파일을 읽어 밖(ComfyUI · 모델 서버)으로 보낸다.
+// 작업판 첨부 필드(이미지·영상·오디오)의 값은 미디어 id 로 들어오고, 큐는 그 id 로 파일을 읽어 밖(ComfyUI · 모델 서버)으로 보낸다.
 // "이 요청이 쓸 수 있는 미디어인가" 를 판정하는 곳은 여기 하나다 — 작업 생성·재시도·파이프라인·
 // 작업 절차 단계가 모두 거친다. 한 경로만 검사하면 나머지가 우회로가 된다.
 //
@@ -16,8 +16,11 @@ const { logFields, val } = require('../utils/logError');
 // 판정하고, 첨부의 내용을 보는 사전 검사(무음 영상 · 이미지 방향)도 이 조회로만 문서를 받는다. 따로 찾는 자리를 두면
 // 한쪽이 쓸 수 있다고 본 것과 다른 쪽이 읽는 것이 어긋난다.
 //
-// **읽는 것만이 아니라 쓰는 것도 같다.** 입력의 첨부 id 로 미디어 문서를 고쳐 쓰는 자리(참조 이미지의 "이 작업이 참조함" 기록)도
-// 이 파일에 있고, 같은 조회가 준 문서에만 쓴다 (recordReferenceImages · releaseReferenceImages).
+// **없어진 입력도 여기서 가른다.** 작업 입력 최상위의 참조 이미지 칸은 v5 에서 없앴다 — 새 작업은 그 칸에 값을 갖지 않고, 이미지는
+// 작업판의 이미지 칸으로만 받는다. 그 칸에 값이 실렸는지의 판정 · 안내 문구 · 오류 종류가 이 파일에 있고(carriesRetiredReferenceInput),
+// 그 판정을 지나는 자리는 다섯이다 — 생성 요청 · 재시도 · 실행 루프의 생성 단계(파이프라인과 작업 절차가 함께 쓴다) · 대기열 입구 · 워커
+// (attachmentRefsGuard.test.js 가 줄로 적어 둔다). 옛 작업이 그 칸으로 업로드 이미지에 적어 둔 "이 작업이 참조함" 기록은
+// 작업을 지울 때 여기서 거둔다 (releaseReferenceImages) — 그 기록을 거두는 코드는 그것 하나다.
 //
 // **확인하는 값과 실행되는 값도 하나다.** 작업 입력은 저장될 때 스키마에 맞춰 꼴이 바뀌고, 워커는 보낸 값을, 재시도 · 계속하기는 저장된 값을
 // 읽는다. 두 값에서 읽히는 첨부가 다르면 받지 않는다 (findStoredAttachmentMismatch) — 꼴마다 규칙을 따로 두지 않고 실제로 저장될 값과 견준다.
@@ -83,32 +86,80 @@ function attachmentIdsOf(inputData, field) {
     .filter(Boolean);
 }
 
+// 없어진 입력의 칸 이름 — 작업 입력(inputData)의 최상위에 있던 참조 이미지 목록이다
+const RETIRED_REFERENCE_KEY = 'referenceImages';
+
 /**
- * 참조 이미지(inputData.referenceImages)의 id 들 — **저장되는 꼴 `{ imageId }` 만** 읽는다.
- * 작업 문서의 referenceImages 는 `{ imageId, method, strength }` 하위 문서 배열이고, 저장할 때 그 꼴에 맞춰진다.
- * 저장되는 칸만 읽어, 보낸 입력과 저장된 입력에서 같은 id 가 나오게 한다 (검사: attachmentReferenceCast.test.js)
+ * 없어진 입력에 값이 실렸는가 (#1422, v5).
+ * **받는 값은 셋이다 — 칸이 없다 · null · 빈 목록.** (옛 화면이 빈 목록을 보내고, 저장된 작업에는 빈 목록이 적혀 있다.)
+ * 그 밖의 값은 모두 "값이 실렸다"로 본다 — 목록이 아닌 값도, 읽을 id 가 없는 목록도. 꼴마다 따로 가르지 않는다.
+ * 값이 실린 입력은 조용히 빼지 않고 받지 않는다: 이미지를 넣었다고 여긴 작업이 이미지 없이 도는 일이 없게.
+ * @param {Object} inputData 작업 입력 — 요청 본문 · 저장된 작업의 입력 · 대기열의 입력 어느 것이든
+ * @returns {boolean}
+ */
+function carriesRetiredReferenceInput(inputData) {
+  const value = inputData?.[RETIRED_REFERENCE_KEY];
+  if (value === undefined || value === null) return false;
+  return !(Array.isArray(value) && value.length === 0);
+}
+
+/**
+ * 단계 입력(칸 이름 → 값)에 없어진 입력의 값이 실렸는가 — 실행 루프의 생성 단계가 본다 (파이프라인과 작업 절차가 함께 쓰는 루프다).
+ * 단계 입력에서 그 이름의 값은, 판에 그 이름의 칸이 있으면 그 칸의 값이다 (칸 값으로 실행된다 — 칸의 종류는 가리지 않는다).
+ * 그런 칸이 없는 판에서는 예전에 작업 입력의 최상위로 옮겨 실었다 — 이제 옮기지 않으므로 값이 있으면 받지 않는다.
+ * 작업 절차는 단계 입력을 판의 칸으로 만들어 넘긴다 (utils/sequenceInputs) — 판에 그 이름의 칸이 없으면, 정의나 실행 기록에 그 이름으로 적힌 값은 그 입력에 실리지 않는다.
+ * 화면의 파이프라인 편집기는 칸 목록이 배열로 실린 판의 단계에서 그 값을 폼에서 뺀다 (frontend/src/utils/retiredReferenceInput.js — 사례 표를 함께 읽고, 범위는 그 파일 머리말에 있다).
+ */
+function stepCarriesRetiredReferenceInput(workboard, stepInput) {
+  const named = (workboard?.additionalInputFields || []).some((field) => field?.name === RETIRED_REFERENCE_KEY);
+  return !named && carriesRetiredReferenceInput(stepInput);
+}
+
+// 받지 않을 때 돌려주는 안내 — 대신 쓸 자리를 알린다. 고정된 글이다: 받은 값도, 판의 칸 이름도 싣지 않는다
+// (재시도 · 대기열에서는 누른 사람이 그 판에 접근할 수 있는지 판정하지 않은 채 이 글이 나간다).
+// 읽는 자리가 여럿이라 자리마다 할 일을 한 문장씩 적는다: 옛 작업의 재시도(계속하기로) · 파이프라인 단계(정의에서 그 값을 지운다) · API 요청.
+// 파이프라인의 편집 화면은 이미지 칸의 값을 미리 정해 두지 못한다 (앞 단계의 결과를 자동으로 넣는다) — 그래서 화면에서 할 일은 지우는 것이고,
+// 단계에 정해 둘 이미지는 API 로 그 단계의 입력에 적는다. 편집 화면이 그 값을 빼는 범위는 frontend/src/utils/retiredReferenceInput.js 의 머리말에 있다 —
+// 그래서 "열어 저장하면 지워진다"가 아니라 "알림이 뜨면"으로 적는다 (알림은 값을 뺀 단계에만 뜬다).
+const RETIRED_REFERENCE_INPUT_GUIDE = '작업 입력의 referenceImages(참조 이미지)는 v5부터 받지 않습니다. 이미지는 작업판의 이미지 칸에 넣어 주세요. '
+  + '이전 작업은 계속하기로 불러와 이미지를 다시 넣습니다. 파이프라인은 그 단계의 입력에 적힌 이 값을 지워야 합니다 — 편집 화면을 열 때 이 값을 불러오지 않았다는 알림이 뜨면, 저장하면 지워집니다. '
+  + 'API 요청은 additionalParams 에 { "칸 이름": [{ "imageId": "…" }] } 로 보냅니다 (파이프라인 정의는 그 단계의 inputs 에 같은 꼴로). 칸 이름은 작업판 상세(GET /api/workboards/:id)의 additionalInputFields 에서 type 이 image 인 칸의 name 이고, 그 이름으로 보낸 이미지만 쓰입니다. 이미지 칸이 없는 작업판은 관리자가 칸을 추가해야 합니다.';
+
+/**
+ * 없어진 입력에 값이 실려 있어 작업을 받지 않았다 (또는 돌리지 않았다). 요청을 고치면 되는 검증 실패다(400).
+ * 문구는 고정된 안내 하나다
+ */
+class RetiredInputError extends Error {
+  constructor() {
+    super(RETIRED_REFERENCE_INPUT_GUIDE);
+    this.name = 'RetiredInputError';
+    this.status = 400;
+  }
+}
+
+/**
+ * 옛 작업의 저장된 입력에서 참조 이미지의 id 들 — **저장되는 꼴 `{ imageId }` 만** 읽는다.
+ * 작업 문서의 그 칸은 `{ imageId, method, strength }` 하위 문서 배열이다 (꼴마다의 저장 결과: attachmentReferenceCast.test.js).
+ * 쓰는 곳은 참조 기록을 거두는 자리 하나다 — 실행에 쓸 id 를 여기서 읽지 않는다
  */
 function referenceImageIdsOf(inputData) {
-  const list = Array.isArray(inputData?.referenceImages) ? inputData.referenceImages : [];
+  const list = Array.isArray(inputData?.[RETIRED_REFERENCE_KEY]) ? inputData[RETIRED_REFERENCE_KEY] : [];
   return list
     .map((entry) => (entry && typeof entry === 'object' && !Array.isArray(entry) ? idText(entry.imageId) : null))
     .filter(Boolean);
 }
 
 /**
- * 입력의 첨부 참조를 모은다 — 읽는 쪽이 읽는 순서 그대로 (참조 이미지 먼저, 그다음 작업판 칸 순서대로. 같은 것이 두 번 읽히면 두 번 나온다).
- * `reader` 는 어느 쪽이 읽는가다: 참조 이미지(`reference`)와 작업판 칸(`field`). 판에 이름이 referenceImages 인 칸이 있어도 둘은 따로 읽힌다.
- * @returns {Array<{ reader: 'reference'|'field', field: string, label: string, type: 'image'|'video'|'audio', id: string }>}
+ * 입력의 첨부 참조를 모은다 — 읽는 쪽이 읽는 순서 그대로 (작업판 칸 순서대로. 같은 것이 두 번 읽히면 두 번 나온다).
+ * 첨부는 작업판의 첨부 칸에서만 읽힌다.
+ * @returns {Array<{ field: string, label: string, type: 'image'|'video'|'audio', id: string }>}
  */
 function collectAttachmentRefs(workboard, inputData = {}) {
   const refs = [];
-  for (const id of referenceImageIdsOf(inputData)) {
-    refs.push({ reader: 'reference', field: 'referenceImages', label: '참조 이미지', type: 'image', id });
-  }
   for (const field of workboard?.additionalInputFields || []) {
     if (!ATTACHMENT_FIELD_TYPES.includes(field.type)) continue;
     for (const id of attachmentIdsOf(inputData, field)) {
-      refs.push({ reader: 'field', field: field.name, label: field.label || field.name, type: field.type, id });
+      refs.push({ field: field.name, label: field.label || field.name, type: field.type, id });
     }
   }
   return refs;
@@ -187,17 +238,17 @@ async function loadAttachmentDoc(type, id, ownerIds) {
  * 견주는 것은 호출자가 준 두 값뿐이다: 대기열의 JSON 과 다시 읽어 온 문서까지 본뜨지 않는다. 그 값들이 같다는 보장이 아니고,
  * 소유는 이 견줌이 아니라 읽는 자리의 조회(loadAttachmentDoc)가 지킨다.
  * 꼴마다 "이 꼴은 이렇게 저장된다"를 흉내 내지 않는다 — 호출자가 실제 스키마로 바꿔 본 값(storedInputData)을 주면 그것과 견준다.
- * **읽히는 그대로 견준다**: 읽는 쪽 · 칸 · 종류마다 id 가 순서와 개수까지 같아야 한다. 모음으로 줄여 견주지 않는다 —
- * 같은 첨부가 다른 자리에서 한 번 더 읽히는 것도 다른 것이다. id 의 대소문자만 가리지 않는다 (저장하면 소문자가 된다).
+ * **읽히는 그대로 견준다**: 칸 · 종류마다 id 가 순서와 개수까지 같아야 한다. 모음으로 줄여 견주지 않는다 —
+ * 같은 첨부가 다른 자리에서 한 번 더 읽히는 것도 다른 것이다. id 의 대소문자만 가리지 않는다 (어느 쪽으로 적든 조회가 같은 문서를 찾는다).
  * 소유가 아니라 꼴의 문제라 허용 소유자와 무관하다 (관리자가 넣는 작업에도 적용한다).
  * @param {{ workboard: Object, inputData: Object, storedInputData: Object, label?: string }} args
- * @returns {Array<{ reader, field, label, type, id, side: 'sent'|'stored' }>} 다르게 읽히는 자리의 첨부들 (양쪽 것 모두)
+ * @returns {Array<{ field, label, type, id, side: 'sent'|'stored' }>} 다르게 읽히는 자리의 첨부들 (양쪽 것 모두)
  */
 function findStoredAttachmentMismatch({ workboard, inputData, storedInputData, label = 'stored-shape' }) {
   const sent = collectAttachmentRefs(workboard, inputData || {});
   const stored = collectAttachmentRefs(workboard, storedInputData || {});
-  // 읽는 자리(읽는 쪽 · 칸 · 종류)마다 읽히는 id 를 순서대로
-  const placeOf = (ref) => [ref.reader, ref.field, ref.type].join('\u0000');
+  // 읽는 자리(칸 · 종류)마다 읽히는 id 를 순서대로
+  const placeOf = (ref) => [ref.field, ref.type].join('\u0000');
   const byPlace = (refs) => refs.reduce((places, ref) => places.set(placeOf(ref), [...(places.get(placeOf(ref)) || []), ref]), new Map());
   const sentPlaces = byPlace(sent);
   const storedPlaces = byPlace(stored);
@@ -209,36 +260,16 @@ function findStoredAttachmentMismatch({ workboard, inputData, storedInputData, l
     differing.push(...a.map((ref) => ({ ...ref, side: 'sent' })), ...b.map((ref) => ({ ...ref, side: 'stored' })));
   }
   const detail = differing.length > 0
-    ? ` ${differing.slice(0, 20).map(({ reader, field, type, side }) => logFields({ reader, field, type, side })).join(' | ')}`
+    ? ` ${differing.slice(0, 20).map(({ field, type, side }) => logFields({ field, type, side })).join(' | ')}`
     : '';
   console.log(`[attachmentOwnership] ${val(label)}: sent=${val(sent.length)} stored=${val(stored.length)} differ=${val(differing.length)}${val(detail)}`);
   return differing;
 }
 
 /**
- * 참조 이미지에 "이 작업이 참조함"을 적는다 — 업로드 이미지를 지울 때 쓰는 중인지 보는 기록이다.
- * **확인 · 워커와 같은 조회(loadAttachmentDoc)가 준 그 문서에만** 적는다 — 고칠 문서를 id 로 따로 고르지 않는다.
- * 참조 기록은 업로드 이미지에만 둔다 — 조회가 준 문서가 생성 이미지면 적지 않는다.
- * @param {{ inputData: Object, ownerIds: 'any'|Array, jobId: unknown }} args
- * @returns {Promise<number>} 기록을 적은 횟수
- */
-async function recordReferenceImages({ inputData, ownerIds, jobId }) {
-  const UploadedImage = UPLOADED_MEDIA_MODELS_BY_TYPE.image;
-  const ids = referenceImageIdsOf(inputData);
-  let recorded = 0;
-  for (const id of ids) {
-    const doc = await loadAttachmentDoc('image', id, ownerIds);
-    if (!doc || doc.constructor !== UploadedImage) continue;
-    await UploadedImage.updateOne({ _id: doc._id }, { $push: { referencedBy: { jobId } }, $set: { isReferenced: true } });
-    recorded += 1;
-  }
-  console.log(`[attachmentOwnership] reference-marks: asked=${val(ids.length)} recorded=${val(recorded)}`);
-  return recorded;
-}
-
-/**
  * 작업을 지울 때 그 작업이 적어 둔 참조 기록을 거둔다 — **이 작업의 기록이 적힌 문서에만** 손댄다.
- * id 는 저장된 입력에서 같은 함수로 꺼내고, 조건에 이 작업의 기록(referencedBy.jobId)을 건다. 기록이 없는 문서는 누구 것이든 고치지 않는다.
+ * 기록("이 작업이 참조함")은 없어진 입력으로 참조 이미지를 넣은 옛 작업이 업로드 이미지에 적어 둔 것이다. 새 작업은 적지 않는다.
+ * id 는 저장된 입력에서 꺼내고, 조건에 이 작업의 기록(referencedBy.jobId)을 건다. 기록이 없는 문서는 누구 것이든 고치지 않는다.
  * 표시(isReferenced)는 읽고 다시 쓰지 않고, 남은 기록이 없다는 조건으로 내린다.
  * 실패하면 던진다 — 호출자(작업 삭제)가 기록을 남긴 채 작업만 지우지 않게.
  * @param {{ _id: unknown, inputData?: Object }} job
@@ -283,13 +314,16 @@ module.exports = {
   attachmentIdOf,
   attachmentEntriesOf,
   attachmentIdsOf,
+  carriesRetiredReferenceInput,
+  stepCarriesRetiredReferenceInput,
+  RETIRED_REFERENCE_INPUT_GUIDE,
+  RetiredInputError,
   referenceImageIdsOf,
   collectAttachmentRefs,
   findUnusableAttachments,
   findStoredAttachmentMismatch,
   resolveAttachmentOwners,
   loadAttachmentDoc,
-  recordReferenceImages,
   releaseReferenceImages,
   describeUnusableAttachments,
   AttachmentRefusedError,

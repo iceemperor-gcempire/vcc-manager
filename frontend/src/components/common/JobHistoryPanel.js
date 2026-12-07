@@ -813,7 +813,7 @@ export function JobDetailDialog({ job, open, onClose, onImageView }) {
 
         {job.inputData?.referenceImages?.length > 0 && (
           <Box mb={3}>
-            <Typography variant="h6" gutterBottom>참고 이미지</Typography>
+            <Typography variant="h6" gutterBottom>참조 이미지</Typography>
             <Grid container spacing={2}>
               {job.inputData.referenceImages.map((ref, index) => (
                 <Grid item xs={6} sm={4} md={3} key={index}>

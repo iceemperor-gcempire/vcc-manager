@@ -21,7 +21,7 @@ const { DEFAULT_IMAGE_SIZE, getFieldValueByRole, getImageSizeValue, getModelValu
 const { FIELD_ROLES, WELL_KNOWN_FIELD_NAME_TO_ROLE } = require('../constants/fieldRoles');
 const { resolveJobConnection } = require('./jobConnection');
 const {
-  ANY_OWNER, attachmentIdsOf, referenceImageIdsOf, loadAttachmentDoc,
+  ANY_OWNER, attachmentIdsOf, loadAttachmentDoc, carriesRetiredReferenceInput, RetiredInputError,
   findUnusableAttachments, findStoredAttachmentMismatch, resolveAttachmentOwners, AttachmentRefusedError,
 } = require('./attachmentOwnership');
 const { jsonErrorPlace } = require('../utils/outsideText');
@@ -489,6 +489,11 @@ const processImageGeneration = async (job) => {
       return { cancelled: true };
     }
 
+    // 없어진 입력 (#1422, v5) 에 값이 실린 작업은 돌리지 않는다 — 그 칸을 없애기 전에 대기열에 들어간 작업이다.
+    // 예전에는 그 이미지를 모델에 보냈으므로, 읽지 않고 돌리면 이미지가 빠진 결과가 나온다 (유료 API 면 과금도 된다).
+    // 실패로 끝내고, 사유에 대신 쓸 자리를 남긴다
+    if (carriesRetiredReferenceInput(inputData)) throw new RetiredInputError();
+
     // 서버 종류 · 주소 · 키는 대기열에 싣지 않는다 — 지금 서버 문서에서 함께 읽어 이 실행 동안만 들고 있는다 (#1411).
     // (이 변경 전에 대기열에 들어간 작업은 데이터에 주소나 키가 실려 있다 — 그런 작업은 실린 대로 끝낸다)
     // 주소가 실제로 실려 있을 때만이다 — 주소 없이 키만 있는 것을 그대로 돌리면 키가 서비스의 기본 주소로 나간다
@@ -636,14 +641,7 @@ const loadImageInput = async (imageId, owners) => {
 const loadImageInputs = async (additionalInputFields, inputData, owners) => {
   const loadedImages = [];
 
-  // 참조 이미지 — 모든 호출처가 inputData.referenceImages 를 쓴다
-  for (const imageId of referenceImageIdsOf(inputData)) {
-    const loaded = await loadImageInput(imageId, owners);
-    if (loaded) {
-      loadedImages.push(loaded);
-    }
-  }
-
+  // 모델에 보낼 이미지는 작업판의 이미지 칸에서만 읽는다
   const imageFields = (additionalInputFields || []).filter((field) => field.type === 'image');
   for (const field of imageFields) {
     for (const imageId of attachmentIdsOf(inputData, field)) {
@@ -1401,6 +1399,10 @@ const addImageGenerationJob = async (userId, workboardId, inputData, marker = {}
     // 아래에서 작업에 적는 판의 식별자는 받은 값(workboardId)이 아니라 **여기서 읽은 문서의 `_id`** 다 — 판정한 판과 적히는 판이 같다
     const { workboard, block } = await loadWorkboardForQueue(workboardId);
     if (block) throw new Error(describeBlock(block));
+
+    // 없어진 입력 (#1422, v5) 에 값이 실린 입력은 어느 길로 왔든 받지 않는다 — 작업 기록을 만들기 전, 첨부를 확인하기 전에 본다.
+    // 길마다 먼저 보고 오지만(생성 요청 · 재시도 · 단계) 모두가 지나는 이 자리에서 한 번 더 본다: 새 길이 그 칸에 값을 실어 와도 여기서 멈춘다
+    if (carriesRetiredReferenceInput(inputData)) throw new RetiredInputError();
 
     // 첨부를 쓸 수 있는 소유자 (#1422). 작업을 만드는 길이 여럿이라(생성 · 재시도 · 파이프라인 · 작업 절차 · 채팅 도구) 각자 확인하고 오지만,
     // 모두가 지나는 이 자리에서 **대기열에 들어갈 그 입력으로** 한 번 더 확인한다 — 확인을 빠뜨린 길이 생겨도 남의 미디어가 실행되지 않는다.

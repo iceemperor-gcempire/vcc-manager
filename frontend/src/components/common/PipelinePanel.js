@@ -50,6 +50,7 @@ import ImageViewerDialog from './ImageViewerDialog';
 import PromptDataPickerDialog from './PromptDataPickerDialog';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import toast from 'react-hot-toast';
+import { withoutRetiredStepInput, retiredStepInputNotice } from '../../utils/retiredReferenceInput';
 import { pipelineAPI, pipelineRunAPI, projectAPI, jobAPI, tagAPI, textAPI, workboardAPI, promptDataAPI } from '../../services/api';
 import { MONO } from '../../theme';
 import { useConfirm } from './ConfirmDialog';
@@ -1117,16 +1118,25 @@ function PipelineBuilder({ projectId, pipelineId, onClose }) {
     if (loaded) {
       setName(loaded.name || '');
       setDescription(loaded.description || '');
-      setSteps((loaded.steps || []).map((s) => ({
-        workboardId: s.workboardId?._id || s.workboardId,
-        workboard: s.workboardId, // populated
-        autoInject: s.autoInject !== false,
-        inputs: s.inputs || {},
-        contextDocIds: Array.isArray(s.contextDocIds) ? s.contextDocIds.map((d) => d._id || d) : [],
-        systemPromptDocId: s.systemPromptDocId?._id || s.systemPromptDocId || null,
-        promptEnhance: fromLoadedPromptEnhance(s.promptEnhance),
-        note: s.note || '',
-      })));
+      // 판에 그 이름의 칸이 없는 단계에 남은 옛 참조 이미지 값은 폼에 싣지 않는다 (#1422) — 저장하면 정의에서 빠진다.
+      // 이 폼은 판에 없는 이름의 입력을 그리지 않으면서 저장할 때는 단계 입력을 통째로 보내므로, 싣지 않아야 지워진다
+      const retiredAt = [];
+      setSteps((loaded.steps || []).map((s, index) => {
+        const kept = withoutRetiredStepInput({ inputs: s.inputs || {}, fields: s.workboardId?.additionalInputFields });
+        if (kept.dropped) retiredAt.push(index + 1);
+        return {
+          workboardId: s.workboardId?._id || s.workboardId,
+          workboard: s.workboardId, // populated
+          autoInject: s.autoInject !== false,
+          inputs: kept.inputs,
+          contextDocIds: Array.isArray(s.contextDocIds) ? s.contextDocIds.map((d) => d._id || d) : [],
+          systemPromptDocId: s.systemPromptDocId?._id || s.systemPromptDocId || null,
+          promptEnhance: fromLoadedPromptEnhance(s.promptEnhance),
+          note: s.note || '',
+        };
+      }));
+      const retiredNotice = retiredStepInputNotice(retiredAt);
+      if (retiredNotice) toast(retiredNotice, { icon: '⚠️', duration: 10000 });
     }
   }, [loaded]);
 

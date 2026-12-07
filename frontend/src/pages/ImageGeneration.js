@@ -62,6 +62,7 @@ import { MONO } from '../theme';
 import { isPromptHidden } from '../utils/promptVisibility';
 import { workboardServerText } from '../utils/workboardResponseText';
 import { restorableAdditionalParams, readContinueJobData, clearContinueJobData } from '../utils/continueJob';
+import { retiredReferenceNotice } from '../utils/retiredReferenceInput';
 import { BRAND_GRADIENTS } from '../utils/brandGradients';
 import config from '../config';
 import { ATTACHMENT_FIELD_TYPES } from '../templates/capabilities';
@@ -1057,11 +1058,6 @@ function ImageGeneration() {
           }
         }
 
-        // 참조 이미지 설정 (있는 경우)
-        if (jobInputData.referenceImages) {
-          safeSetValue('referenceImages', jobInputData.referenceImages);
-        }
-
         // 태그 복원 (계속하기 시 프로젝트 태그 등 유지)
         if (jobInputData.tags && jobInputData.tags.length > 0) {
           setContinuedTags(jobInputData.tags);
@@ -1079,6 +1075,9 @@ function ImageGeneration() {
         }
 
         toast.success('이전 작업 설정을 불러왔습니다');
+        // 옛 작업의 참조 이미지는 옮겨 오지 않는다 (#1422) — 있었으면 알린다
+        const retiredNotice = retiredReferenceNotice({ inputData: jobInputData, fields: workboardData.additionalInputFields });
+        if (retiredNotice) toast(retiredNotice, { icon: '⚠️', duration: 8000 });
       } else {
 
         // F2: baseInputFields 기반 hardcoded 기본값 제거 — customField 의 defaultValue 만 사용

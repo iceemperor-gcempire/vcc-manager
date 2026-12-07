@@ -36,7 +36,9 @@ const { deleteJobById } = require('../services/historyDeletion');
 const { readBodyFlag, readQueryFlag, misplacedFlag } = require('../utils/booleanFlag');
 const { excludeSequenceStepJobs } = require('../utils/historyFilters');
 const { submitGenerationRequest, GenerationRequestError } = require('../services/generationRequest');
-const { findUnusableAttachments, describeUnusableAttachments, attachmentIdOf } = require('../services/attachmentOwnership');
+const {
+  findUnusableAttachments, describeUnusableAttachments, attachmentIdOf, carriesRetiredReferenceInput, RETIRED_REFERENCE_INPUT_GUIDE,
+} = require('../services/attachmentOwnership');
 
 // 세계관 (사전 컨텍스트) + 작업 지침 → 단일 system 메시지로 합성 (#396).
 // system prompt = LLM 의 역할 / 작업 방침 (작업판 admin 정의)
@@ -255,6 +257,12 @@ router.post('/:id/retry', requireAuth, async (req, res) => {
     
     if (!job.canRetry()) {
       return res.status(400).json({ message: 'Maximum retry attempts reached' });
+    }
+
+    // 없어진 입력 (#1422, v5) 에 값이 적힌 옛 작업은 다시 돌리지 않는다 — 그 값을 모델에 보내던 자리가 없어져, 돌리면 이미지가 빠진
+    // 다른 결과가 나온다. 재시도 횟수를 올리기 전에 본다 (받지 않은 재시도가 횟수를 쓰지 않게)
+    if (carriesRetiredReferenceInput(job.inputData)) {
+      return res.status(400).json({ message: RETIRED_REFERENCE_INPUT_GUIDE });
     }
 
     // 무음 영상 + "소리도 참조" 조합의 재시도는 반드시 같은 이유로 죽는다 — 여기서 사유를 알린다 (#859)

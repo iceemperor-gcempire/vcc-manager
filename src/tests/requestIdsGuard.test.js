@@ -773,7 +773,7 @@ describe('태그 — 문서에는 풀려 나온 태그만 쓴다', () => {
     expect(uses(REQUEST, ['queued'], ['queued'])).toEqual([
       'queued: 받는다 ← (…)',
       'queued: attachmentIdsOf(값, …)',                           // 필수 첨부
-      ...repeat(2, 'queued: { inputData: 값 }'),                  // 첨부 확인 · 참조 기록
+      'queued: { inputData: 값 }',                                // 첨부 확인
       'queued: findSilentVideoViolation(…, 값, …)',
       'queued: findOrientationViolation(…, 값, …)',
       'queued: LogicalExpression — queued || {}',                 // 로그 — 칸 이름만

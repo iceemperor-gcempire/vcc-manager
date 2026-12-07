@@ -18,7 +18,6 @@ jest.mock('../services/loraFolderGuard', () => ({
 jest.mock('../services/attachmentOwnership', () => ({
   ...jest.requireActual('../services/attachmentOwnership'),
   findUnusableAttachments: jest.fn(async () => []),
-  recordReferenceImages: jest.fn(async () => 0),
   describeUnusableAttachments: jest.fn(() => ''),
 }));
 

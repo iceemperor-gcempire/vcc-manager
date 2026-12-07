@@ -22,7 +22,6 @@ jest.mock('../services/attachmentOwnership', () => ({
   // 소유 확인만 흉내 낸다 — 값에서 id 를 꺼내는 함수 등 나머지는 실제 것을 쓴다 (#1422)
   ...jest.requireActual('../services/attachmentOwnership'),
   findUnusableAttachments: jest.fn(async () => []),
-  recordReferenceImages: jest.fn(async () => 0),
   describeUnusableAttachments: jest.fn(() => ''),
 }));
 
@@ -30,7 +29,7 @@ const Workboard = require('../models/Workboard');
 const { addImageGenerationJob } = require('../services/queueService');
 const { findSilentVideoViolation } = require('../services/videoAudioGuard');
 const { findOrientationViolation } = require('../services/imageOrientationGuard');
-const { findUnusableAttachments, recordReferenceImages, ANY_OWNER } = require('../services/attachmentOwnership');
+const { findUnusableAttachments, ANY_OWNER, RETIRED_REFERENCE_INPUT_GUIDE } = require('../services/attachmentOwnership');
 const { submitGenerationRequest, GenerationRequestError } = require('../services/generationRequest');
 
 const user = { _id: 'user-1', isAdmin: false };
@@ -42,9 +41,15 @@ const board = (over = {}) => ({
 // 실행 판정은 서버를 붙여 읽는다 (#1431) — 조회 결과를 쿼리 꼴로 돌려준다
 const finds = (doc) => Workboard.findById.mockReturnValue({ populate: async () => doc });
 
-const rejection = async (body) => {
+// 생성 요청이 대기열에 넘기는 작업 입력의 칸 — 이 목록이 전부다
+const QUEUED_KEYS = [
+  'additionalParams', 'aiModel', 'imageSize', 'negativePrompt', 'prompt', 'randomSeed', 'referenceImageMethod',
+  'seed', 'stylePreset', 'tags', 'upscaleMethod',
+];
+
+const rejection = async (body, as = user) => {
   try {
-    await submitGenerationRequest({ user, body });
+    await submitGenerationRequest({ user: as, body });
   } catch (e) {
     return e;
   }
@@ -98,50 +103,31 @@ describe('submitGenerationRequest — 통과', () => {
     const [userId, workboardId, inputData] = addImageGenerationJob.mock.calls[0];
     expect(userId).toBe('user-1');
     expect(workboardId).toBe(WB);
-    expect(inputData).toMatchObject({ prompt: '고양이', negativePrompt: 'blurry', referenceImages: [], additionalParams: {}, tags: [] });
+    expect(inputData).toMatchObject({ prompt: '고양이', negativePrompt: 'blurry', additionalParams: {}, tags: [] });
   });
 
   // #1422 — 검사하는 값과 실행되는 값이 따로면 검사한 것과 다른 것이 실행된다. 대기열에 넣을 입력을 한 번 만들고 모두가 그 객체를 읽는다
-  test('소유 확인 · 사전 검사 · 대기열 · 참조 기록이 같은 객체 하나와 같은 허용 소유자를 받는다', async () => {
+  test('소유 확인 · 사전 검사 · 대기열이 같은 객체 하나와 같은 허용 소유자를 받는다', async () => {
     await submitGenerationRequest({
-      user, body: { workboardId: WB, prompt: 'p', referenceImages: [{ imageId: 'img-1' }], additionalParams: { start: [{ imageId: 'img-2' }] }, start: 'top-level-only' },
+      user, body: { workboardId: WB, prompt: 'p', additionalParams: { start: [{ imageId: 'img-2' }] }, start: 'top-level-only' },
     });
     const queued = addImageGenerationJob.mock.calls[0][2];
     expect(findUnusableAttachments.mock.calls[0][0].inputData).toBe(queued);
     expect(findSilentVideoViolation.mock.calls[0][1]).toBe(queued);
     expect(findOrientationViolation.mock.calls[0][1]).toBe(queued);
-    expect(recordReferenceImages.mock.calls[0][0].inputData).toBe(queued);
     // 본문 최상위의 임의 칸은 그 객체에 없다
-    expect(Object.keys(queued).sort()).toEqual([
-      'additionalParams', 'aiModel', 'imageSize', 'negativePrompt', 'prompt', 'randomSeed', 'referenceImageMethod', 'referenceImages',
-      'seed', 'stylePreset', 'tags', 'upscaleMethod',
-    ]);
+    expect(Object.keys(queued).sort()).toEqual(QUEUED_KEYS);
     const owners = ['user-1'];
     expect(findUnusableAttachments.mock.calls[0][0].ownerIds).toEqual(owners);
     expect(findSilentVideoViolation.mock.calls[0][2]).toEqual(owners);
     expect(findOrientationViolation.mock.calls[0][2]).toEqual(owners);
     expect(addImageGenerationJob.mock.calls[0][3]).toEqual({ attachmentOwnerIds: owners });
-    expect(recordReferenceImages.mock.calls[0][0].ownerIds).toEqual(owners);
   });
 
-  test('참조 기록은 작업을 만든 뒤에, 그 작업의 id 로 맡긴다', async () => {
-    await submitGenerationRequest({ user, body: { workboardId: WB, prompt: 'p', referenceImages: [{ imageId: 'img-1' }, { imageId: 'img-2' }] } });
-    expect(recordReferenceImages).toHaveBeenCalledTimes(1);
-    expect(recordReferenceImages.mock.calls[0][0].jobId).toBe('job-new');
-    expect(addImageGenerationJob.mock.invocationCallOrder[0]).toBeLessThan(recordReferenceImages.mock.invocationCallOrder[0]);
-  });
-
-  test("관리자의 요청은 참조 기록도 가리지 않는 범위('any')로 맡긴다 (소유 확인은 하지 않는다)", async () => {
-    await submitGenerationRequest({ user: { _id: 'admin-1', isAdmin: true }, body: { workboardId: WB, prompt: 'p', referenceImages: [{ imageId: 'img-1' }] } });
+  test("관리자의 요청은 가리지 않는 범위('any')로 대기열에 넘긴다 (소유 확인은 하지 않는다)", async () => {
+    await submitGenerationRequest({ user: { _id: 'admin-1', isAdmin: true }, body: { workboardId: WB, prompt: 'p', additionalParams: { start: [{ imageId: 'img-1' }] } } });
     expect(findUnusableAttachments).not.toHaveBeenCalled();
-    expect(recordReferenceImages.mock.calls[0][0].ownerIds).toBe(ANY_OWNER);
     expect(addImageGenerationJob.mock.calls[0][3]).toEqual({ attachmentOwnerIds: ANY_OWNER });
-  });
-
-  test('작업을 만들지 못하면 참조 기록을 맡기지 않는다', async () => {
-    addImageGenerationJob.mockRejectedValueOnce(new Error('queue down'));
-    await expect(submitGenerationRequest({ user, body: { workboardId: WB, prompt: 'p', referenceImages: [{ imageId: 'img-1' }] } })).rejects.toThrow('queue down');
-    expect(recordReferenceImages).not.toHaveBeenCalled();
   });
 
   // 태그를 푸는 일(거르기 · 꼴 보기)은 대기열에 넣는 자리가 한다 (#1428) — 여기서는 받은 목록을 손대지 않고 넘겨야 그 자리가 본다
@@ -166,7 +152,6 @@ describe('submitGenerationRequest — 통과', () => {
     expect(e).toBeInstanceOf(GenerationRequestError);
     expect(e.status).toBe(400);
     expect(e.message).toBe('태그 값의 형식이 올바르지 않습니다');
-    expect(recordReferenceImages).not.toHaveBeenCalled();
   });
 
   test('큐 등록 실패 같은 그 밖의 오류는 GenerationRequestError 가 아니다 (라우트가 예전처럼 400 으로 답한다)', async () => {
@@ -174,5 +159,99 @@ describe('submitGenerationRequest — 통과', () => {
     const e = await rejection({ workboardId: WB, prompt: 'p' });
     expect(e).not.toBeInstanceOf(GenerationRequestError);
     expect(e.message).toBe('queue down');
+  });
+});
+
+// #1422 (v5) — 작업 입력 최상위의 참조 이미지 칸은 없앤 입력이다. 값이 실린 요청은 받지 않고 대신 쓸 자리를 알린다
+describe('submitGenerationRequest — 없어진 입력(최상위 참조 이미지)', () => {
+  const IMG = 'a'.repeat(24);
+  const admin = { _id: 'admin-1', isAdmin: true };
+  const imageBoard = (over = {}) => board({ additionalInputFields: [{ name: 'start', label: '시작 이미지', type: 'image', ...over }] });
+
+  test.each([
+    ['id 가 든 목록', [{ imageId: IMG }]],
+    ['글 id 의 목록', [IMG]],
+    ['목록이 아닌 객체 하나', { imageId: IMG }],
+    ['글', IMG],
+    ['빈 글', ''],
+    ['false', false],
+    ['0', 0],
+    ['빈 객체', {}],
+    ['읽을 id 가 없는 목록', [null]],
+  ])('값이 실린 요청(%s) → 400 과 안내, 작업은 만들지 않는다', async (_name, referenceImages) => {
+    const e = await rejection({ workboardId: WB, prompt: 'p', referenceImages });
+    expect(e).toBeInstanceOf(GenerationRequestError);
+    expect(e.status).toBe(400);
+    expect(e.message).toBe(RETIRED_REFERENCE_INPUT_GUIDE);
+    expect(addImageGenerationJob).not.toHaveBeenCalled();
+  });
+
+  test('관리자의 요청에도 같다', async () => {
+    const e = await rejection({ workboardId: WB, prompt: 'p', referenceImages: [{ imageId: IMG }] }, admin);
+    expect(e.status).toBe(400);
+    expect(e.message).toBe(RETIRED_REFERENCE_INPUT_GUIDE);
+    expect(addImageGenerationJob).not.toHaveBeenCalled();
+  });
+
+  // 안내가 먼저다 — 그 칸에 적힌 것이 누구의 미디어인지, 판의 다른 칸이 채워졌는지는 따지지 않는다
+  test('첨부 확인 · 사전 검사보다 먼저 답한다 — 그 검사들을 부르지 않는다', async () => {
+    findUnusableAttachments.mockResolvedValue([{ field: 'start', label: '시작 이미지', type: 'image', id: IMG, reason: 'not_owned' }]);
+    finds(imageBoard());
+    const e = await rejection({ workboardId: WB, prompt: 'p', referenceImages: [{ imageId: IMG }], additionalParams: { start: [{ imageId: IMG }] } });
+    expect(e.message).toBe(RETIRED_REFERENCE_INPUT_GUIDE);
+    expect(findUnusableAttachments).not.toHaveBeenCalled();
+    expect(findSilentVideoViolation).not.toHaveBeenCalled();
+    expect(findOrientationViolation).not.toHaveBeenCalled();
+    findUnusableAttachments.mockResolvedValue([]);
+  });
+
+  test('필수 첨부가 빈 판에 그 입력으로 이미지를 보낸 요청 → "필수 첨부 누락"이 아니라 안내로 답한다', async () => {
+    finds(imageBoard({ required: true }));
+    const e = await rejection({ workboardId: WB, prompt: 'p', referenceImages: [{ imageId: IMG }] });
+    expect(e.message).toBe(RETIRED_REFERENCE_INPUT_GUIDE);
+  });
+
+  // 앞선 거절이 먼저다 — 판 판정 → 프롬프트 → 글 작업판. 그 사유로 답하고 안내는 내지 않는다
+  test('접근할 수 없는 판에는 안내가 아니라 403 이다', async () => {
+    mockHasAccess = false;
+    const e = await rejection({ workboardId: WB, prompt: 'p', referenceImages: [{ imageId: IMG }] });
+    expect(e.status).toBe(403);
+    expect(e.message).not.toBe(RETIRED_REFERENCE_INPUT_GUIDE);
+  });
+
+  test('프롬프트가 빈 요청에는 안내가 아니라 프롬프트 누락으로 답한다', async () => {
+    const e = await rejection({ workboardId: WB, referenceImages: [{ imageId: IMG }] });
+    expect(e.status).toBe(400);
+    expect(e.message).toBe('Missing required fields: workboardId, prompt');
+    expect(addImageGenerationJob).not.toHaveBeenCalled();
+  });
+
+  test('글 작업판에는 안내가 아니라 글 작업판의 사유로 답한다', async () => {
+    finds(board({ outputFormat: 'text' }));
+    const e = await rejection({ workboardId: WB, prompt: 'p', referenceImages: [{ imageId: IMG }] });
+    expect(e.status).toBe(400);
+    expect(e.message).toMatch(/^텍스트 작업판은 이 경로로 실행할 수 없습니다/);
+    expect(addImageGenerationJob).not.toHaveBeenCalled();
+  });
+
+  test.each([
+    ['칸이 없다', {}],
+    ['null', { referenceImages: null }],
+    ['빈 목록 (옛 화면이 보내는 값)', { referenceImages: [] }],
+  ])('받는 값(%s) → 작업을 만들고, 대기열에 넘기는 입력에는 그 칸이 없다', async (_name, extra) => {
+    await submitGenerationRequest({ user, body: { workboardId: WB, prompt: 'p', ...extra } });
+    expect(addImageGenerationJob).toHaveBeenCalledTimes(1);
+    const queued = addImageGenerationJob.mock.calls[0][2];
+    expect(Object.keys(queued).sort()).toEqual(QUEUED_KEYS);
+    expect('referenceImages' in queued).toBe(false);
+  });
+
+  // 이름이 같은 판의 칸은 작업판 칸이다 — additionalParams 로 온 값은 그 칸의 값으로 넘어간다
+  test('additionalParams 안의 같은 이름은 없어진 입력이 아니다', async () => {
+    finds(board({ additionalInputFields: [{ name: 'referenceImages', label: '참조 이미지', type: 'image' }] }));
+    await submitGenerationRequest({ user, body: { workboardId: WB, prompt: 'p', additionalParams: { referenceImages: [{ imageId: IMG }] } } });
+    const queued = addImageGenerationJob.mock.calls[0][2];
+    expect(queued.additionalParams).toEqual({ referenceImages: [{ imageId: IMG }] });
+    expect(Object.keys(queued).sort()).toEqual(QUEUED_KEYS);
   });
 });

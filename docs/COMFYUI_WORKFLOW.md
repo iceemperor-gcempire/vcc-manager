@@ -42,18 +42,19 @@ src/
     steps: 28,
     cfg: 8,
     sampler: "euler",
-    scheduler: "simple"
+    scheduler: "simple",
+    start_image: [{ imageId: "이미지 ID" }] // 작업판의 이미지 칸 — 칸 이름으로 넣는다
   },
-  referenceImages: [], // 참조 이미지 배열
   // ... 기타 파라미터
 }
 ```
 
 ### 처리 과정
-1. **입력 검증**: 필수 필드 확인 (`workboardId`, `prompt`, `aiModel`)
-2. **참조 이미지 검증**: 업로드된 이미지 권한 확인
-3. **작업 데이터 준비**: `inputData` 객체 생성
-4. **큐 작업 추가**: `addImageGenerationJob()` 호출
+1. **입력 검증**: `workboardId` · `prompt` 확인 (워크플로가 프롬프트를 쓰지 않는 판은 비워도 된다), 작업판을 쓸 수 있는지 판정
+2. **작업 데이터 준비**: `inputData` 객체 생성
+3. **첨부 확인**: 그 객체의 첨부 칸에 적힌 이미지 · 영상 · 오디오가 요청한 사용자의 것인지 확인 (관리자의 요청은 소유자를 가리지 않는다)
+4. **모델 확인**: 판에 모델 칸이 있으면 모델이 지정됐는지 확인
+5. **큐 작업 추가**: `addImageGenerationJob()` 호출
 
 ## 🔧 2. 작업 큐 처리 (`queueService.js`)
 

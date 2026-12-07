@@ -1,15 +1,16 @@
 /**
- * 참조 이미지의 "이 작업이 참조함" 기록 (#1422) — 적는 것도 거두는 것도 첨부 조회와 같은 문서에만 한다.
+ * 옛 작업이 업로드 이미지에 남긴 "이 작업이 참조함" 기록을 거두는 일 (#1422).
  *
- * 작업 입력의 첨부 id 로 미디어 문서를 **고쳐 쓰는** 자리는 이 기록뿐이다. 읽는 쪽(확인 · 워커)이 허용 소유자 범위의 조회로 문서를 고르므로,
- * 쓰는 쪽도 같은 조회가 준 문서에만 쓰고, 거둘 때는 이 작업의 기록이 실제로 적힌 문서에만 손댄다.
+ * 그 기록은 작업 입력 최상위의 참조 이미지 칸(v5 에서 없앤 입력)으로 이미지를 넣은 작업이 적어 둔 것이다.
+ * 작업을 지울 때 그 작업의 기록이 실제로 적힌 문서에서만 거둔다 — 조건은 문서 id 와 이 작업의 기록 둘이다.
  *
- * 실제 모델(스키마)로 만든 문서를 쓰고, 조회 · 갱신만 메모리에서 흉내 낸다 — 조건(_id · 소유자 · 기록)을 실제로 따지고 갱신을 문서에 적용한다.
+ * 실제 모델(스키마)로 만든 문서를 쓰고, 갱신만 메모리에서 흉내 낸다 — 조건(_id · 기록)을 실제로 따지고 갱신을 문서에 적용한다.
+ * 대역은 거두는 일이 쓰는 조건(_id · 이 작업의 기록 · 남은 기록 수)과 갱신($pull · $set)만 안다. 그 밖의 것을 받으면 던진다.
  */
 const mongoose = require('mongoose');
 const UploadedImage = require('../models/UploadedImage');
 const GeneratedImage = require('../models/GeneratedImage');
-const { ANY_OWNER, recordReferenceImages, releaseReferenceImages } = require('../services/attachmentOwnership');
+const { releaseReferenceImages } = require('../services/attachmentOwnership');
 
 const oid = (hex) => new mongoose.Types.ObjectId(hex.repeat(24 / hex.length));
 const ME = oid('0a');
@@ -34,7 +35,6 @@ const marksOf = (id) => row(UploadedImage, id).referencedBy.map((ref) => String(
 function matches(doc, filter) {
   return Object.entries(filter).every(([key, cond]) => {
     if (key === '_id') return String(doc._id) === String(cond);
-    if (key === 'userId') return (cond && cond.$in ? cond.$in.map(String) : [String(cond)]).includes(String(doc.userId));
     if (key === 'referencedBy.jobId') return (doc.referencedBy || []).some((ref) => String(ref.jobId) === String(cond));
     if (key === 'referencedBy' && cond && typeof cond.$size === 'number') return (doc.referencedBy || []).length === cond.$size;
     throw new Error(`테스트 대역이 모르는 조건: ${key}`);
@@ -44,16 +44,15 @@ function matches(doc, filter) {
 function install(Model) {
   const store = { rows: [], writes: [] };
   stores.set(Model, store);
-  jest.spyOn(Model, 'findOne').mockImplementation(async (filter) => store.rows.find((doc) => matches(doc, filter)) || null);
-  jest.spyOn(Model, 'findById').mockImplementation(() => { throw new Error('소유자 조건 없는 조회를 쓰지 않는다'); });
+  jest.spyOn(Model, 'findOne').mockImplementation(() => { throw new Error('거두는 일은 문서를 읽어 오지 않는다 — 조건을 건 갱신으로만 한다'); });
+  jest.spyOn(Model, 'findById').mockImplementation(() => { throw new Error('거두는 일은 문서를 읽어 오지 않는다 — 조건을 건 갱신으로만 한다'); });
   jest.spyOn(Model, 'findByIdAndUpdate').mockImplementation(() => { throw new Error('id 만으로 고쳐 쓰지 않는다'); });
   jest.spyOn(Model, 'updateOne').mockImplementation(async (filter, update) => {
     const doc = store.rows.find((candidate) => matches(candidate, filter));
     if (!doc) return { matchedCount: 0, modifiedCount: 0 };
     for (const [op, body] of Object.entries(update)) {
       for (const [path, value] of Object.entries(body)) {
-        if (op === '$push') doc[path].push(value);
-        else if (op === '$pull') doc.set(path, doc[path].filter((item) => !Object.entries(value).every(([k, v]) => String(item[k]) === String(v))));
+        if (op === '$pull') doc.set(path, doc[path].filter((item) => !Object.entries(value).every(([k, v]) => String(item[k]) === String(v))));
         else if (op === '$set') doc.set(path, value);
         else throw new Error(`테스트 대역이 모르는 갱신: ${op}`);
       }
@@ -82,86 +81,15 @@ beforeEach(() => {
 afterEach(() => jest.restoreAllMocks());
 
 const refs = (...ids) => ({ referenceImages: ids.map((imageId) => ({ imageId })) });
-const record = (inputData, ownerIds = [String(ME)]) => recordReferenceImages({ inputData, ownerIds, jobId: JOB });
-
-describe('recordReferenceImages — 조회가 준 그 문서에만 적는다', () => {
-  test('내 업로드 이미지 → 그 문서에 이 작업의 기록이 남고 표시가 켜진다', async () => {
-    expect(await record(refs(MINE_UP))).toBe(1);
-    expect(marksOf(MINE_UP)).toEqual([String(JOB)]);
-    expect(row(UploadedImage, MINE_UP).isReferenced).toBe(true);
-    // 조건은 조회가 준 문서의 _id 하나다
-    expect(writesTo(UploadedImage).map((write) => write.filter)).toEqual([{ _id: row(UploadedImage, MINE_UP)._id }]);
-  });
-
-  test('내 생성 이미지를 참조로 쓰면 적지 않는다 — 참조 기록은 업로드 이미지에만 둔다', async () => {
-    expect(await record(refs(MINE_GEN))).toBe(0);
-    expect(writesTo(UploadedImage)).toEqual([]);
-    expect(writesTo(GeneratedImage)).toEqual([]);
-  });
-
-  // 조회는 허용 소유자 범위에서 내 생성물을 고른다. 같은 id 의 남의 업로드본은 조회가 고른 문서가 아니다
-  test('같은 id 가 남의 업로드본과 내 생성물에 함께 있으면 남의 업로드본에 적지 않는다', async () => {
-    expect(await record(refs(BOTH_SIDES))).toBe(0);
-    expect(row(UploadedImage, BOTH_SIDES).referencedBy).toHaveLength(0);
-    expect(row(UploadedImage, BOTH_SIDES).isReferenced).toBe(false);
-    expect(writesTo(UploadedImage)).toEqual([]);
-  });
-
-  test('남의 업로드 이미지 · 없는 id · id 꼴이 아닌 값 → 적지 않고, 던지지 않는다', async () => {
-    expect(await record(refs(THEIRS_UP, MISSING, 'not-an-id', 'abcdefghijkl'))).toBe(0);
-    expect(writesTo(UploadedImage)).toEqual([]);
-    expect(row(UploadedImage, THEIRS_UP).referencedBy).toHaveLength(0);
-  });
-
-  test('섞여 있으면 조회가 준 업로드 이미지에만 적는다', async () => {
-    expect(await record(refs(THEIRS_UP, MINE_UP, MINE_GEN, BOTH_SIDES, MISSING))).toBe(1);
-    expect(writesTo(UploadedImage).map((write) => write.id)).toEqual([MINE_UP]);
-  });
-
-  test('허용 범위에 든 소유자(공유 프로젝트의 주인)의 업로드 이미지에는 적는다. 범위 밖이면 적지 않는다', async () => {
-    expect(await record(refs(OWNERS_UP))).toBe(0);
-    expect(await record(refs(OWNERS_UP), [String(ME), String(PROJECT_OWNER)])).toBe(1);
-    expect(marksOf(OWNERS_UP)).toEqual([String(JOB)]);
-  });
-
-  test("가리지 않는 범위('any', 관리자가 넣은 작업)는 누구의 업로드 이미지든 적는다 — 실제로 그 이미지가 쓰인다", async () => {
-    expect(await record(refs(THEIRS_UP), ANY_OWNER)).toBe(1);
-    expect(marksOf(THEIRS_UP)).toEqual([String(JOB)]);
-  });
-
-  test.each([[undefined], [null], [[]], ['everyone'], [['not-an-id']]])('허용 소유자를 받지 못하면(%j) 아무것도 적지 않는다', async (owners) => {
-    expect(await recordReferenceImages({ inputData: refs(MINE_UP), ownerIds: owners, jobId: JOB })).toBe(0);
-    expect(writesTo(UploadedImage)).toEqual([]);
-  });
-
-  test('저장되지 않는 꼴(글 · `id` · `_id` · 배열이 아닌 값)은 참조 이미지로 읽지 않는다 — 적지도 않는다', async () => {
-    for (const referenceImages of [[MINE_UP], [{ id: MINE_UP }], [{ _id: MINE_UP }], { imageId: MINE_UP }, MINE_UP, [null, {}, []]]) {
-      expect(await record({ referenceImages })).toBe(0);
-    }
-    expect(writesTo(UploadedImage)).toEqual([]);
-  });
-
-  test('작업판 칸(additionalParams)의 첨부에는 적지 않는다 — 기록은 참조 이미지에만 남긴다', async () => {
-    expect(await record({ additionalParams: { start_image: [{ imageId: MINE_UP }] }, start_image: MINE_UP })).toBe(0);
-    expect(writesTo(UploadedImage)).toEqual([]);
-  });
-
-  test('참조 이미지가 없어도 한 줄 남긴다 — 물어본 수와 적은 수', async () => {
-    await record({});
-    await record(refs(MINE_UP, THEIRS_UP));
-    const lines = logSpy.mock.calls.map(([line]) => line).filter((line) => line.includes('reference-marks:'));
-    expect(lines).toEqual(['[attachmentOwnership] reference-marks: asked=0 recorded=0', '[attachmentOwnership] reference-marks: asked=2 recorded=1']);
-  });
-});
+const job = (inputData, id = JOB) => ({ _id: id, inputData });
+// 옛 작업이 남긴 기록을 그 문서에 놓는다
+const mark = (id, ...jobIds) => {
+  const doc = row(UploadedImage, id);
+  for (const jobId of jobIds) doc.referencedBy.push({ jobId });
+  doc.isReferenced = true;
+};
 
 describe('releaseReferenceImages — 이 작업의 기록이 적힌 문서에만 손댄다', () => {
-  const job = (inputData, id = JOB) => ({ _id: id, inputData });
-  const mark = (id, ...jobIds) => {
-    const doc = row(UploadedImage, id);
-    for (const jobId of jobIds) doc.referencedBy.push({ jobId });
-    doc.isReferenced = true;
-  };
-
   test('이 작업이 적은 기록을 거두고, 남은 기록이 없으면 표시를 내린다', async () => {
     mark(MINE_UP, JOB);
     expect(await releaseReferenceImages(job(refs(MINE_UP)))).toBe(1);
@@ -257,13 +185,13 @@ describe('releaseReferenceImages — 이 작업의 기록이 적힌 문서에만
   });
 });
 
-describe('적은 것과 거두는 것이 같은 문서다', () => {
-  test('적었다가 거두면 처음 상태로 돌아온다 — 다른 문서는 한 번도 바뀌지 않는다', async () => {
+describe('거두면 기록이 놓이기 전으로 돌아온다', () => {
+  test('옛 작업의 기록을 거두면 그 문서는 기록이 없던 상태가 된다 — 다른 문서는 한 번도 바뀌지 않는다', async () => {
     const snapshot = () => JSON.stringify(rowsOf(UploadedImage).map((doc) => doc.toObject()));
     const before = snapshot();
-    const inputData = refs(MINE_UP, THEIRS_UP, BOTH_SIDES, MINE_GEN, MISSING);
-    expect(await record(inputData)).toBe(1);
-    expect(await releaseReferenceImages({ _id: JOB, inputData })).toBe(1);
+    mark(MINE_UP, JOB);
+    expect(snapshot()).not.toBe(before);
+    expect(await releaseReferenceImages(job(refs(MINE_UP, THEIRS_UP, BOTH_SIDES, MINE_GEN, MISSING)))).toBe(1);
     expect(snapshot()).toBe(before);
     expect([...new Set(writesTo(UploadedImage).map((write) => write.id))]).toEqual([MINE_UP]);
   });

@@ -34,6 +34,7 @@ const {
   ANY_OWNER, attachmentIdOf, attachmentEntriesOf, attachmentIdsOf, referenceImageIdsOf,
   collectAttachmentRefs, findUnusableAttachments, findStoredAttachmentMismatch, resolveAttachmentOwners, loadAttachmentDoc, describeUnusableAttachments,
   AttachmentRefusedError,
+  carriesRetiredReferenceInput, stepCarriesRetiredReferenceInput, RETIRED_REFERENCE_INPUT_GUIDE, RetiredInputError,
 } = require('../services/attachmentOwnership');
 
 const MINE_UP = 'a'.repeat(24);
@@ -139,6 +140,7 @@ describe('attachmentEntriesOf · attachmentIdsOf · referenceImageIdsOf', () => 
     expect(attachmentIdsOf({ additionalParams: { ref_video: [null, { imageId: X }, {}, { videoId: Y }] } }, field)).toEqual([X, Y]);
   });
 
+  // 옛 작업의 저장된 입력에서 참조 기록을 거둘 id 를 읽는다 — 실행에 쓸 id 를 읽는 함수가 아니다 (없어진 입력, 아래).
   // 작업 문서의 referenceImages 는 `{ imageId, method, strength }` 하위 문서 배열이다. 그 밖의 꼴은 저장될 때 사라지거나 다른 값이 된다
   test('참조 이미지 — 저장되는 꼴 `{ imageId }` 만 읽는다', () => {
     expect(referenceImageIdsOf({ referenceImages: [{ imageId: X }, { imageId: Y, method: 'm', strength: 0.5 }] })).toEqual([X, Y]);
@@ -155,29 +157,30 @@ describe('attachmentEntriesOf · attachmentIdsOf · referenceImageIdsOf', () => 
 });
 
 describe('collectAttachmentRefs', () => {
-  test('참조 이미지 + 첨부 필드, additionalParams 우선·최상위 대체, 모든 값 모양', () => {
+  test('첨부는 작업판의 첨부 칸에서만 읽힌다 — additionalParams 우선·최상위 대체, 모든 값 모양', () => {
     const refs = collectAttachmentRefs(workboard, {
+      // 판에 이 이름의 칸이 없다 — 없어진 입력이고, 첨부로 읽히지 않는다
       referenceImages: [{ imageId: MINE_UP }],
       additionalParams: { start_image: [{ imageId: MINE_GEN, image: {} }, OTHERS], ref_video: { videoId: MISSING } },
       voice: [{ audioId: MINE_UP }],
       steps: 8,
     });
-    expect(refs.map((r) => [r.reader, r.field, r.type, r.id])).toEqual([
-      ['reference', 'referenceImages', 'image', MINE_UP],
-      ['field', 'start_image', 'image', MINE_GEN],
-      ['field', 'start_image', 'image', OTHERS],
-      ['field', 'ref_video', 'video', MISSING],
-      ['field', 'voice', 'audio', MINE_UP],
+    expect(refs.map((r) => [r.field, r.type, r.id])).toEqual([
+      ['start_image', 'image', MINE_GEN],
+      ['start_image', 'image', OTHERS],
+      ['ref_video', 'video', MISSING],
+      ['voice', 'audio', MINE_UP],
     ]);
+    // 돌려주는 칸은 정해져 있다 — 읽는 쪽을 가르는 칸이 따로 없다
+    expect(Object.keys(refs[0]).sort()).toEqual(['field', 'id', 'label', 'type']);
   });
 
-  test('읽는 순서 그대로, 줄이지 않는다 — 같은 것이 두 번 읽히면 두 번 나온다. 이름이 referenceImages 인 칸은 참조 이미지와 따로 읽힌다', () => {
+  test('읽는 순서 그대로, 줄이지 않는다 — 같은 것이 두 번 읽히면 두 번 나온다. 이름이 referenceImages 인 칸도 다른 칸과 같게 한 번 읽힌다', () => {
     const wb = { additionalInputFields: [{ name: 'referenceImages', type: 'image' }, { name: 'start_image', type: 'image' }] };
-    const refs = collectAttachmentRefs(wb, { referenceImages: [{ imageId: MINE_UP }, { imageId: MINE_UP }], additionalParams: { start_image: [MINE_GEN, MINE_UP, MINE_GEN] } });
-    expect(refs.map((r) => [r.reader, r.field, r.id])).toEqual([
-      ['reference', 'referenceImages', MINE_UP], ['reference', 'referenceImages', MINE_UP],
-      ['field', 'referenceImages', MINE_UP], ['field', 'referenceImages', MINE_UP],
-      ['field', 'start_image', MINE_GEN], ['field', 'start_image', MINE_UP], ['field', 'start_image', MINE_GEN],
+    const refs = collectAttachmentRefs(wb, { additionalParams: { referenceImages: [{ imageId: MINE_UP }, { imageId: MINE_UP }], start_image: [MINE_GEN, MINE_UP, MINE_GEN] } });
+    expect(refs.map((r) => [r.field, r.id])).toEqual([
+      ['referenceImages', MINE_UP], ['referenceImages', MINE_UP],
+      ['start_image', MINE_GEN], ['start_image', MINE_UP], ['start_image', MINE_GEN],
     ]);
   });
 
@@ -199,13 +202,13 @@ describe('findUnusableAttachments', () => {
   test('남의 것·없는 것·형식 오류는 각각 사유와 함께', async () => {
     const out = await findUnusableAttachments({
       workboard,
-      inputData: { additionalParams: { start_image: [OTHERS], ref_video: [MISSING] }, referenceImages: [{ imageId: '../x' }] },
+      inputData: { additionalParams: { start_image: [OTHERS], ref_video: [MISSING], voice: ['../x'] } },
       ownerIds: [ME],
     });
     expect(out.map((u) => [u.field, u.reason])).toEqual([
-      ['referenceImages', 'invalid'],
       ['start_image', 'not_owned'],
       ['ref_video', 'not_found'],
+      ['voice', 'invalid'],
     ]);
   });
 
@@ -285,45 +288,45 @@ describe('findStoredAttachmentMismatch — 보낸 값과 저장될 값에서 읽
   const compare = (inputData, storedInputData, wb = workboard) => findStoredAttachmentMismatch({ workboard: wb, inputData, storedInputData });
 
   test('같은 첨부가 읽히면 []', () => {
-    const input = { referenceImages: [{ imageId: MINE_UP }], additionalParams: { start_image: [{ imageId: MINE_GEN }], ref_video: OTHERS } };
+    const input = { additionalParams: { start_image: [{ imageId: MINE_GEN }], ref_video: OTHERS, voice: [{ audioId: MINE_UP }] } };
     expect(compare(input, JSON.parse(JSON.stringify(input)))).toEqual([]);
     expect(compare({}, {})).toEqual([]);
   });
 
-  test('id 의 대소문자는 가리지 않는다 — 저장하면 소문자가 된다', () => {
-    expect(compare({ referenceImages: [{ imageId: MINE_UP.toUpperCase() }] }, { referenceImages: [{ imageId: MINE_UP }] })).toEqual([]);
+  test('id 의 대소문자는 가리지 않는다 — 어느 쪽으로 적든 조회가 같은 문서를 찾는다', () => {
+    expect(compare({ additionalParams: { start_image: [{ imageId: MINE_UP.toUpperCase() }] } }, { additionalParams: { start_image: [{ imageId: MINE_UP }] } })).toEqual([]);
   });
 
   test('보낸 값에서만 읽히는 것 · 저장될 값에서만 읽히는 것을 모두 돌려준다', () => {
     expect(pairs(compare({ start_image: [{ imageId: MINE_UP }] }, {}))).toEqual([`start_image:image:${MINE_UP}`]);
-    expect(pairs(compare({ referenceImages: { imageId: MINE_UP } }, { referenceImages: [{ imageId: MINE_UP }] }))).toEqual([`referenceImages:image:${MINE_UP}`]);
+    expect(pairs(compare({}, { start_image: [{ imageId: MINE_UP }] }))).toEqual([`start_image:image:${MINE_UP}`]);
     expect(pairs(compare({ additionalParams: { voice: MINE_UP } }, { additionalParams: { voice: MINE_GEN } })))
       .toEqual([`voice:audio:${MINE_UP}`, `voice:audio:${MINE_GEN}`]);
   });
 
   test('같은 id 라도 종류가 다르면 다른 첨부다 — 종류마다 찾는 문서가 다르다', () => {
-    // 보낸 값에서는 영상 칸의 id 로, 저장될 값에서는 참조 이미지의 id 로 읽힌다
-    const sent = { ref_video: [{ videoId: MINE_UP }], referenceImages: { imageId: MINE_UP } };
-    const stored = { referenceImages: [{ imageId: MINE_UP }] };
-    expect(pairs(compare(sent, stored))).toEqual([`ref_video:video:${MINE_UP}`, `referenceImages:image:${MINE_UP}`]);
+    // 보낸 값에서는 영상 칸의 id 로, 저장될 값에서는 오디오 칸의 id 로 읽힌다
+    const sent = { ref_video: [{ videoId: MINE_UP }] };
+    const stored = { voice: [{ audioId: MINE_UP }] };
+    expect(pairs(compare(sent, stored))).toEqual([`ref_video:video:${MINE_UP}`, `voice:audio:${MINE_UP}`]);
   });
 
-  // 읽히는 그대로 견준다 — 읽는 쪽 · 칸 · 순서 · 개수. 모음으로 줄여 견주면 아래 넷이 모두 "같다"가 된다
-  const sides = (refs) => refs.map(({ reader, field, id, side }) => `${reader}:${field}:${id}:${side}`);
+  // 읽히는 그대로 견준다 — 칸 · 순서 · 개수. 모음으로 줄여 견주면 아래 셋이 모두 "같다"가 된다
+  const sides = (refs) => refs.map(({ field, id, side }) => `${field}:${id}:${side}`);
   const TWO_IMAGES = { additionalInputFields: [{ name: 'start_image', type: 'image' }, { name: 'end_image', type: 'image' }] };
 
   test('한 칸에서 읽히는 순서가 다르면 다르다 — 첫 번째 것만 쓰는 쪽이 있다', () => {
     const differ = compare({ additionalParams: { start_image: [MINE_UP, MINE_GEN] } }, { additionalParams: { start_image: [MINE_GEN, MINE_UP] } });
     expect(sides(differ)).toEqual([
-      `field:start_image:${MINE_UP}:sent`, `field:start_image:${MINE_GEN}:sent`,
-      `field:start_image:${MINE_GEN}:stored`, `field:start_image:${MINE_UP}:stored`,
+      `start_image:${MINE_UP}:sent`, `start_image:${MINE_GEN}:sent`,
+      `start_image:${MINE_GEN}:stored`, `start_image:${MINE_UP}:stored`,
     ]);
   });
 
   test('한 칸에서 읽히는 개수가 다르면 다르다 — 같은 것이 한 번 더 읽혀도', () => {
     const once = { additionalParams: { start_image: [MINE_UP] } };
     const twice = { additionalParams: { start_image: [MINE_UP, MINE_UP] } };
-    expect(sides(compare(once, twice))).toEqual([`field:start_image:${MINE_UP}:sent`, `field:start_image:${MINE_UP}:stored`, `field:start_image:${MINE_UP}:stored`]);
+    expect(sides(compare(once, twice))).toEqual([`start_image:${MINE_UP}:sent`, `start_image:${MINE_UP}:stored`, `start_image:${MINE_UP}:stored`]);
     expect(compare(twice, once)).toHaveLength(3);
     expect(compare(twice, JSON.parse(JSON.stringify(twice)))).toEqual([]);
   });
@@ -333,24 +336,22 @@ describe('findStoredAttachmentMismatch — 보낸 값과 저장될 값에서 읽
     const sent = { additionalParams: { start_image: [MINE_UP, MINE_GEN] } };
     const stored = { additionalParams: { start_image: [MINE_UP], end_image: [MINE_GEN] } };
     expect(sides(compare(sent, stored, TWO_IMAGES))).toEqual([
-      `field:start_image:${MINE_UP}:sent`, `field:start_image:${MINE_GEN}:sent`, `field:start_image:${MINE_UP}:stored`,
-      `field:end_image:${MINE_GEN}:stored`,
+      `start_image:${MINE_UP}:sent`, `start_image:${MINE_GEN}:sent`, `start_image:${MINE_UP}:stored`,
+      `end_image:${MINE_GEN}:stored`,
     ]);
     // 같은 이미지가 두 칸에 있다가 한 칸에서 사라진 것도 같다 — 남은 칸에 같은 id 가 있어도 가려지지 않는다
     const both = { end_image: MINE_UP, additionalParams: { start_image: MINE_UP } };
-    expect(sides(compare(both, { additionalParams: { start_image: MINE_UP } }, TWO_IMAGES))).toEqual([`field:end_image:${MINE_UP}:sent`]);
+    expect(sides(compare(both, { additionalParams: { start_image: MINE_UP } }, TWO_IMAGES))).toEqual([`end_image:${MINE_UP}:sent`]);
   });
 
-  test('참조 이미지로 읽히는 것과 작업판 칸으로 읽히는 것은 따로 견준다 — 칸 이름이 referenceImages 여도', () => {
+  test('이름이 referenceImages 인 칸도 다른 칸과 같게 견준다 — 그 이름을 따로 읽는 쪽이 없다', () => {
     const wb = { additionalInputFields: [{ name: 'referenceImages', type: 'image' }] };
-    // 보낸 값: 칸으로 한 번. 저장될 값: 참조 이미지로 한 번 + 칸으로 한 번
-    const sent = { referenceImages: { imageId: MINE_UP }, additionalParams: { referenceImages: { imageId: MINE_UP } } };
-    const stored = { referenceImages: [{ imageId: MINE_UP }], additionalParams: { referenceImages: { imageId: MINE_UP } } };
-    expect(sides(compare(sent, stored, wb))).toEqual([`reference:referenceImages:${MINE_UP}:stored`]);
-    // 읽는 쪽이 바뀌기만 해도 다르다 (개수는 같다)
-    const asField = { additionalParams: { referenceImages: [{ imageId: MINE_UP }] } };
-    const asReference = { referenceImages: [{ imageId: MINE_UP }], additionalParams: { referenceImages: [] } };
-    expect(sides(compare(asField, asReference, wb))).toEqual([`field:referenceImages:${MINE_UP}:sent`, `reference:referenceImages:${MINE_UP}:stored`]);
+    const viaField = { additionalParams: { referenceImages: [{ imageId: MINE_UP }] } };
+    expect(compare(viaField, JSON.parse(JSON.stringify(viaField)), wb)).toEqual([]);
+    expect(sides(compare(viaField, { additionalParams: { referenceImages: [{ imageId: MINE_GEN }] } }, wb)))
+      .toEqual([`referenceImages:${MINE_UP}:sent`, `referenceImages:${MINE_GEN}:stored`]);
+    // 판에 그 이름의 칸이 없으면 최상위의 값은 첨부로 읽히지 않는다 — 견줄 것이 없다 (그런 입력은 견주기 전에 없어진 입력으로 걸러진다)
+    expect(compare({ referenceImages: [{ imageId: MINE_UP }] }, { referenceImages: [] })).toEqual([]);
   });
 
   test('이름이 같은 칸이 종류만 달라도 종류마다 따로 견준다 — 종류마다 찾는 문서가 다르다', () => {
@@ -366,7 +367,7 @@ describe('findStoredAttachmentMismatch — 보낸 값과 저장될 값에서 읽
 
   test('입력이 없어도 던지지 않는다', () => {
     expect(compare(undefined, undefined)).toEqual([]);
-    expect(compare(null, { referenceImages: [{ imageId: MINE_UP }] })).toHaveLength(1);
+    expect(compare(null, { start_image: [{ imageId: MINE_UP }] })).toHaveLength(1);
     expect(findStoredAttachmentMismatch({ workboard: null, inputData: {}, storedInputData: {} })).toEqual([]);
   });
 
@@ -374,7 +375,7 @@ describe('findStoredAttachmentMismatch — 보낸 값과 저장될 값에서 읽
     const log = jest.spyOn(console, 'log').mockImplementation(() => {});
     try {
       findStoredAttachmentMismatch({ workboard, inputData: {}, storedInputData: {}, label: 'shape-check' });
-      findStoredAttachmentMismatch({ workboard, inputData: { start_image: MINE_UP }, storedInputData: { referenceImages: [{ imageId: OTHERS }] }, label: 'shape-check' });
+      findStoredAttachmentMismatch({ workboard, inputData: { start_image: MINE_UP }, storedInputData: { start_image: OTHERS }, label: 'shape-check' });
       const lines = log.mock.calls.map((args) => args.join(' ')).filter((line) => line.includes('shape-check'));
       expect(lines).toHaveLength(2);
       expect(lines[0]).toMatch(/sent=0 stored=0 differ=0/);
@@ -387,6 +388,86 @@ describe('findStoredAttachmentMismatch — 보낸 값과 저장될 값에서 읽
     } finally {
       log.mockRestore();
     }
+  });
+});
+
+// 작업 입력 최상위의 참조 이미지 칸은 v5 에서 없앴다 (#1422). 받는 값은 셋(칸이 없다 · null · 빈 목록)이고, 그 밖의 값이 실린 입력은 받지 않는다
+describe('없어진 입력 — 작업 입력 최상위의 참조 이미지', () => {
+  const X = '1'.repeat(24);
+
+  test.each([
+    ['칸이 없다', {}],
+    ['undefined', { referenceImages: undefined }],
+    ['null', { referenceImages: null }],
+    ['빈 목록', { referenceImages: [] }],
+    ['입력이 없다(null)', null],
+    ['입력이 없다(undefined)', undefined],
+    ['다른 칸에 같은 이름 — 작업판 칸의 값이다', { additionalParams: { referenceImages: [{ imageId: X }] } }],
+  ])('받는다 — %s', (name, inputData) => {
+    expect(carriesRetiredReferenceInput(inputData)).toBe(false);
+  });
+
+  test.each([
+    ['정해 둔 꼴', [{ imageId: X }]],
+    ['목록이 아닌 객체', { imageId: X }],
+    ['글', X],
+    ['빈 글', ''],
+    ['0', 0],
+    ['false', false],
+    ['true', true],
+    ['빈 객체', {}],
+    ['빈 항목이 든 목록', [null]],
+    ['빈 객체가 든 목록', [{}]],
+    ['빈 목록이 든 목록', [[]]],
+    ['읽을 id 가 없는 목록', [{ id: X }, { videoId: X }]],
+  ])('받지 않는다 — %s', (name, value) => {
+    expect(carriesRetiredReferenceInput({ referenceImages: value })).toBe(true);
+    // 다른 칸이 무엇이든 같다
+    expect(carriesRetiredReferenceInput({ prompt: 'p', additionalParams: { start_image: [X] }, referenceImages: value })).toBe(true);
+  });
+
+  test('단계 입력 — 판에 그 이름의 칸이 있으면 그 칸의 값이고, 없으면 없어진 입력이다', () => {
+    const named = { additionalInputFields: [{ name: 'start_image', type: 'image' }, { name: 'referenceImages', type: 'image' }] };
+    const value = { referenceImages: [{ imageId: X }], prompt: 'p' };
+    expect(stepCarriesRetiredReferenceInput(named, value)).toBe(false);
+    expect(stepCarriesRetiredReferenceInput(workboard, value)).toBe(true);
+    expect(stepCarriesRetiredReferenceInput({ additionalInputFields: [] }, value)).toBe(true);
+    expect(stepCarriesRetiredReferenceInput(null, value)).toBe(true);
+    // 값이 없으면 어느 판이든 받는다
+    for (const empty of [{}, { referenceImages: [] }, { referenceImages: null }, null]) {
+      expect(stepCarriesRetiredReferenceInput(workboard, empty)).toBe(false);
+      expect(stepCarriesRetiredReferenceInput(named, empty)).toBe(false);
+    }
+  });
+
+  // 화면의 파이프라인 편집기가 같은 규칙으로 그 값을 폼에서 뺀다 — 두 쪽이 같은 사례 표를 읽는다
+  // (frontend/src/utils/retiredReferenceInput.test.js). 표를 고치면 양쪽 테스트가 함께 본다
+  describe('단계 입력의 사례 표 — 화면과 함께 읽는다', () => {
+    const cases = require('./fixtures/retiredStepInputCases.json');
+
+    test('표의 크기 — 사례가 빠지지 않게', () => {
+      expect({ rows: cases.length, carries: cases.filter((row) => row.carries).length }).toEqual({ rows: 17, carries: 11 });
+      expect(new Set(cases.map((row) => row.name)).size).toBe(cases.length);
+    });
+
+    test.each(cases.map((row) => [row.name, row]))('%s', (name, row) => {
+      expect(stepCarriesRetiredReferenceInput({ additionalInputFields: row.fields }, row.inputs)).toBe(row.carries);
+    });
+  });
+
+  test('거절은 정해 둔 오류 종류이고, 문구는 고정된 안내 하나다 — 대신 쓸 자리를 알린다', () => {
+    const error = new RetiredInputError();
+    expect(error).toBeInstanceOf(Error);
+    expect(error.name).toBe('RetiredInputError');
+    expect(error.status).toBe(400);
+    expect(error.message).toBe(RETIRED_REFERENCE_INPUT_GUIDE);
+    // 무엇이 없어졌는지 · 대신 어디에 넣는지 · 칸 이름을 어디서 읽는지 · 칸이 없는 판은 누가 고치는지
+    for (const part of ['referenceImages', 'additionalParams', 'imageId', 'GET /api/workboards/:id', 'additionalInputFields', '관리자']) {
+      expect(`${part}: ${RETIRED_REFERENCE_INPUT_GUIDE.includes(part)}`).toBe(`${part}: true`);
+    }
+    // 인자를 받지 않는다 — 받은 값이나 판의 칸 이름이 문구에 실리지 않는다
+    expect(RetiredInputError.length).toBe(0);
+    expect(new RetiredInputError('남의-값').message).toBe(RETIRED_REFERENCE_INPUT_GUIDE);
   });
 });
 

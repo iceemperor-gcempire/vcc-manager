@@ -6,10 +6,14 @@
  * (동작은 queueAttachmentOwners.test.js 의 "값이 어느 길을 지나든"이 본다).
  *
  * 그 위에, 확인한 것과 읽는 것이 어긋나는 일을 줄이는 구조 둘을 src/services/attachmentOwnership.js 한 곳에 둔다:
- *   - 조회는 하나다 — 생성 작업의 첨부로 적힌 id 로 미디어 문서를 찾는 일(읽기 · 참조 기록 쓰기 · 거두기)은 그 파일의 함수로만 한다
+ *   - 조회는 하나다 — 생성 작업의 첨부로 적힌 id 로 미디어 문서를 찾는 일(읽기 · 옛 참조 기록 거두기)은 그 파일의 함수로만 한다
  *   - 값은 하나다 — 생성 요청 안에서 검사와 대기열에 넘기는 값이 같은 객체이고, 대기열에 넣는 자리는 스키마가 꼴을 바꾸는 입력을
- *     받지 않는다 (저장될 꼴에서 읽히는 첨부를 보낸 값과 견준다 — 읽는 쪽 · 칸 · 순서 · 개수까지).
+ *     받지 않는다 (저장될 꼴에서 읽히는 첨부를 보낸 값과 견준다 — 칸 · 종류 · 순서 · 개수까지).
  *     이 견줌은 대기열의 JSON 과 다시 읽어 온 문서까지 본뜨지 않는다 — 그 값들이 같다는 보장이 아니다
+ *
+ * 첨부는 작업판의 첨부 칸에서 읽는다. 작업 입력 최상위의 참조 이미지 칸은 v5 에서 없앤 입력이고, 그 칸에 값이 실렸는지의 판정도
+ * 그 파일 하나에 있다. 작업을 받거나 돌리는 다섯 자리(생성 요청 · 재시도 · 파이프라인과 작업 절차의 생성 단계 · 대기열 입구 · 워커)가
+ * 그 판정을 지나고, 아래 "없어진 입력" 묶음이 자리와 순서를 적어 둔다
  *
  * 범위는 **생성 작업의 첨부**다. 그 밖에 있는 것은 아래에 이름으로 적혀 있다:
  *   - 받은 값을 정해 둔 꼴로 다듬는 곳 — src 안에는 둘(채팅 도구 · 작업 절차의 실행 입력)이다. MCP 서버도 다듬지만 이 검사는 src 만 읽는다.
@@ -83,17 +87,15 @@ describe('작업 입력의 첨부 값에서 id 를 읽는 코드는 한 곳에�
     }
   });
 
-  test('옛 참조 이미지 칸(referenceImages)을 말하는 파일은 정해져 있다 — id 는 referenceImageIdsOf 로만 꺼낸다', () => {
+  // 없어진 입력의 칸 이름이 소스에 나오는 파일 — 요청에서 받는 파일 · 작업 입력에 싣는 파일 · 워커가 여기 없다
+  test('없어진 입력의 칸 이름(referenceImages)을 말하는 파일은 정해져 있다 — 옛 기록의 id 는 referenceImageIdsOf 로만 꺼낸다', () => {
     expect(filesWith(/\breferenceImages\b/, { models: true })).toEqual([
       'src/constants/fieldRoles.js',                  // 옛 칸 이름 → 역할 표
       'src/migrations/backfillCustomFieldRoles.js',   // 옛 판 설정을 입력 칸으로 옮긴다 — 작업 입력을 읽지 않는다
-      'src/models/ImageGenerationJob.js',             // 스키마
-      HOME,                                           // id 를 꺼내는 한 곳
-      REQUEST,                                        // 요청에서 받아 작업 입력에 싣는다 — 꺼내지 않는다
-      'src/services/pipelineRunService.js',           // 단계 입력에서 받아 작업 입력에 싣는다 — 꺼내지 않는다
-      WORKER,                                         // 주석 한 줄 — id 는 아래 함수로 꺼낸다
+      'src/models/ImageGenerationJob.js',             // 스키마 — 옛 작업 기록이 그 칸에 값을 갖고 있다
+      HOME,                                           // 그 칸에 값이 실렸는지의 판정, 옛 기록에서 id 를 꺼내는 한 곳
     ]);
-    expect(filesWith(/\breferenceImageIdsOf\(/)).toEqual([HOME, WORKER]);
+    expect(filesWith(/\breferenceImageIdsOf\(/)).toEqual([HOME]);
     // 그 칸의 안쪽을 직접 읽는 코드가 없다 — 항목 꺼내기 · 배열 함수 · 돌기 · 펼치기
     const INSIDE = new RegExp([
       /\breferenceImages\??\s*(?:\[|\.\s*(?:map|forEach|filter|find|some|every|reduce|flatMap|length|at|entries|values|slice)\b)/,
@@ -112,7 +114,7 @@ describe('작업 입력의 첨부 값에서 id 를 읽는 코드는 한 곳에�
       'const first = (inputData.referenceImages ?? [])[0];',
       'const all = [...inputData.referenceImages];',
     ]) expect(`${bad} → ${INSIDE.test(bad)}`).toBe(`${bad} → true`);
-    for (const fine of ['referenceImages: referenceImages || [],', 'referenceImages: inputData.referenceImages || [],', "referenceImages: '참조 이미지',"]) expect(INSIDE.test(fine)).toBe(false);
+    for (const fine of ["referenceImages: '참조 이미지',", 'referenceImages: [{', "const RETIRED_REFERENCE_KEY = 'referenceImages';"]) expect(INSIDE.test(fine)).toBe(false);
   });
 });
 
@@ -179,7 +181,7 @@ describe('값은 하나다 — 한 요청 안에서 검사와 대기열에 넘�
   // 첨부를 읽거나 넘기는 함수들. 한 파일에서 이 함수들을 부르는 자리는 아래에 적은 것이 전부여야 한다
   const READERS = [
     'attachmentIdsOf', 'attachmentEntriesOf', 'referenceImageIdsOf', 'collectAttachmentRefs', 'findUnusableAttachments', 'findStoredAttachmentMismatch',
-    'loadAttachmentDoc', 'findSilentVideoViolation', 'findOrientationViolation', 'recordReferenceImages', 'releaseReferenceImages', 'addImageGenerationJob',
+    'loadAttachmentDoc', 'findSilentVideoViolation', 'findOrientationViolation', 'releaseReferenceImages', 'addImageGenerationJob',
   ];
   const READER_CALL = new RegExp(`\\b(?:${READERS.join('|')})\\(`, 'g');
 
@@ -193,7 +195,6 @@ describe('값은 하나다 — 한 요청 안에서 검사와 대기열에 넘�
       'findSilentVideoViolation(wb, queued, attachmentOwners)',
       'findOrientationViolation(wb, queued, attachmentOwners)',
       'addImageGenerationJob(user._id, wb._id, queued, { attachmentOwnerIds: attachmentOwners })',
-      'recordReferenceImages({ inputData: queued, ownerIds: attachmentOwners, jobId: job._id })',
     ];
     for (const call of calls) expect(`${call} × ${countOf(source, call)}`).toBe(`${call} × 1`);
     // 다른 값(요청 본문 등)으로 부르는 자리가 없다
@@ -406,8 +407,125 @@ describe('조회는 하나다 — 미디어 문서에 닿는 파일은 정해져
   });
 });
 
-describe('참조 기록("이 작업이 참조함")은 한 곳에서 쓰고 거둔다', () => {
-  test('기록 칸을 말하는 파일은 정해져 있다 — 쓰는 곳은 attachmentOwnership 뿐이고, 미디어 라우트는 읽기만 한다', () => {
+// 작업 입력 최상위의 참조 이미지 칸은 v5 에서 없앤 입력이다 (#1422). 값이 실린 입력은 조용히 빼지 않고 받지 않는다 —
+// 이미지를 넣었다고 여긴 작업이 이미지 없이 도는 일이 없게. 판정은 HOME 의 함수 하나이고, 아래 다섯 자리가 그 판정을 지난다.
+// 동작은 자리마다의 테스트가 본다 (generationRequest · jobsAttachmentOwnership · pipelineProjectTags · queueAttachmentOwners · queueJobData)
+describe('없어진 입력(작업 입력 최상위의 참조 이미지) — 판정은 한 곳이고, 작업을 받거나 돌리는 자리가 그 판정을 지난다', () => {
+  const STEP = 'src/services/pipelineRunService.js';
+  const GATE = 'if (carriesRetiredReferenceInput(inputData)) throw new RetiredInputError();';
+  /** 그 글이 나오는 자리 — 없으면 어느 글인지 알리며 실패한다 */
+  const at = (source, needle, from = 0) => {
+    const index = source.indexOf(needle, from);
+    expect(`${needle} → ${index >= 0 ? '있다' : '없다'}`).toBe(`${needle} → 있다`);
+    return index;
+  };
+
+  test('판정을 부르는 줄은 파일마다 정해져 있다', () => {
+    const CALL = /\b(?:carriesRetiredReferenceInput|stepCarriesRetiredReferenceInput)\([^)]*\)/g;
+    const calls = Object.fromEntries(files
+      .filter((file) => rel(file) !== HOME)
+      .map((file) => [rel(file), read(file).match(CALL) || []])
+      .filter(([, found]) => found.length > 0));
+    expect(calls).toEqual({
+      [RETRY]: ['carriesRetiredReferenceInput(job.inputData)'],                                           // 재시도 — 저장된 입력
+      [REQUEST]: ['carriesRetiredReferenceInput(body)'],                                                  // 생성 요청 — 받은 본문 그대로
+      [STEP]: ['stepCarriesRetiredReferenceInput(workboard, inputData)'],                                 // 생성 단계 — 단계 입력
+      [WORKER]: ['carriesRetiredReferenceInput(inputData)', 'carriesRetiredReferenceInput(inputData)'],   // 워커 · 대기열 입구
+    });
+    // 받지 않을 때 내는 것은 고정된 안내 하나다 — 라우트 · 생성 요청은 그 글로 400 을, 단계 · 입구 · 워커는 정해 둔 오류 종류를 낸다
+    expect(filesWith(/\bRETIRED_REFERENCE_INPUT_GUIDE\b/)).toEqual([RETRY, HOME, REQUEST]);
+    expect(filesWith(/\bnew RetiredInputError\(/)).toEqual([STEP, WORKER]);
+  });
+
+  test('생성 요청 — 받은 본문을 보고, 작업 입력을 만들기 전 · 첨부를 확인하기 전에 답한다', () => {
+    const source = read(REQUEST);
+    expect(source).toMatch(/if \(carriesRetiredReferenceInput\(body\)\) \{\s*throw new GenerationRequestError\(400, RETIRED_REFERENCE_INPUT_GUIDE\);\s*\}/);
+    const gate = at(source, 'if (carriesRetiredReferenceInput(body)) {');
+    expect(at(source, "await loadWorkboard(user, workboardId, 'run')")).toBeLessThan(gate);
+    expect(gate).toBeLessThan(at(source, 'const queued = reverseUploadUrls({'));
+    expect(gate).toBeLessThan(at(source, 'findUnusableAttachments('));
+    expect(gate).toBeLessThan(at(source, 'addImageGenerationJob('));
+  });
+
+  test('재시도 — 재시도 횟수를 쓰기 전 · 판을 읽기 전 · 첨부를 확인하기 전에 답한다', () => {
+    const source = read(RETRY);
+    expect(source).toMatch(/if \(carriesRetiredReferenceInput\(job\.inputData\)\) \{\s*return res\.status\(400\)\.json\(\{ message: RETIRED_REFERENCE_INPUT_GUIDE \}\);\s*\}/);
+    const gate = at(source, 'if (carriesRetiredReferenceInput(job.inputData)) {');
+    expect(at(source, 'if (!job.canRetry()) {')).toBeLessThan(gate);
+    expect(gate).toBeLessThan(at(source, 'const retryWb = await Workboard.findById(job.workboardId).lean();'));
+    expect(gate).toBeLessThan(at(source, 'workboard: retryWb, inputData: job.inputData || {}, ownerIds: retryOwners'));
+    expect(gate).toBeLessThan(at(source, 'await job.incrementRetry();'));
+    expect(countOf(source, 'job.incrementRetry()')).toBe(1);
+  });
+
+  // 실행 루프가 단계 입력을 만든 뒤, 생성 단계의 가지에서 본다 (글 단계는 이 판정을 지나지 않는다). 프롬프트를 늘려 쓰는
+  // 모델 호출보다 먼저다 — 멈출 단계에 모델을 부르지 않는다. 단계 실행 함수를 부르는 자리는 그 루프 하나다
+  test('생성 단계 — 실행 루프가 단계 입력을 만든 뒤, 프롬프트를 늘려 쓰기 전 · 단계 실행을 부르기 전에 본다', () => {
+    const source = read(STEP);
+    const gate = at(source, 'if (stepCarriesRetiredReferenceInput(workboard, inputData)) throw new RetiredInputError();');
+    expect(at(source, 'inputData = ctx.resolveStepInput({ workboard, definitionStep, stepIndex: i, previousWorkboard, prevOutput });')).toBeLessThan(gate);
+    expect(at(source, 'inputData = buildStepInput(workboard, autoInject ? prevOutput : null, definitionStep.inputs, i, run.initialPrompt);')).toBeLessThan(gate);
+    expect(at(source, 'stepResult = await runTextStep(run.userId, run, workboard, definitionStep, inputData, ctx);')).toBeLessThan(gate);
+    expect(gate).toBeLessThan(at(source, 'if (isPromptEnhanceOn(definitionStep)) {'));
+    expect(gate).toBeLessThan(at(source, 'const enh = await enhanceStepPrompt({'));
+    expect(gate).toBeLessThan(at(source, 'stepResult = await runImageStep(run.userId, run, workboard, inputData, ctx);'));
+    expect(countOf(source, 'await enhanceStepPrompt(')).toBe(1);
+    expect(countOf(source, 'await runImageStep(')).toBe(1);
+    // 단계 실행 함수는 작업 입력에 그 칸을 싣지 않는다 — 만드는 최상위 칸은 이것이 전부다
+    const body = source.slice(at(source, 'async function runImageStep(userId, run, workboard, inputData, ctx = {}) {'), at(source, '// 실행을 멈추고 기록을 닫는다'));
+    const jobInput = body.slice(at(body, 'const jobInput = {'), at(body, '\n  };'));
+    expect(jobInput.match(/^    (\w+)[:,]/gm).map((line) => line.trim().replace(/[:,]$/, ''))).toEqual([
+      'prompt', 'negativePrompt', 'referenceImageMethod', 'stylePreset', 'upscaleMethod', 'additionalParams', 'seed', 'randomSeed', 'tags',
+    ]);
+  });
+
+  test('대기열 입구 — 판을 판정한 뒤, 첨부를 확인하기 전 · 작업 기록을 만들기 전 · 대기열에 넣기 전에 본다', () => {
+    const source = read(WORKER);
+    expect(countOf(source, GATE)).toBe(2);
+    const entrance = at(source, 'const addImageGenerationJob = async (userId, workboardId, inputData, marker = {}) => {');
+    const gate = at(source, GATE, entrance);
+    expect(at(source, 'await loadWorkboardForQueue(workboardId);', entrance)).toBeLessThan(gate);
+    expect(gate).toBeLessThan(at(source, "findUnusableAttachments({ workboard, inputData, ownerIds: attachmentOwners, label: 'enqueue' })"));
+    expect(gate).toBeLessThan(at(source, "require('./historyService').storedFormOf(ImageGenerationJob,"));
+    expect(gate).toBeLessThan(at(source, "await require('./historyService').create(ImageGenerationJob, {"));
+    expect(gate).toBeLessThan(at(source, "imageGenerationQueue.add('generateImage'"));
+  });
+
+  // 그 칸을 없애기 전에 대기열에 들어간 작업 — 시작 승인을 받은 뒤(취소 · 삭제된 작업은 실패로 만들지 않는다), 서버 문서를 읽기 전 · 처리기를 부르기 전
+  test('워커 — 시작 승인 뒤, 서버 문서를 읽기 전 · 처리기를 부르기 전에 본다', () => {
+    const source = read(WORKER);
+    const worker = at(source, 'const processImageGeneration = async (job) => {');
+    const gate = at(source, GATE, worker);
+    expect(gate).toBeLessThan(at(source, 'const addImageGenerationJob = async ('));
+    expect(at(source, 'const start = await claimStart(jobId);', worker)).toBeLessThan(gate);
+    expect(gate).toBeLessThan(at(source, 'await resolveJobConnection(queued)', worker));
+    expect(gate).toBeLessThan(at(source, 'const handler = SERVICE_MAP[key];', worker));
+    expect(gate).toBeLessThan(at(source, 'await handler({ workboardData, inputData, job, jobId, signal: aborter.signal, attachmentOwners })', worker));
+  });
+
+  test('워커가 작업 입력에서 첨부 id 를 읽는 자리는 넷이고, 모두 판의 칸으로 읽는다', () => {
+    const source = read(WORKER);
+    expect(source.match(/\battachmentIdsOf\([^)]*\)/g)).toEqual([
+      'attachmentIdsOf(inputData, field)', 'attachmentIdsOf(inputData, field)', 'attachmentIdsOf(inputData, field)', 'attachmentIdsOf(inputData, field)',
+    ]);
+    expect(source).not.toMatch(/\b(?:attachmentEntriesOf|attachmentIdOf|collectAttachmentRefs)\(/);
+  });
+
+  test('안내와 오류 종류는 고정된 글이다 — 받은 값 · 판의 칸 이름을 싣는 자리가 없다', () => {
+    const source = read(HOME);
+    const start = at(source, 'const RETIRED_REFERENCE_INPUT_GUIDE = ');
+    const text = source.slice(start, source.indexOf(';\n', start));
+    // 따옴표 글을 + 로 이은 것뿐이다 — 끼워 넣는 자리(템플릿)도, 다른 이름도 없다
+    expect(text).not.toMatch(/[`$]/);
+    expect(text.replace(/'(?:[^'\\]|\\.)*'/g, "''").replace(/\s+/g, ' ')).toBe("const RETIRED_REFERENCE_INPUT_GUIDE = '' + '' + ''");
+    expect(source).toMatch(/class RetiredInputError extends Error \{\s*constructor\(\) \{\s*super\(RETIRED_REFERENCE_INPUT_GUIDE\);/);
+  });
+});
+
+// 참조 기록은 없어진 입력으로 이미지를 넣은 옛 작업이 업로드 이미지에 적어 둔 것이다. 미디어 라우트가 읽고(쓰이는 이미지의 삭제를 막는다),
+// 작업을 지울 때 거둔다
+describe('참조 기록("이 작업이 참조함")은 한 곳에서 거둔다', () => {
+  test('기록 칸을 말하는 파일은 정해져 있다 — 고쳐 쓰는 곳은 attachmentOwnership 뿐이고, 미디어 라우트는 읽기만 한다', () => {
     expect(filesWith(/\breferencedBy\b/)).toEqual(['src/routes/images.js', HOME]);
     expect(filesWith(/\bisReferenced\s*:|['"`$.]isReferenced\b/)).toEqual(['src/routes/images.js', HOME]);
     const WRITE = /\$(?:push|pull|pullAll|addToSet|set|unset)\s*:\s*\{[^}]*\b(?:referencedBy|isReferenced)\b|\b(?:referencedBy|isReferenced)\s*=[^=]|\breferencedBy\.(?:push|pull|splice|remove|addToSet)\(/;
@@ -422,21 +540,27 @@ describe('참조 기록("이 작업이 참조함")은 한 곳에서 쓰고 거�
     for (const fine of ['if (image.isReferenced) {', "const SELECT = '_id path tags jobId isReferenced referencedBy';", 'if (doc.isReferenced === true) {']) expect(WRITE.test(fine)).toBe(false);
   });
 
-  test('적는 자리는 생성 요청 한 곳, 거두는 자리는 작업 삭제 한 곳이다', () => {
-    expect(filesWith(/\brecordReferenceImages\(/)).toEqual([HOME, REQUEST]);
-    expect(filesWith(/\breleaseReferenceImages\(/)).toEqual([HOME, DELETION]);
+  // 기록을 더하는 꼴 — 목록에 넣기, 표시 켜기, 모델에 남아 있는 옛 메서드 부르기
+  test('기록을 더하는 코드가 소스에 있는 파일 = 0', () => {
+    const ADD = /\$(?:push|addToSet)\s*:\s*\{[^}]*\breferencedBy\b|\breferencedBy\.(?:push|addToSet|unshift)\(|\bisReferenced\s*(?::|=)\s*true\b/;
+    expect(filesWith(ADD)).toEqual([]);
+    expect(filesWith(/\.addReference\(/, { models: true })).toEqual([]);
+    for (const bad of [
+      'await UploadedImage.updateOne({ _id: doc._id }, { $push: { referencedBy: { jobId } }, $set: { isReferenced: true } });',
+      'await M.updateOne({ _id }, { $addToSet: { referencedBy: { jobId } } });',
+      'image.referencedBy.push({ jobId });',
+      'image.isReferenced = true;',
+      'await M.updateOne({ _id }, { $set: { isReferenced: true } });',
+    ]) expect(`${bad} → ${ADD.test(bad)}`).toBe(`${bad} → true`);
+    for (const fine of [
+      "await UploadedImage.updateOne({ _id: id, 'referencedBy.jobId': job._id }, { $pull: { referencedBy: { jobId: job._id } } });",
+      'await UploadedImage.updateOne({ _id: id, referencedBy: { $size: 0 } }, { $set: { isReferenced: false } });',
+      'if (image.isReferenced) {',
+    ]) expect(`${fine} → ${ADD.test(fine)}`).toBe(`${fine} → false`);
   });
 
-  test('적을 때 — 확인 · 워커와 같은 조회가 준 문서에만 적는다', () => {
-    const source = read(HOME);
-    const start = source.indexOf('async function recordReferenceImages(');
-    const body = source.slice(start, source.indexOf('\nasync function ', start + 1));
-    expect(start).toBeGreaterThan(0);
-    expect(body).toMatch(/const doc = await loadAttachmentDoc\('image', id, ownerIds\);/);
-    // 고칠 문서는 조회가 준 그 문서의 id 로 가리킨다 — 입력의 id 로 가리키지 않는다
-    expect(body).toMatch(/UploadedImage\.updateOne\(\{ _id: doc\._id \},/);
-    expect(body).not.toMatch(/\{ _id: id\b/);
-    expect(body).not.toMatch(/findByIdAndUpdate\(|findOneAndUpdate\(|updateMany\(/);
+  test('거두는 자리는 작업 삭제 한 곳이다', () => {
+    expect(filesWith(/\breleaseReferenceImages\(/)).toEqual([HOME, DELETION]);
   });
 
   test('거둘 때 — 이 작업의 기록이 적힌 문서에만 손댄다', () => {
