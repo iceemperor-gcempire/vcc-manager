@@ -47,6 +47,7 @@ import WorkflowImportDialog from '../components/admin/WorkflowImportDialog';
 import { copyToClipboard } from '../utils/clipboard';
 import { invalidateWorkboardQueries } from '../utils/queryInvalidation';
 import { workboardRunPath } from '../utils/workboardFavorites';
+import { workboardCreatorText } from '../utils/workboardResponseText';
 import { useWorkboardFavorites } from '../hooks/useWorkboardFavorites';
 import { usePersistedState } from '../hooks/usePersistedState';
 import { MONO } from '../theme';
@@ -68,8 +69,9 @@ function selectWorkboard(workboard, projectId, navigate) {
   navigate(workboardRunPath(workboard, projectId));
 }
 
-function WorkboardDetailDialog({ workboard, open, onClose, onSelect }) {
+export function WorkboardDetailDialog({ workboard, open, onClose, onSelect }) {
   if (!workboard) return null;
+  const creatorText = workboardCreatorText(workboard);
   const copyId = async () => {
     try { await copyToClipboard(workboard._id); toast.success('작업판 ID를 복사했습니다.'); }
     catch { toast.error('작업판 ID 복사에 실패했습니다.'); }
@@ -90,7 +92,10 @@ function WorkboardDetailDialog({ workboard, open, onClose, onSelect }) {
           <IconButton aria-label="복사" size="small" onClick={copyId}><ContentCopy fontSize="inherit" /></IconButton>
         </Box>
         <Typography variant="caption" color="text.secondary" display="block">서버: {workboard.serverId?.name || '미설정'}</Typography>
-        <Typography variant="caption" color="text.secondary" display="block">생성자: {workboard.createdBy?.nickname || '알 수 없음'}</Typography>
+        {/* 만든 사람은 관리자가 받는 목록에만 실린다 (#1437) — 실리지 않은 응답에는 줄을 그리지 않는다 */}
+        {creatorText !== null && (
+          <Typography variant="caption" color="text.secondary" display="block">생성자: {creatorText}</Typography>
+        )}
         <Typography variant="caption" color="text.secondary" display="block">버전: v{workboard.version || 1}</Typography>
         {workboard.createdAt && (
           <Typography variant="caption" color="text.secondary" display="block">생성일: {new Date(workboard.createdAt).toLocaleDateString()}</Typography>

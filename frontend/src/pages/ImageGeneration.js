@@ -60,6 +60,7 @@ import AudioSelectDialog from '../components/common/AudioSelectDialog';
 import PromptGeneratorDialog from '../components/PromptGeneratorDialog';
 import { MONO } from '../theme';
 import { isPromptHidden } from '../utils/promptVisibility';
+import { workboardServerText } from '../utils/workboardResponseText';
 import { restorableAdditionalParams, readContinueJobData, clearContinueJobData } from '../utils/continueJob';
 import { BRAND_GRADIENTS } from '../utils/brandGradients';
 import config from '../config';
@@ -1180,9 +1181,8 @@ function ImageGeneration() {
     );
   }
 
-  // 서버 표시용 host — serverUrl 이 비정상이어도 렌더가 죽지 않게 가드
-  let serverHost = '-';
-  try { serverHost = new URL(workboardData?.serverUrl || '').host; } catch (_) { serverHost = workboardData?.serverUrl || '-'; }
+  // 서버 표시 — 응답에 서버 주소 칸이 실려 있으면(관리자) 그 host 를, 실려 있지 않으면 서버의 이름을 적는다 (#1437)
+  const serverText = workboardServerText(workboardData);
 
   return (
     <Container maxWidth="lg" sx={{ mt: 4, mb: 8 }}>
@@ -1225,7 +1225,7 @@ function ImageGeneration() {
               <ContentCopy fontSize="inherit" />
             </IconButton>
             <Typography variant="caption" sx={{ color: 'text.tertiary' }}>
-              {serverHost} · v{workboardData?.version || 1} · 사용횟수 {workboardData?.usageCount || 0}회
+              {serverText.text} · v{workboardData?.version || 1} · 사용횟수 {workboardData?.usageCount || 0}회
             </Typography>
           </Box>
         </Box>
@@ -1502,7 +1502,7 @@ function ImageGeneration() {
 
               <Box sx={{ mt: 2, mb: 3.5, display: 'flex', flexDirection: 'column', gap: 1.5 }}>
                 {[
-                  ['서버', serverHost, true],
+                  ['서버', serverText.text, serverText.isAddress],
                   ['버전', `v${workboardData?.version || 1}`, false],
                   ['사용횟수', `${workboardData?.usageCount || 0}회`, false],
                   ['대기 큐', queueStatsText, false],

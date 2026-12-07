@@ -182,14 +182,19 @@ describe('서버 · 프롬프트 가이드 목록의 조회 조건', () => {
     expect(Server.find).toHaveBeenCalledWith({ serverType: 'ComfyUI', isActive: true });
   });
 
-  test('프롬프트 가이드의 본문 길이도 목록과 같은 조건으로 센다', async () => {
+  test('프롬프트 가이드의 본문 길이도 목록과 같은 조건으로 센다 — 본문 길이는 관리자의 목록에만 싣는다 (#1437)', async () => {
+    // 관리자가 아니면 켜진 가이드의 표시만 읽는다 — 본문 길이를 세지 않는다
     await request(app).get('/api/prompt-guides');
     expect(PromptGuide.find.mock.calls[0][0]).toEqual({ isActive: true });
-    expect(PromptGuide.aggregate.mock.calls[0][0][0]).toEqual({ $match: { isActive: true } });
+    expect(PromptGuide.aggregate).not.toHaveBeenCalled();
 
     mockCurrentUser = admin;
+    await request(app).get('/api/prompt-guides');
+    expect(PromptGuide.find.mock.calls[1][0]).toEqual({ isActive: true });
+    expect(PromptGuide.aggregate.mock.calls[0][0][0]).toEqual({ $match: { isActive: true } });
+
     await request(app).get('/api/prompt-guides').query({ includeInactive: 'true' });
-    expect(PromptGuide.find.mock.calls[1][0]).toEqual({});
+    expect(PromptGuide.find.mock.calls[2][0]).toEqual({});
     expect(PromptGuide.aggregate.mock.calls[1][0][0]).toEqual({ $match: {} });
   });
 });

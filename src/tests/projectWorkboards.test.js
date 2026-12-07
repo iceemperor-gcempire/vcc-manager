@@ -220,6 +220,26 @@ describe('GET /api/projects/:id/workboards — 이미 걸린 판을 알아본다
     expect(res.body.data.workboards.map((wb) => Object.keys(wb).sort())).toEqual([listed, listed]);
   });
 
+  // 싣는 것은 카드 꼴이다 (#1437) — 조회가 고른 칸에 기대지 않는다. 관리자에게도 같다 (관리 화면이 읽는 응답이 아니다)
+  test.each([['프로젝트 주인', owner], ['관리자', admin]])('%s — 조회가 더 넓게 읽혀도 카드 꼴에 적힌 칸만 싣는다', async (_name, user) => {
+    mockCurrentUser = user;
+    project.workboardIds = [ID.open];
+    const wide = board(ID.open, {
+      workflowData: '{"n":1}', serverUrl: 'http://comfy.invalid', llmExtraParams: { a: 1 }, createdBy: { email: 'maker@example.com' },
+      serverId: { _id: 'srv-1', name: '서버', serverType: 'ComfyUI', serverUrl: 'http://comfy.invalid', isActive: true },
+    });
+    Workboard.find.mockImplementation(() => chain([wide]));
+    const res = await list();
+    expect(res.body.data.workboards).toEqual([{
+      _id: ID.open, name: `판 ${ID.open.slice(-1)}`, description: '', workboardType: 'image', outputFormat: 'image', isActive: true,
+      serverId: { _id: 'srv-1', name: '서버', serverType: 'ComfyUI' }, additionalInputFields: [],
+    }]);
+    const body = JSON.stringify(res.body);
+    for (const hiddenText of ['comfy.invalid', 'maker@example.com', 'llmExtraParams', 'workflowData', 'allowedGroupIds']) {
+      expect(body).not.toContain(hiddenText);
+    }
+  });
+
   test('판은 판정 파일이 읽는다 — 싣는 칸에 판정에 쓰는 칸을 더해 읽고, 서버는 이름 · 종류만 붙인다', async () => {
     await list();
     expect(Workboard.find).toHaveBeenCalledTimes(1);

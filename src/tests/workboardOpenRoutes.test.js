@@ -61,7 +61,8 @@ function boardDoc(extra = {}) {
   };
   const doc = { ...plain };
   doc.populate = jest.fn(async () => doc);
-  doc.toObject = () => ({ ...plain });
+  // 응답에 실을 때는 응답으로 나갈 꼴(toJSON)을 지난다
+  doc.toJSON = () => ({ ...plain });
   return doc;
 }
 
@@ -146,32 +147,53 @@ describe.each([
     expect(Workboard.findById).toHaveBeenCalledWith(ID.board);
     // 작업판은 통째로 읽는다 (칸을 고르지 않는다) — 접근 그룹 · 활성 칸이 빠질 일이 없다
     expect(chain.calls.select).toEqual([]);
+    // 판을 여는 길은 일반 사용자에게 서버의 표시(이름 · 종류)만 붙인다 (#1437). LoRA 목록은 서버에서 찾는 데 주소를 쓴다 (응답에는 싣지 않는다)
     expect(chain.calls.populate).toEqual([
-      ['serverId', suffix ? 'name serverType serverUrl' : 'name serverType serverUrl isActive'],
+      ['serverId', suffix ? 'name serverType serverUrl' : 'name serverType'],
     ]);
   });
 });
 
 describe('GET /api/workboards/:id — 열 수 있는 판', () => {
-  test('접근 그룹에 든 사용자에게 판을 싣고, 판정을 통과한 뒤에 만든 사람 · 지침 문서를 붙인다', async () => {
-    const doc = boardDoc();
+  // 싣는 꼴 (#1437) — 일반 사용자에게는 상세 꼴에 적힌 칸만, 관리자에게는 읽은 문서 그대로
+  test('접근 그룹에 든 사용자에게 상세 꼴로 싣는다 — 판정을 통과한 뒤에 지침 문서만 붙이고, 만든 사람은 붙이지 않는다', async () => {
+    const doc = boardDoc({ serverUrl: 'http://comfy.invalid', promptGeneratorInstructions: '지침', createdBy: 'u9', llmExtraParams: { a: 1 } });
     findsOne(doc);
     const res = await request(app).get(`/api/workboards/${ID.board}`);
     expect(res.status).toBe(200);
-    expect(res.body.workboard).toMatchObject({ _id: ID.board, name: '판', omitConditionedFields: [] });
-    expect(res.body.workboard).toHaveProperty('supportedInputs');
-    expect(doc.populate).toHaveBeenCalledTimes(1);
-    expect(doc.populate).toHaveBeenCalledWith([
-      { path: 'createdBy', select: 'nickname email' },
-      { path: 'promptGuideIds', select: 'title isActive' },
-    ]);
+    expect(res.body.workboard).toEqual({
+      _id: ID.board,
+      name: '판',
+      isActive: true,
+      outputFormat: 'image',
+      serverId: { _id: ID.server, name: '서버', serverType: 'ComfyUI' },
+      promptGeneratorInstructions: '지침',
+      omitConditionedFields: [],
+      supportedInputs: expect.anything(),
+    });
+    expect(doc.populate.mock.calls).toEqual([[{ path: 'promptGuideIds', select: 'title isActive' }]]);
   });
 
-  test('관리자는 접근 그룹과 무관하게 연다', async () => {
+  test('관리자는 접근 그룹과 무관하게 열고, 읽은 문서를 그대로 받는다 — 서버의 칸 · 만든 사람까지 붙인다', async () => {
     mockCurrentUser = admin;
-    findsOne(boardDoc({ allowedGroupIds: [] }));
+    const doc = boardDoc({ allowedGroupIds: [], serverUrl: 'http://comfy.invalid', createdBy: 'u9' });
+    const chain = findsOne(doc);
     const res = await request(app).get(`/api/workboards/${ID.board}`);
     expect(res.status).toBe(200);
+    expect(res.body.workboard).toMatchObject({
+      _id: ID.board,
+      workflowData: '{}',
+      allowedGroupIds: [],
+      serverUrl: 'http://comfy.invalid',
+      serverId: { _id: ID.server, serverUrl: 'http://comfy.invalid' },
+      loraExposurePolicy: 'all',
+      omitConditionedFields: [],
+    });
+    expect(chain.calls.populate).toEqual([['serverId', 'name serverType serverUrl isActive']]);
+    expect(doc.populate.mock.calls).toEqual([
+      [{ path: 'promptGuideIds', select: 'title isActive' }],
+      [{ path: 'createdBy', select: 'nickname email' }],
+    ]);
   });
 
   test('활성 칸이 없는 옛 문서는 켜져 있는 것으로 읽는다', async () => {

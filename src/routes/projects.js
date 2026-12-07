@@ -24,6 +24,7 @@ const { usableTagIds } = require('../services/tagAccess');
 const { isBuiltinTagName } = require('../services/deletionGuards');
 const { listFavorites, toggleFavorite, favoriteIdsOf, forgetFavorite } = require('../services/favorites');
 const { loadWorkboard, loadWorkboards, refusalOf } = require('../services/workboardUse');
+const { boardCard, SERVER_LABEL_FIELDS } = require('../services/workboardView');
 const historyService = require('../services/historyService');
 const router = express.Router();
 
@@ -35,13 +36,10 @@ const ATTACH_REFUSALS = {
   missing: { message: '작업판을 찾을 수 없습니다' },
   no_access: { message: '이 작업판에 접근할 권한이 없습니다' },
 };
-// 프로젝트의 작업판 목록에 싣는 칸. additionalInputFields 도 싣는다 — 파이프라인 빌더의 단계 추가 시 customField 정보 필요 (#400 후속)
+// 프로젝트의 작업판 목록에 읽는 칸. additionalInputFields 도 읽는다 — 파이프라인 빌더의 단계 추가 시 customField 정보 필요 (#400 후속).
+// 싣는 것은 카드 꼴이다 (#1437) — 판정에만 쓴 칸은 꼴에 없어 실리지 않는다. 문서로 읽어 꼴 함수가 평범한 객체로 바꾼다 —
+// 스키마 기본값이 채워진 값이 실린다 (활성 칸이 없는 옛 판은 켜진 판이다)
 const PROJECT_WORKBOARD_FIELDS = 'name description workboardType outputFormat isActive serverId additionalInputFields';
-// 판정에만 쓴 칸은 싣지 않는다. 문서로 읽어 평범한 객체로 바꾼다 — 스키마 기본값이 채워진 값이 실린다 (활성 칸이 없는 옛 판은 켜진 판이다)
-const shownWorkboard = (workboard) => {
-  const { allowedGroupIds, ...shown } = workboard.toObject();
-  return shown;
-};
 
 // GET /favorites - 즐겨찾기 프로젝트 목록 (대시보드용) - 구체적 경로를 /:id 위에 배치
 // 규칙(보이는 것만 싣는다 · 빼기는 늘 된다 · 개수는 보이는 것으로 센다)은 작업판 즐겨찾기와 같고 services/favorites.js 에 있다.
@@ -321,10 +319,10 @@ router.get('/:id/workboards', requireAuth, async (req, res) => {
     // 판은 판정 파일이 읽는다 — 판정에 쓰는 칸을 빼고 읽는 일이 없게
     const judged = await loadWorkboards(req.user, project.workboardIds || [], 'reference', {
       fields: PROJECT_WORKBOARD_FIELDS,
-      serverFields: 'name serverType',
+      serverFields: SERVER_LABEL_FIELDS,
     });
-    const visible = judged.all.filter((entry) => !entry.block).map((entry) => shownWorkboard(entry.workboard));
-    res.json({ success: true, data: { workboards: visible } });
+    const visible = judged.all.filter((entry) => !entry.block).map((entry) => entry.workboard);
+    res.json({ success: true, data: { workboards: boardCard(visible) } });
   } catch (error) {
     logError(`Project workboards fetch error:`, error);
     res.status(500).json({ success: false, message: error.message });

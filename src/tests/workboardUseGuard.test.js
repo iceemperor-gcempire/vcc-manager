@@ -509,7 +509,7 @@ describe('판정 함수를 부르는 자리', () => {
       'src/routes/projects.js': [
         "loadWorkboard(req.user, req.params.workboardId, 'open', { fields: '_id', lean: true })",  // 프로젝트에 새로 건다
         // 걸린 판의 목록 — 접근할 수 있는 판을 꺼진 것까지 싣는다
-        "loadWorkboards(req.user, project.workboardIds || [], 'reference', { fields: PROJECT_WORKBOARD_FIELDS, serverFields: 'name serverType', })",
+        "loadWorkboards(req.user, project.workboardIds || [], 'reference', { fields: PROJECT_WORKBOARD_FIELDS, serverFields: SERVER_LABEL_FIELDS, })",
         'refusalOf(block, ATTACH_REFUSALS)',
       ],
       'src/routes/promptGuides.js': [
@@ -546,9 +546,9 @@ describe('판정 함수를 부르는 자리', () => {
         'INACTIVE_LIST_REFUSAL (값)',
         'inactiveIncluded(req.user, req.query.includeInactive)',
         'listedWorkboardFilter(req.user, includeInactive)',
-        "loadWorkboard(req.user, req.params.id, 'open', { serverFields: 'name serverType serverUrl isActive', })",  // 판 열기
         "loadWorkboard(req.user, req.params.id, 'open', { serverFields: 'name serverType serverUrl', })",           // 판의 LoRA 목록
         "loadWorkboard(req.user, req.params.id, 'open', { serverFields: 'name serverType serverUrl', })",           // 판의 서버 LoRA 동기화를 시작한다 (관리자)
+        "loadWorkboard(req.user, req.params.id, 'open', { serverFields: whole ? 'name serverType serverUrl isActive' : SERVER_LABEL_FIELDS, })",  // 판 열기
         'refusalOf(block, OPEN_REFUSALS)',
         'refusalOf(block, OPEN_REFUSALS)',
         'refusalOf(block, OPEN_REFUSALS)',
@@ -1004,13 +1004,10 @@ describe('활성 칸(isActive) 이름이 나오는 자리', () => {
         'filter.isActive = true @ get /',  // 서버 목록의 조건
       ],
       'src/routes/workboards.js': [
-        // 판정 파일에 넘기는 읽을 칸 · 응답에 붙여 싣는 서버와 가이드의 칸 (판정하지 않는다)
+        // 판정 파일에 넘기는 읽을 칸 · 관리자의 응답에 붙여 싣는 서버의 칸 (판정하지 않는다)
         "'name description outputFormat workboardType serverId version usageCount isActive allowedGroupIds updatedAt' @ (라우트 밖)",
-        "'name serverType isActive' @ get /favorites",
         "'name serverType serverUrl isActive' @ get /",
         "'name serverType serverUrl isActive' @ get /:id",
-        "'title isActive' @ get /",
-        "'title isActive' @ get /:id",
       ],
       [FAVORITES]: [
         "'isActive allowedGroupIds' @ (라우트 밖)",  // 판정 파일에 넘기는 읽을 칸
@@ -1024,6 +1021,12 @@ describe('활성 칸(isActive) 이름이 나오는 자리', () => {
         'isActive: { $ne: false } @ (라우트 밖)',        // 열 수 있는 판의 조회 조건
         'server.isActive === false @ (라우트 밖)',       // 판정
         'workboard.isActive === false @ (라우트 밖)',    // 판정
+      ],
+      'src/services/workboardView.js': [
+        // 일반 사용자에게 싣는 꼴에 적힌 칸 이름 · 싣지 않는 칸의 사유 (판정하지 않는다)
+        "isActive: '일반 사용자의 목록에는 켜진 서버만 실린다' @ (라우트 밖)",
+        'isActive: WHOLE @ (라우트 밖)',
+        'isActive: WHOLE @ (라우트 밖)',
       ],
       'src/utils/sequenceSteps.js': [
         'wb.isActive === false @ (라우트 밖)',  // 관리 화면의 안내 — 이 그룹이 단계의 판을 쓸 수 없는 까닭 (실행은 판정 파일이 정한다)
@@ -1130,7 +1133,7 @@ describe('즐겨찾기 칸은 한 파일만 읽고 쓴다', () => {
       ],
       'src/routes/workboards.js': [
         "forgetFavorite('workboard', workboard._id)",            // 판을 지울 때
-        "listFavorites(req.user, 'workboard', { fields: FAVORITE_WORKBOARD_FIELDS, serverFields: 'name serverType isActive', })",
+        "listFavorites(req.user, 'workboard', { fields: FAVORITE_WORKBOARD_FIELDS, serverFields: SERVER_LABEL_FIELDS, })",
         "toggleFavorite(req.user, 'workboard', req.params.id)",
       ],
     });

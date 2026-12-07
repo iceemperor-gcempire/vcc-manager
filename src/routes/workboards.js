@@ -24,6 +24,9 @@ const { normalizeModelFolders } = require('../utils/modelFolders');
 const { checkWorkboardReadiness } = require('../services/workboardReadiness');
 const { loadWorkboard, refusalOf, listedWorkboardFilter, inactiveIncluded, INACTIVE_LIST_REFUSAL } = require('../services/workboardUse');
 const { listFavorites, toggleFavorite, forgetFavorite } = require('../services/favorites');
+const {
+  boardCard, boardDetail, seesWhole, shownTo, SERVER_LABEL_FIELDS, GUIDE_LABEL_FIELDS,
+} = require('../services/workboardView');
 
 // 판을 열 수 없을 때의 답 — 이 파일이 예전부터 쓰던 문구다. 상태 코드와 나머지 문구는 판정 파일의 기본값을 쓴다
 const OPEN_REFUSALS = {
@@ -79,24 +82,27 @@ router.get('/', requireAuth, async (req, res) => {
       ];
     }
     
-    const workboards = await Workboard.find(filter)
-      .populate('createdBy', 'nickname email')
-      .populate('serverId', 'name serverType serverUrl isActive')
-      .populate('allowedGroupIds', 'name')
+    // 관리자의 목록(관리 화면 · 구성 스크립트)은 문서의 칸을 그대로 읽는다. 다른 사용자에게는 카드 꼴로 싣고 (#1437),
+    // 꼴이 싣지 않는 문서(만든 사람 · 접근 그룹)는 붙여 읽지도 않는다
+    const whole = seesWhole(req.user);
+    let listing = Workboard.find(filter)
+      .populate('serverId', whole ? 'name serverType serverUrl isActive' : SERVER_LABEL_FIELDS)
       // 목록에서 고른 작업판이 그대로 실행 패널로 전달되므로 여기서도 가이드 제목이 필요하다 (#766).
       // 본문은 싣지 않는다 — 제목만으로 "가이드 적용됨" 표시가 가능하다.
-      .populate('promptGuideIds', 'title isActive')
+      .populate('promptGuideIds', GUIDE_LABEL_FIELDS)
       // AI 프롬프트 생성 지침 (#1109) 도 싣지 않는다 — 길 수 있고, 실행 화면은 단건 조회로 받는다
       .select('-workflowData -promptGeneratorInstructions')
       .sort({ usageCount: -1, createdAt: -1 })
       .skip(skip)
       .limit(limit);
-    
+    if (whole) listing = listing.populate('createdBy', 'nickname email').populate('allowedGroupIds', 'name');
+    const found = await listing;
+
     const total = await Workboard.countDocuments(filter);
     const pages = Math.ceil(total / limit);
-    
+
     res.json({
-      workboards,
+      workboards: shownTo(req.user, found, boardCard),
       pagination: {
         total,
         pages,
@@ -122,9 +128,10 @@ router.get('/favorites', requireAuth, async (req, res) => {
     // 즐겨찾기한 순서를 지킨다. 비활성·권한 없는 판은 감추기만 하고, 지워진 판은 저장 목록에서도 뺀다
     const { items, ids } = await listFavorites(req.user, 'workboard', {
       fields: FAVORITE_WORKBOARD_FIELDS,
-      serverFields: 'name serverType isActive',
+      serverFields: SERVER_LABEL_FIELDS,
     });
-    res.json({ success: true, data: { workboards: items, favoriteIds: ids } });
+    // 즐겨찾기 칸은 누구에게나 카드 꼴이다 — 관리 화면이 읽는 응답이 아니다
+    res.json({ success: true, data: { workboards: boardCard(items), favoriteIds: ids } });
   } catch (error) {
     logError(`Get favorite workboards error:`, error);
     res.status(500).json({ success: false, message: '즐겨찾기 작업판 목록 조회 실패' });
@@ -624,27 +631,28 @@ router.post('/import', requireAdmin, async (req, res) => {
 router.get('/:id', requireAuth, async (req, res) => {
   try {
     // 열 수 있는 판인가 (#198 · #1431) — 꺼진 판은 관리자에게도 이 길로 열리지 않는다 (관리 화면은 /admin/:id)
+    // 관리자에게는 문서의 칸을 그대로, 다른 사용자에게는 상세 꼴로 싣는다 (#1437) — 꼴이 싣지 않는 것은 붙여 읽지도 않는다
+    const whole = seesWhole(req.user);
     const { workboard, block } = await loadWorkboard(req.user, req.params.id, 'open', {
-      serverFields: 'name serverType serverUrl isActive',
+      serverFields: whole ? 'name serverType serverUrl isActive' : SERVER_LABEL_FIELDS,
     });
     if (block) {
       const refusal = refusalOf(block, OPEN_REFUSALS);
       return res.status(refusal.status).json({ message: refusal.message });
     }
-    await workboard.populate([
-      { path: 'createdBy', select: 'nickname email' },
-      // 생성 화면의 "가이드 적용됨" 표시용 — 본문은 싣지 않는다 (#766)
-      { path: 'promptGuideIds', select: 'title isActive' },
-    ]);
+    // 생성 화면의 "가이드 적용됨" 표시용 — 본문은 싣지 않는다 (#766)
+    await workboard.populate({ path: 'promptGuideIds', select: GUIDE_LABEL_FIELDS });
+    if (whole) await workboard.populate({ path: 'createdBy', select: 'nickname email' });
 
     // 조건부 생략 대상 필드 (#774) — 생성 화면의 미첨부 안내 문구 분기용.
     // 프론트가 workflowData 를 파싱하지 않도록 백엔드가 계산해 내려준다.
-    const payload = workboard.toObject();
+    // 응답으로 나갈 꼴(toJSON)로 바꾼다 — 붙여 읽은 문서에 스키마의 toJSON 설정이 그대로 걸린다
+    const payload = workboard.toJSON();
     payload.omitConditionedFields = getOmitConditionedFieldNames(workboard.workflowData);
     // 워크플로가 실제로 쓰는 내장 입력 (#820) — 쓰지 않는 칸은 화면에서 감춘다
     payload.supportedInputs = getSupportedBuiltinInputs(workboard.workflowData);
 
-    res.json({ workboard: payload });
+    res.json({ workboard: shownTo(req.user, payload, boardDetail) });
   } catch (error) {
     res.status(500).json({ message: error.message });
   }

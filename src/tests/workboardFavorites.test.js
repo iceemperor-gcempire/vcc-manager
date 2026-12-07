@@ -98,7 +98,7 @@ describe('작업판 즐겨찾기 (#1216)', () => {
       expect(res.body.data.favoriteIds).toEqual([ID.c, ID.a]);
     });
 
-    test('목록에 실을 칸만 읽고, 서버는 이름 · 종류 · 활성만 붙인다', async () => {
+    test('목록에 실을 칸만 읽고, 서버는 이름 · 종류만 붙인다', async () => {
       User.findById.mockReturnValue(chainable({ favoriteWorkboards: [ID.a] }));
       const query = chainable([board(ID.a)]);
       Workboard.find.mockReturnValue(query);
@@ -106,7 +106,23 @@ describe('작업판 즐겨찾기 (#1216)', () => {
       expect(res.body.data.favoriteIds).toEqual([ID.a]);
       expect(Workboard.find.mock.calls).toEqual([[{ _id: { $in: [ID.a] } }]]);
       expect(query.selected).toEqual(['name description outputFormat workboardType serverId version usageCount isActive allowedGroupIds updatedAt']);
-      expect(query.populated).toEqual([['serverId', 'name serverType isActive']]);
+      expect(query.populated).toEqual([['serverId', 'name serverType']]);
+    });
+
+    // 싣는 것은 카드 꼴이다 (#1437) — 판정에 쓰려고 읽은 접근 그룹은 싣지 않는다. 관리자에게도 같다 (관리 화면이 읽는 응답이 아니다)
+    test.each([
+      ['일반 사용자', { _id: 'user-1', isAdmin: false, groupIds: ['grp-1'] }],
+      ['관리자', { _id: 'admin-1', isAdmin: true }],
+    ])('%s 에게 카드 꼴로 싣는다', async (_name, user) => {
+      mockCurrentUser = user;
+      User.findById.mockReturnValue(chainable({ favoriteWorkboards: [ID.a] }));
+      Workboard.find.mockReturnValue(chainable([
+        board(ID.a, { serverId: { _id: ID.b, name: '서버', serverType: 'ComfyUI', serverUrl: 'http://comfy.invalid', isActive: true } }),
+      ]));
+      const res = await request(app).get('/api/workboards/favorites');
+      expect(res.body.data.workboards).toEqual([
+        { _id: ID.a, name: '판 1', isActive: true, outputFormat: 'image', serverId: { _id: ID.b, name: '서버', serverType: 'ComfyUI' } },
+      ]);
     });
 
     test('지워진 판이 없으면 저장 목록을 건드리지 않는다', async () => {

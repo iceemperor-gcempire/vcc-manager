@@ -7,6 +7,7 @@ const PipelineRun = require('../models/PipelineRun');
 const { GENERATED_MEDIA_MODELS_BY_TYPE } = require('../models/mediaModels');
 const Workboard = require('../models/Workboard');
 const { openableWorkboardFilter } = require('../services/workboardUse');
+const { boardCard, SERVER_LABEL_FIELDS } = require('../services/workboardView');
 
 // 대시보드 위젯 전용 읽기 전용 집계 엔드포인트 (#453).
 // req.user 는 server.js 의 전역 /api 인증 미들웨어가 주입한다.
@@ -124,12 +125,12 @@ router.get('/workboard-usage', requireAuth, async (req, res) => {
 
     const workboards = await Workboard.find(filter)
       .select('name usageCount outputFormat serverId')
-      .populate('serverId', 'name serverType')
+      .populate('serverId', SERVER_LABEL_FIELDS)
       .sort({ usageCount: -1, createdAt: -1 })
       .limit(limit)
       .lean();
 
-    res.json({ success: true, data: { workboards } });
+    res.json({ success: true, data: { workboards: boardCard(workboards) } });
   } catch (error) {
     logError(`대시보드 workboard-usage 오류:`, error);
     res.status(500).json({ success: false, message: error.message });
