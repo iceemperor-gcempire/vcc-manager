@@ -126,6 +126,17 @@ const BOARD_DETAIL = {
   promptGeneratorInstructions: WHOLE,
   ...BOARD_DERIVED,
 };
+// ── 다른 문서에 붙여 싣는 작업판 ──
+// 정의 · 기록에 적힌 판의 식별자 자리에 붙여 싣는 꼴이다. 누구의 판정으로 붙이는지 · 접근할 수 없는 판은 무엇을 싣는지는
+// attachedBoards.js 가 정하고, 여기는 접근할 수 있는 판에서 고를 칸만 적는다. 셋 다 상세(BOARD_DETAIL)의 일부다 —
+// 붙여 싣는 판에만 실리는 칸은 없다 (테스트가 견준다)
+// 표시 — 기록(작업 · 대화 · 저장한 글 · 실행 기록의 단계)에 붙는 판
+const BOARD_LABEL = { _id: WHOLE, name: WHOLE, workboardType: WHOLE, outputFormat: WHOLE };
+// 단계 — 파이프라인 목록의 단계에 붙는 판 (켜져 있는지 · 어느 서버인지를 함께 그린다)
+const BOARD_STEP = { ...BOARD_LABEL, description: WHOLE, isActive: WHOLE, serverId: SERVER_LABEL };
+// 단계의 입력 폼 — 파이프라인 상세의 단계에 붙는 판 (편집기 · 실행 화면이 그 판의 입력을 그린다)
+const BOARD_STEP_FORM = { ...BOARD_STEP, additionalInputFields: INPUT_FIELD, promptGeneratorInstructions: WHOLE };
+
 // 싣지 않는 칸과 사유 (스키마의 맨 위 칸)
 const BOARD_NOT_SHOWN = {
   workflowData: '워크플로 본문 — 관리 화면이 읽는다',
@@ -175,6 +186,12 @@ function shaped(value, shape) {
 const boardCard = (workboard) => shaped(workboard, BOARD_CARD);
 /** 작업판 상세 — 판을 여는 화면. 계산한 값(BOARD_DERIVED)은 부르는 쪽이 문서에 얹어 넘긴다 */
 const boardDetail = (workboard) => shaped(workboard, BOARD_DETAIL);
+/** 기록에 붙는 판의 표시 */
+const boardLabel = (workboard) => shaped(workboard, BOARD_LABEL);
+/** 파이프라인 목록의 단계에 붙는 판 */
+const boardStep = (workboard) => shaped(workboard, BOARD_STEP);
+/** 파이프라인 상세의 단계에 붙는 판 — 입력 폼까지 */
+const boardStepForm = (workboard) => shaped(workboard, BOARD_STEP_FORM);
 /** 서버 목록의 한 줄 — 이름 · 종류 · 상태 */
 const serverStatus = (server) => shaped(server, SERVER_STATUS);
 /** 프롬프트 가이드의 표시 — 제목 · 켜짐 */
@@ -199,10 +216,18 @@ const fieldsOf = (shape, prefix = '') => Object.keys(shape)
 const SERVER_LABEL_FIELDS = fieldsOf(SERVER_LABEL);
 const SERVER_STATUS_FIELDS = fieldsOf(SERVER_STATUS);
 const GUIDE_LABEL_FIELDS = fieldsOf(GUIDE_LABEL);
+// 붙여 싣는 판에서 읽을 칸 — 꼴의 맨 위 이름이다. 안쪽에 칸이 있는 값(입력 칸의 정의 · 서버)은 그 칸째로 읽고 꼴이 안쪽을 고른다
+const boardFieldsOf = (shape) => Object.keys(shape).filter((name) => name !== '_id').join(' ');
+const BOARD_LABEL_FIELDS = boardFieldsOf(BOARD_LABEL);
+const BOARD_STEP_FIELDS = boardFieldsOf(BOARD_STEP);
+const BOARD_STEP_FORM_FIELDS = boardFieldsOf(BOARD_STEP_FORM);
 
 module.exports = {
   boardCard,
   boardDetail,
+  boardLabel,
+  boardStep,
+  boardStepForm,
   serverStatus,
   guideLabel,
   seesWhole,
@@ -210,9 +235,13 @@ module.exports = {
   SERVER_LABEL_FIELDS,
   SERVER_STATUS_FIELDS,
   GUIDE_LABEL_FIELDS,
+  BOARD_LABEL_FIELDS,
+  BOARD_STEP_FIELDS,
+  BOARD_STEP_FORM_FIELDS,
   // 꼴과 분류 — 테스트가 스키마와 견준다
   SHAPES: {
     BOARD_CARD, BOARD_DETAIL, BOARD_DERIVED, BOARD_NOT_SHOWN, INPUT_FIELD, INPUT_FIELD_NOT_SHOWN,
+    BOARD_LABEL, BOARD_STEP, BOARD_STEP_FORM,
     SERVER_LABEL, SERVER_STATUS, SERVER_NOT_SHOWN,
     GUIDE_LABEL, GUIDE_NOT_SHOWN,
   },

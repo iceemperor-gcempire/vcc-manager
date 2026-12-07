@@ -553,6 +553,10 @@ describe('판정 함수를 부르는 자리', () => {
         'refusalOf(block, OPEN_REFUSALS)',
         'refusalOf(block, OPEN_REFUSALS)',
       ],
+      'src/services/attachedBoards.js': [
+        // 다른 문서에 붙여 싣는 판 (#1437) — 요청한 사용자의 적기 판정으로 읽는다 (user 는 부르는 라우트의 req.user)
+        "loadWorkboards(user, written, 'reference', read)",
+      ],
       [FAVORITES]: [
         "loadWorkboard(user, id, 'open', { fields: WORKBOARD_JUDGED })",            // 즐겨찾기에 넣어도 되는가
         "loadWorkboards(user, ids, 'open', read || { fields: WORKBOARD_JUDGED })",  // 지금 보이는 즐겨찾기
@@ -976,13 +980,6 @@ describe('활성 칸(isActive) 이름이 나오는 자리', () => {
         '!user.isActive @ get /google/callback',  // 사용자 계정
         '!user.isActive @ post /signin',
       ],
-      'src/routes/pipelines.js': [
-        // 정의에 붙여 싣는 판의 칸 — 화면이 "비활성"을 표시한다 (판정하지 않는다)
-        "'name description outputFormat isActive serverId additionalInputFields' @ get /:id",
-        "'name description workboardType outputFormat isActive serverId additionalInputFields promptGeneratorInstructions' @ get /:id",
-        "'name description workboardType outputFormat isActive serverId' @ get /",
-        "'name outputFormat isActive' @ get /",
-      ],
       'src/routes/projects.js': [
         // 프로젝트에 걸린 판의 목록에 싣는 칸 — 판정 파일에 넘긴다
         "'name description workboardType outputFormat isActive serverId additionalInputFields' @ (라우트 밖)",
@@ -1027,6 +1024,7 @@ describe('활성 칸(isActive) 이름이 나오는 자리', () => {
         "isActive: '일반 사용자의 목록에는 켜진 서버만 실린다' @ (라우트 밖)",
         'isActive: WHOLE @ (라우트 밖)',
         'isActive: WHOLE @ (라우트 밖)',
+        'isActive: WHOLE @ (라우트 밖)',  // 정의의 단계에 붙여 싣는 판 — 화면이 "비활성"을 표시한다
       ],
       'src/utils/sequenceSteps.js': [
         'wb.isActive === false @ (라우트 밖)',  // 관리 화면의 안내 — 이 그룹이 단계의 판을 쓸 수 없는 까닭 (실행은 판정 파일이 정한다)

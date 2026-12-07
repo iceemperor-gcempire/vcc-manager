@@ -8,6 +8,7 @@ const { findUploadedTextUsers, describeUsers } = require('../services/deletionGu
 const { logError, val } = require('../utils/logError');
 const { usableTagIds, resolveTagChangeForUserId, TagShapeError } = require('../services/tagAccess');
 const { loadWorkboard } = require('../services/workboardUse');
+const { attachBoards } = require('../services/attachedBoards');
 const { MAX_CONTENT_LENGTH } = UploadedText;
 
 const router = express.Router();
@@ -201,14 +202,14 @@ router.get('/generated', requireAuth, async (req, res) => {
         .skip(skip)
         .limit(limit)
         .populate('tags', 'name color isProjectTag')
-        .populate('workboardId', 'name workboardType outputFormat')
         .lean(),
       GeneratedText.countDocuments(filter),
     ]);
     res.json({
       success: true,
       data: {
-        items,
+        // 글에 적힌 판은 요청한 사람의 판정으로 붙인다 (#1437) — 공유 프로젝트 주인의 글이 섞여 있을 수 있다
+        items: await attachBoards(req.user, items, 'label', ['workboardId']),
         pagination: { current: page, pages: Math.ceil(total / limit), total },
       },
     });

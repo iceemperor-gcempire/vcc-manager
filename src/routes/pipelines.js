@@ -4,6 +4,7 @@ const { loadProjectForRead, loadProjectForManage } = require('../middleware/proj
 const Pipeline = require('../models/Pipeline');
 const Project = require('../models/Project');
 const { loadWorkboards } = require('../services/workboardUse');
+const { attachBoards } = require('../services/attachedBoards');
 const { normalizePromptEnhance, findPromptEnhanceProblem } = require('../utils/promptEnhance');
 const { logError } = require('../utils/logError');
 
@@ -95,10 +96,9 @@ router.get('/', requireAuth, async (req, res) => {
     if (!project) return;
     const pipelines = await Pipeline.find({ projectId: project._id })
       .sort({ createdAt: -1 })
-      .populate('steps.workboardId', 'name description workboardType outputFormat isActive serverId')
-      .populate('steps.promptEnhance.workboardId', 'name outputFormat isActive')
       .lean();
-    res.json({ success: true, data: { pipelines } });
+    // 단계에 적힌 판은 요청한 사람의 판정으로 붙인다 (#1437) — 정의는 프로젝트를 읽는 사람 모두가 보지만, 판은 저마다 접근이 다르다
+    res.json({ success: true, data: { pipelines: await attachBoards(req.user, pipelines, 'step', ['steps.workboardId', 'steps.promptEnhance.workboardId']) } });
   } catch (error) {
     logError(`List pipelines error:`, error);
     res.status(500).json({ success: false, message: error.message });
@@ -109,21 +109,11 @@ router.get('/:id', requireAuth, async (req, res) => {
   try {
     const project = await loadProject(req, res);
     if (!project) return;
-    const pipeline = await Pipeline.findOne({ _id: req.params.id, projectId: project._id })
-      .populate({
-        path: 'steps.workboardId',
-        select: 'name description workboardType outputFormat isActive serverId additionalInputFields promptGeneratorInstructions',
-        populate: { path: 'serverId', select: 'name serverType' }
-      })
-      // AI 프롬프트 늘려 쓰기의 텍스트 판 (#1212) — 편집기가 그 판의 입력(모델 등)을 그린다
-      .populate({
-        path: 'steps.promptEnhance.workboardId',
-        select: 'name description outputFormat isActive serverId additionalInputFields',
-        populate: { path: 'serverId', select: 'name serverType' }
-      })
-      .lean();
+    const pipeline = await Pipeline.findOne({ _id: req.params.id, projectId: project._id }).lean();
     if (!pipeline) return res.status(404).json({ success: false, message: '파이프라인을 찾을 수 없습니다' });
-    res.json({ success: true, data: { pipeline } });
+    // 단계의 판과 AI 프롬프트 늘려 쓰기의 텍스트 판 (#1212) — 편집기 · 실행 화면이 그 판의 입력(모델 등)을 그린다.
+    // 요청한 사람이 접근할 수 없는 판은 식별자만 실린다 (#1437)
+    res.json({ success: true, data: { pipeline: await attachBoards(req.user, pipeline, 'stepForm', ['steps.workboardId', 'steps.promptEnhance.workboardId']) } });
   } catch (error) {
     logError(`Get pipeline error:`, error);
     res.status(500).json({ success: false, message: error.message });

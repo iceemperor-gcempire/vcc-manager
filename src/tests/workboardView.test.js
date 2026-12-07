@@ -28,8 +28,9 @@ const PromptGuide = require('../models/PromptGuide');
 const User = require('../models/User');
 const Group = require('../models/Group');
 const {
-  boardCard, boardDetail, serverStatus, guideLabel, seesWhole, shownTo,
-  SERVER_LABEL_FIELDS, SERVER_STATUS_FIELDS, GUIDE_LABEL_FIELDS, SHAPES,
+  boardCard, boardDetail, boardLabel, boardStep, boardStepForm, serverStatus, guideLabel, seesWhole, shownTo,
+  SERVER_LABEL_FIELDS, SERVER_STATUS_FIELDS, GUIDE_LABEL_FIELDS,
+  BOARD_LABEL_FIELDS, BOARD_STEP_FIELDS, BOARD_STEP_FORM_FIELDS, SHAPES,
 } = require('../services/workboardView');
 const { getOmitConditionedFieldNames, getSupportedBuiltinInputs } = require('../utils/workflowDirectives');
 const {
@@ -96,6 +97,20 @@ describe('스키마의 칸은 모두 "싣는다"와 "싣지 않는다" 둘 중 �
     expect(SHAPES.BOARD_CARD.promptGuideIds).toBe(SHAPES.GUIDE_LABEL);
   });
 
+  test('작업판 — 다른 문서에 붙여 싣는 꼴 셋은 상세의 일부다: 붙여 싣는 판에만 실리는 칸은 없고, 같은 칸은 같은 꼴로 싣는다', () => {
+    const label = ['_id', 'name', 'workboardType', 'outputFormat'];
+    const step = [...label, 'description', 'isActive', 'serverId'];
+    expect(Object.keys(SHAPES.BOARD_LABEL)).toEqual(label);
+    expect(Object.keys(SHAPES.BOARD_STEP)).toEqual(step);
+    expect(Object.keys(SHAPES.BOARD_STEP_FORM)).toEqual([...step, 'additionalInputFields', 'promptGeneratorInstructions']);
+    for (const shape of [SHAPES.BOARD_LABEL, SHAPES.BOARD_STEP, SHAPES.BOARD_STEP_FORM]) {
+      // 상세에 그 칸이 있고, 안쪽 꼴이 놓인 칸(서버 · 입력 칸의 정의)은 상세가 쓰는 바로 그 꼴이다
+      for (const name of Object.keys(shape)) expect([name, SHAPES.BOARD_DETAIL[name] === shape[name]]).toEqual([name, true]);
+      // 계산해 얹는 값은 붙여 싣지 않는다
+      expect(Object.keys(shape).filter((name) => DERIVED.includes(name))).toEqual([]);
+    }
+  });
+
   test('작업판 — 입력 칸의 정의 안쪽', () => {
     const shown = shapePaths(SHAPES.INPUT_FIELD);
     const notShown = Object.keys(SHAPES.INPUT_FIELD_NOT_SHOWN);
@@ -160,6 +175,15 @@ describe('스키마의 칸은 모두 "싣는다"와 "싣지 않는다" 둘 중 �
     expect(SERVER_LABEL_FIELDS).toBe('name serverType');
     expect(SERVER_STATUS_FIELDS).toBe('name serverType healthCheck.status healthCheck.responseTime');
     expect(GUIDE_LABEL_FIELDS).toBe('title isActive');
+  });
+
+  test('붙여 싣는 판에서 읽을 칸은 꼴의 맨 위 이름이다 — 안쪽에 칸이 있는 값은 그 칸째로 읽는다', () => {
+    expect(BOARD_LABEL_FIELDS).toBe('name workboardType outputFormat');
+    expect(BOARD_STEP_FIELDS).toBe('name workboardType outputFormat description isActive serverId');
+    expect(BOARD_STEP_FORM_FIELDS).toBe('name workboardType outputFormat description isActive serverId additionalInputFields promptGeneratorInstructions');
+    // 모두 스키마의 맨 위 칸이다 — 점으로 이은 경로(`serverId.name`)를 작업판 조회에 넘기지 않는다
+    const top = topOf(Workboard.schema);
+    expect(BOARD_STEP_FORM_FIELDS.split(' ').filter((name) => !top.includes(name))).toEqual([]);
   });
 });
 
@@ -240,6 +264,28 @@ describe('가장 넓게 읽힌 문서에서도 꼴에 적힌 칸만 나간다', 
     // 계산한 값에 꼴에 없는 칸이 섞여 와도 싣지 않는다
     const widened = { ...payload, supportedInputs: { ...supportedInputs, workflow: { 1: { note: '§Workboard:workflowData§' } } } };
     expect(sent(boardDetail(widened)).supportedInputs).toEqual(supportedInputs);
+  });
+
+  test('다른 문서에 붙여 싣는 꼴 셋 — 표시 · 단계 · 단계의 입력 폼', () => {
+    const LABEL_PATHS = ['_id', 'name', 'workboardType', 'outputFormat'];
+    const STEP_PATHS = [...LABEL_PATHS, 'description', 'isActive', 'serverId._id', 'serverId.name', 'serverId.serverType'];
+    expect(pathsOf(sent(boardLabel(board)))).toEqual(LABEL_PATHS);
+    expect(pathsOf(sent(boardStep(board)))).toEqual(STEP_PATHS);
+    expect(pathsOf(sent(boardStepForm(board)))).toEqual([
+      ...STEP_PATHS,
+      ...CARD_PATHS.filter((path) => path.startsWith('additionalInputFields[]')),
+      'promptGeneratorInstructions',
+    ]);
+    // 서버를 붙여 읽지 않은 판은 식별자가 그대로 나간다 (파이프라인 목록)
+    const bare = fullBoard({ Workboard, Server, PromptGuide, User, Group });
+    bare.depopulate('serverId');
+    expect(pathsOf(sent(boardStep(bare)))).toEqual([...LABEL_PATHS, 'description', 'isActive', 'serverId']);
+    // 나가는 글은 이름 · 설명 · 지침 · 입력 칸의 정의와, 서버의 이름뿐이다
+    const out = marksIn([boardLabel(board), boardStep(board), boardStepForm(board)]);
+    expect(hiddenMarksIn(out)).toEqual([]);
+    expect(out.filter((found) => !found.startsWith('Workboard:additionalInputFields[]'))).toEqual([
+      'Server:name', 'Workboard:description', 'Workboard:name', 'Workboard:promptGeneratorInstructions',
+    ]);
   });
 
   test('서버 목록의 한 줄 · 가이드의 표시', () => {
