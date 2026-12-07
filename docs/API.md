@@ -157,15 +157,22 @@ VCC Manager 의 REST API 엔드포인트 목록. 모든 요청의 기본 URL 은
 - 관리자에게는 문서의 칸을 그대로 싣는다 (관리 화면 · 구성 스크립트가 쓴다) — `GET /workboards` 는 워크플로 본문과 프롬프트 생성 지침(`promptGeneratorInstructions`)만 빼고, `GET /workboards/:id` 는 워크플로 본문까지. 꺼진 판은 `GET /workboards/admin/:id` 로 읽는다
 - **누가 부르든 카드로 싣는 응답**: 즐겨찾기(`GET /workboards/favorites`), 프로젝트에 걸린 판(`GET /projects/:id/workboards`), 대시보드의 작업판 사용량(`GET /dashboard/workboard-usage`)
 
-**다른 문서에 붙어 오는 작업판** (#1437) — 작업 · 대화 · 저장한 글 · 파이프라인 · 실행 기록에 적힌 작업판(`workboardId`)의 자리에는 판의 표시가 붙어 온다. 무엇이 붙는지는 **요청한 사용자가 지금 그 판에 접근할 수 있는가**로 정한다 (위의 "적기" 판정 — 있는가 · 접근할 수 있는가). 문서가 누구의 것이든 같다: 내가 만든 기록이어도, 그 판의 접근 그룹에서 빠진 뒤에는 판의 표시가 붙어 오지 않는다. 관리자는 접근 그룹과 무관하게 붙어 온다.
+**다른 문서에 붙어 오는 작업판** (#1437) — 작업 · 대화 · 저장한 글 · 파이프라인 · 실행 기록을 **읽는 응답**(아래 목록)에서, 그 문서에 적힌 작업판(`workboardId`)의 자리에는 판의 표시가 붙어 온다. 무엇이 붙는지는 **요청한 사용자가 지금 그 판에 접근할 수 있는가**로 정한다 (위의 "적기" 판정 — 있는가 · 접근할 수 있는가). 문서가 누구의 것이든 같다: 내가 만든 기록이어도, 그 판의 접근 그룹에서 빠진 뒤에는 판의 표시가 붙어 오지 않는다. 관리자는 접근 그룹과 무관하게 붙어 온다.
 - 접근할 수 있는 판: 이름표 `{ _id, name, workboardType, outputFormat }`. 꺼진 판도 접근할 수 있으면 붙어 온다
 - 접근할 수 없는 판: `{ _id }` — 그 문서에 적혀 있던 식별자뿐이다
-- 지워진 판: `null`. 판이 적히지 않은 기록은 칸이 없는 그대로다
-- 가르는 법: `name` 이 실려 있으면 접근할 수 있는 판, 객체인데 `name` 이 없으면 접근할 수 없는 판, `null` 이면 지워진 판이다
+- 지워진 판: `null`. 판을 적지 않은 기록은 저장된 그대로다 (칸이 없거나 `null`)
+- 가르는 법: `name` 이 실려 있으면 접근할 수 있는 판, 객체인데 `name` 이 없으면 접근할 수 없는 판이다. `null` 은 지워진 판이거나 판을 적지 않은 기록이다 — 응답만으로는 둘을 가르지 못한다
 - 이름표가 붙는 응답: `GET /jobs/my` · `GET /jobs/:id`, `GET /conversations/my` · `GET /conversations/:id`, `GET /texts/generated` · `GET /texts/generated/:id`, `GET /projects/:id/jobs` · `GET /projects/:id/conversations`, `GET /history`(`items[].item.workboardId`), 파이프라인 실행 기록과 작업 절차 실행 기록의 단계(`steps[].workboardId`)
+- **그 밖의 응답에는 붙지 않는다** — `workboardId` 가 저장된 식별자 그대로다: 파이프라인을 만들고 고치는 응답(`POST /projects/:projectId/pipelines` · `PUT /projects/:projectId/pipelines/:id`), 실행을 시작하고 다시 돌리는 응답(`POST /projects/:projectId/pipeline-runs` · `POST …/pipeline-runs/:runId/retry` · `POST /sequence-runs` · `POST /sequence-runs/:runId/retry`), 다른 문서에 붙어 오는 작업 · 대화(생성물 한 건 조회의 `jobId.workboardId`, 작업 절차 실행 상세의 `steps[].imageGenerationJobId.workboardId` · `steps[].conversationJobId.workboardId`)
 - 파이프라인 정의의 단계(`steps[].workboardId`)와 AI 프롬프트 판(`steps[].promptEnhance.workboardId`)에는 더 붙는다: 목록(`GET /projects/:projectId/pipelines`)은 이름표에 `description` · `isActive` · `serverId`(식별자)를, 한 건 조회(`GET /projects/:projectId/pipelines/:id`)는 거기에 입력 칸의 정의(`additionalInputFields[]` — 위 "응답에 싣는 칸"의 꼴) · `promptGeneratorInstructions` 와 서버의 표시 `serverId: { _id, name, serverType }` 를 더한다
 - 작업 절차의 단계(`GET /sequences` · `GET /sequences/:id` 의 `steps[].workboard`)도 같은 식이다 — 접근할 수 있는 판은 `{ _id, name, description, outputFormat }`(한 건 조회는 `serverId` · `serverType` · `allowedModelTypes` 까지), 접근할 수 없는 판은 `{ _id }`, 없는 판은 `null`. 왜 막혔는지는 그 단계의 `blocked` 가 알린다
-- 기록에 **저장해 둔 값**은 이 판정과 무관하게 그대로 실린다 — 작업의 입력값(`inputData`)과 실제로 보낸 워크플로(`resolvedWorkflowData`), 대화가 그때 모델에 보낸 글(시스템 메시지와 `targetWorkboardInstructions` · `workboardSystemPrompt` · `worldviewContext` — 아래 "`POST /jobs/generate-prompt` — 대상 작업판 지침"), 실행 기록에 남은 오류 문구. 대화에 적힌 대상 판(`targetWorkboardId`)은 식별자 그대로이고 이름표를 붙이지 않는다. 히스토리 검색(`GET /history?q=`)도 기록을 쓸 때의 판 이름으로 찾는다
+- **이 판정이 다루는 것은 응답을 만들 때 판의 문서에서 읽어 붙이는 값이다.** 실행이 자기 기록에 **적어 둔 값**은 판 · 서버 · 프롬프트 가이드에서 온 것이어도 이 판정을 지나지 않고, 그 기록을 읽을 수 있는 사람에게 그대로 실린다 — 기록의 주인과 관리자, 저장한 글은 그 글이 보이는 공유 프로젝트의 독자까지. 그 뒤에 판의 접근 권한이 바뀌거나 판 · 가이드가 고쳐져도 그대로다. 적어 두는 값:
+  - 작업: 입력값(`inputData` — 요청이 비운 칸에 채운 판의 기본값도 여기 남는다), 입력을 채워 만든 워크플로(`resolvedWorkflowData` — 아래 "작업 응답의 작업판과 워크플로"), 오류 문구(`error.message`)
+  - 생성물(이미지 · 영상 · 오디오): 생성에 쓴 값(`generationParams`)
+  - 대화: 그때 모델에 보낸 글 전부(시스템 메시지와 `targetWorkboardInstructions` · `workboardSystemPrompt` · `worldviewContext` — 아래 "`POST /jobs/generate-prompt` — 대상 작업판 지침"), 서버 종류와 모델(`serverType` · `model`), 오류 문구. 대화에 적힌 대상 판(`targetWorkboardId`)은 식별자 그대로이고 이름표를 붙이지 않는다
+  - 저장한 글: 모델과 그 글을 만든 요청(`model` · `sourcePrompt`)
+  - 실행 기록: 단계의 결과(`steps[].output` — AI 프롬프트로 늘려 쓴 `enhancedPrompt` 포함)와 오류 문구(`error.message` · `steps[].error.message`)
+  - 히스토리: 줄의 종류(`mediaType`)와 검색에 쓰는 글. `GET /history?q=` 는 색인에 적어 둔 판 이름으로 찾는다 — 기록을 쓸 때의 이름이고, 작업의 메모를 고치면 그때의 이름으로 다시 적는다. 검색에 쓰는 글 자체는 응답에 싣지 않는다
 - 관리자 전용 목록(`GET /admin/jobs` · `GET /conversations/all`)은 판의 이름을 그대로 붙인다
 
 **작업판 즐겨찾기** (#1216) — 대시보드의 "즐겨찾기 작업판" 칸과 목록·생성 화면의 별 버튼이 쓴다. 프로젝트 즐겨찾기와 같은 `{ success, data }` 형식이다.
@@ -213,9 +220,9 @@ VCC Manager 의 REST API 엔드포인트 목록. 모든 요청의 기본 URL 은
 | `GET` | `/jobs/queue/stats` | 큐 상태 조회 | Yes |
 
 **작업 응답의 작업판과 워크플로** (#1437)
-- 작업의 `workboardId` 자리에는 요청한 사용자가 지금 접근할 수 있는 판의 이름표가 붙어 온다 — 접근할 수 없는 판은 `{ _id }`, 지워진 판은 `null` 이다 (작업판 절의 "다른 문서에 붙어 오는 작업판")
-- 작업을 만들 때 적어 둔 **판의 워크플로 본문**(`workflowData`)은 어떤 응답에도 싣지 않는다 — 작업판의 응답이 관리자가 아닌 사용자에게 싣지 않는 칸이고, 그 사본도 같다. 작업을 붙여 싣는 응답(생성물 한 건 조회의 `jobId`)에서도 빠진다
-- **실제로 보낸 워크플로**(`resolvedWorkflowData` — 입력값을 끼워 넣은 뒤의 것)는 작업 한 건 조회(`GET /jobs/:id`)와, 작업을 통째로 붙여 싣는 생성물 한 건 조회(`GET /images/generated/:id` · `/images/videos/:id` · `/images/audios/:id` 의 `jobId`)에 실린다. 목록(`GET /jobs/my` · `GET /projects/:id/jobs` · `GET /history`)에는 두 워크플로 칸이 모두 없다
+- 작업을 읽는 응답(`GET /jobs/my` · `GET /jobs/:id` · `GET /projects/:id/jobs` · `GET /history`)의 `workboardId` 자리에는 요청한 사용자가 지금 접근할 수 있는 판의 이름표가 붙어 온다 — 접근할 수 없는 판은 `{ _id }`, 지워진 판은 `null` 이다 (작업판 절의 "다른 문서에 붙어 오는 작업판"). 생성물 한 건 조회에 붙어 오는 작업(`jobId`)에서는 저장된 식별자 그대로다
+- 작업을 만들 때 적어 둔 **판의 워크플로 본문**(`workflowData`)은 API 의 JSON 응답에 싣지 않는다 — 관리자에게도 같고, 작업을 붙여 싣는 응답(생성물 한 건 조회의 `jobId`)에서도 빠진다. 백업 파일에는 그대로 들어 있다 (백업은 관리자의 로그인 세션에서만 내려받는다)
+- **입력을 채워 만든 워크플로**(`resolvedWorkflowData`)는 판의 워크플로에 그 작업의 입력을 채운 것이다. ComfyUI 에 보내기 직전에 적고, 채운 글이 JSON 으로 읽히지 않아 실패한 작업에는 그 글을 적는다. 워크플로를 만들지 못하고 실패한 작업에는 없다. **이 칸을 읽으면 판의 워크플로를 읽게 된다** — 작업의 주인과 관리자에게 싣는다: 작업 한 건 조회(`GET /jobs/:id`), 작업을 통째로 붙여 싣는 생성물 한 건 조회(`GET /images/generated/:id` · `/images/videos/:id` · `/images/audios/:id` 의 `jobId`), 관리자의 작업 목록(`GET /admin/jobs`). 그 밖의 목록(`GET /jobs/my` · `GET /projects/:id/jobs` · `GET /history`)에는 두 워크플로 칸이 모두 없다
 
 ### `POST /jobs/generate` 요청 예시
 
@@ -251,7 +258,7 @@ VCC Manager 의 REST API 엔드포인트 목록. 모든 요청의 기본 URL 은
 - 프롬프트를 쓰는 글 판(`workboardId`)은 실행 판정을 거친다 (#1431) — 꺼진 글 판은 `403`, 연결된 서버가 없거나 꺼져 있으면 `400`. `conversationId` 로 이어갈 때도 다시 판정한다
 - 새 대화에만 적용된다. `conversationId` 로 이어갈 때는 첫 턴의 시스템 메시지를 그대로 쓰고 대상 판을 다시 읽지 않는다
 - 적용된 지침은 대화 기록의 `targetWorkboardId` · `targetWorkboardInstructions` 에 남는다
-- **대화 기록은 그때 모델에 보낸 글을 그대로 담는다**: 네 층을 합친 시스템 메시지(`messages` 의 `role: 'system'`)와, 그 가운데 화면이 따로 보여 주는 `targetWorkboardInstructions` · `workboardSystemPrompt`(작업 지침) · `worldviewContext`(사전 컨텍스트). 대화 주인이 `GET /conversations/my` · `GET /conversations/:id` · `GET /history` 로 읽고, 관리자는 누구의 대화든 읽는다. 저장해 둔 값이라, 그 뒤에 판의 접근 권한이 바뀌거나 판 · 가이드가 고쳐져도 그대로다 — 이어가기가 이 시스템 메시지를 다시 보낸다. 파이프라인 · 작업 절차의 글 단계가 남기는 대화도 같은 꼴이다
+- **대화 기록은 그때 모델에 보낸 글을 그대로 담는다**: 네 층을 합친 시스템 메시지(`messages` 의 `role: 'system'`)와, 그 가운데 화면이 따로 보여 주는 `targetWorkboardInstructions` · `workboardSystemPrompt`(작업 지침) · `worldviewContext`(사전 컨텍스트) — 넣은 글이 있을 때만 있다. 대화 주인이 한 건 조회(`GET /conversations/:id`)와 목록(`GET /conversations/my` · `GET /projects/:id/conversations` · `GET /history`)으로 읽고, 관리자는 누구의 대화든 읽는다. 저장해 둔 값이라, 그 뒤에 판의 접근 권한이 바뀌거나 판 · 가이드가 고쳐져도 그대로다 — 이어가기가 이 시스템 메시지를 다시 보낸다. 파이프라인 · 작업 절차의 글 단계가 남기는 대화도 같은 꼴이다. 작업 절차의 단계가 남긴 대화는 위 목록에 나오지 않고(아래 "작업 절차"), 한 건 조회로 읽는다
 
 ```json
 {
@@ -429,6 +436,7 @@ SSE 이벤트 (`event:` + JSON `data:`):
 
 - `targetProjectId` (선택): 결과물(생성 이미지·대화 기록)에 붙을 프로젝트. 생략하면 파이프라인의 프로젝트. 실행자가 읽을 수 있는 프로젝트여야 하며 아니면 400 (존재 여부는 노출하지 않음).
 - 공유 프로젝트(#802)의 파이프라인을 독자가 실행하면 단계의 시스템 프롬프트·컨텍스트 문서·사전 첨부 이미지는 **프로젝트 소유자 기준**으로 주입된다 (#923). 문서 자체의 열람 권한은 열리지 않는다 — 실행 시 주입 전용.
+- 실행 중에 단계의 판이 막히면 그 단계가 실패하고 뒤의 단계는 건너뛴다 (#1431). 막힌 이유는 그 단계의 오류(`steps[].error.message`)에 실린다 — 꺼진 판 · 서버를 쓸 수 없는 판은 이름과 함께, 접근할 수 없는 판 · 없는 판은 이름 없이 (#1437). 몇 번째 단계인지는 실행의 오류(`error.message` — `단계 N 실패: …`)에 실린다. 작업 절차 실행도 같다
 
 ### 단계의 AI 프롬프트 늘려 쓰기 (#1212)
 
@@ -447,7 +455,7 @@ SSE 이벤트 (`event:` + JSON `data:`):
 ```
 
 - `inputs`: 텍스트 판의 필드 값. 비운 칸은 실행 때 판 기본값으로 채운다
-- 단계의 `workboardId` · `promptEnhance.workboardId` 에 저장하는 사람이 접근할 수 없는 판이 하나라도 섞이면 `400` 이다 (#1431). 문구는 어느 자리인지를 알린다(`2단계` · `3단계의 AI 프롬프트 판`) — 판의 이름은 싣지 않는다 (#1437). 단계의 `workboardId` 가 식별자로 읽히지 않는 값(목록 · 수 · 조건 객체 등)이어도 `400`("각 단계에 workboardId 필수")이다. 없는 판의 식별자는 단계의 판이 하나도 읽히지 않을 때만 `400` 이고, 일부만 없으면 저장된다 — 그 단계는 실행할 때 실패한다. 꺼진 판은 정의에 남길 수 있고 실행할 때 막힌다 (실행은 `201` 로 접수되고 그 단계에서 멈춘다). 정의에는 서버가 읽은 식별자가 저장된다
+- 단계의 `workboardId` · `promptEnhance.workboardId` 에 저장하는 사람이 접근할 수 없는 판이 하나라도 섞이면 `400` 이다 (#1431). 문구는 어느 자리인지를 알린다(`2단계` · `3단계의 AI 프롬프트 판`) — 판의 이름은 싣지 않는다 (#1437). 단계의 `workboardId` 가 식별자로 읽히지 않는 값(목록 · 수 · 조건 객체 등)이어도 `400`("각 단계에 workboardId 필수")이다. 없는 판의 식별자는 단계의 판이 하나도 읽히지 않을 때만 `400`("존재하지 않는 작업판이 있습니다")이고, 일부만 없으면 저장된다 — 그 단계는 실행할 때 실패한다. 이 검사가 접근 검사보다 먼저다: 단계의 판이 전부 없는 판이면, 접근할 수 없는 AI 프롬프트 판이 섞여 있어도 이 문구로 거절한다. 꺼진 판은 정의에 남길 수 있고 실행할 때 막힌다 (실행은 `201` 로 접수되고 그 단계에서 멈춘다). 정의에는 서버가 읽은 식별자가 저장된다
 - `includeImages` (기본 `true`): 그 단계의 이미지 필드 값(첫 프레임·참조 등)을 LLM 에 함께 보낸다
 - 켜면 단계의 `contextDocIds` · `systemPromptDocId` 도 이 LLM 호출에 들어간다 (텍스트 단계와 같은 자리)
 - 요청은 그 단계가 생성에 쓸 프롬프트다 (첫 단계는 `initialPrompt`, 이후는 사전 입력·앞 단계 결과). 요청이 비고 이미지만 있으면 "이미지를 보고 지침대로 써라" 는 고정 요청을 보낸다. 둘 다 없으면 그 단계가 실패한다

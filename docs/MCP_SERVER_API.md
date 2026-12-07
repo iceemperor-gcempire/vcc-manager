@@ -159,7 +159,7 @@ VCC Manager MCP 서버가 제공하는 도구(Tool) 목록과 파라미터 명�
 | `status` | 작업 상태 |
 | `message` | 결과 메시지 |
 | `matching.sourceJob` | 원본 작업 ID |
-| `matching.sourceWorkboard` | 원본 작업판 이름 — 이 키의 사용자가 지금 접근할 수 없는 판이면 식별자 |
+| `matching.sourceWorkboard` | 원본 작업판 이름. 이 키의 사용자가 지금 접근할 수 없는 판이면 식별자다 — 그런 작업은 `targetWorkboardId` 로 다른 판을 줄 때만 이어 갈 수 있다 (생략하면 원본 판을 여는 데서 거절된다) |
 | `matching.targetWorkboard` | 대상 작업판 이름 |
 | `matching.crossWorkboard` | 크로스 작업판 여부 |
 | `matching.matchedFields` | 매칭된 필드 목록 |
@@ -210,7 +210,7 @@ VCC Manager MCP 서버가 제공하는 도구(Tool) 목록과 파라미터 명�
 | `jobs[].id` | 작업 ID |
 | `jobs[].status` | 작업 상태 |
 | `jobs[].prompt` | 프롬프트 (최대 100자) |
-| `jobs[].workboard` | 작업판 이름 |
+| `jobs[].workboard` | 작업판 이름 — 지금 접근할 수 없는 판 · 지워진 판은 `Unknown` |
 | `jobs[].resultImages` | 생성된 이미지 수 |
 | `jobs[].resultVideos` | 생성된 비디오 수 |
 | `jobs[].createdAt` | 생성 시간 |
