@@ -57,6 +57,9 @@ import TargetInstructionsNotice from './TargetInstructionsNotice';
 import {
   isImageOrVideoStep, stepUsesLlm, fromLoadedPromptEnhance, toPromptEnhancePayload, stepsMissingEnhancer,
 } from '../../utils/pipelinePromptEnhance';
+import {
+  attachedBoardName, attachedBoardWithheld, withheldStepLabels, WITHHELD_BOARD_TEXT,
+} from '../../utils/workboardResponseText';
 
 // 파이프라인 step 의 이미지 결과 — 썸네일 그리드 + 클릭 시 큰 보기 (#409).
 // runStep.imageGenerationJobId 가 populate 되어 있어야 함 (백엔드 단일 GET 만 populate).
@@ -238,7 +241,8 @@ function PipelineCard({ pipeline, onRun, onEdit, onDelete }) {
   const theme = useTheme();
   const isMobile = useMediaQuery(theme.breakpoints.down('md'));
   const steps = pipeline.steps || [];
-  const stepNames = steps.map((s) => s.workboardId?.name || '?');
+  // 접근할 수 없는 판은 식별자만 붙어 온다 — 지워진 판 · 꺼진 판의 글로 적지 않는다 (#1437)
+  const stepNames = steps.map((s) => attachedBoardName(s.workboardId, '?'));
   const pathText = stepNames.length > 0 ? stepNames.join(' → ') : '단계 없음';
 
   return (
@@ -328,7 +332,7 @@ function PipelineCard({ pipeline, onRun, onEdit, onDelete }) {
                     width: 20,
                     height: 20,
                     borderRadius: '50%',
-                    bgcolor: s.workboardId?.isActive === false ? 'warning.main' : 'primary.main',
+                    bgcolor: s.workboardId?.isActive === false || attachedBoardWithheld(s.workboardId) ? 'warning.main' : 'primary.main',
                     color: 'primary.contrastText',
                     display: 'grid',
                     placeItems: 'center',
@@ -342,7 +346,7 @@ function PipelineCard({ pipeline, onRun, onEdit, onDelete }) {
                 </Box>
                 <Box sx={{ minWidth: 0 }}>
                   <Typography variant="caption" sx={{ fontWeight: 600, display: 'block', whiteSpace: 'nowrap' }}>
-                    {s.workboardId?.name || '(삭제됨)'}
+                    {attachedBoardName(s.workboardId, '(삭제됨)')}
                   </Typography>
                   {s.workboardId?.outputFormat && (
                     <Typography variant="caption" color="text.secondary" sx={{ display: 'block', fontSize: 10, fontFamily: MONO }}>
@@ -547,7 +551,7 @@ export function StepLaneCard({
 
       <Box sx={{ px: 2, py: 1.5, flex: 1 }}>
         <Typography variant="subtitle2" sx={{ fontWeight: 600, wordBreak: 'break-word' }}>
-          {step.workboard?.name || '(이름 불러오는 중)'}
+          {attachedBoardName(step.workboard, '(이름 불러오는 중)')}
         </Typography>
         {step.workboard?.description && (
           <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 0.5, whiteSpace: 'pre-wrap' }}>
@@ -556,8 +560,8 @@ export function StepLaneCard({
         )}
         {enhance && (
           <Chip
-            label={`AI 프롬프트: ${enhance.workboard?.name || (enhance.workboardId ? '텍스트 판' : '판을 고르세요')}`}
-            color={enhance.workboardId ? 'secondary' : 'warning'}
+            label={`AI 프롬프트: ${attachedBoardName(enhance.workboard, enhance.workboardId ? '텍스트 판' : '판을 고르세요')}`}
+            color={enhance.workboardId && !attachedBoardWithheld(enhance.workboard) ? 'secondary' : 'warning'}
             variant="outlined"
             sx={{ mt: 1, maxWidth: '100%' }}
           />
@@ -699,6 +703,9 @@ function StepPromptEnhanceSection({ step, onChange }) {
   const pe = step.promptEnhance || {};
   const enabled = pe.enabled === true;
   const enhancerId = (pe.workboardId && typeof pe.workboardId === 'object' ? pe.workboardId._id : pe.workboardId) || '';
+  // 불러온 정의의 텍스트 판이 지금 접근할 수 없는 판이면 식별자만 붙어 온다 (#1437) — 그 판의 상세를 청하지 않는다 (거절된다).
+  // 다른 판을 고르면 붙어 온 값이 지워지고(update 의 workboard: undefined) 고른 판으로 다시 읽는다
+  const enhancerWithheld = attachedBoardWithheld(pe.workboard);
 
   // 생성 화면의 텍스트 판 선택과 같은 목록 (PromptWorkboardSelectDialog 와 캐시를 함께 쓴다)
   const { data: listData } = useQuery({
@@ -712,10 +719,10 @@ function StepPromptEnhanceSection({ step, onChange }) {
   const { data: enhancerData } = useQuery({
     queryKey: ['workboard', enhancerId],
     queryFn: () => workboardAPI.getById(enhancerId),
-    enabled: enabled && !!enhancerId,
+    enabled: enabled && !!enhancerId && !enhancerWithheld,
     staleTime: 60_000,
   });
-  const enhancer = enhancerData?.data?.workboard || pe.workboard || null;
+  const enhancer = enhancerWithheld ? null : (enhancerData?.data?.workboard || pe.workboard || null);
   // 텍스트 판 자신의 이미지 칸은 쓰지 않는다 — 이미지는 이 단계의 것을 넘긴다
   const enhancerForInputs = enhancer
     ? { ...enhancer, additionalInputFields: (enhancer.additionalInputFields || []).filter((f) => f.type !== 'image') }
@@ -758,15 +765,15 @@ function StepPromptEnhanceSection({ step, onChange }) {
             onChange={(e) => update({ workboardId: e.target.value || undefined, workboard: undefined, inputs: {} })}
             SelectProps={{ native: true }}
             InputLabelProps={{ shrink: true }}
-            error={!enhancerId}
+            error={!enhancerId || enhancerWithheld}
             helperText={!enhancerId
               ? (textBoards.length === 0 ? '사용할 수 있는 텍스트 판이 없습니다' : '프롬프트를 쓸 텍스트 판을 고르세요')
-              : undefined}
+              : (enhancerWithheld ? '이 텍스트 판에 접근할 수 없습니다 — 다른 판을 고르세요' : undefined)}
           >
             <option value="">— 선택 —</option>
             {/* 목록에 없는 판(권한이 바뀌었거나 50개 밖)도 지금 값으로 보이게 둔다 */}
             {enhancerId && !textBoards.some((b) => b._id === enhancerId) && (
-              <option value={enhancerId}>{enhancer?.name || enhancerId}</option>
+              <option value={enhancerId}>{enhancerWithheld ? WITHHELD_BOARD_TEXT : (enhancer?.name || enhancerId)}</option>
             )}
             {textBoards.map((b) => (
               <option key={b._id} value={b._id}>{b.name}</option>
@@ -1001,6 +1008,8 @@ function PipelineDiagnosticStrip({ steps }) {
   const inactiveCount = steps.filter((s) => s.workboard?.isActive === false).length;
   const autoOffCount = steps.slice(1).filter((s) => s.autoInject === false).length;
   const missingEnhancer = stepsMissingEnhancer(steps);
+  // 접근할 수 없는 판이 적힌 자리 — 그대로는 저장이 거절된다 (#1437)
+  const withheld = withheldStepLabels(steps);
   const enhanceCount = steps.filter((s) => isImageOrVideoStep(s) && s.promptEnhance?.enabled).length;
   const flow = steps
     .map((s) => s.workboard?.outputFormat || '?')
@@ -1011,7 +1020,11 @@ function PipelineDiagnosticStrip({ steps }) {
   let icon = <CheckCircleIcon fontSize="small" />;
   let parts = [];
 
-  if (missingEnhancer.length > 0) {
+  if (withheld.length > 0) {
+    severity = 'warning';
+    icon = <ErrorIcon fontSize="small" />;
+    parts.push(<><strong>{withheld.join(', ')}</strong> — 접근할 수 없는 작업판입니다. 다른 판으로 바꿔야 저장할 수 있습니다</>);
+  } else if (missingEnhancer.length > 0) {
     severity = 'warning';
     icon = <ErrorIcon fontSize="small" />;
     parts.push(<><strong>{missingEnhancer.join(', ')}</strong>단계 — AI 프롬프트에 쓸 텍스트 판을 고르세요</>);
@@ -1026,7 +1039,7 @@ function PipelineDiagnosticStrip({ steps }) {
     parts.push(<><strong>{total}개 단계</strong> · 모두 자동 주입 활성</>);
   }
 
-  if (enhanceCount > 0 && missingEnhancer.length === 0) {
+  if (enhanceCount > 0 && missingEnhancer.length === 0 && withheld.length === 0) {
     parts.push(<><strong>{enhanceCount}</strong>개 단계는 AI 프롬프트로 먼저 늘려 씀</>);
   }
 
@@ -1517,7 +1530,7 @@ export function StepInputsForm({ workboard, values, onChange, projectId }) {
 
 // 파이프라인 단계의 사전 입력 설정 다이얼로그 (#397 후속). 인라인 expand 도입 후
 // 거의 사용 안 됨 — 호환성 위해 유지. StepInputsForm 을 내부에 사용.
-function StepInputsDialog({ open, step, onClose, onSave }) {
+export function StepInputsDialog({ open, step, onClose, onSave }) {
   const wb = step?.workboard;
   const [values, setValues] = useState({});
 
@@ -1618,7 +1631,7 @@ function StepInputsDialog({ open, step, onClose, onSave }) {
     <Dialog open={open} onClose={onClose} maxWidth="sm" fullWidth>
       <DialogTitle>
         단계 입력 설정
-        {wb.name && <Typography variant="caption" color="text.secondary" display="block">{wb.name}</Typography>}
+        {attachedBoardName(wb) && <Typography variant="caption" color="text.secondary" display="block">{attachedBoardName(wb)}</Typography>}
       </DialogTitle>
       <DialogContent dividers>
         {fields.length === 0 ? (
@@ -2014,7 +2027,7 @@ function PipelineRunner({ projectId, pipelineId, onClose }) {
                     }
                   >
                     <Typography variant="subtitle2">
-                      {step.workboardId?.name || '(작업판)'}
+                      {attachedBoardName(step.workboardId, '(작업판)')}
                     </Typography>
                     {step.workboardId?.description && (
                       <Typography variant="caption" color="text.secondary" sx={{ display: 'block', whiteSpace: 'pre-wrap' }}>
@@ -2270,7 +2283,7 @@ export function PipelineHistoryPanel({ projectId }) {
                 }
               >
                 <Typography variant="subtitle2">
-                  {runStep.workboardId?.name || '(작업판)'}
+                  {attachedBoardName(runStep.workboardId, '(작업판)')}
                 </Typography>
                 {runStep.workboardId?.outputFormat && (
                   <Typography variant="caption" color="text.secondary">

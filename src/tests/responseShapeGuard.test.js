@@ -41,20 +41,18 @@
  * 여기는 **새 길이 생겼을 때 알리는 자리**다. 깨지면 표에 한 줄 더하기 전에 **그 값이 일반 사용자에게 실려도 되는 칸인지,
  * 꼴 함수를 거치면 되는 자리인지**부터 본다 — 문서를 통째로 싣는 줄(이름만 적힌 줄)은 표가 아니라 코드를 고친다.
  */
-const fs = require('fs');
-const path = require('path');
 const traverse = require('@babel/traverse').default;
-const { ROOT, listSourceFiles, parse, importedFrom } = require('../../scripts/log-call-rule');
+const { parse, importedFrom } = require('../../scripts/log-call-rule');
+// 라우트 등록 · 관리자 전용 · 이름 읽기는 다른 소스 검사와 같이 쓴다
+const {
+  rel, sourceFiles, read, CHAT_FILES, flat, literal, isMember, isCall, memberName, routeAround, routeName, isAdminRoute,
+} = require('./setup/sourceScan');
 
-const rel = (file) => path.relative(ROOT, file).split(path.sep).join('/');
-const files = listSourceFiles(['src']).filter((file) => !rel(file).startsWith('src/tests/'));
-const read = (file) => fs.readFileSync(path.isAbsolute(file) ? file : path.join(ROOT, file), 'utf8');
+const files = sourceFiles();
 
 const VIEW = 'src/services/workboardView.js';
 const USE = 'src/services/workboardUse.js';
 const FAVORITES = 'src/services/favorites.js';
-const AUTH = 'src/middleware/auth.js';
-const CHAT_FILES = ['src/routes/chat.js', 'src/services/chatService.js', 'src/services/chatTools.js', 'src/services/generationParams.js'];
 
 // 꼴 함수 — 이 호출의 인자 안은 보지 않는다
 const VIEWS = ['boardCard', 'boardDetail', 'serverStatus', 'guideLabel'];
@@ -69,44 +67,10 @@ const MODELS = ['Workboard', 'Server', 'PromptGuide'];
 // 모델의 메서드 가운데 문서를 돌려주지 않는 것 — 개수 · 있는지 · 고친 결과
 const NOT_DOCUMENTS = new Set(['countDocuments', 'estimatedDocumentCount', 'exists', 'updateOne', 'updateMany', 'deleteOne', 'deleteMany']);
 const SENDS = new Set(['json', 'send', 'write']);
-const ROUTE_VERBS = new Set(['get', 'post', 'put', 'patch', 'delete', 'all', 'use']);
 
 // ── 수집기 ──
-const isMember = (node) => node.type === 'MemberExpression' || node.type === 'OptionalMemberExpression';
-const isCall = (node) => node.type === 'CallExpression' || node.type === 'OptionalCallExpression';
-const literal = (node) => (node.type === 'StringLiteral' ? node.value
-  : node.type === 'TemplateLiteral' && node.expressions.length === 0 ? node.quasis[0].value.cooked : null);
-const memberName = (node) => (node.computed ? literal(node.property) : node.property.name);
-const flat = (code, node) => code.slice(node.start, node.end).replace(/\s+/g, ' ');
 const isFunction = (node) => ['FunctionDeclaration', 'FunctionExpression', 'ArrowFunctionExpression', 'ObjectMethod', 'ClassMethod'].includes(node.type);
 
-// 이 자리를 감싼 라우트 등록 — `router.get('/x', 미들웨어…, 처리기)` 의 처리기 안이면 그 등록을 돌려준다
-function routeAround(at) {
-  for (let fn = at.getFunctionParent(); fn; fn = fn.getFunctionParent()) {
-    const reg = fn.parentPath;
-    if (reg && isCall(reg.node) && isMember(reg.node.callee) && ROUTE_VERBS.has(memberName(reg.node.callee)) && reg.node.arguments.includes(fn.node)) {
-      const first = reg.node.arguments[0];
-      return {
-        verb: memberName(reg.node.callee),
-        path: first && first !== fn.node ? literal(first) : null,
-        guards: reg.node.arguments.slice(1, reg.node.arguments.indexOf(fn.node)),
-        scope: reg.scope,
-        handler: fn,
-      };
-    }
-  }
-  return null;
-}
-const routeName = (route) => (route ? `${route.verb} ${route.path === null ? '?' : route.path}` : '(라우트 밖)');
-// 관리자 전용 라우트인가 — 앞에 건 미들웨어에 접근 미들웨어 파일의 requireAdmin 이 있다 (이름만 같은 다른 함수는 아니다)
-function isAdminRoute(route, fromRel) {
-  if (!route) return false;
-  return route.guards.some((arg) => {
-    if (arg.type !== 'Identifier' || arg.name !== 'requireAdmin') return false;
-    const from = importedFrom(route.scope, 'requireAdmin', fromRel);
-    return !!from && from.module === AUTH && from.imported === 'requireAdmin';
-  });
-}
 
 /**
  * 한 파일에서 응답을 보내는 호출을 읽는다 (관리자 전용 라우트 제외). 글로 미리 거르지 않는다 — 문법 트리가 정한다.

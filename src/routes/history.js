@@ -2,6 +2,7 @@ const express = require('express');
 const { requireAuth } = require('../middleware/auth');
 const { listHistory, countHistory, parseListQuery, HistoryQueryError } = require('../services/historyList');
 const { bulkDelete, parseBulkDelete, HistoryDeleteError } = require('../services/historyDeletion');
+const { attachBoards } = require('../services/attachedBoards');
 const { HISTORY_KINDS } = require('../models/HistoryEntry');
 const { misplacedFlag } = require('../utils/booleanFlag');
 const { logError, val } = require('../utils/logError');
@@ -21,7 +22,8 @@ const fail = (res, error, label) => {
 router.get('/', requireAuth, async (req, res) => {
   try {
     const data = await listHistory(req.user._id, parseListQuery(req.query));
-    res.json({ success: true, data });
+    // 줄마다의 원본(작업 · 대화)에 적힌 판은 요청한 사람의 판정으로 붙인다 (#1437)
+    res.json({ success: true, data: { ...data, items: await attachBoards(req.user, data.items, 'label', ['item.workboardId']) } });
   } catch (error) {
     fail(res, error, 'History list error');
   }

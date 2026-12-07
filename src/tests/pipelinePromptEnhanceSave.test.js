@@ -107,7 +107,10 @@ describe('파이프라인 저장 — promptEnhance (#1212)', () => {
   test('접근 권한이 없는 텍스트 판은 꺼져 있어도 400 (#802)', async () => {
     const res = await post(app, [{ workboardId: VIDEO, promptEnhance: { enabled: false, workboardId: HIDDEN_TEXT } }]);
     expect(res.status).toBe(400);
-    expect(res.body.message).toContain('남의 LLM');
+    // 어느 단계의 판인지로 알린다 — 접근할 수 없는 판의 이름은 싣지 않는다 (#1437)
+    expect(res.body.message).toBe('접근 권한이 없는 작업판이 포함되어 있습니다: 1단계의 AI 프롬프트 판');
+    expect(JSON.stringify(res.body)).not.toContain('남의 LLM');
+    expect(Pipeline.create).not.toHaveBeenCalled();
   });
 
   test('없는 텍스트 판은 400', async () => {
@@ -153,7 +156,28 @@ describe('파이프라인 저장 — 단계에 적는 판 (#1431)', () => {
   test('접근할 수 없는 판이 섞여 있으면 400 — 저장하지 않는다', async () => {
     const res = await post(app, [{ workboardId: VIDEO }, { workboardId: HIDDEN_VIDEO }, { workboardId: HIDDEN_OFF }]);
     expect(res.status).toBe(400);
-    expect(res.body.message).toBe('접근 권한이 없는 작업판이 포함되어 있습니다: 남의 영상 판, 남의 꺼진 판');
+    // 어느 단계인지로 알린다 — 접근할 수 없는 판의 이름은 싣지 않는다 (#1437)
+    expect(res.body.message).toBe('접근 권한이 없는 작업판이 포함되어 있습니다: 2단계, 3단계');
+    expect(JSON.stringify(res.body)).not.toContain('남의');
+    expect(Pipeline.create).not.toHaveBeenCalled();
+  });
+
+  test('접근할 수 없는 판은 단계의 판이든 AI 프롬프트 판이든 자리마다 알린다 — 없는 판과 섞여 있어도', async () => {
+    const res = await post(app, [
+      { workboardId: GONE },
+      { workboardId: HIDDEN_VIDEO, promptEnhance: { enabled: true, workboardId: HIDDEN_TEXT } },
+      { workboardId: VIDEO, promptEnhance: { enabled: false, workboardId: HIDDEN_TEXT } },
+    ]);
+    expect(res.status).toBe(400);
+    expect(res.body.message).toBe('접근 권한이 없는 작업판이 포함되어 있습니다: 2단계, 2단계의 AI 프롬프트 판, 3단계의 AI 프롬프트 판');
+    expect(JSON.stringify(res.body)).not.toContain('남의');
+    expect(Pipeline.create).not.toHaveBeenCalled();
+  });
+
+  test('접근할 수 없는 판 하나만 적어도 "없는 판"으로 답하지 않는다 — 접근이 이유다', async () => {
+    const res = await post(app, [{ workboardId: HIDDEN_VIDEO }]);
+    expect(res.status).toBe(400);
+    expect(res.body.message).toBe('접근 권한이 없는 작업판이 포함되어 있습니다: 1단계');
     expect(Pipeline.create).not.toHaveBeenCalled();
   });
 
@@ -195,6 +219,57 @@ describe('파이프라인 저장 — 단계에 적는 판 (#1431)', () => {
     expect(res.status).toBe(400);
     expect(res.body.message).toBe('각 단계에 workboardId 필수');
     expect(Pipeline.create).not.toHaveBeenCalled();
+  });
+
+  // 검사의 순서 (docs/API.md "단계의 AI 프롬프트 늘려 쓰기"에 적힌 순서) — 둘에 함께 걸리는 요청으로 어느 문구가 먼저인지 본다
+  const NOWHERE = '4'.repeat(24);
+  test.each([
+    ['판을 적지 않은 단계 + 글 판을 고르지 않은 AI 프롬프트',
+      [{}, { workboardId: VIDEO, promptEnhance: { enabled: true } }],
+      '각 단계에 workboardId 필수'],
+    ['식별자로 읽히지 않는 판 + 글 판을 고르지 않은 AI 프롬프트',
+      [{ workboardId: 5 }, { workboardId: VIDEO, promptEnhance: { enabled: true } }],
+      '2단계: AI 프롬프트에 쓸 텍스트 판을 고르세요'],
+    ['단계의 판이 전부 없는 판 + 접근할 수 없는 AI 프롬프트 판',
+      [{ workboardId: GONE, promptEnhance: { enabled: false, workboardId: HIDDEN_TEXT } }],
+      '존재하지 않는 작업판이 있습니다'],
+    ['일부만 없는 판 + 접근할 수 없는 판',
+      [{ workboardId: GONE }, { workboardId: HIDDEN_VIDEO }],
+      '접근 권한이 없는 작업판이 포함되어 있습니다: 2단계'],
+    ['접근할 수 없는 판 + 글 판이 아닌 AI 프롬프트 판',
+      [{ workboardId: HIDDEN_VIDEO, promptEnhance: { enabled: true, workboardId: IMAGE_AS_ENHANCER } }],
+      '접근 권한이 없는 작업판이 포함되어 있습니다: 1단계'],
+    ['일부만 없는 판 + 없는 AI 프롬프트 판',
+      [{ workboardId: GONE }, { workboardId: VIDEO, promptEnhance: { enabled: true, workboardId: NOWHERE } }],
+      '2단계: AI 프롬프트에 쓸 텍스트 판을 찾을 수 없습니다'],
+    ['꺼 둔 AI 프롬프트에 적힌 없는 판',
+      [{ workboardId: VIDEO, promptEnhance: { enabled: false, workboardId: NOWHERE } }],
+      '1단계: AI 프롬프트에 쓸 텍스트 판을 찾을 수 없습니다'],
+    ['식별자로 읽히지 않는 판 — 목록',
+      [{ workboardId: [VIDEO] }, { workboardId: VIDEO }],
+      '각 단계에 workboardId 필수'],
+    ['식별자로 읽히지 않는 AI 프롬프트 판 — 수',
+      [{ workboardId: VIDEO, promptEnhance: { enabled: true, workboardId: 5 } }],
+      '1단계: AI 프롬프트에 쓸 텍스트 판을 찾을 수 없습니다'],
+    ['식별자로 읽히지 않는 AI 프롬프트 판 — 조건 객체',
+      [{ workboardId: VIDEO, promptEnhance: { enabled: true, workboardId: { $ne: null } } }],
+      '1단계: AI 프롬프트에 쓸 텍스트 판을 찾을 수 없습니다'],
+    ['텍스트 단계 + 없는 AI 프롬프트 판',
+      [{ workboardId: TEXT, promptEnhance: { enabled: true, workboardId: NOWHERE } }],
+      '1단계: 텍스트 단계에는 AI 프롬프트 늘려 쓰기를 켤 수 없습니다'],
+    ['글 판이 아닌 AI 프롬프트 판 — 접근할 수 있는 판이라 이름이 붙는다',
+      [{ workboardId: VIDEO, promptEnhance: { enabled: true, workboardId: IMAGE_AS_ENHANCER } }],
+      `1단계: AI 프롬프트에는 텍스트 판만 쓸 수 있습니다 (${BOARDS.find((b) => b._id === IMAGE_AS_ENHANCER).name})`],
+  ])('순서 — %s', async (_name, steps, message) => {
+    const res = await post(app, steps);
+    expect([res.status, res.body.message]).toEqual([400, message]);
+    expect(Pipeline.create).not.toHaveBeenCalled();
+  });
+
+  test('일부만 없는 판이면 다른 검사에 걸리지 않는 한 저장한다 — 그 단계는 실행할 때 실패한다', async () => {
+    const res = await post(app, [{ workboardId: GONE, promptEnhance: { enabled: true, workboardId: TEXT } }, { workboardId: VIDEO }]);
+    expect(res.status).toBe(201);
+    expect(Pipeline.create.mock.calls[0][0].steps.map((s) => s.workboardId)).toEqual([GONE, VIDEO]);
   });
 
   // 저장되는 식별자의 꼴(대문자 · 목록 · 객체)과 고치기(PATCH) 경로는 pipelineStepBoardIds.test.js 가 실제 스키마로 본다

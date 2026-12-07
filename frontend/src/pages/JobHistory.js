@@ -68,6 +68,7 @@ import EmptyState from '../components/common/EmptyState';
 import { MONO } from '../theme';
 import { relativeTime } from '../utils/relativeTime';
 import { formatDuration } from '../utils/formatDuration';   // #879
+import { attachedBoardName, attachedBoardShown } from '../utils/workboardResponseText';
 import JobMemoDialog from '../components/common/JobMemoDialog';   // #879
 import { buildHistorySubtitle, canContinueHistoryItem, MEDIA_ITEM_TYPES } from '../utils/historyItems';
 import { isSelectable, selectableIds, selectionKey, pickSelected, toggleId, toggleAll, pruneSelection } from '../utils/historySelection';   // #902
@@ -142,7 +143,7 @@ function jobToItem(job, mediaType) {
     kind: 'job',
     type,
     time: new Date(job.createdAt),
-    title: job.workboardId?.name || (type === 'audio' ? '오디오 생성' : type === 'video' ? '영상 생성' : '이미지 생성'),
+    title: attachedBoardName(job.workboardId, type === 'audio' ? '오디오 생성' : type === 'video' ? '영상 생성' : '이미지 생성'),
     projectName: projectFromTags(job.inputData?.tags),
     model: extractModel(job.inputData?.aiModel),
     res: extractSize(job),
@@ -167,14 +168,16 @@ function convToItem(conv) {
     type: 'text',
     time: new Date(conv.createdAt),
     // 채팅 화면의 대화(#1288)는 대화 제목으로 보인다
-    title: (conv.kind === 'chat' && conv.title) || conv.workboardId?.name || '텍스트 생성',
+    title: (conv.kind === 'chat' && conv.title) || attachedBoardName(conv.workboardId, '텍스트 생성'),
     isChat: conv.kind === 'chat',
     projectName: '',
     model: conv.model || '',
     tokens: conv.usage?.totalTokens,
     preview: lastA?.content || '',
     status: mapStatus(conv.status),
-    workboardId: conv.workboardId?._id || null,
+    // 이어가기에 쓸 판 — 텍스트 판의 대화는 표시가 실린 판만이다. 지금 접근할 수 없는 판은 식별자만 붙어 오고,
+    // 그 판으로는 잇지 못한다 (#1437). 채팅 화면의 대화는 채팅 화면이 잇는다 — 판은 거기서 본다
+    workboardId: ((conv.kind === 'chat' || attachedBoardShown(conv.workboardId)) && conv.workboardId?._id) || null,
     raw: conv,
   };
 }

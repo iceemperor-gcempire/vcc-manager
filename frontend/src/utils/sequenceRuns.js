@@ -2,6 +2,8 @@
 // 입력 출처(노출·잠금·앞 단계)의 분류 자체는 서버(utils/sequenceInputs)가 계산하고, 여기는 그 결과를
 // 화면 값으로 옮기고 요청 본문으로 되돌리는 일만 한다 (#953).
 
+import { attachedBoardShown } from './workboardResponseText';
+
 const idOf = (v) => String(v && typeof v === 'object' && v._id ? v._id : v);
 
 const ATTACHMENT_TYPES = ['image', 'video', 'audio'];
@@ -22,6 +24,31 @@ export function runStatusMeta(status) {
 }
 
 export const isRunInProgress = (run) => !!run && (run.status === 'pending' || run.status === 'running');
+
+/**
+ * 실행 상세에서 단계의 결과로 이어 가기 (#1437).
+ * 이어 갈 판은 **단계에 붙어 온 판**으로 읽는다 — 단계에 딸린 작업 · 대화에는 판의 식별자만 적혀 있어,
+ * 지금 그 판에 접근할 수 있는지를 알려 주지 않는다.
+ * @param {Object} step 실행 기록의 단계 — `workboardId` 에 판이 붙어 온다 (표시 · 식별자만 · null)
+ * @returns {{ job: Object|null, conversation: Object|null, continueJob: Object|null, conversationPath: string|null }}
+ *   job · conversation: 단계에 딸려 온 작업 · 대화 (붙어 오지 않았으면 null)
+ *   continueJob: '계속하기'에 넘길 작업 — 판 자리에 단계의 판을 싣는다 (계속하기가 그 값으로 가른다)
+ *   conversationPath: '대화 이어가기'가 갈 주소 — 표시가 실린 판의 대화만 잇는다. 아니면 null (버튼을 내지 않는다)
+ */
+export function stepContinuations(step) {
+  const attached = (value) => (value && typeof value === 'object' ? value : null);
+  const job = attached(step?.imageGenerationJobId);
+  const conversation = attached(step?.conversationJobId);
+  const board = step?.workboardId;
+  return {
+    job,
+    conversation,
+    continueJob: job ? { ...job, workboardId: board } : null,
+    conversationPath: conversation && attachedBoardShown(board) && board._id
+      ? `/prompt-generate/${board._id}?conversationId=${conversation._id}`
+      : null,
+  };
+}
 
 export function runProgress(run) {
   const steps = run?.steps || [];

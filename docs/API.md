@@ -157,6 +157,35 @@ VCC Manager 의 REST API 엔드포인트 목록. 모든 요청의 기본 URL 은
 - 관리자에게는 문서의 칸을 그대로 싣는다 (관리 화면 · 구성 스크립트가 쓴다) — `GET /workboards` 는 워크플로 본문과 프롬프트 생성 지침(`promptGeneratorInstructions`)만 빼고, `GET /workboards/:id` 는 워크플로 본문까지. 꺼진 판은 `GET /workboards/admin/:id` 로 읽는다
 - **누가 부르든 카드로 싣는 응답**: 즐겨찾기(`GET /workboards/favorites`), 프로젝트에 걸린 판(`GET /projects/:id/workboards`), 대시보드의 작업판 사용량(`GET /dashboard/workboard-usage`)
 
+**다른 문서에 붙어 오는 작업판** (#1437) — 작업 · 대화 · 저장한 글 · 파이프라인 · 실행 기록을 읽는 응답(아래 "이름표가 붙는 자리")에서, 그 문서에 적힌 작업판(`workboardId`)의 자리에는 판의 표시가 붙어 온다. 무엇이 붙는지는 **요청한 사용자가 지금 그 판에 접근할 수 있는가**로 정한다 (위의 "적기" 판정 — 있는가 · 접근할 수 있는가). 문서가 누구의 것이든 같다: 내가 만든 기록이어도, 그 판의 접근 그룹에서 빠진 뒤에는 판의 표시가 붙어 오지 않는다. 관리자는 접근 그룹과 무관하게 붙어 온다.
+- 접근할 수 있는 판: 이름표 `{ _id, name, workboardType, outputFormat }`. 꺼진 판도 접근할 수 있으면 붙어 온다
+- 접근할 수 없는 판: `{ _id }` — 그 문서에 적혀 있던 식별자뿐이다
+- 지워진 판: `null`. 판을 적지 않은 기록은 저장된 그대로다 (칸이 없거나 `null`)
+- 가르는 법: `name` 이 실려 있으면 접근할 수 있는 판, 객체인데 `name` 이 없으면 접근할 수 없는 판이다. `null` 은 지워진 판이거나 판을 적지 않은 기록이다 — 응답만으로는 둘을 가르지 못한다
+- **이름표가 붙는 자리**
+  - 작업의 `workboardId`: `GET /jobs/my` · `GET /jobs/:id` · `GET /projects/:id/jobs`
+  - 대화의 `workboardId`: `GET /conversations/my` · `GET /conversations/:id` · `GET /projects/:id/conversations`
+  - 저장한 글의 `workboardId`: `GET /texts/generated` · `GET /texts/generated/:id`
+  - 히스토리 줄의 `item.workboardId`: `GET /history`. 실행 기록의 줄은 요약이고(`stepStatuses` 등) 단계의 판을 싣지 않는다
+  - 실행 기록 단계의 `steps[].workboardId`: `GET /projects/:projectId/pipeline-runs` · `GET /projects/:projectId/pipeline-runs/:runId` · `GET /sequence-runs` · `GET /sequence-runs/:runId`
+- **파이프라인 정의의 단계**(`steps[].workboardId`)와 AI 프롬프트 판(`steps[].promptEnhance.workboardId`)에는 이름표보다 많은 칸이 붙는다. 목록(`GET /projects/:projectId/pipelines`)은 이름표에 `description` · `isActive` · `serverId`(저장된 식별자)를 더한다. 한 건 조회(`GET /projects/:projectId/pipelines/:id`)는 거기에 입력 칸의 정의(`additionalInputFields[]` — 위 "응답에 싣는 칸"의 꼴) · `promptGeneratorInstructions` 를 더하고, 연결된 서버가 있으면 `serverId` 자리에 그 서버의 표시 `{ _id, name, serverType }` 를 싣는다
+- **저장된 식별자가 실리는 자리** — 아래 응답의 `workboardId` 는 판의 표시가 아니라 그 문서에 적힌 식별자다
+  - 파이프라인을 만들고 고치는 응답: `POST /projects/:projectId/pipelines` · `PATCH /projects/:projectId/pipelines/:id` 의 `steps[].workboardId` · `steps[].promptEnhance.workboardId`
+  - 실행을 시작하고 다시 돌리는 응답: `POST /projects/:projectId/pipeline-runs` · `POST /projects/:projectId/pipeline-runs/:runId/retry` · `POST /sequence-runs` · `POST /sequence-runs/:runId/retry` 의 `steps[].workboardId`
+  - 생성물 한 건 조회(`GET /images/generated/:id` · `/images/videos/:id` · `/images/audios/:id`)에 붙어 오는 작업: `jobId.workboardId`
+  - 작업 절차 실행 상세(`GET /sequence-runs/:runId`)에 붙어 오는 작업 · 대화: `steps[].imageGenerationJobId.workboardId` · `steps[].conversationJobId.workboardId`
+  - 파이프라인 실행 상세(`GET /projects/:projectId/pipeline-runs/:runId`)에 붙어 오는 정의: `pipelineId.steps[].workboardId` · `pipelineId.steps[].promptEnhance.workboardId`
+  - 대화의 대상 판: `targetWorkboardId`
+- **작업 절차의 단계**(`GET /sequences` · `GET /sequences/:id` 의 `steps[].workboard`)는 요청한 사용자의 **실행** 판정으로 읽는다. 판정이 판의 문서를 내주면 `{ _id, name, description, outputFormat }` 이다 (한 건 조회는 `serverId`(식별자) · `serverType` · `allowedModelTypes` 까지) — 꺼진 판 · 서버를 쓸 수 없는 판은 접근할 수 있는 판이라 이 꼴로 실리고, 막힌 이유는 그 단계의 `blocked` 에 실린다. 접근할 수 없는 판은 `{ _id }`, 없는 판은 `null` 이다. 관리자의 `?view=manage` 응답은 이 판정을 거치지 않고 단계의 판을 읽는다
+- **이 판정이 다루는 것은 응답을 만들 때 판의 문서에서 읽어 붙이는 값이다.** 실행이 자기 기록에 **적어 둔 값**은 판 · 서버 · 프롬프트 가이드에서 온 것이어도 이 판정을 지나지 않는다 — 그 기록을 누가 읽는지 · 어느 칸을 싣는지는 그 기록의 조회가 정한다. 적어 둔 값은 그 뒤에 판의 접근 권한이 바뀌거나 판 · 가이드가 고쳐져도 기록에 남아 있다. 적어 두는 값:
+  - 작업: 입력값(`inputData` — `POST /jobs/generate` 요청이 보내지 않은 부정 프롬프트 · 이미지 크기에는 판의 기본값이 적힌다), 입력을 채워 만든 워크플로(`resolvedWorkflowData` — 아래 "작업 응답의 작업판과 워크플로"), 오류 문구(`error.message`)
+  - 생성물(이미지 · 영상 · 오디오): 생성에 쓴 값(`generationParams`)
+  - 대화: 그때 모델에 보낸 메시지(`messages[]` — 시스템 메시지가 여기 든다)와 `targetWorkboardInstructions` · `workboardSystemPrompt` · `worldviewContext` (아래 "`POST /jobs/generate-prompt` — 대상 작업판 지침"), 서버 종류와 모델(`serverType` · `model`), 오류 문구(`error.message`)
+  - 저장한 글: 모델(`model`)
+  - 실행 기록: 단계의 결과(`steps[].output` — AI 프롬프트로 늘려 쓴 `enhancedPrompt` 포함)와 오류 문구(`error.message` · `steps[].error.message`)
+  - 히스토리 색인: 줄의 종류(`mediaType` — 줄을 처음 쓸 때 정한다. 생성 작업의 줄은 그때의 판의 출력 종류를 먼저 본다)와, 생성 작업 · 대화 · 채팅 줄의 검색에 쓰는 글에 든 판 이름. `GET /history?q=` 가 그 글에서 찾고, 그 글은 응답에 싣지 않는다
+- 관리자 전용 목록은 이 판정 없이 조회에서 판을 붙여 읽는다: `GET /admin/jobs` 의 `workboardId` 는 `{ _id, name }`, `GET /conversations/all` 의 `workboardId` 는 `{ _id, name, workboardType, outputFormat }` 이다
+
 **작업판 즐겨찾기** (#1216) — 대시보드의 "즐겨찾기 작업판" 칸과 목록·생성 화면의 별 버튼이 쓴다. 프로젝트 즐겨찾기와 같은 `{ success, data }` 형식이다.
 - `GET /workboards/favorites` → `data.workboards`(즐겨찾기한 순서), `data.favoriteIds`. 둘 다 생성 화면을 열 수 있는 판만 싣는다 — 활성 판이고 접근 권한이 있어야 한다(관리자도 비활성 판은 빠진다). 비활성이 되거나 권한이 회수된 판은 감추기만 하고 저장해 둔다. 다시 켜지면 그대로 보인다. 지워진 판은 이때 저장 목록에서도 빠진다(판을 지울 때도 모든 사용자의 즐겨찾기에서 빠진다).
 - `POST /workboards/:id/favorite` → `data.isFavorite`, `data.favoriteCount`(저장해 둔 개수 — 감춰진 것도 센다). 이미 즐겨찾기한 판이면 판 상태와 관계없이 뺀다. 새로 넣을 때는 활성 판이고 접근 권한이 있어야 하며, 아니면 `404` 다 (없는 판 · 식별자 꼴이 아닌 값도 같다). 지금 보이는 즐겨찾기가 12개면 `400`("즐겨찾기는 최대 12개까지 가능합니다")이다.
@@ -183,7 +212,8 @@ VCC Manager 의 REST API 엔드포인트 목록. 모든 요청의 기본 URL 은
 
 **응답에 싣는 칸** (#1437)
 - 관리자: 목록은 본문을 빼고 길이(`contentLength`)를 싣고, 한 건 조회는 본문(`content`)까지 싣는다
-- 관리자가 아닌 사용자: 목록 · 한 건 모두 `{ _id, title, isActive }` 만 싣는다. 본문은 모델에 보내는 글이라 읽어 주지 않는다 — 그 가이드가 연결된 판을 쓸 때 서버가 적용한다. 작업판 응답의 `promptGuideIds[]` 도 같은 꼴이다
+- 관리자가 아닌 사용자: 목록 · 한 건 모두 `{ _id, title, isActive }` 만 싣는다. 본문은 모델에 보내는 글이라 가이드의 응답으로 읽어 주지 않는다 — 그 가이드가 연결된 판을 쓸 때 서버가 적용한다. 작업판 응답의 `promptGuideIds[]` 도 같은 꼴이다
+- 적용된 본문은 그 대화의 시스템 메시지에 들어가 대화 기록에 남는다 — 대화 기록은 대화 주인이 읽는다 (아래 "`POST /jobs/generate-prompt` — 대상 작업판 지침")
 
 ## 작업 (Jobs)
 
@@ -199,6 +229,11 @@ VCC Manager 의 REST API 엔드포인트 목록. 모든 요청의 기본 URL 은
 | `POST` | `/jobs/:id/cancel` | 진행 중 작업 취소 | Yes |
 | `PATCH` | `/jobs/:id/memo` | 작업 메모 저장 — `{ memo }` ≤100자, 빈 값이면 삭제 (본인/admin) | Yes |
 | `GET` | `/jobs/queue/stats` | 큐 상태 조회 | Yes |
+
+**작업 응답의 작업판과 워크플로** (#1437)
+- 작업을 읽는 응답(`GET /jobs/my` · `GET /jobs/:id` · `GET /projects/:id/jobs` · `GET /history`)의 `workboardId` 자리에는 요청한 사용자가 지금 접근할 수 있는 판의 이름표가 붙어 온다 — 접근할 수 없는 판은 `{ _id }`, 지워진 판은 `null` 이다 (작업판 절의 "다른 문서에 붙어 오는 작업판"). 생성물 한 건 조회에 붙어 오는 작업(`jobId`)의 `workboardId` 는 저장된 식별자다
+- 작업을 만들 때 적어 둔 **판의 워크플로 본문**(`workflowData`)은 작업의 응답에 싣지 않는다 — 작업 스키마가 응답으로 나갈 꼴에서 빼고, 관리자의 응답과 생성물 한 건 조회에 붙어 오는 작업(`jobId`)에서도 같다. 백업 파일에는 들어 있다 (백업의 서명 링크 발급 `POST /admin/backup/:id/signed-url` 과 내려받기 `GET /admin/backup/download/:id` 는 관리자의 로그인 세션에서만 된다)
+- **입력을 채워 만든 워크플로**(`resolvedWorkflowData`)는 판의 워크플로에 그 작업의 입력을 채운 것이다. 적는 자리는 둘이다 — ComfyUI 에 보내기 직전(만든 워크플로), 채운 글이 JSON 으로 읽히지 않아 실패했을 때(그 글). 이 칸이 없는 작업도 있다. **이 칸을 읽으면 판의 워크플로를 읽게 된다.** 이 칸을 싣는 응답: 작업 한 건 조회(`GET /jobs/:id` — 작업 주인과 관리자가 읽는다), 생성물 한 건 조회의 `jobId`(`GET /images/generated/:id` · `/images/videos/:id` · `/images/audios/:id` — 그 생성물의 주인과 관리자가 읽는다), 관리자의 작업 목록(`GET /admin/jobs`). `GET /jobs/my` · `GET /projects/:id/jobs` · `GET /history` 의 작업에는 두 워크플로 칸이 없다
 
 ### `POST /jobs/generate` 요청 예시
 
@@ -234,6 +269,7 @@ VCC Manager 의 REST API 엔드포인트 목록. 모든 요청의 기본 URL 은
 - 프롬프트를 쓰는 글 판(`workboardId`)은 실행 판정을 거친다 (#1431) — 꺼진 글 판은 `403`, 연결된 서버가 없거나 꺼져 있으면 `400`. `conversationId` 로 이어갈 때도 다시 판정한다
 - 새 대화에만 적용된다. `conversationId` 로 이어갈 때는 첫 턴의 시스템 메시지를 그대로 쓰고 대상 판을 다시 읽지 않는다
 - 적용된 지침은 대화 기록의 `targetWorkboardId` · `targetWorkboardInstructions` 에 남는다
+- **대화 기록은 그때 모델에 보낸 글을 그대로 담는다**: 네 층을 합친 시스템 메시지(`messages` 의 `role: 'system'`)와, 그 가운데 화면이 따로 보여 주는 `targetWorkboardInstructions` · `workboardSystemPrompt`(작업 지침) · `worldviewContext`(사전 컨텍스트) — 넣은 글이 있을 때만 있다. 대화 주인이 한 건 조회(`GET /conversations/:id`)와 목록(`GET /conversations/my` · `GET /projects/:id/conversations` · `GET /history`)으로 읽고, 관리자는 누구의 대화든 읽는다. 저장해 둔 값이라, 그 뒤에 판의 접근 권한이 바뀌거나 판 · 가이드가 고쳐져도 그대로다 — 이어가기가 이 시스템 메시지를 다시 보낸다. 파이프라인 · 작업 절차의 글 단계가 남기는 대화도 같은 꼴이다. 작업 절차의 단계가 남긴 대화는 위 목록에 나오지 않고(아래 "작업 절차"), 한 건 조회로 읽는다
 
 ```json
 {
@@ -411,6 +447,7 @@ SSE 이벤트 (`event:` + JSON `data:`):
 
 - `targetProjectId` (선택): 결과물(생성 이미지·대화 기록)에 붙을 프로젝트. 생략하면 파이프라인의 프로젝트. 실행자가 읽을 수 있는 프로젝트여야 하며 아니면 400 (존재 여부는 노출하지 않음).
 - 공유 프로젝트(#802)의 파이프라인을 독자가 실행하면 단계의 시스템 프롬프트·컨텍스트 문서·사전 첨부 이미지는 **프로젝트 소유자 기준**으로 주입된다 (#923). 문서 자체의 열람 권한은 열리지 않는다 — 실행 시 주입 전용.
+- 실행 중에 단계의 판이 막히면 그 단계가 실패하고 뒤의 단계는 건너뛴다 (#1431). 막힌 이유는 그 단계의 오류(`steps[].error.message`)에 실린다 — 꺼진 판 · 서버를 쓸 수 없는 판은 이름과 함께, 접근할 수 없는 판 · 없는 판은 이름 없이 (#1437). 몇 번째 단계인지는 실행의 오류(`error.message` — `단계 N 실패: …`)에 실린다. 작업 절차 실행에서도 실행 중에 막힌 단계는 같은 식으로 남는다 — 시작할 때 이미 막힌 단계가 있으면 시작이 `400` 으로 거절되고 실행 기록을 만들지 않는다 (아래 "작업 절차")
 
 ### 단계의 AI 프롬프트 늘려 쓰기 (#1212)
 
@@ -429,12 +466,19 @@ SSE 이벤트 (`event:` + JSON `data:`):
 ```
 
 - `inputs`: 텍스트 판의 필드 값. 비운 칸은 실행 때 판 기본값으로 채운다
-- 단계의 `workboardId` · `promptEnhance.workboardId` 에 저장하는 사람이 접근할 수 없는 판이 하나라도 섞이면 `400` 이다 (#1431). 단계의 `workboardId` 가 식별자로 읽히지 않는 값(목록 · 수 · 조건 객체 등)이어도 `400`("각 단계에 workboardId 필수")이다. 없는 판의 식별자는 단계의 판이 하나도 읽히지 않을 때만 `400` 이고, 일부만 없으면 저장된다 — 그 단계는 실행할 때 실패한다. 꺼진 판은 정의에 남길 수 있고 실행할 때 막힌다 (실행은 `201` 로 접수되고 그 단계에서 멈춘다). 정의에는 서버가 읽은 식별자가 저장된다
+- **저장 검사** (#1431 · #1437) — `steps` 가 비지 않은 목록이면 아래 순서로 보고, 처음 걸린 것의 문구로 `400` 을 돌려준다
+  1. `workboardId` 가 빈 단계가 있다 → "각 단계에 workboardId 필수"
+  2. 늘려 쓰기를 켰는데(`promptEnhance.enabled: true`) 텍스트 판을 고르지 않은 단계가 있다 → "N단계: AI 프롬프트에 쓸 텍스트 판을 고르세요"
+  3. 단계의 `workboardId` 가 식별자로 읽히지 않는 값이다 (목록 · 수 · 조건 객체 등) → "각 단계에 workboardId 필수"
+  4. 단계의 판이 전부 없는 판이다 → "존재하지 않는 작업판이 있습니다". 이 검사가 접근 검사보다 먼저다 — 접근할 수 없는 AI 프롬프트 판이 섞여 있어도 이 문구다
+  5. 단계의 판 · AI 프롬프트 판 가운데 저장하는 사람이 접근할 수 없는 판이 있다 → "접근 권한이 없는 작업판이 포함되어 있습니다: 2단계, 3단계의 AI 프롬프트 판". 어느 자리인지를 알리고 판의 이름은 싣지 않는다
+  6. AI 프롬프트 판을 고른 단계마다 (늘려 쓰기를 꺼 둬도 본다) — 그 단계가 텍스트 단계다 → "N단계: 텍스트 단계에는 AI 프롬프트 늘려 쓰기를 켤 수 없습니다" / 고른 판이 없는 판이거나 식별자로 읽히지 않는 값이다 → "N단계: AI 프롬프트에 쓸 텍스트 판을 찾을 수 없습니다" / 고른 판이 텍스트 판이 아니다 → "N단계: AI 프롬프트에는 텍스트 판만 쓸 수 있습니다 (판 이름)"
+- 단계의 판 가운데 일부만 없는 판인 정의는 위 검사에 걸리지 않으면 저장된다 — 그 단계는 실행할 때 실패한다. 꺼진 판은 정의에 남길 수 있고 실행할 때 막힌다 (실행은 `201` 로 접수되고 그 단계에서 멈춘다). 정의에는 서버가 읽은 식별자가 저장된다
 - `includeImages` (기본 `true`): 그 단계의 이미지 필드 값(첫 프레임·참조 등)을 LLM 에 함께 보낸다
 - 켜면 단계의 `contextDocIds` · `systemPromptDocId` 도 이 LLM 호출에 들어간다 (텍스트 단계와 같은 자리)
 - 요청은 그 단계가 생성에 쓸 프롬프트다 (첫 단계는 `initialPrompt`, 이후는 사전 입력·앞 단계 결과). 요청이 비고 이미지만 있으면 "이미지를 보고 지침대로 써라" 는 고정 요청을 보낸다. 둘 다 없으면 그 단계가 실패한다
 - 결과가 비면 원래 프롬프트로 생성한다
-- 저장 검사(400): 켰는데 텍스트 판이 없음, 고른 판이 텍스트 판이 아님, 텍스트 단계에 켬, 없는 판이거나 식별자로 읽히지 않는 값, 접근할 수 없는 판(늘려 쓰기를 꺼 둬도 고른 판은 검사한다). 실행 직전에도 텍스트 판 접근을 다시 본다
+- 실행 직전에도 텍스트 판을 다시 판정한다
 - 실행 기록(`GET .../pipeline-runs/:runId`)의 그 단계에는 늘려 쓴 대화가 `conversationJobId`, 이미지 작업이 `imageGenerationJobId` 로 함께 남고, `output.enhancedPrompt` 에 생성에 쓴 프롬프트, 원래 프롬프트로 대신했으면 `output.promptEnhanceFallback: true` 가 붙는다
 - 프로젝트 내보내기·가져오기는 텍스트 판을 작업판 목록에 함께 넣고 `promptEnhance.workboardIndex` 로 잇는다
 
@@ -468,8 +512,8 @@ SSE 이벤트 (`event:` + JSON `data:`):
 
 - 단계(`steps[]`): `workboardId`, `autoInject`, `inputs`(작업판 필드 name → 값), `inputSources`(아래), `contextDocIds[]`·`systemPromptDocId`(작업 절차 문서), `note`, `_id`(편집 시 돌려보내면 유지). 이미지·영상·오디오·파일 필드의 사전 입력은 저장하지 않고 `warnings` 로 알린다 — 운영자 업로드는 개인 자산이라 실행자에게 넘길 수 없다. 없는 그룹 id 도 저장하지 않는다.
 - **입력 출처 `inputSources`** (v4.4.0+, #953): `{ [필드 name]: { mode: 'exposed' | 'locked' | 'previous' } }` — 노출(실행자가 입력, `inputs` 값이 기본값) · 잠금(`inputs` 값 또는 작업판 기본값으로 고정) · 앞 단계(직전 단계 출력: 텍스트→문자열 필드, 이미지→이미지 필드). 필드에는 작업판 필드 외에 실행기가 읽는 `prompt`(모든 단계)·`negativePrompt`·`seed`(이미지·영상 단계)가 포함된다. **지정하지 않은 필드는 기본 분류**를 따른다: 내용(프롬프트·이미지·영상·오디오)은 노출, 단 자동 주입이 켜진 단계에서 앞 단계 출력과 형식이 맞는 프롬프트·첫 이미지 필드는 앞 단계 / 조율값(모델·LoRA·시스템·네거티브 프롬프트·시드·온도·steps·cfg·sampler·shift 류)은 잠금 / 출력 설정(크기·품질·형식·길이·fps 류)은 노출 / 나머지는 잠금. 작업판에 없는 필드·잘못된 출처·첫 단계의 앞 단계 출처는 저장하지 않고 `warnings`.
-- **실행 입력 검사**: 노출 필드만 받는다 — 잠금·앞 단계·없는 필드를 보내면 400(`data.errors` 에 단계·필드별 사유). 필수 노출 필드가 입력·기본값 모두 비면 400. select 는 옵션 안의 값만, number 는 숫자·범위, 첨부는 id 목록(최대 개수). 첨부는 실행자 본인 것만 받고(#959) 실행 중에도 단계마다 다시 검사한다. 저장된 입력은 실행 기록의 `runInputs`, 상세 응답의 `inputLabels` 가 표시 이름.
-- **작업판은 따로, 실행할 수 있는지로 판정한다.** 작업 절차에 접근할 수 있어도 단계 작업판을 실행할 수 없으면 실행 시작이 400 (어느 단계인지 메시지 + `data.blockedSteps[]` 의 `stepIndex`·`reason`·`workboardName`). 실행할 수 있는 판은 접근 그룹에 들고, 켜져 있고, 연결된 서버가 있고 켜져 있는 판이다 — 이미지·영상·글 단계 모두 같다. `reason` 은 위 `blocked` 와 같은 값이고, 접근할 수 없는 판은 꺼져 있어도 `no_access` 다. 실행 중에도 단계마다 다시 검사한다.
+- **실행 입력 검사**: 노출 필드만 받는다 — 잠금·앞 단계·없는 필드를 보내면 400(`data.errors` 에 단계·필드별 사유). 필수 노출 필드가 입력·기본값 모두 비면 400. select 는 옵션 안의 값만, number 는 숫자·범위, 첨부는 id 목록(최대 개수). 첨부는 실행자 본인 것만 받고(#959) 실행 중에도 단계마다 다시 검사한다. 저장된 입력은 실행 기록의 `runInputs`, 상세 응답의 `inputLabels` 가 표시 이름 — 요청한 사용자가 지금 접근할 수 있는 판의 것만 싣는다 (#1437). 접근할 수 없게 된 판의 단계는 `inputLabels` 에 없다 (화면은 입력의 이름으로 그린다).
+- **작업판은 따로, 실행할 수 있는지로 판정한다.** 작업 절차에 접근할 수 있어도 단계 작업판을 실행할 수 없으면 실행 시작이 400 (어느 단계인지 메시지 + `data.blockedSteps[]` 의 `stepIndex`·`reason`·`workboardName`). `workboardName` 은 접근할 수 있는 판(꺼져 있다 · 서버를 쓸 수 없다)일 때만 이름이고, 없는 판 · 접근할 수 없는 판은 `null` 이다 — 메시지도 그 단계를 번호로만 알린다 (#1437). 실행할 수 있는 판은 접근 그룹에 들고, 켜져 있고, 연결된 서버가 있고 켜져 있는 판이다 — 이미지·영상·글 단계 모두 같다. `reason` 은 위 `blocked` 와 같은 값이고, 접근할 수 없는 판은 꺼져 있어도 `no_access` 다. 실행 중에도 단계마다 다시 검사한다.
 - 실행을 만든 뒤 단계 구성(작업판·단계 수)이 바뀌면 대기 중이던 실행과 재시도는 멈춘다 — 새로 실행해야 한다.
 - 단계 작업(`ImageGenerationJob`·`ConversationJob`)에는 `sequenceRunId` 가 붙고 **일반 작업 히스토리 목록**(`/jobs/my`, `/conversations/my`, `/projects/:id/jobs`, `/projects/:id/conversations`)에서 **제외**된다. 결과는 실행 기록에서 본다.
 

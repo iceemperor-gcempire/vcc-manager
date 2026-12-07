@@ -185,11 +185,11 @@ describe('checkRunnable — 실행 전 점검 (작업판은 작업 절차 권한
     expect(checkRunnable(seq, judged)).toEqual({ runnable: true, blockedSteps: [] });
   });
 
-  test('한 단계라도 접근 그룹 밖이면 막힌다 — 어느 단계인지와 판의 이름을 알린다', async () => {
+  test('한 단계라도 접근 그룹 밖이면 막힌다 — 어느 단계인지 알린다. 접근할 수 없는 판의 이름은 싣지 않는다 (#1437)', async () => {
     const out = checkRunnable(seq, await judge(otherGroup, [ready(WB_TEXT), ready(WB_IMAGE)]));
     expect(out.runnable).toBe(false);
-    expect(out.blockedSteps).toEqual([{ stepIndex: 1, reason: 'no_access', workboardName: '이미지' }]);
-    expect(describeBlockedSteps(out.blockedSteps)).toBe('실행할 수 없는 단계가 있습니다 — 2단계 (이미지): 작업판 접근 권한 없음');
+    expect(out.blockedSteps).toEqual([{ stepIndex: 1, reason: 'no_access', workboardName: null }]);
+    expect(describeBlockedSteps(out.blockedSteps)).toBe('실행할 수 없는 단계가 있습니다 — 2단계: 작업판 접근 권한 없음');
   });
 
   test.each([
@@ -217,7 +217,7 @@ describe('checkRunnable — 실행 전 점검 (작업판은 작업 절차 권한
   test('접근할 수 없는 사람에게는 판의 상태가 아니라 접근이 이유다', async () => {
     const closedAndOff = ready(WB_IMAGE, { isActive: false, serverId: { ...SERVER, isActive: false } });
     const out = checkRunnable(seq, await judge(otherGroup, [ready(WB_TEXT), closedAndOff]));
-    expect(out.blockedSteps).toEqual([{ stepIndex: 1, reason: 'no_access', workboardName: '이미지' }]);
+    expect(out.blockedSteps).toEqual([{ stepIndex: 1, reason: 'no_access', workboardName: null }]);
   });
 
   test('같은 판을 여러 단계가 쓰면 단계마다 알린다', async () => {

@@ -9,7 +9,10 @@
 //     접근 그룹 · 서버의 활성)이 빠진 문서는 오류 없이 "켜져 있음" · "그룹 없음"으로 읽힌다. 그래서 읽을 칸은 이름을 나열한
 //     꼴로만 받고, 판정에 쓰는 칸은 늘 더해 읽는다. 식별자 자리에 문서를 건네면 그 `_id` 만 읽고 문서는 다시 읽는다.
 //     판정된 문서 그 자체를 받는 함수는 하나뿐이고(wasJudgedRunnable) 판정하지 않는다 — 이 파일이 실행 판정으로 읽어
-//     통과시킨 바로 그 문서인지만 알아본다
+//     통과시킨 바로 그 문서인지만 알아본다.
+//     **접근할 수 없는 판의 문서는 이 파일 밖으로 내보내지 않는다** — 막힌 이유(`no_access`)만 돌려준다. 이름 · 설명 · 입력 칸처럼
+//     판의 내용이 응답 · 거절 문구 · 실행 기록에 섞여 나갈 길을 여기서 끊는다 (#1437). 그 밖의 이유로 막힌 판(꺼져 있다 ·
+//     서버를 쓸 수 없다)은 접근할 수 있는 판이라 읽힌 대로 돌려준다 — 꺼진 판을 "비활성"으로 그려 떼게 하는 자리가 있다
 //  2. 식별자는 이 파일이 한 가지 꼴로 읽는다 (idOf). 같은 식별자를 적는 꼴은 여럿이고(대문자 · 문서 · 목록) 조회와 저장은
 //     그것들을 저마다의 방식으로 읽는다 — 판정이 읽은 것과 저장되는 것이 달라지지 않게, **판의 식별자를 저장하거나 다음
 //     자리로 넘길 때는 받은 값이 아니라 판정이 돌려준 값(문서의 `_id` · 결과의 `id`)을 쓴다.** 읽을 때 받은 값이 가진
@@ -127,13 +130,14 @@ function blockOf(user, workboard, rule, onServer) {
 // 판정한 뒤에 문서의 칸을 고쳐도 따라가지 않는다 — 판정한 문서를 다른 사용자의 실행에 넘기거나 고쳐 쓰지 않는다
 const RUNNABLE = new WeakSet();
 
-// 사용자를 받아 판정한 결과를 돌려주기 전에 지난다 — 그 문서의 마지막 판정이 "실행할 수 있다"일 때만 적어 둔다
+// 사용자를 받아 판정한 결과를 돌려주기 전에 지난다 — 그 문서의 마지막 판정이 "실행할 수 있다"일 때만 적어 둔다.
+// 접근할 수 없는 판은 문서를 내주지 않는다: 읽은 문서는 여기서 버려지고, 부르는 쪽은 이유만 받는다
 function judgedResult(workboard, block, rule) {
   if (workboard) {
     if (block === null && rule === USES.run) RUNNABLE.add(workboard);
     else RUNNABLE.delete(workboard);
   }
-  return { workboard: workboard || null, block };
+  return { workboard: block === 'no_access' ? null : (workboard || null), block };
 }
 
 // 판정에 쓰는 칸은 호출하는 쪽이 고른 칸과 무관하게 늘 읽는다
@@ -206,8 +210,9 @@ function applyRead(query, rule, read) {
  * @param {*} id 작업판 식별자. 꼴이 틀리면 없는 것으로 읽는다
  * @param {'reference'|'open'|'run'} use
  * @param {ReadOptions & { onServer?: * }} [options] onServer 를 주면 그 서버에 연결된 판이어야 한다
- * @returns {Promise<{ workboard: Object|null, block: string|null }>} block 이 null 이면 쓸 수 있다. 막혔어도 workboard 는
- *   읽힌 대로 돌려준다 (이름을 넣어 알리는 자리가 있다) — **block 을 보지 않고 workboard 를 쓰지 않는다**
+ * @returns {Promise<{ workboard: Object|null, block: string|null }>} block 이 null 이면 쓸 수 있다.
+ *   workboard 는 없는 판과 **접근할 수 없는 판**이면 null 이다 — 둘은 block 으로 가른다 (문서가 있고 없고로 가르지 않는다).
+ *   그 밖의 이유로 막힌 판은 읽힌 대로 돌려준다 — **block 을 보지 않고 workboard 를 쓰지 않는다**
  */
 async function loadWorkboard(user, id, use, options) {
   const rule = ruleOf(use);
@@ -226,6 +231,7 @@ async function loadWorkboard(user, id, use, options) {
  *            `id` 는 판정이 읽은 식별자다 (idOf 의 꼴). 식별자로 읽히지 않는 값 · 묻지 않은 식별자는 `id` 가 null 인 없는 판이다.
  *            **요청이 고른 판을 저장할 때는 이 `id`(또는 문서의 `_id`)를 저장한다 — 요청이 보낸 값을 저장하지 않는다**
  *   all    — 물은 식별자마다 한 줄 (물은 순서, 같은 것은 한 번. 읽었는데 없는 것도 싣는다). 식별자로 읽히지 않는 값은 줄이 없다
+ *   접근할 수 없는 판은 여기서도 workboard 가 null 이다 (`id` 와 `block` 은 그대로 있다) — 없는 판과는 block 으로 가른다
  */
 async function loadWorkboards(user, ids, use, options) {
   const rule = ruleOf(use);

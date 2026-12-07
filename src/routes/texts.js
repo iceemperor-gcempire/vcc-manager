@@ -8,6 +8,7 @@ const { findUploadedTextUsers, describeUsers } = require('../services/deletionGu
 const { logError, val } = require('../utils/logError');
 const { usableTagIds, resolveTagChangeForUserId, TagShapeError } = require('../services/tagAccess');
 const { loadWorkboard } = require('../services/workboardUse');
+const { attachBoards } = require('../services/attachedBoards');
 const { MAX_CONTENT_LENGTH } = UploadedText;
 
 const router = express.Router();
@@ -201,14 +202,14 @@ router.get('/generated', requireAuth, async (req, res) => {
         .skip(skip)
         .limit(limit)
         .populate('tags', 'name color isProjectTag')
-        .populate('workboardId', 'name workboardType outputFormat')
         .lean(),
       GeneratedText.countDocuments(filter),
     ]);
     res.json({
       success: true,
       data: {
-        items,
+        // 글에 적힌 판은 요청한 사람의 판정으로 붙인다 (#1437) — 공유 프로젝트 주인의 글이 섞여 있을 수 있다
+        items: await attachBoards(req.user, items, 'label', ['workboardId']),
         pagination: { current: page, pages: Math.ceil(total / limit), total },
       },
     });
@@ -222,13 +223,12 @@ router.get('/generated/:id', requireAuth, async (req, res) => {
   try {
     const item = await GeneratedText.findById(req.params.id)
       .populate('tags', 'name color isProjectTag')
-      .populate('workboardId', 'name workboardType outputFormat')
       .lean();
     if (!item) return res.status(404).json({ message: '찾을 수 없습니다.' });
     if (String(item.userId) !== String(req.user._id) && !req.user.isAdmin) {
       return res.status(403).json({ message: '접근 권한이 없습니다.' });
     }
-    res.json({ success: true, data: item });
+    res.json({ success: true, data: await attachBoards(req.user, item, 'label', ['workboardId']) });
   } catch (error) {
     logError(`GeneratedText get error:`, error);
     res.status(500).json({ message: error.message });

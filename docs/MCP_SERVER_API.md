@@ -159,7 +159,7 @@ VCC Manager MCP 서버가 제공하는 도구(Tool) 목록과 파라미터 명�
 | `status` | 작업 상태 |
 | `message` | 결과 메시지 |
 | `matching.sourceJob` | 원본 작업 ID |
-| `matching.sourceWorkboard` | 원본 작업판 이름 |
+| `matching.sourceWorkboard` | 원본 작업판 이름. 이 키의 사용자가 지금 접근할 수 없는 판이면 그 판의 식별자이고, `targetWorkboardId` 를 생략한 호출은 원본 판을 여는 데서 거절된다 (`403`) |
 | `matching.targetWorkboard` | 대상 작업판 이름 |
 | `matching.crossWorkboard` | 크로스 작업판 여부 |
 | `matching.matchedFields` | 매칭된 필드 목록 |
@@ -183,7 +183,7 @@ VCC Manager MCP 서버가 제공하는 도구(Tool) 목록과 파라미터 명�
 | `status` | 작업 상태 (`pending` / `processing` / `completed` / `failed` / `cancelled`) |
 | `progress` | 진행률 |
 | `prompt` | 프롬프트 |
-| `workboard` | 작업판 이름 |
+| `workboard` | 작업판 이름. 이름이 실려 오지 않은 판은 `Unknown` 이다 — 지금 접근할 수 없는 판 · 지워진 판 |
 | `createdAt` | 생성 시간 |
 | `completedAt` | 완료 시간 |
 | `resultImages[]` | 완료 시 생성된 이미지 목록 (`id`, `filename`, `size`) |
@@ -210,7 +210,7 @@ VCC Manager MCP 서버가 제공하는 도구(Tool) 목록과 파라미터 명�
 | `jobs[].id` | 작업 ID |
 | `jobs[].status` | 작업 상태 |
 | `jobs[].prompt` | 프롬프트 (최대 100자) |
-| `jobs[].workboard` | 작업판 이름 |
+| `jobs[].workboard` | 작업판 이름. 이름이 실려 오지 않은 판은 `Unknown` 이다 — 지금 접근할 수 없는 판 · 지워진 판 |
 | `jobs[].resultImages` | 생성된 이미지 수 |
 | `jobs[].resultVideos` | 생성된 비디오 수 |
 | `jobs[].createdAt` | 생성 시간 |
@@ -381,12 +381,12 @@ base64 인코딩된 이미지를 VCC 서버에 업로드. 반환된 `imageId`를
 |------|------|
 | `id`, `name`, `description` | 파이프라인 메타 |
 | `steps[].index` | 단계 순서 |
-| `steps[].workboardId` / `workboardName` / `outputFormat` | 단계의 작업판 |
+| `steps[].workboardId` / `workboardName` / `outputFormat` | 단계의 작업판. 이 키의 사용자가 지금 접근할 수 없는 판은 `workboardId` 만 실리고 이름 · 출력 종류가 없다. 지워진 판은 `workboardId` 가 `null` 이고 이름 · 출력 종류가 없다 |
 | `steps[].autoInject` | 이전 결과 자동 주입 여부 |
 | `steps[].inputs` | 사전 입력 (customField name → value 매핑) |
 | `steps[].contextDocIds` | 컨텍스트 문서 ID 들 |
 | `steps[].systemPromptDocId` | 시스템 프롬프트 문서 ID |
-| `steps[].promptEnhance` | 이미지·영상 단계가 생성 전에 텍스트 판으로 프롬프트를 늘려 쓰는 설정 (#1212). `{ enabled, workboardId, workboardName, inputs, includeImages }`, 설정이 없으면 `null` |
+| `steps[].promptEnhance` | 이미지·영상 단계가 생성 전에 텍스트 판으로 프롬프트를 늘려 쓰는 설정 (#1212). `{ enabled, workboardId, workboardName, inputs, includeImages }`, 설정이 없으면 `null`. 접근할 수 없는 텍스트 판은 `workboardName` 이 없다. 텍스트 판이 지워졌으면 설정이 없을 때처럼 `null` 이다 |
 | `steps[].note` | 사용자 메모 |
 
 ---
@@ -430,7 +430,7 @@ base64 인코딩된 이미지를 VCC 서버에 업로드. 반환된 `imageId`를
 | `startedAt` / `completedAt` / `errorMessage` | 시각 / 오류 |
 | `initialPrompt` | 시작 prompt |
 | `steps[].index` | 단계 순서 |
-| `steps[].workboardName` / `outputFormat` | 단계의 작업판 |
+| `steps[].workboardName` / `outputFormat` | 단계의 작업판. 지금 접근할 수 없는 판 · 지워진 판은 둘 다 없다 |
 | `steps[].status` | 단계 상태 |
 | `steps[].errorMessage` | 실패한 단계의 사유 |
 | `steps[].imageGenerationJobId` | 이미지 step 의 job ID (`download_result` 인자) |

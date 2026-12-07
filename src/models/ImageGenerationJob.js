@@ -127,7 +127,20 @@ const imageGenerationJobSchema = new mongoose.Schema({
     default: 3
   }
 }, {
-  timestamps: true
+  timestamps: true,
+  // 작업을 만들 때 적어 둔 판의 워크플로 본문(`workflowData`)은 응답으로 나갈 꼴에 싣지 않는다 (#1437).
+  // 판의 응답이 관리자가 아닌 사용자에게 싣지 않는 칸이다 (services/workboardView) — 그 사본도 작업의 응답으로 나가지 않게
+  // 모델에서 막는다. 작업을 직접 싣든 다른 문서(생성물 · 실행 기록)에 붙여 싣든 같다 (싣는 줄마다 빼지 않는다).
+  // 문서 자체와 toObject(), lean() 조회 · 백업(lean 커서)은 그대로다 — lean 으로 읽어 내보내는 곳은 이름으로 고른 칸만 읽는다.
+  // 입력을 채워 만든 워크플로(`resolvedWorkflowData`)는 작업 상세 화면이 작업 주인에게 보여 주는 값이라 싣는다.
+  // 판의 워크플로에 입력을 채운 것이라, 그 칸을 읽는 사람은 판의 워크플로를 읽는다 — 여기서 빼는 것은 만들 때마다 적어 두는 사본이다.
+  // 그 칸에 적는 자리와 때는 jobStoredWorkflow.test.js 가 고정한다 (자리는 표로, 때는 워커의 처리기를 돌려서)
+  toJSON: {
+    transform(doc, ret) {
+      delete ret.workflowData;
+      return ret;
+    },
+  },
 });
 
 /**

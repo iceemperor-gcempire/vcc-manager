@@ -124,7 +124,11 @@ function toUserView(seq, judged, { withFields = false } = {}) {
       const blocked = blockedByIndex.get(i) || null;
       const view = {
         _id: st._id,
-        workboard: wb ? { _id: wb._id, name: wb.name, description: wb.description, outputFormat: wb.outputFormat } : null,
+        // 판의 이름 · 설명 · 입력 칸은 판정이 내준 문서에서만 읽는다. 접근할 수 없는 판은 문서가 돌아오지 않는다 —
+        // 그 단계에는 식별자만 싣고(없는 판은 null), 왜 막혔는지는 아래 blocked 가 알린다
+        workboard: wb
+          ? { _id: wb._id, name: wb.name, description: wb.description, outputFormat: wb.outputFormat }
+          : (blocked === 'no_access' ? { _id: judged.of(st.workboardId).id } : null),
         note: st.note || '',
         autoInject: st.autoInject !== false,
         docCount: (st.contextDocIds || []).length + (st.systemPromptDocId ? 1 : 0),

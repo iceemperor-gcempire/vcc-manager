@@ -127,12 +127,61 @@ describe('GET /api/sequences — 사용자 목록', () => {
     expect(seq.steps[1].blocked).toBe('no_access');
     expect(seq.steps[1].blockedText).toBe('작업판 접근 권한 없음');
     expect(seq.runnable).toBe(false);
-    // 판정에 쓴 칸은 응답에 실리지 않는다
-    for (const step of seq.steps) {
-      expect(Object.keys(step.workboard).sort()).toEqual(['_id', 'description', 'name', 'outputFormat'].filter((k) => k in step.workboard).sort());
-      expect(step.workboard).not.toHaveProperty('isActive');
-      expect(step.workboard).not.toHaveProperty('serverId');
+    // 판정에 쓴 칸은 응답에 실리지 않는다. 접근할 수 없는 판(둘째 단계)은 식별자만 싣는다 (#1437)
+    expect(seq.steps[0].workboard).toEqual({ _id: WB_TEXT, name: 'LLM', outputFormat: 'text' });
+    expect(seq.steps[1].workboard).toEqual({ _id: WB_IMAGE });
+  });
+
+  // 접근할 수 없는 판의 내용은 사용자 보기 어디에도 실리지 않는다 (#1437) — 목록과 실행 화면용 상세 둘 다.
+  // 판정 파일이 그 판의 문서를 내주지 않으므로, 이 라우트가 읽을 수 있는 것은 막힌 이유와 식별자뿐이다
+  test('접근할 수 없는 판의 단계에는 식별자만 싣는다 — 이름 · 설명 · 입력 칸 · 서버 · 모델 종류가 어디에도 없다', async () => {
+    mockCurrentUser = member;
+    const HIDDEN_SERVER = '9'.repeat(24);
+    const marked = {
+      _id: WB_IMAGE, name: '표식-이름', description: '표식-설명', outputFormat: 'image', isActive: true, allowedGroupIds: [G2],
+      allowedModelTypes: ['표식-모델종류'],
+      // 실행 화면에 드러나는 칸(첨부)과, 작성자 값으로 잠겨 개수만 실리는 칸(선택)
+      additionalInputFields: [
+        { name: '표식-칸', label: '표식-라벨', type: 'image', description: '표식-칸설명', placeholder: '표식-자리글' },
+        { name: '표식-선택칸', label: '표식-선택라벨', type: 'select', options: [{ key: '표식-선택지', value: '표식-값' }], defaultValue: '표식-기본값' },
+      ],
+      serverId: { ...SERVER, _id: HIDDEN_SERVER, name: '표식-서버', serverType: '표식-종류' },
+    };
+    const blockedStep = {
+      _id: 's2', workboard: { _id: WB_IMAGE }, note: '', autoInject: true, docCount: 0, blocked: 'no_access', blockedText: '작업판 접근 권한 없음',
+    };
+    Workboard.find.mockReturnValue(chain([WORKBOARDS[0], marked]));
+    Sequence.find.mockReturnValue(chain([sequenceDoc()]));
+    const list = await request(app).get('/api/sequences');
+    Sequence.findById.mockReturnValue(chain(sequenceDoc()));
+    const detail = await request(app).get(`/api/sequences/${SEQ}`);
+    for (const res of [list, detail]) {
+      expect(res.status).toBe(200);
+      expect(JSON.stringify(res.body)).not.toContain('표식');
+      expect(JSON.stringify(res.body)).not.toContain(HIDDEN_SERVER);
     }
+    expect(list.body.data.sequences[0].steps[1]).toEqual(blockedStep);
+    // 실행 화면용 상세도 같다 — 그 단계의 입력 칸과 잠긴 칸의 수를 싣지 않는다
+    expect(detail.body.data.sequence.steps[1]).toEqual(blockedStep);
+
+    // 첫 단계가 접근할 수 없는 판이어도 같다 — 뒤 단계의 입력 칸은 실리되, 앞 단계 판의 내용은 없다
+    Workboard.find.mockReturnValue(chain([{ ...marked, _id: WB_TEXT, outputFormat: 'text' }, { ...WORKBOARDS[1], allowedGroupIds: [G1] }]));
+    Sequence.findById.mockReturnValue(chain(sequenceDoc()));
+    const first = await request(app).get(`/api/sequences/${SEQ}`);
+    expect(JSON.stringify(first.body)).not.toContain('표식');
+    expect(first.body.data.sequence.steps[0]).toEqual({ ...blockedStep, _id: 's1', workboard: { _id: WB_TEXT }, docCount: 2 });
+    expect(first.body.data.sequence.steps[1].workboard).toMatchObject({ _id: WB_IMAGE, name: '이미지' });
+    expect(first.body.data.sequence.steps[1].blocked).toBeNull();
+
+    // 같은 판이 접근할 수 있는 사람에게는 실린다 — 위가 "누구에게나 빈 답"이어서가 아니다
+    mockCurrentUser = { _id: 'u2', groupIds: [G1, G2] };
+    Workboard.find.mockReturnValue(chain([WORKBOARDS[0], marked]));
+    Sequence.findById.mockReturnValue(chain(sequenceDoc()));
+    const open = await request(app).get(`/api/sequences/${SEQ}`);
+    expect(open.body.data.sequence.steps[1].workboard).toMatchObject({ _id: WB_IMAGE, name: '표식-이름', serverId: HIDDEN_SERVER });
+    expect(open.body.data.sequence.steps[1].fields.map((f) => f.name)).toContain('표식-칸');
+    // 잠긴 칸은 개수로만 실린다 — 선택 칸과, 이미지 판의 암묵 입력 둘(부정 프롬프트 · 시드)
+    expect(open.body.data.sequence.steps[1].lockedCount).toBe(3);
   });
 
   test('단계의 판은 판정 파일이 실행 판정으로 읽는다 — 목록에 싣는 칸에 판정에 쓰는 칸과 서버의 활성을 더해 읽는다', async () => {
@@ -350,8 +399,10 @@ describe('POST /api/sequence-runs — 실행 시작', () => {
     Sequence.findById.mockReturnValue(chain(sequenceDoc()));
     const res = await request(app).post('/api/sequence-runs').send({ sequenceId: SEQ, initialPrompt: 'x' });
     expect(res.status).toBe(400);
-    expect(res.body.message).toBe('실행할 수 없는 단계가 있습니다 — 2단계 (이미지): 작업판 접근 권한 없음');
-    expect(res.body.data.blockedSteps).toEqual([{ stepIndex: 1, reason: 'no_access', workboardName: '이미지' }]);
+    // 접근할 수 없는 판의 이름은 거절에 싣지 않는다 (#1437)
+    expect(res.body.message).toBe('실행할 수 없는 단계가 있습니다 — 2단계: 작업판 접근 권한 없음');
+    expect(res.body.data.blockedSteps).toEqual([{ stepIndex: 1, reason: 'no_access', workboardName: null }]);
+    expect(JSON.stringify(res.body)).not.toContain('이미지');
     expect(SequenceRun.create).not.toHaveBeenCalled();
     expect(startSequenceRun).not.toHaveBeenCalled();
   });
