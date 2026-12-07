@@ -1,15 +1,16 @@
 /**
  * 작업에 첨부된 미디어 id 는 한 곳에서 읽고, 읽기 직전에 소유를 확인한다 (#1422) — 소스를 읽어 그 구조를 고정한다.
  *
- * 기대는 것은 하나다 — 파일을 읽는 자리마다 허용된 소유자 범위로 찾는다 (loadAttachmentDoc). 작업 입력은 대기열(JSON)과
- * 작업 문서(스키마 · BSON)를 지나며 꼴이 달라질 수 있어서, "확인한 값과 읽는 값이 같다"에는 기대지 않는다
+ * 기대는 것은 하나다 — 파일을 읽는 자리마다 허용된 소유자 범위로 찾는다 (loadAttachmentDoc). 작업 입력은 작업 문서로 저장되며
+ * (스키마 · BSON) 꼴이 달라질 수 있어서, "확인한 값과 읽는 값이 같다"에는 기대지 않는다
  * (동작은 queueAttachmentOwners.test.js 의 "값이 어느 길을 지나든"이 본다).
  *
  * 그 위에, 확인한 것과 읽는 것이 어긋나는 일을 줄이는 구조 둘을 src/services/attachmentOwnership.js 한 곳에 둔다:
  *   - 조회는 하나다 — 생성 작업의 첨부로 적힌 id 로 미디어 문서를 찾는 일(읽기 · 옛 참조 기록 거두기)은 그 파일의 함수로만 한다
- *   - 값은 하나다 — 생성 요청 안에서 검사와 대기열에 넘기는 값이 같은 객체이고, 대기열에 넣는 자리는 스키마가 꼴을 바꾸는 입력을
+ *   - 값은 하나다 — 생성 요청 안에서 검사와 대기열 입구에 넘기는 값이 같은 객체이고, 대기열에 넣는 자리는 스키마가 꼴을 바꾸는 입력을
  *     받지 않는다 (저장될 꼴에서 읽히는 첨부를 보낸 값과 견준다 — 칸 · 종류 · 순서 · 개수까지).
- *     이 견줌은 대기열의 JSON 과 다시 읽어 온 문서까지 본뜨지 않는다 — 그 값들이 같다는 보장이 아니다
+ *     실행은 저장된 값으로 한다 — 워커가 읽는 입력 · 판의 사본 · 허용 소유자는 작업 문서의 것이다 (services/jobRun, 구조는 jobRun.test.js).
+ *     이 견줌이 보는 것은 받은 입력과 스키마로 바꿔 본 값에서 읽히는 첨부다 — 첨부가 아닌 값이 저장되며 달라지는지는 보지 않는다
  *
  * 첨부는 작업판의 첨부 칸에서 읽는다. 작업 입력 최상위의 참조 이미지 칸은 v5 에서 없앤 입력이고, 그 칸에 값이 실렸는지의 판정도
  * 그 파일 하나에 있다. 작업을 받거나 돌리는 다섯 자리(생성 요청 · 재시도 · 파이프라인과 작업 절차의 생성 단계 · 대기열 입구 · 워커)가
@@ -139,10 +140,14 @@ describe('워커는 허용된 소유자의 미디어만 읽는다', () => {
     expect(worker.match(/await loadAttachmentDoc\('(image|video|audio)', \w+, owners\)/g)).toHaveLength(4);
   });
 
-  test('허용 소유자는 대기열 데이터에서 읽고(입력이 아니다), 처리기에 넘긴다', () => {
-    expect(worker).toMatch(/const attachmentOwners = resolveAttachmentOwners\(job\.data\.attachmentOwnerIds, inputData\?\.userId\);/);
+  // 넣을 때 정한 범위는 작업 문서의 실행 명세에 적혀 있다 (#1422, services/jobRun) — 대기열 항목에는 작업의 식별자만 있다
+  test('허용 소유자는 작업 문서에 적어 둔 실행 명세에서 읽고(입력이 아니다), 처리기에 넘긴다', () => {
+    expect(worker).toMatch(/const \{ workboardData: queued, attachmentOwnerIds \} = storedSpecOf\(start\.job\);/);
+    expect(worker).toMatch(/const attachmentOwners = resolveAttachmentOwners\(attachmentOwnerIds, inputData\.userId\);/);
     expect(worker).toMatch(/handler\(\{ workboardData, inputData, job, jobId, signal: aborter\.signal, attachmentOwners \}\)/);
-    expect(filesWith(/job\.data\.attachmentOwnerIds/)).toEqual([WORKER]);
+    // 명세에서 그 칸을 읽는 파일은 실행 명세를 읽는 파일 하나이고, 대기열 항목에서 읽는 파일은 없다
+    expect(filesWith(/spec\.attachmentOwnerIds/)).toEqual(['src/services/jobRun.js']);
+    expect(filesWith(/job\.data\.attachmentOwnerIds/)).toEqual([]);
   });
 });
 
@@ -219,7 +224,7 @@ describe('값은 하나다 — 한 요청 안에서 검사와 대기열에 넘�
     expect(source.match(READER_CALL)).toHaveLength(4);
   });
 
-  // 스키마가 꼴을 바꾸는 입력을 걸러 내는 문이다. 대기열의 JSON · 다시 읽어 온 문서까지 같다는 보장은 아니다 (머리말)
+  // 스키마가 꼴을 바꾸는 입력을 걸러 내는 문이다. 견주는 것은 받은 입력과 스키마로 바꿔 본 값에서 읽히는 첨부다 (머리말)
   describe('대기열에 넣는 자리 — 저장될 꼴에서 읽히는 첨부가 보낸 값과 같아야 한다', () => {
     const worker = read(WORKER);
     const indentOf = (needle) => {

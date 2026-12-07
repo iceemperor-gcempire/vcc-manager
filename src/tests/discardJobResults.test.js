@@ -257,7 +257,9 @@ describe('완료 이벤트 — 언제 버리는가 (#1337)', () => {
     const call = handler.slice(handler.indexOf('discardJobResults('), handler.indexOf(');', handler.indexOf('discardJobResults(')));
     expect(call).toContain('job.data.jobId');
     expect(call).toContain('images: result.images, videos: result.videos, audios: result.audios');
-    expect(call).toContain('userId: job.data.inputData?.userId');
+    // 주인은 워커가 결과와 함께 돌려준 값이다 (#1422) — 대기열 항목에는 작업의 식별자만 있고, 지워진 작업은 문서도 없다.
+    // 그 값이 실제로 건너오는지는 jobRun.test.js 가 워커와 완료 처리를 이어 돌려 본다
+    expect(call).toContain('userId: result.userId');
   });
 
   test('결과를 버리는 코드는 완료 이벤트 한 곳에서만 부른다', () => {

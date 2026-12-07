@@ -13,7 +13,7 @@
  * 문서"를 돌려준다 — 조회가 무엇을 읽어 왔든 나가는 것은 표시 꼴의 칸뿐이어야 한다.
  *
  * **못 보는 것.** 조회 흉내는 조건 · 고른 칸 · 붙여 읽기를 평가하지 않는다 — 조회에 이어 부른 것을 적어 둘 뿐이다. 그래서
- * 견본은 그 길의 조회가 읽는 꼴로 만들고(목록은 워크플로 칸 둘을 빼고 읽는다), 조회가 그렇게 불렸는지는 적어 둔 것으로 본다.
+ * 견본은 그 길의 조회가 읽는 꼴로 만들고(목록은 워크플로 칸 둘과 실행 명세를 빼고 읽는다), 조회가 그렇게 불렸는지는 적어 둔 것으로 본다.
  * 소스 전체에서 판을 붙여 읽는 자리는 attachedBoardsGuard.test.js 가 보고, 실제 조회와 화면은 알파에서 본다.
  */
 const express = require('express');
@@ -187,9 +187,9 @@ const job = (workboardId, extra = {}) => new ImageGenerationJob({
   userId: member._id, workboardId, status: 'completed', inputData: { prompt: '프롬프트', additionalParams: { steps: 4 } }, memo: '메모',
   workflowData: WORKFLOW_COPY, resolvedWorkflowData: WORKFLOW_SENT, ...extra,
 });
-// 목록 조회가 읽은 것 — 워크플로 칸 둘을 빼고 읽는다 (historyItems.withJobListFields). 조회 흉내가 고른 칸을 평가하지 않아 견본을 그 꼴로 만든다
-const LISTED_OUT = { workflowData: 0, resolvedWorkflowData: 0 };
-const LISTED_SELECT = ['select', '-resolvedWorkflowData -workflowData'];
+// 목록 조회가 읽은 것 — 워크플로 칸 둘과 실행 명세를 빼고 읽는다 (historyItems.withJobListFields). 조회 흉내가 고른 칸을 평가하지 않아 견본을 그 꼴로 만든다
+const LISTED_OUT = { workflowData: 0, resolvedWorkflowData: 0, runSpec: 0 };
+const LISTED_SELECT = ['select', '-resolvedWorkflowData -workflowData -runSpec'];
 const listedJob = (workboardId, extra = {}) => {
   const raw = job(workboardId, extra).toObject();
   for (const name of Object.keys(LISTED_OUT)) delete raw[name];
@@ -322,7 +322,7 @@ describe.each(ROUTES)('$name', (route) => {
     expect(route.rest(res.body)).toEqual(raw);
     // 기록의 조회는 판을 붙여 읽지 않는다 — 판은 싣는 줄에서 판정으로 붙는다
     expect(boardPopulates()).toEqual([]);
-    // 조회가 고른 칸 — 작업의 목록은 워크플로 칸 둘을 빼고 읽는다
+    // 조회가 고른 칸 — 작업의 목록은 워크플로 칸 둘과 실행 명세를 빼고 읽는다
     expect(recordCalls.filter(([name]) => name === 'select')).toEqual(route.selects || []);
     // 나가는 판의 글은 접근할 수 있는 판의 이름뿐이다
     expect(marksIn(res.body)).toEqual(['Workboard:name']);

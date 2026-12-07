@@ -39,6 +39,12 @@ const ImageGenerationJob = require('../models/ImageGenerationJob');
 const Workboard = require('../models/Workboard');
 const queueService = require('../services/queueService');
 
+/** 시작 승인이 돌려주는 작업 문서 흉내 — 워커는 실행할 것을 이 문서에서 읽는다 (#1422). 명세에 서버가 없어 생성 단계의 첫머리에서 멈춘다 */
+const claimedJob = (over = {}) => ({
+  status: 'processing',
+  toObject: () => ({ userId: 'user-1', inputData: {}, workflowData: '{}', runSpec: JSON.stringify({ outputFormat: 'image', additionalInputFields: [] }), ...over }),
+});
+
 /** Bull 의 Job 흉내 */
 const queueJob = ({ id = '7', jobId = 'job-1', states = ['waiting'], removeFails = false, finishedOn } = {}) => {
   const seq = [...states];
@@ -140,7 +146,8 @@ describe('작업 등록 — 대기열 번호를 먼저 적는다 (#1333)', () =>
     expect(saved.queueJobId).toBe(String(saved._id));
     expect(mockQueue.added).toHaveLength(1);
     expect(mockQueue.added[0].opts.jobId).toBe(saved.queueJobId);
-    expect(mockQueue.added[0].data.jobId).toBe(saved.queueJobId);
+    // 대기열에 싣는 것은 작업의 식별자 하나다 (#1422)
+    expect(mockQueue.added[0].data).toEqual({ jobId: saved.queueJobId });
     expect(job.queueJobId).toBe(saved.queueJobId);
   });
 
@@ -238,13 +245,21 @@ describe('워커 이벤트 — 조건부 갱신으로만 쓴다 (#1328)', () => 
     let discard;
     beforeEach(() => { discard = jest.spyOn(jobDeletion, 'discardJobResults').mockResolvedValue({ deleted: 0 }); });
     afterEach(() => discard.mockRestore());
-    const result = { images: ['i1', 'i2'], videos: ['v1'], audios: [] };
-    const bullJob = { id: '7', data: { jobId: 'job-1', inputData: { userId: 'user-9' } } };   // 이 묶음은 사용자가 든 작업으로 본다
+    // 결과물의 주인은 워커가 결과와 함께 돌려준다 (#1422) — 대기열 항목에는 작업의 식별자만 있다
+    const result = { images: ['i1', 'i2'], videos: ['v1'], audios: [], userId: 'user-9' };
+    const bullJob = { id: '7', data: { jobId: 'job-1' } };
 
-    test('그 사이 취소됐으면 저장된 결과를 버린다', async () => {
+    test('그 사이 취소됐으면 저장된 결과를 버린다 — 주인은 워커가 돌려준 값이다', async () => {
       refusedWith('cancelled');
       await mockQueue.handlers.completed(bullJob, result);
       expect(discard.mock.calls).toEqual([['job-1', { images: ['i1', 'i2'], videos: ['v1'], audios: [] }, { userId: 'user-9' }]]);
+    });
+
+    // 대기열 항목에 다른 값이 실려 있어도(이 구조를 넣기 전에 들어간 항목) 그것을 주인으로 읽지 않는다
+    test('대기열 항목에 실린 입력의 사용자는 읽지 않는다', async () => {
+      refusedWith('cancelled');
+      await mockQueue.handlers.completed({ id: '7', data: { jobId: 'job-1', inputData: { userId: 'user-in-queue' } } }, result);
+      expect(discard.mock.calls.map((call) => call[2])).toEqual([{ userId: 'user-9' }]);
     });
 
     test('그 사이 작업 기록이 지워졌으면 저장된 결과를 버린다', async () => {
@@ -341,7 +356,7 @@ describe('워커 이벤트 — 조건부 갱신으로만 쓴다 (#1328)', () => 
 });
 
 describe('대기열이 살아 있는 작업을 한 번 더 넘겼을 때 (#1338)', () => {
-  const bull = () => ({ id: '7', data: { jobId: 'job-live', workboardData: { serverType: 'NoSuchServer', outputFormat: 'image' }, inputData: {} }, progress: jest.fn() });
+  const bull = () => ({ id: '7', data: { jobId: 'job-live' }, progress: jest.fn() });
 
   test('이 프로세스가 돌리고 있는 작업이면 건너뛴다 — 실패로 바꾸지 않고, 살아 있는 실행의 중단 핸들도 그대로다', async () => {
     let release;
@@ -355,7 +370,7 @@ describe('대기열이 살아 있는 작업을 한 번 더 넘겼을 때 (#1338)
     expect(ImageGenerationJob.transitionStatus).toHaveBeenCalledTimes(1);          // 둘째 호출은 상태를 건드리지 않았다
     expect(queueService.abortActiveJob('job-live')).toBe(true);                    // 중단 핸들은 첫 실행의 것이 살아 있다
 
-    release({ status: 'processing' });
+    release(claimedJob());
     await first;
     expect(queueService.abortActiveJob('job-live')).toBe(false);                   // 첫 실행이 끝나면 핸들이 치워진다
   });
@@ -397,10 +412,15 @@ describe('대기열에 넣지 못한 작업 (#1338)', () => {
 describe('워커의 시작 승인 — 생성 전에 작업 기록에서 pending → processing 을 직접 잡는다 (#1333)', () => {
   const status = (value) => ImageGenerationJob.findById.mockReturnValue({ select: () => ({ lean: async () => (value === null ? null : { status: value }) }) });
 
-  test('잡으면 시작한다', async () => {
-    ImageGenerationJob.transitionStatus.mockResolvedValueOnce({ status: 'processing' });
-    await expect(queueService.claimStart('job-1')).resolves.toEqual({ ok: true });
+  test('잡으면 시작한다 — 그 갱신이 돌려준 작업 문서를 함께 준다 (워커가 실행할 것을 읽는 문서다, #1422)', async () => {
+    const started = claimedJob();
+    ImageGenerationJob.transitionStatus.mockResolvedValueOnce(started);
+    const start = await queueService.claimStart('job-1');
+    expect(start).toEqual({ ok: true, job: started });
+    expect(start.job).toBe(started);
     expect(ImageGenerationJob.transitionStatus).toHaveBeenCalledWith('job-1', 'processing');
+    // 승인받은 뒤에 작업을 따로 다시 읽지 않는다
+    expect(ImageGenerationJob.findById).not.toHaveBeenCalled();
   });
 
   test.each([
@@ -430,7 +450,7 @@ describe('워커의 시작 승인 — 생성 전에 작업 기록에서 pending 
   test('다시 넘겨진 작업은 생성 단계로 가지 않는다 — 같은 생성을 두 번 제출하지 않는다', async () => {
     ImageGenerationJob.transitionStatus.mockResolvedValueOnce(null).mockResolvedValueOnce({ status: 'failed' });
     status('processing');
-    const bull = { id: '7', data: { jobId: 'job-1', workboardData: { serverType: 'NoSuchServer', outputFormat: 'image' }, inputData: {} }, progress: jest.fn() };
+    const bull = { id: '7', data: { jobId: 'job-1' }, progress: jest.fn() };
     // 서버 정보가 없는데도 그 오류가 아니라 조용히 끝난다 = 생성 단계에 닿지 않았다
     await expect(queueService.processImageGeneration(bull)).resolves.toEqual({ cancelled: true });
   });
@@ -451,7 +471,7 @@ describe('워커의 시작 승인 — 생성 전에 작업 기록에서 pending 
   });
 
   describe('실제 워커 함수', () => {
-    const bull = (data = {}) => ({ id: '7', data: { jobId: 'job-1', workboardData: { serverType: 'NoSuchServer', outputFormat: 'image' }, inputData: {}, ...data }, progress: jest.fn() });
+    const bull = (data = {}) => ({ id: '7', data: { jobId: 'job-1', ...data }, progress: jest.fn() });
 
     test('승인받지 못하면 생성 단계로 가지 않고 취소로 끝낸다 (실패로 던지지 않는다)', async () => {
       ImageGenerationJob.transitionStatus.mockResolvedValueOnce(null);
@@ -471,7 +491,7 @@ describe('워커의 시작 승인 — 생성 전에 작업 기록에서 pending 
     });
 
     test('승인받으면 생성 단계로 넘어간다 (여기서는 서버 정보가 없어 그 단계의 첫머리에서 실패한다)', async () => {
-      ImageGenerationJob.transitionStatus.mockResolvedValueOnce({ status: 'processing' });
+      ImageGenerationJob.transitionStatus.mockResolvedValueOnce(claimedJob());
       await expect(queueService.processImageGeneration(bull())).rejects.toThrow(/작업을 실행할 서버 정보를 찾을 수 없습니다/);
     });
 
@@ -503,7 +523,7 @@ describe('워커의 시작 승인 — 생성 전에 작업 기록에서 pending 
       expect(doc.status).toBe('cancelled');
 
       doc = make();       // 워커가 먼저
-      await expect(queueService.claimStart('job-1')).resolves.toEqual({ ok: true });
+      await expect(queueService.claimStart('job-1')).resolves.toMatchObject({ ok: true });
       expect(await claimPendingForDeletion({ _id: 'job-1', status: 'pending' })).toMatchObject({ ok: false, status: 400 });
       expect(doc.status).toBe('processing');
     });

@@ -505,7 +505,7 @@ describe('태그 — 문서에는 풀려 나온 태그만 쓴다', () => {
         "usableTagIdsForUserId(userId, destProject?.tagId ? [destProject.tagId] : [], 'pipeline conversation project tag')",
       ],
       [QUEUE]: [
-        // 작업 주인 기준 — 재시도는 누가 누르든 주인이고, 워커는 대기열에 실린 주인을 읽는다
+        // 작업 주인 기준 — 재시도는 누가 누르든 주인이고, 워커는 작업 문서의 주인을 읽는다
         "usableTagIdsForUserId(userId, inputData.tags, 'enqueue')",
         "usableTagIdsForUserId(inputData.userId, inputData.tags, 'job result')",
       ],
@@ -558,8 +558,8 @@ describe('태그 — 문서에는 풀려 나온 태그만 쓴다', () => {
       ],
       [RUNS]: ['projectTagIds: 받는다 ← await usableTagIdsForUserId(…)', 'projectTagIds: { tags: 값 }'],
       [QUEUE]: [
-        // 입구 — 받는다 · 작업 문서에 쓴다 · 대기열에 싣는다
-        'usableTags: 받는다 ← await usableTagIdsForUserId(…)', 'usableTags: { inputData.tags: 값 }', 'usableTags: { tags: 값 }',
+        // 입구 — 받는다 · 작업 문서에 쓴다 (대기열에는 작업의 식별자만 싣는다, #1422)
+        'usableTags: 받는다 ← await usableTagIdsForUserId(…)', 'usableTags: { inputData.tags: 값 }',
         // 워커 — 빈 목록으로 시작한다 (풀지 못하면 태그 없이 저장한다) · 받는다 · 결과물에 쓴다 · 개수를 읽는다 둘 · 횟수를 올린다
         'mediaTags: 받는다 ← []', 'mediaTags: 받는다 ← await usableTagIdsForUserId(…)', 'mediaTags: { tags: 값 }',
         ...repeat(2, 'mediaTags: .length'), 'mediaTags: incrementTagCounts(값, …)',
@@ -633,7 +633,6 @@ describe('태그 — 문서에는 풀려 나온 태그만 쓴다', () => {
     ],
     [QUEUE]: [
       'generatedData = ← tags: mediaTags',                      // 워커 — 결과물
-      'imageGenerationQueue.add(…) ← tags: usableTags',         // 입구 — 대기열
       "require('./historyService').create(…) ← inputData.tags: usableTags",   // 입구 — 작업 문서
     ],
   };
@@ -642,7 +641,7 @@ describe('태그 — 문서에는 풀려 나온 태그만 쓴다', () => {
     [PROJECTS]: ['Workboard.create(…) ← tags: []'],
     'src/routes/workboards.js': ['new Workboard(…) ← tags: []'],
   };
-  // 대기열 입구에 넘긴다 — 문서에 쓰지 않는다. 입구가 작업 주인 기준으로 전부 푼다 (QUEUE 의 세 자리).
+  // 대기열 입구에 넘긴다 — 문서에 쓰지 않는다. 입구가 작업 주인 기준으로 전부 푼다 (QUEUE 의 두 자리).
   // 넘기는 입력을 담은 변수가 어디로 가는지는 아래 "입구에 넘기는 입력"이 고정한다
   const HANDED = {
     [REQUEST]: ['reverseUploadUrls(…) ← tags: Array.isArray(tags) ? tags : []'],   // 생성 요청의 태그
@@ -718,7 +717,7 @@ describe('태그 — 문서에는 풀려 나온 태그만 쓴다', () => {
   };
 
   test('문서의 태그 칸에 쓰는 값은 전부 푸는 곳이 돌려준 값이다', () => {
-    expect(Object.values(RESOLVED).flat().length).toBe(20);
+    expect(Object.values(RESOLVED).flat().length).toBe(19);
     for (const [file, rows] of Object.entries(RESOLVED)) {
       const entries = slotEntries(read(file), TAG_SLOTS).filter((entry) => rows.includes(entry.row));
       expect([file, entries.length]).toEqual([file, rows.length]);
