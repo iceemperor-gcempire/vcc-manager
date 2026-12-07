@@ -29,7 +29,8 @@ const previousKeys = KEY_NAMES.map((name) => process.env[name]);
 for (const name of KEY_NAMES) process.env[name] = crypto.randomBytes(32).toString('hex');
 
 const { parse } = require('../../scripts/log-call-rule');
-const { flat, isMember, modelBindings, leanReadsOf, leanReadTable, rel, sourceFiles } = require('./setup/leanReads');
+const { flat, isMember, rel, sourceFiles } = require('./setup/sourceScan');
+const { modelBindings, leanReadsOf, leanReadTable } = require('./setup/leanReads');
 const Workboard = require('../models/Workboard');
 const Server = require('../models/Server');
 const PromptGuide = require('../models/PromptGuide');

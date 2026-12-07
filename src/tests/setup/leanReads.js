@@ -10,16 +10,11 @@
  * 계산한 이름으로 부른 것(`모델[이름](…)`), 모델을 다른 이름에 넘겨받아 하는 조회, 다른 문서를 lean 으로 읽으며 붙여 읽은
  * 문서(`populate(…)`)는 따라가지 않는다.
  */
-const path = require('path');
 const traverse = require('@babel/traverse').default;
-const { ROOT, listSourceFiles, parse } = require('../../../scripts/log-call-rule');
+const { parse } = require('../../../scripts/log-call-rule');
+const { rel, sourceFiles, flat, isMember, isCall } = require('./sourceScan');
 
-const rel = (file) => path.relative(ROOT, file).split(path.sep).join('/');
-const flat = (code, node) => code.slice(node.start, node.end).replace(/\s+/g, ' ');
-const isChain = (node) => ['CallExpression', 'OptionalCallExpression', 'MemberExpression', 'OptionalMemberExpression'].includes(node.type);
-const isMember = (node) => ['MemberExpression', 'OptionalMemberExpression'].includes(node.type);
-/** 테스트가 아닌 백엔드 소스 파일 */
-const sourceFiles = () => listSourceFiles(['src']).filter((found) => !rel(found).startsWith('src/tests/'));
+const isChain = (node) => isCall(node) || isMember(node);
 
 const modelSource = (modelName) => new RegExp(`(^|/)models/${modelName}(\\.js)?$`);
 /** `require('…/models/<모델>')` 인가 */
@@ -48,13 +43,13 @@ function leanReadsOf(code, modelName) {
   const rows = [];
   traverse(tree, {
     enter(at) {
-      if (!['CallExpression', 'OptionalCallExpression'].includes(at.node.type)) return;
+      if (!isCall(at.node)) return;
       // 이어 쓴 식의 맨 바깥에서 한 번만 본다
       if (isChain(at.parent) && (at.parent.object === at.node || at.parent.callee === at.node)) return;
       const names = [];
       let root = at.node;
       while (isChain(root) && !isModelRequire(root, modelName)) {
-        if (root.type.endsWith('MemberExpression')) { names.push(root.computed ? null : root.property.name); root = root.object; } else root = root.callee;
+        if (isMember(root)) { names.push(root.computed ? null : root.property.name); root = root.object; } else root = root.callee;
       }
       const fromModel = isModelRequire(root, modelName) || (root.type === 'Identifier' && models.has(at.scope.getBinding(root.name)));
       if (!fromModel || !names.includes('lean')) return;
@@ -74,4 +69,4 @@ function leanReadTable(modelName, read) {
   return table;
 }
 
-module.exports = { rel, flat, isChain, isMember, sourceFiles, modelBindings, leanReadsOf, leanReadTable };
+module.exports = { modelBindings, leanReadsOf, leanReadTable };
