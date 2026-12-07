@@ -22,6 +22,9 @@
  *     lean 으로 읽는 것은 lean 으로 적히지 않는다 (지금 목록을 받는 쪽 — 내 콘텐츠 목록 — 은 문서로 읽는다)
  *   - 경로가 어느 모델의 칸인지는 이름으로 가린다 (같은 이름의 칸이 여러 모델에 있다) — 어느 스키마에도 없는 이름이면 깨진다
  *   - 프로젝트 · 파이프라인 · 태그 · 결과물을 붙여 읽는 자리는 이 검사의 범위가 아니다
+ *   - 집계 조회(`aggregate`)가 다른 모음을 붙이는 단계(`$lookup` 등)는 읽지 못한다 — 소스에 그런 단계가 없다는 것만 고정한다
+ *   - 기록에 저장해 둔 글(대화가 그때 모델에 보낸 글 · 작업이 실제로 보낸 워크플로)은 붙여 읽는 것이 아니다 — 이 검사가 보지 않고,
+ *     attachedBoardsRecords.test.js 가 무엇이 실리는지 적어 둔다
  *
  * **채팅 탭의 파일**(CHAT_FILES)은 다른 작업 줄기에서 고치는 중이다. 줄을 고정하지 않고 그런 자리가 있는 파일만 적는다.
  *
@@ -432,6 +435,21 @@ describe('붙여 읽는 경로는 글로 적는다', () => {
       }
     }
     expect(unknown).toEqual([]);
+  });
+});
+
+describe('집계 조회로 붙이는 자리', () => {
+  // 집계 단계로 다른 모음의 문서를 붙이면 populate 를 읽는 이 검사를 지나지 않고, 스키마의 응답으로 나갈 꼴도 지나지 않는다
+  const JOIN_STAGES = ['$lookup', '$graphLookup', '$unionWith'];
+
+  test('없다 — 생기면 그 길에 실리는 문서를 이 검사가 읽지 못한다', () => {
+    const table = {};
+    for (const file of files) {
+      const code = read(file);
+      const used = JOIN_STAGES.filter((stage) => code.includes(stage));
+      if (used.length > 0) table[rel(file)] = used;
+    }
+    expect(table).toEqual({});
   });
 });
 
