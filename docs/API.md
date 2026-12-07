@@ -395,6 +395,7 @@ SSE 이벤트 (`event:` + JSON `data:`):
 | `GET` | `/images/uploaded/:id` | 업로드 이미지 상세 | Yes |
 | `PUT` | `/images/uploaded/:id` | 업로드 이미지 수정 (태그 등) | Yes |
 | `DELETE` | `/images/uploaded/:id` | 업로드 이미지 삭제 | Yes |
+| `GET` | `/images/attachments` | 첨부로 쓸 수 있는 미디어를 id 로 읽는다 — 아래 "첨부를 id 로 읽기" | Yes |
 | `GET` | `/images/generated` | 생성 이미지 목록 | Yes |
 | `GET` | `/images/generated/:id` | 생성 이미지 상세 | Yes |
 | `PUT` | `/images/generated/:id` | 생성 이미지 수정 | Yes |
@@ -421,6 +422,30 @@ SSE 이벤트 (`event:` + JSON `data:`):
 |:---:|---|---|:---:|
 | `GET` | `/files/*` | Signed URL 검증 후 미디어 서빙 (`/uploads/*` 직접 접근 차단) | 서명 |
 
+### 응답에 실리는 미디어 주소 (#1419)
+
+- 미디어 문서(올린 · 만든 이미지 · 영상 · 오디오)의 `url` · `thumbnailUrl` 은 응답에 서명 주소(`/api/files/…?expires=…&sig=…`)로 실린다. 서명 주소는 그 글을 가진 사람이 로그인 없이 파일을 받는 값이고 기한이 있다 (기본 1시간 — `SIGNED_URL_EXPIRY`)
+- 다른 문서에 적혀 있는 주소 글은 저장된 그대로 실린다 — 파일을 받는 주소가 아니다. 작업 입력의 첨부에 든 사본(`inputData.additionalParams.<칸>[].image.url` 등), 대화 메시지의 첨부(`messages[].attachments[].url`), 생성물의 `generationParams` 에 든 사본이 그렇다. 그 미디어의 파일이 필요하면 첨부에 적힌 id(`imageId` · `videoId` · `audioId`)로 아래 조회를 쓴다
+
+### 첨부를 id 로 읽기 — `GET /images/attachments` (#1419)
+
+`GET /images/attachments?type=image&ids=<id>,<id>` → `{ success, data: { type, items } }`
+
+- `type` 은 `image` · `video` · `audio` 가운데 하나, `ids` 는 미디어 id 를 쉼표로 이은 글이다 (한 번에 50개까지. id 의 대소문자는 가리지 않는다)
+- 싣는 것은 **요청한 사용자가 작업에 첨부할 수 있는 미디어**다 — 자기가 올렸거나 만든 것. 관리자의 요청은 소유자를 가리지 않는다 (`POST /jobs/generate` 가 첨부를 받는 범위와 같다)
+- `items` 는 청한 순서이고, 같은 id 는 한 번 싣는다. 없는 id · 범위 밖의 id · 종류가 다른 id 는 빠진다 — 셋의 답이 같다
+- 항목에는 `_id` · `url` · `thumbnailUrl` · `originalName` · `mimeType` · `metadata` 가운데 그 미디어에 있는 칸이 실린다. `url` · `thumbnailUrl` 은 서명 주소다
+- `type` 이 그 셋이 아니거나, `ids` 가 없거나, 50개를 넘거나, id 꼴이 아닌 값이 있으면 `400` 이다
+
+### 걸어 두는 이미지 — 프로젝트의 표지 · 저장한 프롬프트의 대표 이미지 (#1419)
+
+- 거는 값은 이미지의 id 다: 프로젝트는 `PUT /projects/:id` 의 `coverImage: { imageId }`, 저장한 프롬프트는 `POST /prompt-data` · `PUT /prompt-data/:id` 의 `representativeImage: { imageId }`. 요청에 함께 실린 `url` · `imageType` 은 읽지 않는다 — 종류는 찾은 이미지가 정한다
+- 걸 수 있는 것은 **요청한 사용자가 올렸거나 만든 이미지**다 (관리자도 같다). 다른 사람의 이미지 · 없는 이미지 · id 꼴이 아닌 `imageId` 는 `400` 이고 셋의 답이 같다. 객체가 아닌 값도 `400` 이다
+- `null` 을 보내면 뗀다. 칸을 보내지 않으면 그대로 둔다. 고칠 때 지금 걸린 것과 같은 id 를 다시 보낸 요청도 그대로 둔다
+- `POST /projects` 는 `coverImage` 를 읽지 않는다 — 만든 뒤 `PUT /projects/:id` 로 건다
+- 응답에는 `{ imageId, imageType, url }` 로 실린다. `url` 은 응답할 때 그 이미지 문서에서 만든 서명 주소다. 표지는 건 사람의 이미지로, 대표 이미지는 그 글을 만든 사람의 이미지로 다시 찾고, 찾지 못하면 그 칸을 싣지 않는다. `imageType` 은 표지가 `uploaded` · `generated`, 대표 이미지가 `UploadedImage` · `GeneratedImage` 다
+- 건 사람이 적히지 않은 표지(v5 전에 건 것)는 프로젝트 주인이 건 것으로 읽는다
+
 ## 프로젝트 (Projects, v1.3.0+)
 
 | Method | Endpoint | Description | Auth |
@@ -430,7 +455,7 @@ SSE 이벤트 (`event:` + JSON `data:`):
 | `GET` | `/projects/by-tag/:tagId` | 태그별 프로젝트 | Yes |
 | `GET` | `/projects/:id` | 프로젝트 상세 | Yes |
 | `POST` | `/projects` | 프로젝트 생성 | Yes |
-| `PUT` | `/projects/:id` | 프로젝트 수정 (커버 이미지 포함) | Yes |
+| `PUT` | `/projects/:id` | 프로젝트 수정. 표지(`coverImage`)는 위 "걸어 두는 이미지" | Yes |
 | `DELETE` | `/projects/:id` | 프로젝트 삭제 | Yes |
 | `POST` | `/projects/:id/favorite` | 즐겨찾기 토글 | Yes |
 | `GET` | `/projects/:id/workboards` | 프로젝트에 걸린 작업판 — 요청한 사람이 접근할 수 있는 판만 싣는다 (꺼진 판은 `isActive: false` 로 싣는다) | Yes |
@@ -529,8 +554,8 @@ SSE 이벤트 (`event:` + JSON `data:`):
 |:---:|---|---|:---:|
 | `GET` | `/prompt-data` | 프롬프트 데이터 목록 | Yes |
 | `GET` | `/prompt-data/:id` | 상세 | Yes |
-| `POST` | `/prompt-data` | 생성 | Yes |
-| `PUT` | `/prompt-data/:id` | 수정 | Yes |
+| `POST` | `/prompt-data` | 생성. 대표 이미지(`representativeImage`)는 "걸어 두는 이미지" | Yes |
+| `PUT` | `/prompt-data/:id` | 수정. 대표 이미지(`representativeImage`)는 "걸어 두는 이미지" | Yes |
 | `DELETE` | `/prompt-data/:id` | 삭제 | Yes |
 | `POST` | `/prompt-data/:id/use` | 사용 횟수 증가 | Yes |
 

@@ -293,6 +293,47 @@ describe('프로젝트의 표지 — 읽을 때마다 걸어 둔 사람의 이�
       expect(liveAddressesIn(res.body)).toEqual({ 'data.projects[0].coverImage.url': ownUploaded.url });
     });
 
+    // 목록은 프로젝트마다 표지 · 접근 구분 · 개수를 따로 구해 한 건으로 묶는다 — 다른 프로젝트의 것과 섞이지 않는다
+    describe('여러 건의 목록 — 프로젝트마다 제 표지 · 접근 구분 · 개수가 실린다', () => {
+      // eslint-disable-next-line global-require
+      const { buildProjectCounts } = require('../utils/projectCounts');
+      let list;
+      beforeEach(() => {
+        const mine = projectOf(reader, { imageId: readersOwn._id, imageType: 'uploaded', setBy: reader._id }, { name: '내 것' });
+        const open = projectOf(owner, null, { name: '공개', isPublic: true });
+        list = [project, mine, open];
+        // 개수는 그 프로젝트의 태그로 센다 — 태그마다 다른 수를 돌려준다
+        buildProjectCounts.mockImplementation(async (_userId, tagId) => ({ images: 10 + list.findIndex((one) => String(one.tagId) === String(tagId)) }));
+      });
+      afterEach(() => buildProjectCounts.mockImplementation(async () => ({ images: 0 })));
+      const rowsOf = (res) => res.body.data.projects.map((one) => [one.name, one.access, one.counts, one.coverImage ? one.coverImage.imageId : null]);
+
+      test('GET /api/projects', async () => {
+        jest.spyOn(Project, 'find').mockImplementation(() => queryOf(list));
+        const res = await ask('get', '/api/projects');
+        expect(res.status).toBe(200);
+        expect(rowsOf(res)).toEqual([
+          ['프로젝트', 'shared', { images: 10 }, String(ownUploaded._id)],
+          ['내 것', 'owner', { images: 11 }, String(readersOwn._id)],
+          ['공개', 'public', { images: 12 }, null],
+        ]);
+        expect(liveAddressesIn(res.body)).toEqual({
+          'data.projects[0].coverImage.url': ownUploaded.url, 'data.projects[1].coverImage.url': readersOwn.url,
+        });
+      });
+
+      test('GET /api/projects/favorites', async () => {
+        mockFavoriteProjects = [list[2], list[1], list[0]];
+        const res = await ask('get', '/api/projects/favorites');
+        expect(res.status).toBe(200);
+        expect(rowsOf(res)).toEqual([
+          ['공개', undefined, { images: 12 }, null],
+          ['내 것', undefined, { images: 11 }, String(readersOwn._id)],
+          ['프로젝트', undefined, { images: 10 }, String(ownUploaded._id)],
+        ]);
+      });
+    });
+
     test('GET /api/projects/:id — 상세', async () => {
       const res = await ask('get', `/api/projects/${project._id}`);
       expect(res.status).toBe(200);

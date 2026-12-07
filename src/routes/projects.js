@@ -54,12 +54,13 @@ router.get('/favorites', requireAuth, async (req, res) => {
     const { items: projects } = await listFavorites(req.user, 'project', { listed: true });
 
     // 각 프로젝트의 콘텐츠 카운트 조회
-    const projectsWithCounts = await Promise.all(projects.map(async (project) => ({
-      ...(await projectShown(project)),
-      counts: await buildProjectCounts(req.user._id, project.tagId._id),
-    })));
+    const counts = await Promise.all(projects.map((project) => buildProjectCounts(req.user._id, project.tagId._id)));
 
-    res.json({ success: true, data: { projects: projectsWithCounts } });
+    // 표지의 주소는 싣는 줄에서 만든다 (#1419)
+    res.json({
+      success: true,
+      data: { projects: (await projectShown(projects)).map((shown, index) => ({ ...shown, counts: counts[index] })) },
+    });
   } catch (error) {
     logError(`Get favorite projects error:`, error);
     res.status(500).json({ success: false, message: '즐겨찾기 프로젝트 목록 조회 실패' });
@@ -104,12 +105,9 @@ router.get('/', requireAuth, async (req, res) => {
       .sort({ createdAt: -1 });
 
     // 각 프로젝트의 콘텐츠 카운트 조회 (보는 사람의 콘텐츠만 — 결과물은 개인 소유)
+    const counts = await Promise.all(projects.map((project) => buildProjectCounts(req.user._id, project.tagId._id)));
     // access: 'owner' | 'public' | 'shared' — 화면이 구역을 나누고 편집 메뉴를 가리는 데 쓴다 (#924)
-    const projectsWithCounts = await Promise.all(projects.map(async (project) => ({
-      ...(await projectShown(project)),
-      access: String(project.userId) === String(req.user._id) ? 'owner' : (project.isPublic ? 'public' : 'shared'),
-      counts: await buildProjectCounts(req.user._id, project.tagId._id),
-    })));
+    const accessOf = (project) => (String(project.userId) === String(req.user._id) ? 'owner' : (project.isPublic ? 'public' : 'shared'));
 
     // 즐겨찾기 목록 가져오기 — 별 표시에 쓴다
     const favoriteIds = await favoriteIdsOf(req.user, 'project');
@@ -117,7 +115,8 @@ router.get('/', requireAuth, async (req, res) => {
     res.json({
       success: true,
       data: {
-        projects: projectsWithCounts,
+        // 표지의 주소는 싣는 줄에서 만든다 (#1419)
+        projects: (await projectShown(projects)).map((shown, index) => ({ ...shown, access: accessOf(projects[index]), counts: counts[index] })),
         favoriteIds
       }
     });

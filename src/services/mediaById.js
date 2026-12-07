@@ -131,10 +131,11 @@ async function shownPin(stored, ownerId, kinds) {
 }
 
 /**
- * 프로젝트 문서를 응답에 실을 값으로 — 저장된 표지 칸을 빼고, 걸어 둔 사람의 이미지로 풀린 표지만 얹는다
+ * 프로젝트 문서(하나 또는 목록)를 응답에 실을 값으로 — 저장된 표지 칸을 빼고, 걸어 둔 사람의 이미지로 풀린 표지만 얹는다
  * (`{ imageId, imageType, url }`). 걸어 둔 사람이 적히지 않은 표지는 프로젝트 주인이 건 것으로 읽는다.
  */
 async function projectShown(project) {
+  if (Array.isArray(project)) return Promise.all(project.map((one) => projectShown(one)));
   const { coverImage: stored, ...rest } = project.toJSON();
   const cover = await shownPin(stored, stored && (stored.setBy || project.userId), COVER_KINDS);
   return cover ? { ...rest, coverImage: cover } : rest;
