@@ -10,7 +10,7 @@ const { addressOf, forResponse } = require('../utils/mediaAddress');
 //
 // 범위는 둘이다.
 //   요청이 고른 id (attachableMedia)
-//     요청한 사람이 작업에 첨부할 수 있는 미디어 — 생성 요청과 같은 범위다 (자기 것. 관리자는 가리지 않는다).
+//     요청한 사람이 올렸거나 만든 미디어 — 생성 요청이 첨부의 소유자를 확인하는 범위와 같다 (자기 것. 관리자는 가리지 않는다).
 //     화면이 저장된 입력을 폼에 되살리거나 대화의 첨부를 그릴 때 이 조회로 미디어를 다시 읽는다 (GET /api/images/attachments).
 //   문서에 걸어 둔 이미지 (pinChange · projectShown · promptDataShown)
 //     걸어 둔 사람 한 사람의 이미지. 문서에 적는 것은 이미지의 id 와 종류다 (표지는 걸어 둔 사람도).
@@ -57,7 +57,7 @@ function readLookup(query) {
 }
 
 /**
- * 요청이 고른 id 의 미디어 문서 — 요청한 사람이 작업에 첨부할 수 있는 것만, 청한 순서로.
+ * 요청이 고른 id 의 미디어 문서 — 요청한 사람의 소유자 범위에서 찾은 것만, 청한 순서로.
  * 풀리지 않는 id(없다 · 범위 밖이다)는 빠진다.
  * @param {{ _id: unknown, isAdmin?: boolean }} user
  * @param {{ type: 'image'|'video'|'audio', ids: string[] }} asked readLookup 이 읽은 값

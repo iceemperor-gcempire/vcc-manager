@@ -321,4 +321,21 @@ describe('파이프라인 저장 — 단계 입력에 든 서명 주소 (#1419)'
     expect(pipeline.steps[0].inputs).toEqual(storedInputs);
     expect(JSON.stringify(res.body)).not.toContain('sig=');
   });
+
+  test('늘려 쓰기의 입력도 같다 — 만들 때와 고칠 때', async () => {
+    const step = { workboardId: VIDEO, promptEnhance: { enabled: true, workboardId: TEXT, inputs: sentInputs } };
+    const created = await post(app, [step]);
+    expect(created.status).toBe(201);
+    expect(Pipeline.create.mock.calls[0][0].steps[0].promptEnhance).toEqual({
+      enabled: true, workboardId: TEXT, inputs: storedInputs, includeImages: true,
+    });
+    expect(JSON.stringify(created.body)).not.toContain('sig=');
+
+    const pipeline = { _id: 'pl1', steps: [], markModified: jest.fn(), save: jest.fn(async () => {}) };
+    Pipeline.findOne.mockResolvedValue(pipeline);
+    const patched = await request(app).patch('/api/projects/p1/pipelines/pl1').send({ steps: [step] });
+    expect(patched.status).toBe(200);
+    expect(pipeline.steps[0].promptEnhance.inputs).toEqual(storedInputs);
+    expect(JSON.stringify(patched.body)).not.toContain('sig=');
+  });
 });

@@ -7,7 +7,7 @@
  * 태그 · 프로젝트 · 문서는 조회 조건을 평가하는 메모리 모델이다. 새로 만든 태그의 식별자는 실제처럼 ObjectId 로 둔다 —
  * 푸는 곳이 돌려준 값(글자)과 구분된다.
  *
- * 가져온 파이프라인의 단계 입력에 든 서명 주소를 저장 경로로 되돌려 적는 것도 여기서 본다 (#1419) — 가져오기를 끝까지 도는 틀이 이 파일에 있다.
+ * 가져온 파이프라인의 단계 입력 · 늘려 쓰기의 입력에 든 서명 주소를 저장 경로로 되돌려 적는 것도 여기서 본다 (#1419) — 가져오기를 끝까지 도는 틀이 이 파일에 있다.
  */
 const express = require('express');
 const request = require('supertest');
@@ -170,7 +170,7 @@ describe('가져온 문서의 태그 — 가져오는 사람의 태그이고, �
 
 // 가져온 파이프라인의 단계 입력 (#1419) — 파일에 서명 주소가 적혀 있어도 저장 경로로 되돌려 적는다 (파이프라인을 저장하는 길과 같다)
 describe('가져온 파이프라인의 단계 입력에 든 서명 주소', () => {
-  test('서명 주소는 저장 경로로 적고, 그 밖의 값은 파일에 적힌 그대로 적는다', async () => {
+  test('서명 주소는 저장 경로로 적고, 그 밖의 값은 파일에 적힌 그대로 적는다 — 단계의 입력과 늘려 쓰기의 입력', async () => {
     const SERVER = hex('5e');
     const IMAGE = hex('1a');
     Server.find.mockReturnValue({ select: () => ({ lean: async () => [{ _id: SERVER, name: '서버', serverType: 'ComfyUI', serverUrl: 'http://comfy.invalid' }] }) });
@@ -191,6 +191,11 @@ describe('가져온 파이프라인의 단계 입력에 든 서명 주소', () =
               kept: '/uploads/reference/already-stored.png',
               note: '주소가 아닌 글',
             },
+            promptEnhance: {
+              enabled: true,
+              workboardIndex: 0,
+              inputs: { hint: '/api/files/reference/hint.png?expires=1900000000&sig=abcdef0123456789', note: '주소가 아닌 글' },
+            },
           }],
         }],
       },
@@ -202,6 +207,7 @@ describe('가져온 파이프라인의 단계 입력에 든 서명 주소', () =
       kept: '/uploads/reference/already-stored.png',
       note: '주소가 아닌 글',
     });
+    expect(Pipeline.create.mock.calls[0][0].steps[0].promptEnhance.inputs).toEqual({ hint: '/uploads/reference/hint.png', note: '주소가 아닌 글' });
   });
 });
 

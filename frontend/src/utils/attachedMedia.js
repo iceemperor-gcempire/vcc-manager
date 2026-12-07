@@ -40,10 +40,16 @@ export function attachmentIdOf(entry, type) {
   if (typeof entry === 'string') return entry === '' ? null : entry;
   if (typeof entry !== 'object' || Array.isArray(entry)) return null;
   for (const key of ID_KEYS_BY_TYPE[type] || []) {
-    const value = entry[key];
-    if (value !== null && value !== undefined && value !== '') return String(value);
+    const id = idText(entry[key]);
+    if (id) return id;
   }
   return null;
+}
+
+// 칸에 든 값을 id 글로 — 빈 값은 null. 글로 바꾸면 비는 값(빈 목록 등)은 다음 칸으로 넘어간다 (서버의 것과 같은 식이다)
+function idText(value) {
+  if (value === null || value === undefined || value === '') return null;
+  return String(value);
 }
 
 /**
@@ -56,8 +62,8 @@ export function storedAttachmentIds(raw, type) {
 }
 
 /**
- * id 로 미디어를 찾는다. 돌아오는 것은 내가 작업에 첨부할 수 있는 미디어다 — 지워진 것 · 남의 것은 없다.
- * 요청이 실패하면 던진다 (찾지 못한 것과 다르다).
+ * id 로 미디어를 찾는다. 돌아오는 것은 서버가 내 범위에서 찾은 미디어다 — 내가 올렸거나 만든 것 (관리자에게는 소유자를 가리지 않는다).
+ * 찾지 못한 id 는 결과에 없다. 요청이 실패하면 던진다 (찾지 못한 것과 다르다).
  * @param {'image'|'video'|'audio'} type
  * @param {string[]} ids
  * @returns {Promise<Map<string, object>>} id(소문자) → 미디어 문서 (_id · url · thumbnailUrl · originalName · mimeType · metadata)

@@ -74,8 +74,12 @@ function isMediaFileUrl(value) {
 
 /**
  * 저장 직전에 서명 주소를 /uploads/... 경로로 되돌린다 (#966).
- * 만료되는 서명이 DB·백업에 남지 않게 한다. 응답의 서명은 미디어 문서의 주소 칸에서 새로 만든다 (utils/mediaAddress.js) —
+ * 화면이 들고 있던 서명 주소가 DB·백업에 남지 않게 한다. 응답의 서명은 미디어 문서의 주소 칸에서 새로 만든다 (utils/mediaAddress.js) —
  * 여기서 되돌려 저장한 사본은 저장된 글 그대로 응답에 실린다.
+ *
+ * 받는 값은 요청 본문에서 온 값(JSON)이다. 되돌리는 것은 **값 전체가 `/api/files/` 로 시작하는 글**이고(백업 주소는 그대로 둔다),
+ * 목록과 일반 객체는 안으로 들어가 본다. 일반 객체가 아닌 값(Date · ObjectId 등)은 받은 그대로 돌려준다.
+ * 부르는 자리는 mediaAddressGuard.test.js 가 적어 둔다
  */
 function reverseUploadUrls(obj) {
   if (obj === null || obj === undefined) return obj;
@@ -89,7 +93,9 @@ function reverseUploadUrls(obj) {
   }
 
   if (typeof obj === 'object') {
-    if (obj.constructor && obj.constructor !== Object) {
+    // 일반 객체인가는 원형으로 본다 — 객체의 `constructor` 칸은 요청이 적어 보낼 수 있는 값이다
+    const proto = Object.getPrototypeOf(obj);
+    if (proto !== Object.prototype && proto !== null) {
       return obj;
     }
     const result = {};

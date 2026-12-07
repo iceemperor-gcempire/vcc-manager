@@ -32,4 +32,24 @@ describe('reverseUploadUrls - 저장 전 서명 제거', () => {
     const when = new Date('2026-09-17T00:00:00.000Z');
     expect(reverseUploadUrls({ createdAt: when }).createdAt).toBe(when);
   });
+
+  // 일반 객체인가는 원형으로 본다 — `constructor` 는 요청 본문(JSON)이 적어 보낼 수 있는 칸 이름이다
+  test('`constructor` 칸이 적힌 객체도 안으로 들어가 본다', () => {
+    const sent = JSON.parse(JSON.stringify({ constructor: '글', image: { constructor: { name: 'x' }, url: EXPIRED } }));
+    const stored = reverseUploadUrls(sent);
+    expect(stored.image.url).toBe('/uploads/reference/abc.png');
+    expect(stored.constructor).toBe('글');
+    expect(stored.image.constructor).toEqual({ name: 'x' });
+  });
+
+  test('원형이 없는 객체도 안으로 들어가 본다', () => {
+    const bare = Object.assign(Object.create(null), { url: EXPIRED });
+    expect(reverseUploadUrls(bare).url).toBe('/uploads/reference/abc.png');
+  });
+
+  test('값 전체가 주소인 글만 되돌린다 — 글 안에 든 주소 · 다른 서버의 주소는 그대로다', () => {
+    const inside = `참고: ${EXPIRED}`;
+    const elsewhere = `https://example.com${EXPIRED}`;
+    expect(reverseUploadUrls({ a: inside, b: elsewhere })).toEqual({ a: inside, b: elsewhere });
+  });
 });

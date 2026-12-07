@@ -424,27 +424,29 @@ SSE 이벤트 (`event:` + JSON `data:`):
 
 ### 응답에 실리는 미디어 주소 (#1419)
 
-- 미디어 문서(올린 · 만든 이미지 · 영상 · 오디오)의 `url` · `thumbnailUrl` 은 응답에 서명 주소(`/api/files/…?expires=…&sig=…`)로 실린다. 서명 주소는 그 글을 가진 사람이 로그인 없이 파일을 받는 값이고 기한이 있다 (기본 1시간 — `SIGNED_URL_EXPIRY`)
-- 다른 문서에 적혀 있는 주소 글은 저장된 그대로 실린다 — 파일을 받는 주소가 아니다. 작업 입력의 첨부에 든 사본(`inputData.additionalParams.<칸>[].image.url` 등), 대화 메시지의 첨부(`messages[].attachments[].url`), 생성물의 `generationParams` 에 든 사본이 그렇다. 그 미디어의 파일이 필요하면 첨부에 적힌 id(`imageId` · `videoId` · `audioId`)로 아래 조회를 쓴다
+- 응답에 실린 미디어 문서(올린 · 만든 이미지 · 영상 · 오디오)의 `url` · `thumbnailUrl` 은, 저장 경로(`/uploads/…`)가 적힌 칸이면 서명 주소(`/api/files/…?expires=…&sig=…`)로 실린다. 값이 없는 칸은 그대로다 (썸네일이 없는 올린 영상의 `thumbnailUrl` 은 `null` 이다)
+- 서명 주소는 그 글을 가진 사람이 로그인 없이 파일을 받는 값이고 만료 시각(`expires`)이 있다. 만료 시각은 발급한 때에 `SIGNED_URL_EXPIRY`(기본 3600초)를 더한 뒤 `SIGNED_URL_ROUND_SECONDS`(기본 1440초)의 배수로 올린 값이다 — 기본값이면 발급한 때부터 60분 ~ 84분 뒤다
+- 미디어 문서가 아닌 문서에 적혀 있는 주소 글은 저장된 글 그대로 실린다 (응답을 만들 때 서명을 붙이지 않는다). 작업 입력의 첨부에 든 사본(`inputData.additionalParams.<칸>[].image.url` 등), 생성물의 `generationParams` 에 든 사본, 대화 메시지의 첨부(`messages[].attachments[].url`), 파이프라인 단계 입력에 든 사본(`steps[].inputs.<칸>[].image.url` 등)이 그렇다. 그 미디어의 파일은 첨부에 적힌 id(`imageId` · `videoId` · `audioId`)로 아래 조회에서 받은 주소로 받는다
+- 저장된 사본 가운데에는 예전 버전이 서명 주소째 적어 둔 것이 있다. 그 글도 저장된 그대로 실리고, 그 서명의 만료 시각은 저장된 때의 것이다
 
 ### 첨부를 id 로 읽기 — `GET /images/attachments` (#1419)
 
 `GET /images/attachments?type=image&ids=<id>,<id>` → `{ success, data: { type, items } }`
 
 - `type` 은 `image` · `video` · `audio` 가운데 하나, `ids` 는 미디어 id 를 쉼표로 이은 글이다 (한 번에 50개까지. id 의 대소문자는 가리지 않는다)
-- 싣는 것은 **요청한 사용자가 작업에 첨부할 수 있는 미디어**다 — 자기가 올렸거나 만든 것. 관리자의 요청은 소유자를 가리지 않는다 (`POST /jobs/generate` 가 첨부를 받는 범위와 같다)
+- 싣는 것은 **요청한 사용자가 올렸거나 만든 미디어**다. 관리자의 요청은 소유자를 가리지 않는다 (`POST /jobs/generate` 가 첨부의 소유자를 확인하는 범위와 같다). MCP 용 키(`vccm_`)로는 부를 수 없다 (`403`)
 - `items` 는 청한 순서이고, 같은 id 는 한 번 싣는다. 없는 id · 범위 밖의 id · 종류가 다른 id 는 빠진다 — 셋의 답이 같다
-- 항목에는 `_id` · `url` · `thumbnailUrl` · `originalName` · `mimeType` · `metadata` 가운데 그 미디어에 있는 칸이 실린다. `url` · `thumbnailUrl` 은 서명 주소다
+- 항목에는 `_id` · `url` · `thumbnailUrl` · `originalName` · `mimeType` · `metadata` 가운데 그 미디어에 있는 칸이 실린다. `url` · `thumbnailUrl` 은 위 "응답에 실리는 미디어 주소"대로 실린다
 - `type` 이 그 셋이 아니거나, `ids` 가 없거나, 50개를 넘거나, id 꼴이 아닌 값이 있으면 `400` 이다
 
 ### 걸어 두는 이미지 — 프로젝트의 표지 · 저장한 프롬프트의 대표 이미지 (#1419)
 
 - 거는 값은 이미지의 id 다: 프로젝트는 `PUT /projects/:id` 의 `coverImage: { imageId }`, 저장한 프롬프트는 `POST /prompt-data` · `PUT /prompt-data/:id` 의 `representativeImage: { imageId }`. 요청에 함께 실린 `url` · `imageType` 은 읽지 않는다 — 종류는 찾은 이미지가 정한다
-- 걸 수 있는 것은 **요청한 사용자가 올렸거나 만든 이미지**다 (관리자도 같다). 다른 사람의 이미지 · 없는 이미지 · id 꼴이 아닌 `imageId` 는 `400` 이고 셋의 답이 같다. 객체가 아닌 값도 `400` 이다
-- `null` 을 보내면 뗀다. 칸을 보내지 않으면 그대로 둔다. 고칠 때 지금 걸린 것과 같은 id 를 다시 보낸 요청도 그대로 둔다
+- `null` 을 보내면 뗀다. 칸을 보내지 않으면 걸린 값을 그대로 둔다. 고칠 때 지금 걸린 것과 같은 id 를 다시 보낸 요청도 걸린 값을 그대로 둔다 (그 이미지를 다시 확인하지 않는다)
+- 그 밖의 id 는 새로 거는 것이다. 걸 수 있는 것은 **요청한 사용자가 올렸거나 만든 이미지**다 (관리자도 같다). 다른 사람의 이미지 · 없는 이미지 · id 꼴이 아닌 `imageId` 는 `400` 이고 셋의 답이 같다. 객체가 아닌 값도 `400` 이다
 - `POST /projects` 는 `coverImage` 를 읽지 않는다 — 만든 뒤 `PUT /projects/:id` 로 건다
 - 응답에는 `{ imageId, imageType, url }` 로 실린다. `url` 은 응답할 때 그 이미지 문서에서 만든 서명 주소다. 표지는 건 사람의 이미지로, 대표 이미지는 그 글을 만든 사람의 이미지로 다시 찾고, 찾지 못하면 그 칸을 싣지 않는다. `imageType` 은 표지가 `uploaded` · `generated`, 대표 이미지가 `UploadedImage` · `GeneratedImage` 다
-- 건 사람이 적히지 않은 표지(v5 전에 건 것)는 프로젝트 주인이 건 것으로 읽는다
+- 건 사람이 적혀 있지 않은 표지는 프로젝트 주인의 이미지로 찾는다
 
 ## 프로젝트 (Projects, v1.3.0+)
 
