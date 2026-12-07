@@ -7,6 +7,9 @@
  *      (값이 비었는가로 가르면 여기가 달라진다)
  *   2. 칸이 실리지 않은 응답에서는 주소 대신 서버의 이름을 적고, 만든 사람 줄은 그리지 않는다.
  * 못 가르는 것: 저장된 문서에 그 칸이 아예 없는 판은 관리자가 받아도 칸이 실리지 않는다 — 2 로 보인다.
+ * 여기는 칸이 있고 없는 입력으로만 본다. 일반 사용자의 응답에 그 칸이 실리지 않는다는 것은 백엔드의
+ * responseShapeRoutes.test.js 가 본다. 화면이 이 결과를 그리는지는 — 상세 창의 생성자 줄은
+ * pages/WorkboardCatalogPage.creator.test.js 가 보고, 생성 화면의 서버 표시에는 그런 테스트가 없다.
  */
 import { describe, it, expect } from 'vitest';
 import { workboardServerText, workboardCreatorText } from './workboardResponseText';
@@ -46,7 +49,7 @@ describe('workboardServerText — 생성 화면의 서버 표시', () => {
     }
   });
 
-  it('주소 칸이 실리지 않은 응답은 서버의 이름을 적는다 (일반 사용자가 받는 응답)', () => {
+  it('주소 칸이 실리지 않은 입력은 서버의 이름을, 주소가 아닌 글로 적는다', () => {
     expect(workboardServerText({ serverId: server })).toEqual({ text: '그림 서버', isAddress: false });
     expect(workboardServerText({ serverUrl: undefined, serverId: server })).toEqual({ text: '그림 서버', isAddress: false });
   });
@@ -74,7 +77,7 @@ describe('workboardCreatorText — 작업판 상세 창의 생성자 줄', () =>
     expect(workboardCreatorText(workboard)).toBe(creatorAsBefore(workboard));
   });
 
-  it('만든 사람 칸이 실리지 않은 응답은 줄을 그리지 않는다 (일반 사용자가 받는 응답)', () => {
+  it('만든 사람 칸이 실리지 않은 입력은 null 을 돌려준다 — 창이 그것을 보고 줄을 그리지 않는다', () => {
     for (const workboard of [undefined, null, {}, { name: '판' }, { name: '판', createdBy: undefined }]) {
       expect(workboardCreatorText(workboard)).toBeNull();
     }
