@@ -31,6 +31,8 @@ jest.mock('../services/geminiService', () => ({ generateImage: jest.fn() }));
 const Workboard = require('../models/Workboard');
 const Server = require('../models/Server');
 const geminiService = require('../services/geminiService');
+const ImageGenerationJob = require('../models/ImageGenerationJob');
+const { RetiredInputError, RETIRED_REFERENCE_INPUT_GUIDE } = require('../services/attachmentOwnership');
 const { encryptSecret } = require('../utils/secretCrypto');
 const queueService = require('../services/queueService');
 
@@ -200,6 +202,70 @@ describe('실행할 때 — 그 자리에서 읽는다', () => {
   test('식별자도 주소도 없으면 실패한다', async () => {
     await expect(queueService.processImageGeneration(bull({ serverType: 'Gemini', outputFormat: 'image' })))
       .rejects.toThrow('작업을 실행할 서버 정보를 찾을 수 없습니다');
+    expect(geminiService.generateImage).not.toHaveBeenCalled();
+  });
+});
+
+// #1422 (v5) — 작업 입력 최상위의 참조 이미지 칸은 없앤 입력이다. 그 칸에 값이 실린 대기열 항목은 없애기 전에 들어간 작업이고,
+// 예전에는 그 이미지를 모델에 보냈다. 읽지 않고 돌리면 이미지가 빠진 결과가 나오므로 돌리지 않는다
+describe('실행할 때 — 없어진 입력에 값이 실린 작업은 돌리지 않는다', () => {
+  const IMG = 'a'.repeat(24);
+  const GEMINI = { serverType: 'Gemini', outputFormat: 'image', serverId: SERVER_ID, workboardId: BOARD_ID, additionalInputFields: [] };
+  const bull = (inputData, workboardData = GEMINI) => ({ id: '7', data: { jobId: 'job-1', workboardData, inputData, attachmentOwnerIds: ['user-1'] }, progress: jest.fn() });
+  const serverNow = () => Server.findById.mockReturnValue({ select: async () => ({ serverType: 'Gemini', serverUrl: NOW_URL, configuration: { apiKey: encryptSecret(SECRET) } }) });
+  const STOP = new Error('여기까지만 본다');
+
+  test.each([
+    ['저장되는 꼴의 목록', [{ imageId: IMG }]],
+    ['방식 · 세기가 붙은 목록', [{ imageId: IMG, method: 'm', strength: 0.5 }]],
+    ['글 id 의 목록', [IMG]],
+    ['객체 하나', { imageId: IMG }],
+    ['글', IMG],
+    ['빈 글', ''],
+    ['false', false],
+    ['읽을 id 가 없는 목록', [null]],
+  ])('값이 실렸다(%s) → 안내를 사유로 실패하고, 서버 문서를 읽지도 모델을 부르지도 않는다', async (_name, referenceImages) => {
+    const failure = await queueService.processImageGeneration(bull({ prompt: 'p', userId: 'user-1', referenceImages })).catch((error) => error);
+    expect(failure).toBeInstanceOf(RetiredInputError);
+    expect(failure.message).toBe(RETIRED_REFERENCE_INPUT_GUIDE);
+    expect(Server.findById).not.toHaveBeenCalled();
+    expect(geminiService.generateImage).not.toHaveBeenCalled();
+  });
+
+  // 예전에는 판의 그 이름의 이미지 칸이 최상위 값을 자기 값으로도 읽었다 — 서버 종류와 무관하게 같다
+  test('판에 같은 이름의 이미지 칸이 있어도 같다', async () => {
+    const named = { ...GEMINI, additionalInputFields: [{ name: 'referenceImages', label: '참조 이미지', type: 'image' }] };
+    const failure = await queueService.processImageGeneration(bull({ prompt: 'p', userId: 'user-1', referenceImages: [{ imageId: IMG }] }, named)).catch((error) => error);
+    expect(failure).toBeInstanceOf(RetiredInputError);
+    expect(geminiService.generateImage).not.toHaveBeenCalled();
+  });
+
+  test.each([
+    ['칸이 없다', {}],
+    ['null', { referenceImages: null }],
+    ['빈 목록', { referenceImages: [] }],
+  ])('받는 값(%s) → 평소대로 모델을 부른다', async (_name, extra) => {
+    serverNow();
+    geminiService.generateImage.mockRejectedValue(STOP);
+    await expect(queueService.processImageGeneration(bull({ prompt: 'p', userId: 'user-1', ...extra }))).rejects.toBe(STOP);
+    expect(geminiService.generateImage).toHaveBeenCalledTimes(1);
+  });
+
+  // 실패가 대기열의 실패 이벤트로 가면 작업 기록에 사유로 남는다 — 사유가 안내 그대로다
+  test('실패 이벤트가 작업 기록에 남기는 사유는 안내 그대로다', async () => {
+    const failure = await queueService.processImageGeneration(bull({ prompt: 'p', userId: 'user-1', referenceImages: [{ imageId: IMG }] })).catch((error) => error);
+    ImageGenerationJob.transitionStatus.mockClear();
+    await mockQueue.handlers.failed({ id: '7', data: { jobId: 'job-1' } }, failure);
+    const [jobId, status, fields] = ImageGenerationJob.transitionStatus.mock.calls[0];
+    expect([jobId, status]).toEqual(['job-1', 'failed']);
+    expect(fields.error.message).toBe(RETIRED_REFERENCE_INPUT_GUIDE);
+  });
+
+  // 시작 승인이 먼저다 — 취소 · 삭제된 작업은 실패가 아니라 정상 종료로 끝난다 (그 작업의 기록을 실패로 바꾸지 않는다)
+  test('시작 승인을 받지 못한 작업은 값이 실려 있어도 실패로 만들지 않는다', async () => {
+    ImageGenerationJob.transitionStatus.mockResolvedValueOnce(null);
+    ImageGenerationJob.findById.mockReturnValueOnce({ select: () => ({ lean: async () => null }) });
+    await expect(queueService.processImageGeneration(bull({ prompt: 'p', userId: 'user-1', referenceImages: [{ imageId: IMG }] }))).resolves.toEqual({ cancelled: true });
     expect(geminiService.generateImage).not.toHaveBeenCalled();
   });
 });

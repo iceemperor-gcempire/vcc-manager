@@ -22,7 +22,9 @@ const { createProjectDocSource, createSequenceDocSource } = require('./container
 const { usableTagIdsForUserId } = require('./tagAccess');
 const { findDefinitionMismatch } = require('../utils/runSteps');
 const { MEDIA_FIELD_TYPES } = require('../utils/sequenceSteps');
-const { ANY_OWNER, attachmentIdOf, findUnusableAttachments, describeUnusableAttachments } = require('./attachmentOwnership');
+const {
+  ANY_OWNER, attachmentIdOf, findUnusableAttachments, describeUnusableAttachments, stepCarriesRetiredReferenceInput, RetiredInputError,
+} = require('./attachmentOwnership');
 const { findModelFolderViolation } = require('./modelFolderGuard');
 const { IMAGE_ONLY_REQUEST, isPromptEnhanceOn, findPromptEnhanceProblem } = require('../utils/promptEnhance');
 const { findLoraFolderViolation, findLoraFieldViolation } = require('./loraFolderGuard');
@@ -399,10 +401,13 @@ async function runImageStep(userId, run, workboard, inputData, ctx = {}) {
   const destTagId = (ctx.destProject || ctx.project || null)?.tagId;
   const handedTags = destTagId ? [...stepTags, destTagId] : [...stepTags];
 
+  // 없어진 입력 (#1422, v5). 예전에는 단계 입력에서 그 이름의 값을 작업 입력의 최상위로 옮겨 실었다 — 이제 옮기지 않는다.
+  // 판에 그 이름의 칸이 있으면 그 칸의 값이라 아래 additionalParams 로 가고, 그런 칸이 없는데 값이 있으면 조용히 빼지 않고 단계를 멈춘다
+  if (stepCarriesRetiredReferenceInput(workboard, inputData)) throw new RetiredInputError();
+
   const jobInput = {
     prompt: (inputData.prompt || inputData.userPrompt || '').toString(),
     negativePrompt: inputData.negativePrompt,
-    referenceImages: inputData.referenceImages || [],
     referenceImageMethod: inputData.referenceImageMethod,
     stylePreset: inputData.stylePreset,
     upscaleMethod: inputData.upscaleMethod,

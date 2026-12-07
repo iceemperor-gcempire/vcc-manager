@@ -1,8 +1,9 @@
 /**
  * 작업 생성·재시도의 첨부 참조 검증 (#959).
  *
- * 첨부 필드와 참조 이미지가 모두 같은 검증을 거치는지, 첨부 메타데이터를 읽는 사전 검사보다
+ * 첨부 칸의 값이 소유 확인을 거치는지, 그 확인이 첨부 메타데이터를 읽는 사전 검사보다
  * 먼저인지, 재시도로 우회되지 않는지를 라우트 단위로 고정한다.
+ * 없어진 입력(작업 입력 최상위의 참조 이미지, #1422 · v5)은 생성 요청과 재시도가 안내와 함께 받지 않는다.
  */
 const express = require('express');
 const request = require('supertest');
@@ -53,7 +54,7 @@ const { UPLOADED_MEDIA_MODELS_BY_TYPE, GENERATED_MEDIA_MODELS_BY_TYPE } = requir
 const { addImageGenerationJob } = require('../services/queueService');
 const { findSilentVideoViolation } = require('../services/videoAudioGuard');
 const { findOrientationViolation } = require('../services/imageOrientationGuard');
-const { ANY_OWNER, AttachmentRefusedError } = require('../services/attachmentOwnership');
+const { ANY_OWNER, AttachmentRefusedError, RETIRED_REFERENCE_INPUT_GUIDE } = require('../services/attachmentOwnership');
 
 const MINE = 'a'.repeat(24);
 const OTHERS = 'c'.repeat(24);
@@ -109,13 +110,6 @@ describe('POST /api/jobs/generate — 첨부 참조 (#959)', () => {
     const missing = await generate({ additionalParams: { start_image: ['d'.repeat(24)] } });
     expect(missing.status).toBe(400);
     expect(missing.body.message).toBe(foreign.body.message);
-  });
-
-  test('참조 이미지도 같은 검증을 거친다', async () => {
-    const res = await generate({ referenceImages: [{ imageId: OTHERS }] });
-    expect(res.status).toBe(400);
-    expect(res.body.message).toContain('참조 이미지');
-    expect(addImageGenerationJob).not.toHaveBeenCalled();
   });
 
   test('내 첨부 → 작업 생성', async () => {
@@ -239,45 +233,66 @@ describe('POST /api/jobs/generate — 필수 첨부 (#758 · #1422)', () => {
     expect(addImageGenerationJob.mock.calls[0][2].stylePreset).toEqual([{ imageId: MINE }]);
   });
 
-  test('필수 칸이 참조 이미지 칸(referenceImages)이면 최상위 참조 이미지로 채운다 — 그 값은 작업 입력에 실린다', async () => {
+  // 이름이 없어진 입력과 같은 판의 칸은 여느 칸과 같다 — additionalParams 로 온 값으로만 채워진다
+  test('필수 칸의 이름이 referenceImages 이면 additionalParams 의 값으로 채운다 — 최상위로 보낸 값은 안내와 함께 받지 않는다', async () => {
     Workboard.findById.mockImplementation(() => wbQuery({ ...wb, additionalInputFields: [{ name: 'referenceImages', label: '참조 이미지', type: 'image', required: true }] }));
-    expect((await generate({})).status).toBe(400);
-    const res = await generate({ referenceImages: [{ imageId: MINE }] });
+    expect((await generate({})).body.message).toBe('필수 첨부가 누락되었습니다: 참조 이미지');
+    const top = await generate({ referenceImages: [{ imageId: MINE }] });
+    expect(top.status).toBe(400);
+    expect(top.body.message).toBe(RETIRED_REFERENCE_INPUT_GUIDE);
+    expect(addImageGenerationJob).not.toHaveBeenCalled();
+    const theirs = await generate({ additionalParams: { referenceImages: [{ imageId: OTHERS }] } });
+    expect(theirs.status).toBe(400);
+    expect(theirs.body.message).toContain('쓸 수 없는 첨부가 있습니다: 참조 이미지');
+    const res = await generate({ additionalParams: { referenceImages: [{ imageId: MINE }] } });
     expect(res.status).toBe(201);
-    expect(addImageGenerationJob.mock.calls[0][2].referenceImages).toEqual([{ imageId: MINE }]);
+    const queued = addImageGenerationJob.mock.calls[0][2];
+    expect(queued.additionalParams.referenceImages).toEqual([{ imageId: MINE }]);
+    expect('referenceImages' in queued).toBe(false);
   });
 });
 
-// 참조 기록은 첨부 모듈이 확인 · 워커와 같은 조회로 받은 문서에만 적는다 (#1422). 규칙 자체는 attachmentReferenceMarks.test.js
-describe('POST /api/jobs/generate — 참조 이미지에 참조 기록 남기기', () => {
+// #1422 (v5) — 작업 입력 최상위의 참조 이미지 칸은 없앤 입력이다. 값이 실린 요청은 받지 않고, 대신 쓸 자리를 알린다
+describe('POST /api/jobs/generate — 없어진 입력(최상위 참조 이미지)', () => {
   const uploaded = UPLOADED_MEDIA_MODELS_BY_TYPE.image;
-  const MARK = { $push: { referencedBy: { jobId: 'job-new' } }, $set: { isReferenced: true } };
 
-  test('내 업로드 참조 이미지에 이 작업의 기록을 남긴다 — id 없는 항목이 섞여도 작업을 만든 뒤에 실패하지 않는다', async () => {
-    const res = await generate({ referenceImages: [null, {}, { imageId: MINE }, { id: OTHERS }] });
+  test.each([
+    ['내 이미지', [{ imageId: MINE }]],
+    ['남의 이미지', [{ imageId: OTHERS }]],
+    ['없는 이미지', [{ imageId: 'd'.repeat(24) }]],
+    ['id 없는 항목이 섞인 목록', [null, {}, { imageId: MINE }, { id: OTHERS }]],
+    ['객체 하나', { imageId: MINE }],
+    ['빈 글', ''],
+  ])('값이 실린 요청(%s) → 400 과 안내. 누구의 이미지인지에 따라 답이 달라지지 않는다', async (name, referenceImages) => {
+    for (const user of [{ _id: USER_1, isAdmin: false }, { _id: ADMIN_1, isAdmin: true }]) {
+      mockCurrentUser = user;
+      const res = await generate({ referenceImages });
+      expect(res.status).toBe(400);
+      expect(res.body.message).toBe(RETIRED_REFERENCE_INPUT_GUIDE);
+    }
+    expect(addImageGenerationJob).not.toHaveBeenCalled();
+    expect(findSilentVideoViolation).not.toHaveBeenCalled();
+    expect(uploaded.updateOne).not.toHaveBeenCalled();
+  });
+
+  test.each([
+    ['칸이 없다', {}],
+    ['null', { referenceImages: null }],
+    ['빈 목록 (옛 화면이 보내는 값)', { referenceImages: [] }],
+  ])('받는 값(%s) → 생성. 대기열에 넘기는 입력에 그 칸이 없다', async (name, extra) => {
+    const res = await generate({ ...extra, additionalParams: { start_image: [{ imageId: MINE }] } });
     expect(res.status).toBe(201);
-    expect(uploaded.updateOne.mock.calls).toEqual([[{ _id: MINE }, MARK]]);
+    expect('referenceImages' in addImageGenerationJob.mock.calls[0][2]).toBe(false);
+  });
+
+  // 새 작업은 업로드 이미지에 "이 작업이 참조함" 기록을 적지 않는다 — 미디어 문서를 고쳐 쓰는 호출이 없다
+  test('작업을 만들어도 미디어 문서를 고쳐 쓰지 않는다', async () => {
+    for (const user of [{ _id: USER_1, isAdmin: false }, { _id: ADMIN_1, isAdmin: true }]) {
+      mockCurrentUser = user;
+      expect((await generate({ additionalParams: { start_image: [{ imageId: MINE }] } })).status).toBe(201);
+    }
+    expect(uploaded.updateOne).not.toHaveBeenCalled();
     expect(GENERATED_MEDIA_MODELS_BY_TYPE.image.updateOne).not.toHaveBeenCalled();
-  });
-
-  test('남의 참조 이미지는 확인에서 걸린다 — 작업도 기록도 없다', async () => {
-    const res = await generate({ referenceImages: [{ imageId: MINE }, { imageId: OTHERS }] });
-    expect(res.status).toBe(400);
-    expect(uploaded.updateOne).not.toHaveBeenCalled();
-  });
-
-  test('작업을 만들지 못하면 기록도 남기지 않는다', async () => {
-    addImageGenerationJob.mockRejectedValueOnce(new Error('queue down'));
-    const res = await generate({ referenceImages: [{ imageId: MINE }] });
-    expect(res.status).toBe(400);
-    expect(uploaded.updateOne).not.toHaveBeenCalled();
-  });
-
-  test("관리자의 요청은 가리지 않는 범위('any')로 적는다 — 남의 업로드 이미지를 참조하면 그 이미지에 기록이 남는다", async () => {
-    mockCurrentUser = { _id: ADMIN_1, isAdmin: true };
-    const res = await generate({ referenceImages: [{ imageId: OTHERS }, { imageId: 'd'.repeat(24) }] });
-    expect(res.status).toBe(201);
-    expect(uploaded.updateOne.mock.calls).toEqual([[{ _id: OTHERS }, MARK]]);
   });
 });
 
@@ -290,6 +305,61 @@ describe('POST /api/jobs/:id/retry — 첨부 참조 (#959)', () => {
     inputData,
     canRetry: () => true,
     incrementRetry: jest.fn(async () => {}),
+  });
+
+  // #1422 (v5) — 없어진 입력에 값이 적힌 옛 작업. 그 값을 모델에 보내던 자리가 없어져, 다시 돌리면 이미지가 빠진 다른 결과가 나온다
+  describe('없어진 입력(최상위 참조 이미지)에 값이 적힌 옛 작업', () => {
+    test.each([
+      ['작업 주인이', { _id: USER_1, isAdmin: false }],
+      ['관리자가', { _id: ADMIN_1, isAdmin: true }],
+    ])('%s 눌러도 400 과 안내 — 재시도 횟수를 쓰지 않고, 판을 읽지 않고, 대기열에 넣지 않는다', async (name, user) => {
+      mockCurrentUser = user;
+      const job = failedJob({ prompt: 'x', referenceImages: [{ imageId: MINE }], additionalParams: { start_image: [MINE] } });
+      ImageGenerationJob.findById.mockResolvedValue(job);
+      Workboard.findById.mockClear();
+      const res = await request(app).post('/api/jobs/job-1/retry');
+      expect(res.status).toBe(400);
+      expect(res.body.message).toBe(RETIRED_REFERENCE_INPUT_GUIDE);
+      expect(job.incrementRetry).not.toHaveBeenCalled();
+      expect(Workboard.findById).not.toHaveBeenCalled();
+      expect(addImageGenerationJob).not.toHaveBeenCalled();
+    });
+
+    test.each([
+      ['남의 이미지가 적혀 있다', [{ imageId: OTHERS }]],
+      ['읽을 id 가 없는 목록', [{}]],
+    ])('%s → 같은 안내다 (첨부 거절 문구가 아니다)', async (name, referenceImages) => {
+      const job = failedJob({ prompt: 'x', referenceImages });
+      ImageGenerationJob.findById.mockResolvedValue(job);
+      const res = await request(app).post('/api/jobs/job-1/retry');
+      expect(res.status).toBe(400);
+      expect(res.body.message).toBe(RETIRED_REFERENCE_INPUT_GUIDE);
+      expect(job.incrementRetry).not.toHaveBeenCalled();
+    });
+
+    test.each([
+      ['칸이 없다', {}],
+      ['빈 목록 (여느 작업에 저장된 값)', { referenceImages: [] }],
+      ['null', { referenceImages: null }],
+    ])('받는 값(%s)이 저장된 작업 → 재시도한다. 횟수를 한 번 쓴다', async (name, extra) => {
+      const job = failedJob({ prompt: 'x', ...extra, additionalParams: { start_image: [MINE] } });
+      ImageGenerationJob.findById.mockResolvedValue(job);
+      const res = await request(app).post('/api/jobs/job-1/retry');
+      expect(res.status).toBe(200);
+      expect(job.incrementRetry).toHaveBeenCalledTimes(1);
+      expect(addImageGenerationJob).toHaveBeenCalledTimes(1);
+      // 저장된 입력을 그대로 넘긴다
+      expect(addImageGenerationJob.mock.calls[0][2]).toBe(job.inputData);
+    });
+
+    test('재시도할 수 없는 작업(실패가 아니다 · 횟수를 다 썼다)에는 그 사유가 먼저다', async () => {
+      const done = { ...failedJob({ prompt: 'x', referenceImages: [{ imageId: MINE }] }), status: 'completed' };
+      ImageGenerationJob.findById.mockResolvedValue(done);
+      expect((await request(app).post('/api/jobs/job-1/retry')).body.message).toBe('Only failed jobs can be retried');
+      const spent = { ...failedJob({ prompt: 'x', referenceImages: [{ imageId: MINE }] }), canRetry: () => false };
+      ImageGenerationJob.findById.mockResolvedValue(spent);
+      expect((await request(app).post('/api/jobs/job-1/retry')).body.message).toBe('Maximum retry attempts reached');
+    });
   });
 
   test('저장된 입력에 남의 첨부가 있으면 재시도로도 통과하지 않는다', async () => {
@@ -354,7 +424,7 @@ describe('GET /api/jobs/:id — 입력의 첨부 id 로 미디어 문서를 붙�
     expect(res.status).toBe(200);
     expect(paths.sort()).toEqual(['resultAudios', 'resultImages', 'resultVideos']);
     expect(paths.filter((path) => path.startsWith('inputData'))).toEqual([]);
-    // 참조 이미지는 저장된 그대로(id) 나간다
+    // 옛 작업의 참조 이미지 칸은 저장된 그대로(id) 나간다
     expect(res.body.job.inputData.referenceImages).toEqual([{ imageId: OTHERS }]);
   });
 });

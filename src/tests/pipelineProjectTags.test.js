@@ -10,6 +10,8 @@
  *     원소의 꼴 · 겹치는지 · 달 수 있는지를 보지 않는다. 저장되는 값은 입구가 작업 주인 기준으로 풀어 정한다 (queueTagAccess.test.js)
  *
  * 사용자 · 프로젝트 · 태그는 조회 조건을 평가하는 메모리 모델이고, 프로젝트를 읽을 수 있는지는 실제 규칙(middleware/auth)이 정한다.
+ *
+ * 같은 실행 루프와 대역으로, 이미지 단계가 입구에 넘기는 입력에서 없어진 입력(작업 입력 최상위의 참조 이미지, #1422)을 다루는 것도 여기서 본다.
  */
 jest.mock('bull', () => jest.fn());
 jest.mock('../models/PipelineRun', () => ({ findById: jest.fn() }));
@@ -65,6 +67,7 @@ const openAIChatService = require('../services/openAIChatService');
 const queueService = require('../services/queueService');
 const { processPipelineRun, processSequenceRun } = require('../services/pipelineRunService');
 const { usableTagIdsForUserId } = require('../services/tagAccess');
+const { RETIRED_REFERENCE_INPUT_GUIDE } = require('../services/attachmentOwnership');
 
 const hex = (pair) => pair.repeat(12);
 const oid = (pair) => new mongoose.Types.ObjectId(hex(pair));
@@ -330,5 +333,66 @@ describe('이미지 단계가 대기열 입구에 넘기는 태그 — 단계의
   test('작업 주인은 실행한 사람이다 — 입구가 그 사람 기준으로 푼다', async () => {
     await runPipeline({ userId: READER, projectId: P.shared, steps: [WB_IMAGE] });
     expect(String(queueService.addImageGenerationJob.mock.calls[0][0])).toBe(READER);
+  });
+});
+
+// #1422 (v5) — 예전에는 단계 입력에서 referenceImages 라는 이름의 값을 작업 입력의 최상위로 옮겨 실었고, 그 값이 모델에 보낼 이미지로 읽혔다.
+// 이제 옮기지 않는다: 판에 그 이름의 칸이 있으면 그 칸의 값으로 넘어가고, 그런 칸이 없는 판에서 값이 있으면 단계를 멈추고 대신 쓸 자리를 알린다
+describe('이미지 단계가 대기열 입구에 넘기는 입력 — 없어진 입력(최상위 참조 이미지)', () => {
+  const IMG = hex('9a');
+  const handedInput = () => {
+    expect(queueService.addImageGenerationJob).toHaveBeenCalledTimes(1);
+    return queueService.addImageGenerationJob.mock.calls[0][2];
+  };
+  // 이미지 판에 이름이 referenceImages 인 이미지 칸을 더한다
+  const withNamedField = () => {
+    Workboard.findById.mockImplementation((id) => {
+      const base = [WB_TEXT, WB_IMAGE].includes(String(id)) ? workboardDoc(String(id)) : null;
+      const wb = base && String(id) === WB_IMAGE
+        ? { ...base, additionalInputFields: [...base.additionalInputFields, { name: 'referenceImages', label: '참조 이미지', type: 'image' }] }
+        : base;
+      return { populate: async () => wb, lean: async () => wb, then: (resolve, reject) => Promise.resolve(wb).then(resolve, reject) };
+    });
+  };
+
+  test.each([
+    ['id 가 든 목록', [{ imageId: IMG }]],
+    ['객체 하나', { imageId: IMG }],
+    ['읽을 id 가 없는 목록', [{}]],
+  ])('그 이름의 칸이 없는 판의 단계에 값이 있으면(%s) 단계가 안내와 함께 실패한다 — 대기열에 넣지 않는다', async (name, referenceImages) => {
+    const run = await runPipeline({ userId: READER, projectId: P.shared, steps: [WB_IMAGE], stepInputs: { referenceImages } });
+    expect(run.status).toBe('failed');
+    expect(run.steps[0].status).toBe('failed');
+    expect(run.steps[0].error).toEqual({ message: RETIRED_REFERENCE_INPUT_GUIDE });
+    expect(queueService.addImageGenerationJob).not.toHaveBeenCalled();
+  });
+
+  test('관리자가 실행해도 같다', async () => {
+    const run = await runPipeline({ userId: ADMIN, projectId: P.shared, steps: [WB_IMAGE], stepInputs: { referenceImages: [{ imageId: IMG }] } });
+    expect(run.steps[0].error).toEqual({ message: RETIRED_REFERENCE_INPUT_GUIDE });
+    expect(queueService.addImageGenerationJob).not.toHaveBeenCalled();
+  });
+
+  test.each([
+    ['값이 없다', {}],
+    ['빈 목록', { referenceImages: [] }],
+    ['null', { referenceImages: null }],
+  ])('그 이름의 칸이 없는 판의 단계 — %s → 실행하고, 넘기는 입력의 최상위에 그 칸이 없다', async (name, stepInputs) => {
+    const run = await runPipeline({ userId: READER, projectId: P.shared, steps: [WB_IMAGE], stepInputs });
+    expect(run.status).toBe('completed');
+    expect('referenceImages' in handedInput()).toBe(false);
+  });
+
+  test('판에 그 이름의 이미지 칸이 있으면 그 칸의 값이다 — additionalParams 로 넘어가고 최상위에는 싣지 않는다', async () => {
+    withNamedField();
+    const run = await runPipeline({ userId: READER, projectId: P.shared, steps: [WB_IMAGE], stepInputs: { referenceImages: [{ imageId: IMG }] } });
+    expect(run.status).toBe('completed');
+    const handed = handedInput();
+    expect(handed.additionalParams.referenceImages).toEqual([{ imageId: IMG }]);
+    expect('referenceImages' in handed).toBe(false);
+    // 넘기는 입력의 최상위 칸은 이것이 전부다
+    expect(Object.keys(handed).sort()).toEqual([
+      'additionalParams', 'negativePrompt', 'prompt', 'randomSeed', 'referenceImageMethod', 'seed', 'stylePreset', 'tags', 'upscaleMethod',
+    ]);
   });
 });

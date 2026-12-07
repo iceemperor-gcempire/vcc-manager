@@ -41,6 +41,8 @@ const imageGenerationJobSchema = new mongoose.Schema({
     negativePrompt: String,
     aiModel: mongoose.Schema.Types.Mixed, // 키-값 객체 또는 문자열 지원
     imageSize: mongoose.Schema.Types.Mixed, // 키-값 객체 또는 문자열 지원
+    // 없어진 입력 (#1422, v5) — 새 작업은 이 칸에 값을 갖지 않는다 (빈 목록으로 저장된다). 옛 작업의 기록으로만 남아 있고,
+    // 실행에 쓰지 않는다. 이 칸에 값이 실린 입력을 받지 않는 판정은 services/attachmentOwnership 에 있다
     referenceImages: [{
       imageId: {
         type: mongoose.Schema.Types.ObjectId,

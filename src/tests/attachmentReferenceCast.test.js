@@ -2,24 +2,26 @@
  * 작업 입력이 저장될 때의 꼴 (#1422) — 실제 작업 스키마로 확인한다 (DB 는 쓰지 않는다).
  *
  * 첨부 확인과 워커는 **보낸 입력**에서 id 를 꺼내고, 재시도 · 계속하기는 **저장된 작업 문서**에서 꺼낸다.
- * 두 값에서 읽히는 첨부는 같아야 한다. 그래서
- *   - 참조 이미지(inputData.referenceImages — `{ imageId, method, strength }` 하위 문서 배열)는 저장되는 칸(`imageId`)만 읽고,
- *   - 대기열에 넣는 자리는 실제 스키마로 바꿔 본 값과 견주어, 읽히는 첨부가 다르면 받지 않는다 (findStoredAttachmentMismatch).
+ * 두 값에서 읽히는 첨부는 같아야 한다. 그래서 대기열에 넣는 자리는 실제 스키마로 바꿔 본 값과 견주어,
+ * 읽히는 첨부가 다르면 받지 않는다 (findStoredAttachmentMismatch).
  *
- * 여기는 꼴마다 실제 스키마가 어떻게 하는지를 적어 둔 표다. Mongoose 를 올려 동작이 달라지면 이 표가 깨진다 —
- * 그때도 위의 견주기는 그대로 지켜진다 (대기열에 넣는 자리의 동작은 queueAttachmentOwners.test.js 가 본다).
+ * 작업 입력 최상위의 참조 이미지 칸(inputData.referenceImages — `{ imageId, method, strength }` 하위 문서 배열)은 v5 에서 없앴다.
+ * 새 작업은 그 칸에 값을 갖지 않고, 값이 실린 입력은 받지 않는다 (carriesRetiredReferenceInput). 옛 작업에는 값이 저장돼 있다.
+ *
+ * 여기는 꼴마다 실제 스키마가 어떻게 하는지를 적어 둔 표다. Mongoose 를 올려 동작이 달라지면 이 표가 깨진다
+ * (대기열에 넣는 자리의 동작은 queueAttachmentOwners.test.js 가 본다).
  *
  * 작업판 첨부 칸(additionalParams)은 꼴을 정하지 않은 칸(Mixed)이라 보낸 그대로 저장된다.
  */
 const mongoose = require('mongoose');
 const ImageGenerationJob = require('../models/ImageGenerationJob');
+const { GENERATED_MEDIA_MODELS_BY_TYPE, UPLOADED_MEDIA_MODELS_BY_TYPE } = require('../models/mediaModels');
 const {
-  referenceImageIdsOf, attachmentIdsOf, attachmentIdOf, findStoredAttachmentMismatch,
+  referenceImageIdsOf, carriesRetiredReferenceInput, attachmentIdsOf, attachmentIdOf, findStoredAttachmentMismatch,
 } = require('../services/attachmentOwnership');
 
 const A = 'a'.repeat(24);
 const B = 'b'.repeat(24);
-const NO_FIELDS = { additionalInputFields: [] };
 
 const jobWith = (inputData) => new ImageGenerationJob({
   userId: new mongoose.Types.ObjectId(),
@@ -34,68 +36,83 @@ let logSpy;
 beforeEach(() => { logSpy = jest.spyOn(console, 'log').mockImplementation(() => {}); });
 afterEach(() => logSpy.mockRestore());
 
-describe('참조 이미지 — 보낸 입력과 저장될 입력', () => {
-  // 결과:
-  //   same    = 저장되고, 보낸 값과 저장된 값에서 같은 id 가 읽힌다
-  //   differ  = 저장되지만 다르게 읽힌다 — 대기열에 넣는 자리가 받지 않는다
-  //   unsaved = 스키마가 받지 않는다 (작업 기록이 만들어지지 않는다)
-  // [이름, 보낸 값, 결과, 보낸 값에서 읽히는 id, 저장된 값에서 읽히는 id]
+describe('없어진 입력(최상위 참조 이미지) — 꼴마다의 판정과, 옛 작업에 저장된 꼴', () => {
+  // 판정:
+  //   accepted = 받는다 (칸이 없다 · null · 빈 목록)
+  //   refused  = 값이 실렸다 — 받지 않는다
+  // 저장:
+  //   stored   = 스키마가 저장한다 — 이 칸을 없애기 전에는 이 꼴로 보낸 작업이 만들어졌다 (옛 작업에 남아 있을 수 있는 꼴이다)
+  //   unsaved  = 스키마가 받지 않는다 (작업 기록이 만들어지지 않았다)
+  // [이름, 보낸 값, 판정, 저장, 저장된 값에서 거둘 id]
   const shapes = [
-    ['정해 둔 꼴', [{ imageId: A }], 'same', [A], [A]],
-    ['방식 · 세기와 함께', [{ imageId: A, method: 'm', strength: 0.5 }, { imageId: B }], 'same', [A, B], [A, B]],
-    ['ObjectId 로', [{ imageId: new mongoose.Types.ObjectId(A) }], 'same', [A], [A]],
-    ['대문자로 — 저장하면 소문자가 된다 (같은 id 다)', [{ imageId: A.toUpperCase() }], 'same', [A.toUpperCase()], [A]],
-    ['`id` 칸으로 — 읽지 않는 칸이다', [{ id: A }], 'same', [], []],
-    ['`_id` 칸으로 — 읽지 않는 칸이다', [{ _id: A }], 'same', [], []],
-    ['빈 객체', [{}], 'same', [], []],
-    ['빈 항목', [null], 'same', [], []],
-    ['섞어서', [{ imageId: A }, { id: B }, null, {}, { _id: B }], 'same', [A], [A]],
-    ['빈 값(null)', [{ imageId: null }], 'same', [], []],
-    ['다른 종류의 칸 이름', [{ videoId: A }, { audioId: A }], 'same', [], []],
-    ['배열 안의 배열', [[{ imageId: A }]], 'same', [], []],
-    ['빈 배열', [], 'same', [], []],
-    ['없음(null)', null, 'same', [], []],
-    ['없음(undefined)', undefined, 'same', [], []],
+    ['칸이 없다', undefined, 'accepted', 'stored', []],
+    ['null', null, 'accepted', 'stored', []],
+    ['빈 목록', [], 'accepted', 'stored', []],
 
-    ['id 자리에 문서 — 저장 쪽은 그 문서의 _id 로 읽는다', [{ imageId: { _id: A, url: '/uploads/reference/x.png' } }], 'differ', ['[object Object]'], [A]],
-    ['배열이 아닌 객체 — 저장될 때 배열로 싸인다', { imageId: A }, 'differ', [], [A]],
+    ['정해 둔 꼴', [{ imageId: A }], 'refused', 'stored', [A]],
+    ['방식 · 세기와 함께', [{ imageId: A, method: 'm', strength: 0.5 }, { imageId: B }], 'refused', 'stored', [A, B]],
+    ['ObjectId 로', [{ imageId: new mongoose.Types.ObjectId(A) }], 'refused', 'stored', [A]],
+    ['대문자로 — 저장하면 소문자가 된다', [{ imageId: A.toUpperCase() }], 'refused', 'stored', [A]],
+    ['`id` 칸으로 — 읽지 않는 칸이다', [{ id: A }], 'refused', 'stored', []],
+    ['`_id` 칸으로 — 읽지 않는 칸이다', [{ _id: A }], 'refused', 'stored', []],
+    ['빈 객체가 든 목록', [{}], 'refused', 'stored', []],
+    ['빈 항목이 든 목록', [null], 'refused', 'stored', []],
+    ['섞어서', [{ imageId: A }, { id: B }, null, {}, { _id: B }], 'refused', 'stored', [A]],
+    ['빈 값(null)이 든 꼴', [{ imageId: null }], 'refused', 'stored', []],
+    ['다른 종류의 칸 이름', [{ videoId: A }, { audioId: A }], 'refused', 'stored', []],
+    ['배열 안의 배열', [[{ imageId: A }]], 'refused', 'stored', []],
+    ['id 자리에 문서 — 그 문서의 _id 로 저장된다', [{ imageId: { _id: A, url: '/uploads/reference/x.png' } }], 'refused', 'stored', [A]],
+    ['목록이 아닌 객체 — 저장될 때 목록으로 싸인다', { imageId: A }, 'refused', 'stored', [A]],
+    ['빈 글 — 항목 하나짜리 목록으로 저장된다', '', 'refused', 'stored', []],
+    ['0 — 항목 하나짜리 목록으로 저장된다', 0, 'refused', 'stored', []],
+    ['false — 항목 하나짜리 목록으로 저장된다', false, 'refused', 'stored', []],
+    ['빈 객체 — 항목 하나짜리 목록으로 저장된다', {}, 'refused', 'stored', []],
 
-    ['빈 글', [{ imageId: '' }], 'unsaved', [], []],
-    ['글 항목', [A], 'unsaved', [], []],
-    ['수 항목', [7], 'unsaved', [], []],
-    ['배열이 아닌 글', A, 'unsaved', [], []],
-    ['id 꼴이 아닌 글', [{ imageId: 'not-an-id' }], 'unsaved', ['not-an-id'], []],
-    ['12글자 글 — id 로 바뀌지 않는다', [{ imageId: 'abcdefghijkl' }], 'unsaved', ['abcdefghijkl'], []],
-    ['조건 객체', [{ imageId: { $ne: null } }], 'unsaved', ['[object Object]'], []],
+    ['빈 글이 든 꼴', [{ imageId: '' }], 'refused', 'unsaved', null],
+    ['글 항목', [A], 'refused', 'unsaved', null],
+    ['수 항목', [7], 'refused', 'unsaved', null],
+    ['목록이 아닌 글', A, 'refused', 'unsaved', null],
+    ['id 꼴이 아닌 글', [{ imageId: 'not-an-id' }], 'refused', 'unsaved', null],
+    ['12글자 글 — id 로 바뀌지 않는다', [{ imageId: 'abcdefghijkl' }], 'refused', 'unsaved', null],
+    ['조건 객체', [{ imageId: { $ne: null } }], 'refused', 'unsaved', null],
+    ['true', true, 'refused', 'unsaved', null],
   ];
+  const verdictOf = (inputData) => (carriesRetiredReferenceInput(inputData) ? 'refused' : 'accepted');
 
-  test.each(shapes)('%s', (name, raw, expected, sentIds, storedIds) => {
-    const sent = { prompt: 'p', referenceImages: raw };
+  test.each(shapes)('%s', (name, raw, verdict, storage, storedIds) => {
+    expect(verdictOf({ prompt: 'p', referenceImages: raw })).toBe(verdict);
     const job = jobWith({ referenceImages: raw });
-    const stored = job.toObject().inputData;
-    const mismatched = findStoredAttachmentMismatch({ workboard: NO_FIELDS, inputData: sent, storedInputData: stored });
-    const outcome = job.validateSync() ? 'unsaved' : (mismatched.length > 0 ? 'differ' : 'same');
+    expect(job.validateSync() ? 'unsaved' : 'stored').toBe(storage);
+    if (storage !== 'stored') return;
 
-    expect(outcome).toBe(expected);
-    expect(referenceImageIdsOf(sent)).toEqual(sentIds);
-    // 저장된 값에서 읽히는 id — 문서에서 꺼내도, 다시 읽어 온 문서에서 꺼내도 같다
-    expect(referenceImageIdsOf(stored)).toEqual(storedIds);
-    expect(referenceImageIdsOf(job.inputData)).toEqual(storedIds);
-    expect(referenceImageIdsOf(reloaded(job).inputData)).toEqual(storedIds);
-    // 저장된 값을 다시 넣어도(재시도) 같은 값으로 저장된다
-    expect(referenceImageIdsOf(jobWith({ referenceImages: reloaded(job).inputData.referenceImages }).toObject().inputData)).toEqual(storedIds);
+    // 저장된 값 — 문서에서 꺼낸 것, 문서 그 자체, 다시 읽어 온 문서
+    const forms = [job.toObject().inputData, job.inputData, reloaded(job).inputData];
+    // **판정은 저장을 지나도 같다.** 받은 입력은 저장된 뒤에도 받는다 — 저장된 입력을 다시 넣는 길(재시도)이 이 판정에 막히지 않는다.
+    // 값이 실린 채 저장된 옛 작업은 저장된 값으로도 "값이 실렸다"로 읽힌다 — 다시 돌리지 않는다
+    for (const form of forms) expect(verdictOf(form)).toBe(verdict);
+    // 옛 작업의 참조 기록을 거둘 id — 어느 꼴에서 꺼내도 같다
+    for (const form of forms) expect(referenceImageIdsOf(form)).toEqual(storedIds);
+    // 저장된 값이 응답(JSON)으로 나간 꼴은 목록이거나 null 이고, "값이 실렸다"는 거기서 "항목이 있는 목록"과 같다
+    // — 화면의 계속하기 알림이 그렇게 읽는다 (frontend/src/utils/continueJob.js 의 retiredReferenceNotice)
+    const sentOut = JSON.parse(JSON.stringify(job.toObject().inputData)).referenceImages;
+    expect(sentOut === null || Array.isArray(sentOut)).toBe(true);
+    expect(Array.isArray(sentOut) && sentOut.length > 0 ? 'refused' : 'accepted').toBe(verdict);
   });
 
   test('결과별 개수 — 표에서 꼴이 빠지지 않게', () => {
-    const count = (outcome) => shapes.filter(([, , expected]) => expected === outcome).length;
-    expect({ same: count('same'), differ: count('differ'), unsaved: count('unsaved') }).toEqual({ same: 15, differ: 2, unsaved: 7 });
+    const count = (column, value) => shapes.filter((row) => row[column] === value).length;
+    expect({ accepted: count(2, 'accepted'), refused: count(2, 'refused') }).toEqual({ accepted: 3, refused: 26 });
+    expect({ stored: count(3, 'stored'), unsaved: count(3, 'unsaved') }).toEqual({ stored: 21, unsaved: 8 });
+    // 받는 값은 모두 저장되고, 거둘 id 가 없다
+    for (const [name, , verdict, storage, storedIds] of shapes) {
+      if (verdict === 'accepted') expect(`${name}: ${storage} ${JSON.stringify(storedIds)}`).toBe(`${name}: stored []`);
+    }
   });
 
-  test('저장되고 같게 읽히는 꼴은 읽히는 id 가 대소문자만 다를 수 있다', () => {
-    for (const [name, , expected, sentIds, storedIds] of shapes) {
-      if (expected !== 'same') continue;
-      expect(`${name}: ${sentIds.map((id) => id.toLowerCase())}`).toBe(`${name}: ${storedIds}`);
-    }
+  test('받는 값이 저장되는 꼴 — 없으면 빈 목록, null 은 null 그대로', () => {
+    expect(jobWith({}).toObject().inputData.referenceImages).toEqual([]);
+    expect(jobWith({ referenceImages: [] }).toObject().inputData.referenceImages).toEqual([]);
+    expect(jobWith({ referenceImages: null }).toObject().inputData.referenceImages).toBeNull();
   });
 
   test('저장할 때 붙는 하위 문서 `_id` 를 미디어 id 로 읽지 않는다', () => {
@@ -110,19 +127,11 @@ describe('참조 이미지 — 보낸 입력과 저장될 입력', () => {
     for (const id of referenceImageIdsOf(reloaded(job).inputData)) expect(subdocIds).not.toContain(id);
   });
 
-  test('다르게 읽히는 꼴은 어느 쪽에서 읽혔는지와 함께 돌려준다 — 대기열에 넣는 자리가 그것으로 거절한다', () => {
-    const wrapped = jobWith({ referenceImages: { imageId: A } });
-    expect(Array.isArray(wrapped.toObject().inputData.referenceImages)).toBe(true);
-    const onlyStored = findStoredAttachmentMismatch({
-      workboard: NO_FIELDS, inputData: { referenceImages: { imageId: A } }, storedInputData: wrapped.toObject().inputData,
-    });
-    expect(onlyStored.map(({ field, type, id }) => ({ field, type, id }))).toEqual([{ field: 'referenceImages', type: 'image', id: A }]);
-
-    const raw = [{ imageId: { _id: A } }];
-    const both = findStoredAttachmentMismatch({
-      workboard: NO_FIELDS, inputData: { referenceImages: raw }, storedInputData: jobWith({ referenceImages: raw }).toObject().inputData,
-    });
-    expect(both.map(({ field, id }) => `${field}:${id}`)).toEqual(['referenceImages:[object Object]', `referenceImages:${A}`]);
+  test('그 칸은 첨부로 읽히지 않는다 — 판에 그 이름의 칸이 없으면 보낸 값과 저장된 값을 견줄 것이 없다', () => {
+    for (const raw of [[{ imageId: A }], { imageId: A }, [{ imageId: { _id: A } }]]) {
+      const stored = jobWith({ referenceImages: raw }).toObject().inputData;
+      expect(findStoredAttachmentMismatch({ workboard: { additionalInputFields: [] }, inputData: { referenceImages: raw }, storedInputData: stored })).toEqual([]);
+    }
   });
 });
 
@@ -157,6 +166,21 @@ describe('작업판 첨부 칸 — 보낸 그대로 저장된다', () => {
   test('저장된 값의 ObjectId 도 같은 id 로 읽힌다', () => {
     const job = jobWith({ additionalParams: { slot: [{ imageId: new mongoose.Types.ObjectId(A) }] } });
     expect(attachmentIdOf(reloaded(job).inputData.additionalParams.slot[0], 'image')).toBe(A);
+  });
+
+  test('대문자로 적은 id 는 대문자 그대로 저장되고, 조회는 소문자로 적은 것과 같은 문서를 찾는다', () => {
+    const C = 'abcdef0123456789abcdef01';
+    const field = { name: 'slot', type: 'image' };
+    const job = jobWith({ additionalParams: { slot: [{ imageId: C.toUpperCase() }] } });
+    expect(attachmentIdsOf(reloaded(job).inputData, field)).toEqual([C.toUpperCase()]);
+    // 첨부를 찾는 조회가 쓰는 모델 전부 — 종류마다 올린 것 · 만든 것
+    const models = ['image', 'video', 'audio'].flatMap((type) => [UPLOADED_MEDIA_MODELS_BY_TYPE[type], GENERATED_MEDIA_MODELS_BY_TYPE[type]]);
+    expect(models).toHaveLength(6);
+    for (const Model of models) {
+      const lookedUp = (id) => String(Model.findOne({ _id: id }).cast()._id);
+      expect(lookedUp(C)).toBe(C);
+      expect(lookedUp(C.toUpperCase())).toBe(C);
+    }
   });
 });
 

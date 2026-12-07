@@ -19,7 +19,8 @@ const { findModelFolderViolation } = require('./modelFolderGuard');
 const { findLoraFolderViolation, findLoraFieldViolation } = require('./loraFolderGuard');
 const { findFieldValueViolation } = require('./fieldValueGuard');
 const {
-  ANY_OWNER, attachmentIdsOf, findUnusableAttachments, recordReferenceImages, describeUnusableAttachments, AttachmentRefusedError,
+  ANY_OWNER, attachmentIdsOf, findUnusableAttachments, describeUnusableAttachments, AttachmentRefusedError,
+  carriesRetiredReferenceInput, RETIRED_REFERENCE_INPUT_GUIDE,
 } = require('./attachmentOwnership');
 const { logFields, val } = require('../utils/logError');
 const { TagShapeError, TAG_SHAPE_MESSAGE } = require('./tagAccess');
@@ -52,7 +53,6 @@ async function submitGenerationRequest({ user, body }) {
     workboardId,
     prompt: rawPrompt,
     negativePrompt,
-    referenceImages,
     referenceImageMethod,
     stylePreset,
     upscaleMethod,
@@ -85,6 +85,13 @@ async function submitGenerationRequest({ user, body }) {
     throw new GenerationRequestError(400, '텍스트 작업판은 이 경로로 실행할 수 없습니다. POST /api/jobs/generate-prompt 를 쓰세요 (MCP 는 generate_text).');
   }
 
+  // 없어진 입력 (#1422, v5) — 값이 실려 있으면 받지 않고 대신 쓸 자리를 알린다. **받은 본문 그대로**를 본다:
+  // 아래에서 만드는 작업 입력에는 그 칸을 싣지 않으므로, 여기서 보지 않으면 값이 조용히 빠진 채 작업이 돈다.
+  // 첨부 확인보다 먼저다 — 그 칸에 적힌 것이 누구의 미디어인지는 따지지 않는다
+  if (carriesRetiredReferenceInput(body)) {
+    throw new GenerationRequestError(400, RETIRED_REFERENCE_INPUT_GUIDE);
+  }
+
   // 모델 / 이미지 크기 추출 — customField 이름이 임의일 수 있어 schema-aware lookup.
   // 작업판의 additionalInputFields 에서 type='baseModel' 인 필드 (없으면 well-known name fallback) 의
   // name 으로 inputData (top-level 또는 additionalParams) 에서 값 조회.
@@ -94,7 +101,7 @@ async function submitGenerationRequest({ user, body }) {
   const aiModel = getModelValue(wb, lookupInput);
   const imageSize = getImageSizeValue(wb, lookupInput);   // 빠지면 판 기본값 — 실행과 같은 값을 기록한다 (#1221)
 
-  // 대기열에 넣을 작업 입력 (#1422) — 여기서 한 번 만든다. 아래의 첨부 검사들(필수 · 소유 · 무음 영상 · 방향)과 대기열 · 참조 기록이
+  // 대기열에 넣을 작업 입력 (#1422) — 여기서 한 번 만든다. 아래의 첨부 검사들(필수 · 소유 · 무음 영상 · 방향)과 대기열이
   // **이 값 하나**를 읽는다. 요청 본문을 따로 읽는 검사를 두면 검사한 값과 실행되는 값이 어긋난다 (본문 최상위의 임의 칸은 여기에 실리지 않는다).
   // 첨부 주소는 서명을 떼고 /uploads 경로로 저장한다 (#966) — 응답에서 다시 서명하므로 만료가 남지 않는다
   const queued = reverseUploadUrls({
@@ -106,7 +113,6 @@ async function submitGenerationRequest({ user, body }) {
       : negativePrompt.trim(),
     aiModel,
     imageSize,
-    referenceImages: referenceImages || [],
     referenceImageMethod,
     stylePreset,
     upscaleMethod,
@@ -126,7 +132,7 @@ async function submitGenerationRequest({ user, body }) {
     }
   }
 
-  // 이 요청이 첨부로 쓸 수 있는 미디어의 소유자 (#1422) — 아래 확인 · 첨부의 내용을 읽는 사전 검사 · 대기열 · 참조 기록이 **같은 값**을 쓴다.
+  // 이 요청이 첨부로 쓸 수 있는 미디어의 소유자 (#1422) — 아래 확인 · 첨부의 내용을 읽는 사전 검사 · 대기열이 **같은 값**을 쓴다.
   // 관리자만 가리지 않는다
   const attachmentOwners = user.isAdmin ? ANY_OWNER : [user._id];
 
@@ -206,9 +212,6 @@ async function submitGenerationRequest({ user, body }) {
     status: job.status,
     createdAt: job.createdAt
   })}`);
-
-  // 참조 이미지에 "이 작업이 참조함" 을 적는다 — 확인 · 워커와 같은 조회가 준 문서에만 적는다 (attachmentOwnership)
-  await recordReferenceImages({ inputData: queued, ownerIds: attachmentOwners, jobId: job._id });
 
   return job;
 }
