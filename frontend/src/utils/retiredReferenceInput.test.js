@@ -140,7 +140,7 @@ describe('소스 검사 — 화면은 옛 참조 이미지 값을 요청에 싣�
     const users = files.filter((file) => fs.readFileSync(file, 'utf8').includes('referenceImages')).map((file) => path.relative(root, file)).sort();
     expect(users).toEqual([
       'components/PromptGeneratorPanel.js',     // AI 프롬프트 창이 칸마다 고른 이미지를 담는 자기 상태의 이름 — 작업 입력이 아니다
-      'components/common/JobHistoryPanel.js',   // 옛 작업의 상세에 저장된 값을 보여 준다
+      'components/common/JobHistoryPanel.js',   // 옛 작업의 상세에 저장된 imageId 로 읽은 이미지를 보여 준다 (#1447)
       'utils/retiredReferenceInput.js',         // 계속하기 알림 · 파이프라인 편집기에서 값 빼기
     ]);
   });
