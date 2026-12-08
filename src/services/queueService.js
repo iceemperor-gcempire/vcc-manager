@@ -989,7 +989,8 @@ const injectInputsIntoWorkflow = async (workflowTemplate, inputData, workboard =
           value = parseFloat(value) || 0;
           break;
         case 'boolean':
-          value = Boolean(value);
+          // 스위치가 켜졌는지는 값을 읽는 곳이 답한다 — 스위치를 보는 사전 검사(무음 영상)와 같은 답이다
+          value = values.switchOn(fieldName);
           break;
         case 'image':
           // 이미지 필드는 업로드된 파일명 사용

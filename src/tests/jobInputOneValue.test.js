@@ -420,25 +420,27 @@ describe('결과물의 기록(generationParams) — 실행기가 쓴 그 값이 
     expect(params.additionalParams).toEqual(stored.additionalParams);
   });
 
-  // 이름이 내장 입력과 같은 칸이 있는 판 — 요청 → 저장 → 치환 → 결과물의 기록이 같은 값을 쓴다
+  // 이름이 내장 입력과 같은 칸이 있는 판 — 그 칸은 그냥 칸이다. 내장 자리 · 작업 기록 · 결과물의 기록에는 최상위의 값이 들어간다
   test.each([
-    ['부정 프롬프트 칸에 싸인 값', { negativePrompt: '최상위', additionalParams: { negative_prompt: { key: 'k', value: '칸의 글' } } }, '칸의 글', 7],
-    ['부정 프롬프트 칸에 null — 비운 것이다', { negativePrompt: '최상위', additionalParams: { negative_prompt: null } }, '', 7],
-    ['부정 프롬프트 칸을 보내지 않고 최상위로', { negativePrompt: '최상위', additionalParams: {} }, '최상위', 7],
-    ['둘 다 보내지 않음 — 판의 기본 부정 프롬프트', { additionalParams: {} }, 'DEF', 7],
-  ])('부정 프롬프트 칸 · 시드 칸이 있는 판 — %s', async (_n, part, negative, seed) => {
-    const wb = { ...board, additionalInputFields: [...board.additionalInputFields, { name: 'negative_prompt', label: '부정', type: 'string' }, { name: 'seed', label: '시드 칸', type: 'number', formatString: '{{##seed_field##}}' }] };
+    ['둘 다 보냄', { negativePrompt: '최상위', additionalParams: { negative_prompt: '칸 값' } }, '최상위', '칸 값'],
+    ['최상위만 보냄', { negativePrompt: '최상위', additionalParams: {} }, '최상위', '칸 기본'],
+    ['칸만 보냄 — 내장 값은 판의 기본 부정 프롬프트', { additionalParams: { negative_prompt: '칸 값' } }, 'DEF', '칸 값'],
+    ['칸에 싸인 값', { negativePrompt: '최상위', additionalParams: { negative_prompt: { key: 'k', value: '싸인 값' } } }, '최상위', '싸인 값'],
+  ])('부정 프롬프트 칸 · 시드 칸이 있는 판 — %s', async (_n, part, builtIn, fieldValue) => {
+    const wb = { ...board, additionalInputFields: [...board.additionalInputFields,
+      { name: 'negative_prompt', label: '부정', type: 'string', formatString: '{{##neg_field##}}', defaultValue: '칸 기본' },
+      { name: 'seed', label: '시드 칸', type: 'number', formatString: '{{##seed_field##}}' }] };
     Workboard.findById.mockReturnValue({ populate: async () => wb });
-    const body = { workboardId: WB, prompt: 'P', seed, ...part, additionalParams: { base_model: 'ok/a', seed: -9, ...part.additionalParams } };
+    const body = { workboardId: WB, prompt: 'P', seed: 7, ...part, additionalParams: { base_model: 'ok/a', seed: 9, ...part.additionalParams } };
     const { queued, refused } = await request(body);
     expect(refused).toBeUndefined();
-    expect(queued.negativePrompt).toBe(negative);          // 작업 기록 — 글로 적힌다 (싸인 값을 그대로 적지 않는다)
+    expect(queued.negativePrompt).toBe(builtIn);           // 작업 기록 — 내장 값
     const stored = storedOf(queued);
-    const tpl = JSON.stringify({ 1: { inputs: { seed: 0, negative: '{{##negative_prompt##}}', seedField: '{{##seed_field##}}' } } });
+    const tpl = JSON.stringify({ 1: { inputs: { seed: 0, negative: '{{##negative_prompt##}}', negField: '{{##neg_field##}}', seedField: '{{##seed_field##}}' } } });
     const { workflowJson, actualSeed } = await queueService.injectInputsIntoWorkflow(tpl, stored, wb);
-    expect(workflowJson[1].inputs).toEqual({ seed, negative, seedField: -9 });
+    expect(workflowJson[1].inputs).toEqual({ seed: 7, negative: builtIn, negField: fieldValue, seedField: 9 });
     await queueService.saveGeneratedMedia('c'.repeat(24), [{ buffer: Buffer.from('made'), mimeType: 'image/png', filename: 'out.png' }], { ...stored, seed: actualSeed }, 'image', wb);
-    expect([saved[0].generationParams.negativePrompt || '', saved[0].generationParams.seed]).toEqual([negative, seed]);
+    expect([saved[0].generationParams.negativePrompt, saved[0].generationParams.seed]).toEqual([builtIn, 7]);
   });
 
   // 모델 · 크기를 보내지 않은 입력 — 모델 칸이 선택 칸인 판은 모델 없이도 받는다. 실행기는 칸 기본값으로 돌고, 기록에도 그 값이 적힌다

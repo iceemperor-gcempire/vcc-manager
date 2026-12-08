@@ -315,7 +315,7 @@ pnpm --dir frontend test     # 하위 프로젝트
 ### 13. 생성 작업의 칸 값 (#1435)
 - 생성 작업(이미지 · 영상 · 오디오)의 입력에서 **판의 칸마다 값 하나를 읽는 순서는 `src/services/jobFieldValues.js` 한 파일에 있다** (`jobValuesOf(판, 입력)`). 사전 검사 · 작업 기록 · 실행기 · 결과물의 기록이 그 파일에서 읽는다 — 읽는 자리마다 순서를 따로 두면 검사한 값과 실행되는 값이 어긋난다.
 - 순서: `additionalParams` 의 칸 이름 → 짝인 내장 입력(모델 칸 ↔ `aiModel`, 크기 칸 ↔ `imageSize`) → 판의 칸 기본값.
-- **읽지 않는 것은 둘이다: 입력 최상위에 칸 이름으로 적힌 값, `additionalParams` 에 판의 칸 이름도 그 옛 이름(출력 형식 칸의 `outputFormat` 하나)도 아닌 이름으로 적힌 값.** 모델 서버에 넘기는 인자도 판에 그 이름의 칸이 있을 때 그 칸의 값으로 넘긴다.
+- **읽는 자리는 둘이다: `additionalParams` 의 칸 이름(과 출력 형식 칸의 옛 이름 `outputFormat`), 최상위의 내장 입력 이름.** 그 밖의 자리에 적힌 값은 읽지 않는다. 모델 서버에 넘기는 인자도 판에 그 이름의 칸이 있을 때 그 칸의 값으로 넘긴다. **짝은 둘뿐이다** — 내장 입력과 이름이 같은 칸(시드 · 부정 프롬프트 등)을 위한 규칙을 더하지 않는다.
 - 생성 작업의 입력을 받는 코드에서 `inputData.additionalParams` · `inputData[이름]` 으로 값을 꺼내지 않는다. 실행기 · 사전 검사를 새로 만들면 `jobValuesOf` 로 읽고, 입력 꼴의 표(`jobInputOneValue.test.js`)에 그 길의 줄을 더한다.
 - 그 밖(순서의 넷 · 짝의 표 · 빈 값을 보낸 칸 · 생성 요청이 작업 입력을 만드는 법 · 글 작업판의 읽기 · 저장된 입력 · 검사와 그 범위)은 `docs/CODE_INVARIANTS.md` 13절에 있다. **이 구조에 닿는 코드를 고치기 전에 그 절을 읽는다.** 검사: `jobFieldValues.test.js` · `jobInputOneValue.test.js` · `jobFieldValuesGuard.test.js`
 

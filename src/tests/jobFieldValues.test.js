@@ -4,7 +4,7 @@
  * 읽는 순서가 그 파일 하나에 있다는 것은 jobFieldValuesGuard.test.js 가 소스로 보고, 요청 → 저장 → 실행을 지나며 검사 · 기록 · 실행이
  * 같은 값을 쓰는지는 jobInputOneValue.test.js 가 입력 꼴의 표로 본다. 여기서는 순서 그 자체를 본다.
  */
-const { jobValuesOf, plain, isBlank, BUILT_INS, FIELD_ALIASES } = require('../services/jobFieldValues');
+const { jobValuesOf, plain, isBlank, PAIRED, FIELD_ALIASES } = require('../services/jobFieldValues');
 const ImageGenerationJob = require('../models/ImageGenerationJob');
 
 const board = (over = {}) => ({
@@ -168,20 +168,12 @@ describe('크기 — 크기 칸 ↔ imageSize (#1174 · #1221)', () => {
     expect(values.of('image_size')).toBe(expected);
   });
 
-  test('크기 칸의 이름은 image_size · imageSize 다', () => {
+  test('크기 칸은 이름이 image_size 인 칸이다 — 이름이 imageSize 인 칸은 그냥 칸이다', () => {
     const wb = { additionalInputFields: [{ name: 'imageSize', type: 'select', defaultValue: '512x512' }] };
-    expect(jobValuesOf(wb, { additionalParams: { imageSize: '640x640' } }).imageSize).toBe('640x640');
-    expect(jobValuesOf(wb, { additionalParams: { image_size: '640x640' } }).imageSize).toBe('512x512'); // 판에 없는 이름
-  });
-
-  test('두 이름의 칸이 다 있는 판은 image_size 가 크기 칸이다 — 판에 적힌 순서와 무관하다', () => {
-    const fields = [{ name: 'imageSize', type: 'select', defaultValue: '512x512' }, { name: 'image_size', type: 'select', defaultValue: '1024x1024' }];
-    for (const additionalInputFields of [fields, [...fields].reverse()]) {
-      const wb = { additionalInputFields };
-      expect(jobValuesOf(wb, { additionalParams: { image_size: '1344x768' } }).imageSize).toBe('1344x768');
-      expect(jobValuesOf(wb, { additionalParams: {} }).imageSize).toBe('1024x1024');
-      expect(jobValuesOf(wb, { imageSize: '640x640', additionalParams: {} }).of('imageSize')).toBe('512x512');   // 다른 이름의 칸은 그냥 칸이다
-    }
+    const values = jobValuesOf(wb, { imageSize: '640x640', additionalParams: { imageSize: '320x320' } });
+    expect(values.imageSize).toBe('640x640');          // 내장 크기 — 최상위의 값
+    expect(values.of('imageSize')).toBe('320x320');    // 그 칸의 값 — 칸에 적힌 값
+    expect(jobValuesOf(wb, { imageSize: '640x640', additionalParams: {} }).of('imageSize')).toBe('512x512');   // 최상위의 값을 받지 않는다
   });
 
   test('판에 크기 칸이 없으면 최상위 imageSize, 그것도 없으면 undefined — 경로마다 자기 기본값을 쓴다', () => {
@@ -209,73 +201,37 @@ describe('부정 프롬프트 (#1262)', () => {
   });
 
   // 판에 부정 프롬프트 칸이 있으면 내장 부정 프롬프트는 그 칸의 값이다 — 워크플로의 그 칸 자리와 내장 자리, 기록에 같은 값이 들어간다
-  test.each([
-    ['칸에 보낸 값이 먼저다', { negativePrompt: 'A', additionalParams: { negative_prompt: 'B' } }, 'B', 'B'],
-    ['칸에 보낸 빈 글도 값이다', { negativePrompt: 'A', additionalParams: { negative_prompt: '' } }, '', ''],
-    ['칸에 보낸 null 은 빈 글이다 — 최상위로 넘어가지 않는다', { negativePrompt: 'A', additionalParams: { negative_prompt: null } }, null, ''],
-    ['싸인 값은 벗긴 글이다', { additionalParams: { negative_prompt: { key: 'k', value: 'W' } } }, { key: 'k', value: 'W' }, 'W'],
-    ['칸을 보내지 않았으면 최상위의 값', { negativePrompt: 'A', additionalParams: {} }, 'A', 'A'],
-    ['최상위의 빈 글도 값이다', { negativePrompt: '', additionalParams: {} }, '', ''],
-    ['둘 다 없으면 칸 기본값', { additionalParams: {} }, '칸 기본', '칸 기본'],
-  ])('부정 프롬프트 칸이 있는 판 — %s', (_n, input, fieldValue, builtIn) => {
-    const wb = board({ additionalInputFields: [{ name: 'negative_prompt', type: 'string', defaultValue: '칸 기본' }] });
-    const values = jobValuesOf(wb, input);
-    expect(values.of('negative_prompt')).toEqual(fieldValue);
-    expect(values.negativePrompt).toBe(builtIn);
-  });
-
-  test('부정 프롬프트 칸에 기본값이 없으면 판의 기본 부정 프롬프트다 — 칸의 값도 내장 값도', () => {
-    const wb = board({ additionalInputFields: [{ name: 'negative_prompt', type: 'string' }] });
-    const values = jobValuesOf(wb, { additionalParams: {} });
-    expect([values.of('negative_prompt'), values.negativePrompt]).toEqual(['판의 기본 부정', '판의 기본 부정']);
-    const bare = jobValuesOf({ additionalInputFields: [{ name: 'negative_prompt', type: 'string' }] }, { additionalParams: {} });
-    expect([bare.of('negative_prompt'), bare.negativePrompt]).toEqual([undefined, undefined]);
-  });
 });
 
-describe('그 밖의 내장 입력', () => {
-  test('프롬프트는 최상위의 글이다 — 이름이 prompt 인 칸이 있어도', () => {
-    const wb = { additionalInputFields: [{ name: 'prompt', type: 'string', defaultValue: 'd' }] };
-    expect(jobValuesOf(wb, { prompt: 'P', additionalParams: { prompt: 'Q' } }).prompt).toBe('P');
-    // 그 칸의 값은 칸에 보낸 값 → 최상위의 프롬프트 → 칸 기본값이다
-    expect(jobValuesOf(wb, { prompt: 'P', additionalParams: { prompt: 'Q' } }).of('prompt')).toBe('Q');
-    expect(jobValuesOf(wb, { prompt: 'P', additionalParams: {} }).of('prompt')).toBe('P');
-    expect(jobValuesOf(wb, { prompt: '', additionalParams: {} }).of('prompt')).toBe('d');
+describe('짝이 아닌 내장 입력 — 최상위에 적힌 값이다', () => {
+  test('프롬프트 · 시드 · 스타일 프리셋 · 업스케일 방식 · 참조 이미지 방식', () => {
+    const values = read({ prompt: 'P', seed: 5, stylePreset: 's', upscaleMethod: 'u', referenceImageMethod: 'r', additionalParams: { prompt: 'Q', seed: 7, style_preset: 'x' } });
+    expect([values.prompt, values.seed, values.stylePreset, values.upscaleMethod, values.referenceImageMethod]).toEqual(['P', 5, 's', 'u', 'r']);
+    const none = read({});
+    expect([none.prompt, none.seed, none.stylePreset, none.upscaleMethod, none.referenceImageMethod]).toEqual([undefined, undefined, undefined, undefined, undefined]);
+    expect(read({ seed: null }).seed).toBeNull();   // 적힌 그대로 — 빈 값이면 실행기가 무작위로 정한다
   });
 
-  test('시드는 최상위에 적혀 있으면 그 값이다. 최상위에 없을 때만 판의 시드 칸에 보낸 값이다', () => {
-    expect(read({ seed: 5 }).seed).toBe(5);
-    expect(read({ seed: 5, additionalParams: { seed: 7 } }).seed).toBe(5);          // 판에 없는 이름
-    expect(read({ additionalParams: { seed: 7 } }).seed).toBeUndefined();           // 판에 없는 이름
-    expect(read({}).seed).toBeUndefined();
-    const wb = { additionalInputFields: [{ name: 'seed', type: 'number' }] };
-    // 화면 · MCP 는 시드를 최상위로 보낸다 — 워커가 실제로 쓴 시드를 최상위에 얹어 적는 값도 이 순서로 읽힌다
-    expect(jobValuesOf(wb, { seed: 42, additionalParams: { seed: -9 } }).seed).toBe(42);
-    expect(jobValuesOf(wb, { seed: null, additionalParams: { seed: 7 } }).seed).toBeNull();   // 최상위에 적힌 빈 값은 "무작위"다
-    expect(jobValuesOf(wb, { additionalParams: { seed: 7 } }).seed).toBe(7);
-    expect(jobValuesOf(wb, { additionalParams: {} }).seed).toBeUndefined();
-    // 시드 칸의 값은 칸에 보낸 값 → 최상위 → 칸 기본값이다
-    expect(jobValuesOf(wb, { seed: 42, additionalParams: { seed: -9 } }).of('seed')).toBe(-9);
-    expect(jobValuesOf(wb, { seed: 42, additionalParams: {} }).of('seed')).toBe(42);
-  });
-
+  // 판에 내장 입력과 이름이 같은 칸이 있어도 그 칸은 그냥 칸이다 — 내장 입력과 값을 주고받지 않는다
   test.each([
-    ['stylePreset', 'style_preset'], ['upscaleMethod', 'upscale_method'], ['referenceImageMethod', 'reference_image_method'],
-  ])('%s — 최상위의 값이고, 판에 %s 칸이 있으면 그 칸에 보낸 값이 먼저다', (key, fieldName) => {
-    expect(read({ [key]: 'top', additionalParams: { [fieldName]: 'ignored' } })[key]).toBe('top');
-    const wb = { additionalInputFields: [{ name: fieldName, type: 'select', defaultValue: 'd' }] };
-    expect(jobValuesOf(wb, { [key]: 'top', additionalParams: { [fieldName]: 'field' } })[key]).toBe('field');
-    expect(jobValuesOf(wb, { [key]: 'top', additionalParams: {} })[key]).toBe('top');
-    expect(jobValuesOf(wb, { additionalParams: {} })[key]).toBeUndefined();   // 기록에는 보낸 값만 — 칸 기본값은 칸의 값으로 읽는다
-    expect(jobValuesOf(wb, { additionalParams: {} }).of(fieldName)).toBe('d');
+    ['negative_prompt', 'negativePrompt'], ['negativePrompt', 'negativePrompt'], ['seed', 'seed'], ['prompt', 'prompt'],
+    ['style_preset', 'stylePreset'], ['upscale_method', 'upscaleMethod'], ['reference_image_method', 'referenceImageMethod'],
+  ])('이름이 %s 인 칸 — 칸의 값은 칸에 적힌 값 · 칸 기본값이고, 내장 %s 은 최상위의 값이다', (fieldName, key) => {
+    const wb = { additionalInputFields: [{ name: fieldName, type: 'string', defaultValue: '칸 기본' }] };
+    const both = jobValuesOf(wb, { [key]: '최상위', additionalParams: { [fieldName]: '칸 값' } });
+    expect([both.of(fieldName), both[key]]).toEqual(['칸 값', '최상위']);
+    const topOnly = jobValuesOf(wb, { [key]: '최상위', additionalParams: {} });
+    expect([topOnly.of(fieldName), topOnly.sent(fieldName), topOnly[key]]).toEqual(['칸 기본', undefined, '최상위']);
+    const fieldOnly = jobValuesOf(wb, { additionalParams: { [fieldName]: '칸 값' } });
+    expect([fieldOnly.of(fieldName), fieldOnly[key]]).toEqual(['칸 값', undefined]);
+    expect(jobValuesOf(wb, { [key]: '최상위', additionalParams: { [fieldName]: '' } }).of(fieldName)).toBe('');   // 빈 값도 보낸 값이다
   });
 
-  test('짝의 표 — 내장 입력 여덟과 그 칸의 이름', () => {
-    expect(Object.keys(BUILT_INS).sort()).toEqual(['aiModel', 'imageSize', 'negativePrompt', 'prompt', 'referenceImageMethod', 'seed', 'stylePreset', 'upscaleMethod']);
-    expect(Object.entries(BUILT_INS).filter(([, rule]) => rule.blankIsUnsent).map(([key]) => key)).toEqual(['aiModel', 'imageSize']);
-    // 한 이름이 두 내장 입력의 짝이 되지 않는다
-    const names = Object.values(BUILT_INS).flatMap((rule) => rule.names || []);
-    expect(new Set(names).size).toBe(names.length);
+  test('짝의 표 — 둘이다', () => {
+    expect(Object.keys(PAIRED).sort()).toEqual(['aiModel', 'imageSize']);
+    const fields = [{ name: 'imageSize', type: 'select' }, { name: 'image_size', type: 'select' }, { name: 'base_model', type: 'string' }, { name: 'unet', type: 'baseModel' }];
+    expect([PAIRED.aiModel(fields).name, PAIRED.imageSize(fields).name]).toEqual(['unet', 'image_size']);
+    expect([PAIRED.aiModel([fields[2]]).name, PAIRED.aiModel([]), PAIRED.imageSize([fields[0]])]).toEqual(['base_model', undefined, undefined]);
   });
 });
 

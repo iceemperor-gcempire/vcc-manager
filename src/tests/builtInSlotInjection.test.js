@@ -150,31 +150,38 @@ describe('폴더 검사와 실행이 같은 모델을 본다 (#1174)', () => {
   });
 });
 
-// 판에 내장 입력과 이름이 같은 칸이 있을 때 — 워크플로의 내장 자리 · 그 칸의 자리 · 기록이 갈리지 않는다 (#1435)
-describe('이름이 내장 입력과 같은 칸', () => {
-  test.each([
-    ['칸에 보낸 값', { negativePrompt: '최상위', additionalParams: { negative_prompt: '칸 값' } }, '칸 값'],
-    ['칸에 보낸 null — 비운 것이다', { negativePrompt: '최상위', additionalParams: { negative_prompt: null } }, ''],
-    ['칸에 보낸 빈 글', { negativePrompt: '최상위', additionalParams: { negative_prompt: '' } }, ''],
-    ['칸을 보내지 않았다 — 최상위의 값', { negativePrompt: '최상위', additionalParams: {} }, '최상위'],
-    ['둘 다 없다 — 판의 기본 부정 프롬프트', { additionalParams: {} }, '판 기본'],
-    ['싸인 값', { additionalParams: { negative_prompt: { key: 'k', value: '싸인 값' } } }, '싸인 값'],
-  ])('부정 프롬프트 칸 — %s', async (_n, inputData, expected) => {
-    const wb = { defaultNegativePrompt: '판 기본', additionalInputFields: [{ name: 'negative_prompt', type: 'string' }] };
-    const tpl = JSON.stringify({ 1: { inputs: { a: '{{##negative_prompt##}}' } } });
-    const { workflowJson } = await injectInputsIntoWorkflow(tpl, inputData, wb);
-    expect(workflowJson[1].inputs.a).toBe(expected);
-    expect(jobValuesOf(wb, inputData).negativePrompt || '').toBe(expected);   // 기록에 적히는 값
+// 판에 내장 입력과 이름이 같은 칸이 있어도 그 칸은 그냥 칸이다 (#1435) — 내장 자리에는 최상위의 값이, 그 칸의 자리에는 칸의 값이 들어간다
+describe('이름이 내장 입력과 같은 칸은 그냥 칸이다', () => {
+  const wb = {
+    defaultNegativePrompt: '판 기본',
+    additionalInputFields: [
+      { name: 'negative_prompt', type: 'string', formatString: '{{##neg_field##}}', defaultValue: '칸 기본' },
+      { name: 'seed', type: 'number', formatString: '{{##seed_field##}}', defaultValue: 3 },
+    ],
+  };
+  const tpl = JSON.stringify({ 1: { inputs: { seed: 0, builtInNegative: '{{##negative_prompt##}}', fieldNegative: '{{##neg_field##}}', builtInSeed: '{{##seed##}}', fieldSeed: '{{##seed_field##}}' } } });
+  const inject = async (inputData) => (await injectInputsIntoWorkflow(tpl, inputData, wb)).workflowJson[1].inputs;
+
+  test('둘 다 보냈다 — 자리마다 자기 값', async () => {
+    expect(await inject({ negativePrompt: '최상위', seed: 42, additionalParams: { negative_prompt: '칸 값', seed: 9 } }))
+      .toEqual({ seed: 42, builtInNegative: '최상위', fieldNegative: '칸 값', builtInSeed: 42, fieldSeed: 9 });
   });
 
-  test('시드 칸 — 최상위로 보낸 시드가 워크플로의 숫자 시드와 기록에 쓰이고, 칸의 자리에는 칸 값이 들어간다', async () => {
-    const wb = { additionalInputFields: [{ name: 'seed', type: 'number', formatString: '{{##seed_field##}}' }] };
-    const tpl = JSON.stringify({ 1: { inputs: { seed: 0, a: '{{##seed##}}', b: '{{##seed_field##}}' } } });
-    const inputData = { seed: 42, additionalParams: { seed: -9 } };
-    const { workflowJson, actualSeed } = await injectInputsIntoWorkflow(tpl, inputData, wb);
-    expect([workflowJson[1].inputs.seed, workflowJson[1].inputs.a, workflowJson[1].inputs.b, actualSeed]).toEqual([42, 42, -9, 42]);
-    // 워커는 실제로 쓴 시드를 최상위에 얹어 결과물에 적는다
-    expect(jobValuesOf(wb, { ...inputData, seed: actualSeed }).seed).toBe(42);
+  test('최상위만 보냈다 — 칸의 자리에는 칸 기본값', async () => {
+    expect(await inject({ negativePrompt: '최상위', seed: 42, additionalParams: {} }))
+      .toEqual({ seed: 42, builtInNegative: '최상위', fieldNegative: '칸 기본', builtInSeed: 42, fieldSeed: 3 });
+  });
+
+  test('칸만 보냈다 — 내장 부정 프롬프트는 판의 기본 부정 프롬프트', async () => {
+    const ran = await inject({ additionalParams: { negative_prompt: '칸 값', seed: 9 } });
+    expect([ran.builtInNegative, ran.fieldNegative, ran.fieldSeed]).toEqual(['판 기본', '칸 값', 9]);
+    expect(ran.seed).toBe(ran.builtInSeed);   // 내장 시드는 무작위 — 칸의 값을 받지 않는다
+    expect(ran.seed).not.toBe(9);
+  });
+
+  test('기록에 적는 값은 내장 자리의 값이다', () => {
+    const values = jobValuesOf(wb, { negativePrompt: '최상위', seed: 42, additionalParams: { negative_prompt: '칸 값', seed: 9 } });
+    expect([values.negativePrompt, values.seed]).toEqual(['최상위', 42]);
   });
 });
 
