@@ -1,6 +1,6 @@
 const User = require('../models/User');
 const { val } = require('../utils/logError');
-const { adminEmailList } = require('../utils/adminEmails');
+const { adminEmailList, isListedAdminEmail } = require('../utils/adminEmails');
 
 // 관리자 지정에 "메일 소유 확인"을 요구하게 되면서(#1413), 이미 관리자인 계정을 확인된 것으로 넘긴다.
 // 넘기지 않으면 지금의 관리자가 다음 로그인에서 권한을 잃는다 — 메일 서버 없이 운영하는 설치는 되찾을 길도 없다.
@@ -24,7 +24,7 @@ async function verifyExistingAdmins() {
  * 적힌 값이 그대로였다 — 로그인하지 않는 쓰임(API 키)에는 기한이 없었다. 그래서 서버를 올릴 때도 맞춘다.
  *
  * - 끄기만 한다. 켜는 것은 그 계정이 로그인 · 가입할 때다 (User.updateAdminStatus — 목록에 있고 메일이 확인된 계정)
- * - 목록과 견주는 법은 로그인 때와 같다: 계정의 주소를 소문자로 맞춰 목록에 있는지 본다
+ * - 목록과 견주는 법은 로그인 때와 같다 (같은 함수 — utils/adminEmails 의 isListedAdminEmail)
  * - 목록이 비어 있으면 관리자가 없는 것이다 (로그인 때의 판정과 같다) — 관리자 표시가 모두 꺼진다
  * - 바꾸는 것은 관리자 표시뿐이다. 계정 · 승인 상태 · 키는 그대로다 (꺼진 계정은 일반 사용자로 남는다)
  * 실패하면 던진다.
@@ -32,11 +32,11 @@ async function verifyExistingAdmins() {
 async function demoteUnlistedAdmins() {
   const listed = adminEmailList();
   const admins = await User.find({ isAdmin: true }).select('_id email').lean();
-  const unlisted = admins.filter((user) => !listed.includes(String(user.email || '').toLowerCase())).map((user) => user._id);
+  const unlisted = admins.filter((user) => !isListedAdminEmail(user.email)).map((user) => user._id);
   let demoted = 0;
   if (unlisted.length > 0) {
-    // 읽은 뒤에 달라진 계정은 건드리지 않는다 — 조건에 관리자 표시를 다시 건다
-    demoted = (await User.updateMany({ _id: { $in: unlisted }, isAdmin: true }, { $set: { isAdmin: false } })).modifiedCount;
+    // 읽은 뒤에 관리자 표시가 꺼졌거나 주소가 목록의 주소로 바뀐 계정은 건드리지 않는다 — 두 조건을 쓰기에 다시 건다
+    demoted = (await User.updateMany({ _id: { $in: unlisted }, isAdmin: true, email: { $nin: listed } }, { $set: { isAdmin: false } })).modifiedCount;
   }
   console.log(`[Migration] 관리자 지정 목록 맞추기: 목록의 주소 ${val(listed.length)} · 관리자 표시가 켜진 계정 ${val(admins.length)} · 목록에 없는 계정 ${val(unlisted.length)} · 끈 수 ${val(demoted)}`);
   if (listed.length === 0) console.warn('[Migration] 관리자 지정 목록(ADMIN_EMAILS)이 비어 있다 — 관리자 계정 없이 뜬다. 목록에 주소를 적고 서버를 다시 올린 뒤 그 계정으로 로그인하면 관리자가 된다');

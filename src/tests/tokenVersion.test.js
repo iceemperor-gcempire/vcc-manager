@@ -305,7 +305,7 @@ describe('reconcileAdminsAfterRestore — 복원 뒤 관리자 상태를 지금 
       [{ sessionEpoch: { $ne: 'epoch-now' } }, { $set: { sessionEpoch: 'epoch-now' } }],
       [{ isAdmin: true, isEmailVerified: { $ne: true } }, { $set: { isEmailVerified: true } }],
       // 주소는 소문자로 맞춰 견준다 (로그인 때와 같다). 끄는 것은 목록에 없는 계정의 관리자 표시뿐이다 — 계정을 지우거나 승인을 바꾸지 않는다
-      [{ _id: { $in: ['gone-admin'] }, isAdmin: true }, { $set: { isAdmin: false } }],
+      [{ _id: { $in: ['gone-admin'] }, isAdmin: true, email: { $nin: ['owner@example.com', 'second@example.com'] } }, { $set: { isAdmin: false } }],
     ]);
     expect(Model.find).toHaveBeenCalledWith({ isAdmin: true });
   });

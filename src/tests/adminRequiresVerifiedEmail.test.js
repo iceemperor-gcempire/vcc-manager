@@ -180,8 +180,8 @@ describe('demoteUnlistedAdmins — 지정 목록에 없는 계정의 관리자 �
     const update = jest.spyOn(User, 'updateMany').mockResolvedValue({ modifiedCount: 3 });
     await expect(demoteUnlistedAdmins()).resolves.toEqual({ listed: 2, admins: 5, unlisted: 3, demoted: 3 });
     expect([seen.filter, seen.select]).toEqual([{ isAdmin: true }, '_id email']);
-    // 쓰는 것은 한 번이다: 목록에 없는 계정의 관리자 표시만 — 읽은 뒤에 이미 꺼진 계정은 조건에서 빠진다
-    expect(update.mock.calls).toEqual([[{ _id: { $in: ['removed', 'blank', 'missing'] }, isAdmin: true }, { $set: { isAdmin: false } }]]);
+    // 쓰는 것은 한 번이다: 목록에 없는 계정의 관리자 표시만 — 읽은 뒤에 이미 꺼졌거나 주소가 목록의 주소로 바뀐 계정은 조건에서 빠진다
+    expect(update.mock.calls).toEqual([[{ _id: { $in: ['removed', 'blank', 'missing'] }, isAdmin: true, email: { $nin: ['owner@example.com', 'second@example.com'] } }, { $set: { isAdmin: false } }]]);
   });
 
   test('끄기만 한다 — 목록에 있는 계정을 찾아 켜지 않는다', async () => {
@@ -213,8 +213,10 @@ describe('demoteUnlistedAdmins — 지정 목록에 없는 계정의 관리자 �
     const update = jest.spyOn(User, 'updateMany').mockResolvedValue({ modifiedCount: 2 });
     const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
     await expect(demoteUnlistedAdmins()).resolves.toEqual({ listed: 0, admins: 2, unlisted: 2, demoted: 2 });
-    expect(update.mock.calls[0][0]).toEqual({ _id: { $in: ['a', 'b'] }, isAdmin: true });
+    expect(update.mock.calls[0][0]).toEqual({ _id: { $in: ['a', 'b'] }, isAdmin: true, email: { $nin: [] } });
     expect(warn).toHaveBeenCalledWith(expect.stringContaining('비어 있다'));
+    // 알림에도 주소를 적지 않는다
+    expect(warn.mock.calls.map(([line]) => line).join('\n')).not.toMatch(/@example\.com/);
   });
 
   test('목록이 있으면 빈 목록 알림은 없다', async () => {
@@ -236,6 +238,10 @@ describe('demoteUnlistedAdmins — 지정 목록에 없는 계정의 관리자 �
     const server = fs.readFileSync(path.join(__dirname, '..', 'server.js'), 'utf8');
     const call = 'await verifyExistingAdmins.demoteUnlistedAdmins();';
     expect(server.split(call)).toHaveLength(2);
+    // 조건 없이 도는 한 줄이다 (앞의 정리들과 같은 들여쓰기 — `if (…)` 뒤에 붙지 않는다)
+    expect(server).toMatch(/\n    await verifyExistingAdmins\(\);[^\n]*\n    await verifyExistingAdmins\.demoteUnlistedAdmins\(\);/);
+    // 시작 중의 실패는 프로세스를 끝낸다 — 요청을 받지 않는다
+    expect(server).toMatch(/\} catch \(err\) \{\s*logError\(`Failed to start server:`, err\);\s*process\.exit\(1\);/);
     const at = server.indexOf(call);
     expect(server.indexOf('await verifyExistingAdmins();')).toBeLessThan(at);
     // 관리자 표시가 꺼진 계정은 같은 기동에서 일반 사용자의 기본 그룹을 받는다
@@ -251,8 +257,9 @@ describe('demoteUnlistedAdmins — 지정 목록에 없는 계정의 관리자 �
     const source = fs.readFileSync(path.join(__dirname, '..', 'migrations', 'verifyExistingAdmins.js'), 'utf8');
     const restore = source.split('async function reconcileAdminsAfterRestore')[1].split('\n}\n')[0];
     expect(restore).toContain('await demoteUnlistedAdmins()');
+    // 관리자 표시를 끄는 쓰기는 파일에 하나이고, 복원 쪽 함수에는 목록을 읽거나 견주는 코드가 없다
     expect(source.match(/isAdmin: false/g)).toHaveLength(1);
-    expect(source).not.toMatch(/\$nin/);
+    expect(restore).not.toMatch(/adminEmailList|isListedAdminEmail|\$nin|isAdmin/);
   });
 });
 
@@ -261,14 +268,37 @@ describe('지정 목록을 읽는 곳은 하나다 (#1454)', () => {
   const path = require('path');
   const { adminEmailList, isListedAdminEmail } = require('../utils/adminEmails');
 
+  // 문법 트리로 본다 — 그 이름을 칸으로 읽는 코드(`x.ADMIN_EMAILS` · `x['ADMIN_EMAILS']` · `{ ADMIN_EMAILS } = x`)가 있는 파일.
+  // `process.env` 를 다른 이름에 담아 읽어도 잡힌다. 주석 · 로그 글에 적힌 이름은 코드가 아니다
+  const readsTheList = (code) => {
+    const traverse = require('@babel/traverse').default;
+    const { ast, isMember, memberName } = require('./setup/sourceScan');
+    let hits = 0;
+    traverse(ast(code), {
+      enter(at) {
+        const { node } = at;
+        if (isMember(node) && memberName(node) === 'ADMIN_EMAILS') hits += 1;
+        if (node.type === 'ObjectPattern') hits += node.properties.filter((prop) => prop.type === 'ObjectProperty' && !prop.computed && prop.key.name === 'ADMIN_EMAILS').length;
+      },
+    });
+    return hits;
+  };
+
   test('환경 변수 ADMIN_EMAILS 를 읽는 소스 파일', () => {
     const { listSourceFiles, ROOT } = require('../../scripts/log-call-rule');
     const where = listSourceFiles(['src'])
       .map((file) => path.relative(ROOT, file).split(path.sep).join('/'))
       .filter((file) => !file.startsWith('src/tests/'))
-      .filter((file) => /process\.env\.ADMIN_EMAILS|process\.env\[['"]ADMIN_EMAILS['"]\]|\bADMIN_EMAILS\b\s*[,}]\s*=?\s*process\.env/.test(fs.readFileSync(path.join(ROOT, file), 'utf8')))
+      .filter((file) => readsTheList(fs.readFileSync(path.join(ROOT, file), 'utf8')) > 0)
       .sort();
     expect(where).toEqual(['src/utils/adminEmails.js']);
+  });
+
+  test('검사가 그 꼴을 실제로 잡는다', () => {
+    for (const bad of ['const a = process.env.ADMIN_EMAILS;', "const env = process.env; const b = env['ADMIN_EMAILS'];", 'const { ADMIN_EMAILS } = process.env;', 'const c = config?.ADMIN_EMAILS || "";']) {
+      expect([bad, readsTheList(bad)]).toEqual([bad, 1]);
+    }
+    expect(readsTheList("// ADMIN_EMAILS 에 적힌 주소\nconsole.log('ADMIN_EMAILS 에 없는 주소다');")).toBe(0);
   });
 
   test('목록 — 쉼표로 나누고, 앞뒤 공백을 떼고, 소문자로 맞추고, 빈 조각을 버린다', () => {
@@ -324,6 +354,30 @@ describe('관리자 여부는 요청마다 계정 문서에서 읽는다 (#1454)
     account.isAdmin = false;            // 서버를 올릴 때의 정리가 표시를 껐다
     expect(await request()).toBe(403);
     expect(find).toHaveBeenCalledTimes(2);   // 요청마다 계정을 읽는다
+  });
+
+  test('같은 로그인 쿠키로 보낸 두 요청 — 토큰에는 관리자라고 적혀 있어도, 계정의 표시가 꺼지면 관리자 요청이 아니다', async () => {
+    const previousSecret = process.env.JWT_SECRET;
+    process.env.JWT_SECRET = process.env.JWT_SECRET || 'test-only-signing-value-for-this-test';
+    try {
+      const { verifyJWT, generateJWT } = require('../middleware/auth');
+      const RevokedToken = require('../models/RevokedToken');
+      const account = { _id: 'c'.repeat(24), email: 'left@example.com', isActive: true, approvalStatus: 'approved', isAdmin: true, tokenVersion: 0, sessionEpoch: '' };
+      const token = generateJWT(account);   // 관리자일 때 발급한 토큰 — 안에 isAdmin: true 가 적혀 있다
+      jest.spyOn(RevokedToken, 'exists').mockResolvedValue(null);
+      const find = jest.spyOn(User, 'findById').mockImplementation(async () => ({ ...account }));
+      const request = async () => {
+        const req = { headers: { cookie: `vcc_session=${token}` }, header: () => undefined };
+        expect(await through(verifyJWT, req)).toBe('next');
+        return through(requireAdmin, req);
+      };
+      expect(await request()).toBe('next');
+      account.isAdmin = false;            // 서버를 올릴 때의 정리가 표시를 껐다
+      expect(await request()).toBe(403);
+      expect(find).toHaveBeenCalledTimes(2);
+    } finally {
+      if (previousSecret === undefined) delete process.env.JWT_SECRET; else process.env.JWT_SECRET = previousSecret;
+    }
   });
 
   test('로그인 토큰에 적힌 관리자 표시를 읽는 코드가 없다 — 쿠키로 온 요청도 계정 문서의 값으로 판정한다', () => {
