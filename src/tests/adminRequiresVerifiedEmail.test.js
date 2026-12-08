@@ -240,7 +240,9 @@ describe('demoteUnlistedAdmins — 지정 목록에 없는 계정의 관리자 �
     expect(server.split(call)).toHaveLength(2);
     // 조건 없이 도는 한 줄이다 (앞의 정리들과 같은 들여쓰기 — `if (…)` 뒤에 붙지 않는다)
     expect(server).toMatch(/\n    await verifyExistingAdmins\(\);[^\n]*\n    await verifyExistingAdmins\.demoteUnlistedAdmins\(\);/);
-    // 시작 중의 실패는 프로세스를 끝낸다 — 요청을 받지 않는다
+    // 정리들이 도는 구간에는 조건 · 블록이 없다 — 이 호출을 건너뛰는 갈래를 둘 자리가 없다
+    expect(server.slice(server.indexOf("console.log('Running migrations...');"), server.indexOf(call))).not.toMatch(/\bif\s*\(|[{}?]|&&|\|\|/);
+    // 이 호출이 던지면 시작 코드의 바깥 catch 로 가고, 거기서 프로세스를 끝낸다
     expect(server).toMatch(/\} catch \(err\) \{\s*logError\(`Failed to start server:`, err\);\s*process\.exit\(1\);/);
     const at = server.indexOf(call);
     expect(server.indexOf('await verifyExistingAdmins();')).toBeLessThan(at);
