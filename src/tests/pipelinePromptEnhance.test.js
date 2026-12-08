@@ -447,7 +447,7 @@ describe('글 모델을 부르기 전의 실행 판정 (#1431)', () => {
     const run = pipelineRun([{ workboardId: WB_IMAGE }]);
     await runPipeline(run, [{ workboardId: WB_IMAGE }]);
 
-    expect(run.steps[0]).toMatchObject({ status: 'failed', error: { message: '실행자를 찾을 수 없음' } });
+    expect(run.steps[0]).toMatchObject({ status: 'failed', error: { message: '실행한 계정을 지금 쓸 수 없어 실행을 멈췄습니다' } });
     expect(Workboard.findById).not.toHaveBeenCalled();
     expect(queueService.addImageGenerationJob).not.toHaveBeenCalled();
   });

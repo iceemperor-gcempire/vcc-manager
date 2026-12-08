@@ -269,6 +269,35 @@ describe('POST /api/jobs/:id/retry — 막히지 않은 재시도 (#1452)', () =
     expect(User.findById.mock.calls).toEqual([[job.userId]]);
     expect(Workboard.findById.mock.calls).toEqual([[ID.board]]);
   });
+
+  // 지났을 때도 한 줄 남긴다 — 막혔을 때만 찍으면 "지났다"와 "판정이 돌지 않았다"를 로그로 가를 수 없다
+  test('판정의 결과를 한 줄 남긴다 — 지났으면 ok, 막혔으면 그 이유', async () => {
+    const retryLines = () => logSpy.mock.calls.map(([line]) => String(line)).filter((line) => line.startsWith('[retry]'));
+    await retryOf(failedJob());
+    expect(retryLines()).toEqual([`[retry] job ${ID.job}: 판정 ok`]);
+
+    logSpy.mockClear();
+    accounts[ID.owner] = account(ID.owner, { groupIds: [] });
+    await retryOf(failedJob());
+    expect(retryLines()).toEqual([`[retry] job ${ID.job}: 판정 no_access`]);
+  });
+});
+
+// 판정이 답을 내지 못한 경우 — 조회가 오류로 끝났다. 확인할 수 없으면 받지 않는다 (통과로 읽지 않는다)
+describe('POST /api/jobs/:id/retry — 판정에 쓰는 조회가 실패했을 때 (#1452)', () => {
+  test.each([
+    ['주인 조회', () => User.findById.mockImplementation(() => ({ select: async () => { throw new Error('조회가 실패했다'); } }))],
+    ['판 조회', () => Workboard.findById.mockImplementation(() => { throw new Error('조회가 실패했다'); })],
+  ])('%s가 실패하면 400 이고, 사전 검사 · 대기열 입구 · 재시도 횟수에 닿지 않는다', async (_name, arrange) => {
+    arrange();
+    const job = failedJob();
+    const res = await retryOf(job);
+    expect(res.status).toBe(400);
+    expect(mediaReads()).toBe(0);
+    expect(ServerLoraCache.findOne).not.toHaveBeenCalled();
+    expect(addImageGenerationJob).not.toHaveBeenCalled();
+    expect(job.incrementRetry).not.toHaveBeenCalled();
+  });
 });
 
 // 요청에 실린 사용자 값(presser)에는 접근 그룹을 남겨 둔다 — 판정이 그 값이 아니라 저장된 주인을 지금 읽은 값으로

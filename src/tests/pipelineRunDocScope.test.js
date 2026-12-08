@@ -198,7 +198,7 @@ describe('워커 작업 — 단계 직전에 실행한 사람의 프로젝트 �
     User.docs = User.docs.filter((user) => user._id !== READER);
     await startWorkerJob();
     expect(theRun().status).toBe('failed');
-    expect(theRun().steps[0].error).toEqual({ message: '실행자를 찾을 수 없음' });
+    expect(theRun().steps[0].error).toEqual({ message: '실행한 계정을 지금 쓸 수 없어 실행을 멈췄습니다' });
     expect(openAIChatService.complete).not.toHaveBeenCalled();
     expect(ConversationJob.create).not.toHaveBeenCalled();
   });

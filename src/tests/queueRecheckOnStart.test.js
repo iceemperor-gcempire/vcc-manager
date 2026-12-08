@@ -227,6 +227,21 @@ describe('넣은 뒤에 사정이 바뀐 작업 — 실행하지 않고, 그 이
     expect(logged().filter((line) => line.includes('[recheck]'))).toEqual([`[recheck] job ${passed} 꺼낸 뒤의 판정: ok`]);
   });
 
+  // 판정이 답을 내지 못한 경우 — 조회가 오류로 끝났다. 확인할 수 없으면 실행하지 않는다 (통과로 읽지 않는다)
+  test.each([
+    ['주인 조회', () => User.findById.mockImplementation(() => { throw new Error('조회가 실패했다'); })],
+    ['판 조회', () => Workboard.findById.mockImplementation(() => { throw new Error('조회가 실패했다'); })],
+  ])('%s가 실패하면 처리기를 부르지 않고 서버의 연결도 읽지 않는다 — 작업은 실패로 끝난다', async (_name, arrange) => {
+    const jobId = await enqueue();
+    arrange();
+    const failure = await failureOf(jobId);
+    expect(failure).toBeInstanceOf(Error);
+    expect(failure).not.toBeInstanceOf(RecheckBlockedError);
+    expect(handled).toEqual([]);
+    expect(Server.findById).not.toHaveBeenCalled();
+    expect((await failedRow(jobId, failure)).status).toBe('failed');
+  });
+
   // 안내가 "다시 시도하면 지금의 연결로 실행합니다"라고 말하는 근거 — 새로 넣는 작업의 명세에는 지금의 서버가 적힌다
   test('판이 다른 서버로 옮겨진 뒤에 새로 넣은 작업은 지금의 서버로 실행된다', async () => {
     const before = await enqueue();

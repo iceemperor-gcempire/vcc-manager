@@ -1438,7 +1438,7 @@ describe('요청 밖에서는 저장된 주인을 지금 읽어 판정한다 (#1
     // 도는 실행 — 단계마다 주인을 다시 읽고, 그 주인 값으로 컨테이너(프로젝트 · 작업 절차)의 접근과 그 단계가 읽을 범위를 다시 정한다
     test('단계 루프 — 단계마다 try 의 첫 문장으로 판정하고, 그 주인으로 범위를 정한 뒤에 단계 실행을 부른다', () => {
       const source = read(RUNS);
-      const NO_OWNER = "if (!owner) throw new Error('실행자를 찾을 수 없음');";
+      const NO_OWNER = 'if (!owner) throw new Error(OWNER_REFUSAL);';
       const BLOCKED = 'if (block) throw new Error(blockedBoardMessage(block, workboard, STEP_BLOCK_TEXT));';
       const SCOPE = 'const scope = await ctx.scopeFor(owner);';
       const REFUSED = 'if (scope.refusal) throw new Error(scope.refusal);';

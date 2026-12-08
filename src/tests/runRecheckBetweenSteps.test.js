@@ -4,7 +4,7 @@
  * 실행은 대기열에서 꺼낸 뒤 단계를 차례로 돌고, 단계 하나가 글 모델 호출이나 생성 작업을 기다리는 동안 사정이 바뀔 수 있다:
  * 실행한 사람이 그룹에서 빠진다 · 계정의 승인이 풀린다 · 프로젝트의 공유가 풀린다 · 작업 절차가 꺼진다. 그래서 루프는 단계마다,
  * 외부 서버를 부르거나 남의 것을 읽기 직전에 **저장된 실행 주인을 지금 다시 읽어** 판정하고, 그 값으로 그 단계가 읽을 범위를 정한다.
- * 이미 넘긴 호출 · 작업은 끊지 않는다 — 그 단계는 끝나고, 다음 단계가 돌지 않는다.
+ * 이미 넘긴 호출 · 작업은 끊지 않는다 — 바뀐 사정은 다음 단계를 시작할 때의 판정에 반영된다.
  *
  * 여기서 보는 것:
  *   - 단계 판의 접근: 앞 단계가 도는 동안 실행한 사람이 판의 접근 그룹에서 빠진 경우
@@ -104,7 +104,7 @@ const RUNNER_CANARY = 'CANARY_RUNNER_OWN_DOC';
 
 // 실행 기록에 남는 말
 const NO_BOARD_ACCESS = '작업판 접근 권한이 없습니다';
-const NO_RUNNER = '실행자를 찾을 수 없음';
+const NO_RUNNER = '실행한 계정을 지금 쓸 수 없어 실행을 멈췄습니다';
 const PROJECT_REFUSAL = '프로젝트를 읽을 수 없어 실행을 멈췄습니다';
 const SEQUENCE_REFUSAL = '작업 절차 접근 권한이 없습니다';
 const SEQUENCE_GONE = '작업 절차가 삭제됨';
@@ -345,7 +345,7 @@ describe('계정 상태 — 지금 요청을 낼 수 없는 계정은 실행 주
     expect(modelCalls()).toBe(1);
     // 주인이 없으면 판을 읽지 않는다 — 읽은 판은 1단계의 판 하나다
     expect(Workboard.findById.mock.calls.map(([id]) => String(id))).toEqual([BOARD.text1]);
-    expect(judgmentLines()[1]).toBe(`[PipelineRun ${RUN}] step 1 단계 직전의 판정: 실행자 없음`);
+    expect(judgmentLines()[1]).toBe(`[PipelineRun ${RUN}] step 1 단계 직전의 판정: 계정을 쓸 수 없음`);
   });
 
   // 그룹은 그대로다 — 그룹만 보는 판정이라면 지난다
@@ -354,6 +354,44 @@ describe('계정 상태 — 지금 요청을 낼 수 없는 계정은 실행 주
     duringFirstModelCall(() => setRunner({ isAdmin: true, approvalStatus: 'rejected' }));
     await runPipelineJob();
     failedAt(pipelineRun(), 1, NO_RUNNER);
+    expect(modelCalls()).toBe(1);
+  });
+});
+
+// 판정이 답을 내지 못한 경우 — 조회가 오류로 끝났다. 확인할 수 없으면 그 단계를 돌리지 않는다 (통과로 읽지 않는다)
+describe('판정에 쓰는 조회가 실패했을 때 — 그 단계는 돌지 않는다', () => {
+  // 다음 조회 한 번만 실패한다 — 2단계의 판정이 부르는 조회다
+  const broken = () => { throw new Error('조회가 실패했다'); };
+
+  test('주인 조회가 실패하면 그 단계가 실패하고, 글 모델을 부르지 않고 판도 읽지 않는다', async () => {
+    pipelineOf(twoText());
+    duringFirstModelCall(() => User.findById.mockImplementationOnce(broken));
+    await runPipelineJob();
+
+    expect(statuses(pipelineRun())).toEqual(['completed', 'failed']);
+    expect(pipelineRun().status).toBe('failed');
+    expect(modelCalls()).toBe(1);
+    expect(Workboard.findById.mock.calls.map(([id]) => String(id))).toEqual([BOARD.text1]);
+    expect(ConversationJob.create).toHaveBeenCalledTimes(1);
+  });
+
+  test('프로젝트 조회가 실패하면 그 단계가 실패하고, 글 모델을 부르지 않고 문서를 읽지 않는다', async () => {
+    pipelineOf(twoText());
+    const readsAfterFirstStep = { count: null };
+    duringFirstModelCall(() => { readsAfterFirstStep.count = docReads(); Project.findById.mockImplementationOnce(broken); });
+    await runPipelineJob();
+
+    expect(statuses(pipelineRun())).toEqual(['completed', 'failed']);
+    expect(modelCalls()).toBe(1);
+    expect(docReads()).toBe(readsAfterFirstStep.count);
+  });
+
+  test('작업 절차 조회가 실패하면 그 단계가 실패하고 글 모델을 부르지 않는다', async () => {
+    sequenceOf(sequenceTwoText());
+    duringFirstModelCall(() => Sequence.findById.mockImplementationOnce(broken));
+    await runSequenceJob();
+
+    expect(statuses(sequenceRun())).toEqual(['completed', 'failed']);
     expect(modelCalls()).toBe(1);
   });
 });

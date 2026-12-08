@@ -463,8 +463,10 @@ async function runImageStep(userId, run, workboard, inputData, ctx = {}) {
   throw new Error('이미지 생성 시간 초과 (10분)');
 }
 
-// 단계 직전에 컨테이너(프로젝트 · 작업 절차)의 접근이 막혔을 때 실행 기록에 남기는 말 (#1452) — 고정된 글이고 이름을 싣지 않는다.
+// 단계 직전에 실행 주인이나 컨테이너(프로젝트 · 작업 절차)에서 막혔을 때 실행 기록에 남기는 말 (#1452) — 고정된 글이고 이름을 싣지 않는다.
+// 주인은 계정이 없는 것 · 꺼진 것 · 승인이 풀린 것을 한 말로 알린다 (판정 파일이 그 셋을 "지금 요청을 낼 수 없는 계정"으로 읽는다).
 // 프로젝트는 없는 것과 읽을 수 없는 것을 같은 말로 알린다 (프로젝트를 읽는 라우트와 같다)
+const OWNER_REFUSAL = '실행한 계정을 지금 쓸 수 없어 실행을 멈췄습니다';
 const PROJECT_REFUSAL = '프로젝트를 읽을 수 없어 실행을 멈췄습니다';
 const SEQUENCE_REFUSAL = '작업 절차 접근 권한이 없습니다';
 const SEQUENCE_GONE = '작업 절차가 삭제됨';
@@ -497,7 +499,9 @@ async function failRun(run, message, { failStepIndex = -1 } = {}) {
 //   ctx.kindLabel  오류 메시지용 이름, ctx.logLabel 로그 접두
 // **실행자와 그 단계가 읽을 범위는 머리에서 읽어 ctx 에 담아 두지 않는다 (#1452).** 단계마다 저장된 실행 주인을 지금 읽어 판정하고
 // (loadWorkboardForOwner), 그 값으로 그 단계의 범위(stepCtx.runner · docs · project)를 새로 만든다 — 실행 도중 주인이 그룹에서
-// 빠지거나 프로젝트 공유 · 작업 절차의 공개가 풀리면 다음 단계에서 멈춘다. 대기열에서 꺼낸 뒤의 첫 단계도 같은 줄을 지난다
+// 빠지거나 프로젝트 공유 · 작업 절차의 공개가 풀리면 다음 단계에서 멈춘다. 대기열에서 꺼낸 뒤의 첫 단계도 같은 줄을 지난다.
+// 머리에서 한 번 읽어 끝까지 쓰는 것은 둘이다: 단계 정의(무엇을 읽고 넣을지 — 정의가 실행을 만든 뒤 바뀌었는지는 아래에서 본다)와
+// 결과를 담을 프로젝트(그 프로젝트의 태그는 쓸 때마다 다시 풀린다 — tagAccess)
 async function executeRunSteps({ run, definition, fromStep = 0, ctx }) {
   // 실행 기록을 만든 뒤 정의가 바뀌었으면 옛 작업판에 새 입력·문서가 섞인다 — 멈춘다.
   const mismatch = findDefinitionMismatch(definition.steps, run.steps);
@@ -537,10 +541,12 @@ async function executeRunSteps({ run, definition, fromStep = 0, ctx }) {
       // 정의 저장·실행 요청 시에도 검사하지만, 그 이후에 실행자가 그룹에서 빠지거나 작업판의 접근 그룹 · 활성 상태 ·
       // 서버가 바뀔 수 있다. 실행 직전에 다시 보지 않으면 그 창으로 쓸 수 없는 판의 실행이 통과한다.
       // 주체는 저장된 실행 주인이고, 판정 파일이 **이 단계에서 지금** 읽는다 (앞 단계에서 읽은 값을 쓰지 않는다).
-      // 작업 절차 권한은 작업판 권한을 열지 않는다. 판정한 그 문서를 단계 실행에 넘긴다 — 다시 읽은 다른 문서로 실행하지 않는다.
+      // 작업 절차 권한은 작업판 권한을 열지 않는다. 판정한 그 문서를 단계 실행에 넘긴다 (생성 단계는 그 문서의 식별자를 대기열 입구에
+      // 넘기고, 입구가 그 판을 읽어 작업에 사본을 적는다 — 꺼낼 때 워커가 주인으로 다시 판정한다).
+      // 판정은 단계를 시작할 때 한 번이다: 그 단계 안에서 이어지는 읽기 · 호출(문서 · 첨부 확인 · 늘려 쓰기의 문서 범위)은 아래에서 정한 범위를 쓴다
       const { workboard, block, owner } = await loadWorkboardForOwner(run.userId, runStep.workboardId, 'run');
-      console.log(`[${val(ctx.logLabel)}] step ${val(i)} 단계 직전의 판정: ${val(owner ? (block || 'ok') : '실행자 없음')}`);
-      if (!owner) throw new Error('실행자를 찾을 수 없음');
+      console.log(`[${val(ctx.logLabel)}] step ${val(i)} 단계 직전의 판정: ${val(owner ? (block || 'ok') : '계정을 쓸 수 없음')}`);
+      if (!owner) throw new Error(OWNER_REFUSAL);
       if (block) throw new Error(blockedBoardMessage(block, workboard, STEP_BLOCK_TEXT));
       // 컨테이너(프로젝트 · 작업 절차)의 접근과 이 단계가 읽을 범위 — 판정에 쓴 바로 그 주인 값으로, 지금의 컨테이너로 정한다
       const scope = await ctx.scopeFor(owner);
