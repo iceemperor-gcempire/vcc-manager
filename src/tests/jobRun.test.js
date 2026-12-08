@@ -353,7 +353,9 @@ describe('넣은 작업이 워커를 지나 완료 기록까지 간다', () => {
   const work = (data) => queueService.processImageGeneration({ id: 'q', data, progress: jest.fn() });
 
   test('완료 — 저장된 입력으로 만들고, 결과가 작업 문서에 적힌다', async () => {
-    const job = await enqueue({ prompt: '넣은 프롬프트', additionalParams: { resolution: '2K' }, tags: [] });
+    // 넣을 때의 판에는 해상도 칸이 있다 — 모델 서버에 넘기는 인자는 판의 칸 값이다 (#1435)
+    const RESOLUTION = { name: 'resolution', label: '해상도', type: 'select', defaultValue: '1K', options: [{ key: '1K', value: '1K' }, { key: '2K', value: '2K' }] };
+    const job = await enqueue({ prompt: '넣은 프롬프트', additionalParams: { resolution: '2K' }, tags: [] }, { board: { additionalInputFields: [RESOLUTION] } });
     expect(lastItem()).toEqual({ jobId: String(job._id) });
 
     // 넣은 뒤에 판을 고쳤다 — 지금의 판에는 다른 워크플로 · 다른 출력 종류(이 서버 종류에 처리기가 없는 조합) · 다른 칸이 적혀 있다

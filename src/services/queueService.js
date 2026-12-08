@@ -17,8 +17,8 @@ const ImageGenerationJob = require('../models/ImageGenerationJob');
 const GeneratedImage = require('../models/GeneratedImage');
 const GeneratedVideo = require('../models/GeneratedVideo');
 const GeneratedAudio = require('../models/GeneratedAudio');
-const { DEFAULT_IMAGE_SIZE, getFieldValueByRole, getImageSizeValue, getModelValue, getNegativePromptValue } = require('../utils/customFieldHelpers');
-const { FIELD_ROLES, WELL_KNOWN_FIELD_NAME_TO_ROLE } = require('../constants/fieldRoles');
+const { DEFAULT_IMAGE_SIZE } = require('../utils/customFieldHelpers');
+const { jobValuesOf, plain, isBlank } = require('./jobFieldValues');
 const { resolveJobConnection, specServerId } = require('./jobConnection');
 const { writeRunSpec, storedInputOf, storedSpecOf } = require('./jobRun');
 const {
@@ -203,14 +203,16 @@ async function handleGeminiImage({ workboardData, inputData, job, signal, attach
   );
   job.progress(20);
 
+  // 모델 서버에 넘기는 인자는 판의 칸 값이다 (#1435) — 판에 없는 이름으로 적힌 값은 읽지 않는다
+  const values = jobValuesOf(workboardData, inputData);
   const result = await geminiService.generateImage(
     workboardData.serverUrl,
     workboardData.apiKey,   // 키는 서버 설정에 at-rest 암호화 저장 (#594). env 폴백 제거 (#813)
     buildGeminiPrompt(inputData, workboardData),
     {
-      model: getModelValue(workboardData, inputData),
-      aspectRatio: deriveAspectRatio(extractOptionValue(getImageSizeValue(workboardData, inputData))),   // 빠지면 판 기본값 (#1221)
-      resolution: extractOptionValue(inputData.additionalParams?.resolution),
+      model: values.model,
+      aspectRatio: deriveAspectRatio(plain(values.imageSize)),   // 빠지면 판 기본값 (#1221)
+      resolution: plain(values.of('resolution')),
       images: geminiImages,
       timeout: workboardData.timeout,
       signal,
@@ -243,14 +245,16 @@ async function handleGeminiImage({ workboardData, inputData, job, signal, attach
 
 // d-ice-all 게이트웨이 (Codex ImageGen 경유, 구독 과금) — usage/비용 추정 없음 (#747)
 async function handleDIceAllImage({ workboardData, inputData, job, signal }) {
+  // 모델 서버에 넘기는 인자는 판의 칸 값이다 (#1435) — 장 수(`n`)도 판에 그 칸이 있을 때만 읽는다
+  const values = jobValuesOf(workboardData, inputData);
   const result = await dIceAllService.generateImage(
     workboardData.serverUrl,
     workboardData.apiKey,
     buildGeminiPrompt(inputData, workboardData),
     {
-      model: getModelValue(workboardData, inputData),
-      size: extractOptionValue(getImageSizeValue(workboardData, inputData)),   // 빠지면 판 기본값 (#1221)
-      n: extractOptionValue(inputData.additionalParams?.n || inputData.n) || 1,
+      model: values.model,
+      size: plain(values.imageSize),   // 빠지면 판 기본값 (#1221)
+      n: plain(values.of('n')) || 1,
       timeout: workboardData.timeout,
       signal,
     }
@@ -269,35 +273,34 @@ async function handleOpenAIImage({ workboardData, inputData, job, signal }) {
   // 호출부가 빠뜨린 칸은 판의 기본값으로 채운다 (#1142). 웹 화면은 모든 칸을 보내지만 API·MCP 는 빠뜨릴 수 있고,
   // 그러면 GIF 판이 png 로, 프레임 크기 대신 1024x1024 로 요청됐다. ComfyUI 경로도 빠진 칸에 판 기본값을 쓴다
   // 빈 문자열은 "일부러 비움" 으로 보고 채우지 않는다 — SVG 작성 모델을 꺼진 계정에서 비워 보내는 경로가 있다
-  const fieldDefault = (name) => (workboardData.additionalInputFields || []).find((f) => f.name === name)?.defaultValue;
-  const paramOrDefault = (name, value) => (value === undefined || value === null ? fieldDefault(name) : value);
+  //
+  // 모델 서버에 넘기는 인자는 판의 칸 값이다 (#1435) — 칸마다 값 하나를 읽는 곳에서 읽는다. 판에 그 이름의 칸이 없으면
+  // 인자를 넘기지 않는다 (그 이름으로 적어 보낸 값은 읽지 않는다 — 장 수 `n` 도 같다)
+  const values = jobValuesOf(workboardData, inputData);
+  // null 로 보낸 칸은 판의 기본값으로 읽는다. `blankToo` — 빈 글로 부를 수 없는 인자(품질 · 출력 형식)는 빈 글도 기본값이다
+  const param = (name, { blankToo = false } = {}) => {
+    const value = values.of(name);
+    return (value === null || (blankToo && isBlank(value))) ? values.field(name)?.defaultValue : value;
+  };
 
   const result = await gptImageService.generateImage(
     workboardData.serverUrl,
     workboardData.apiKey,   // 위와 동일 (#813)
     buildGeminiPrompt(inputData, workboardData),
     {
-      model: getModelValue(workboardData, inputData),
-      size: extractOptionValue(paramOrDefault('image_size', getFieldValueByRole(workboardData, inputData, FIELD_ROLES.IMAGE_SIZE))),
-      quality: extractOptionValue(paramOrDefault('quality',
-        inputData.additionalParams?.quality || inputData.quality
-      )),
-      n: extractOptionValue(
-        inputData.additionalParams?.n || inputData.n
-      ) || 1,
-      // 필드명은 snake_case(output_format)가 작업판 관례이고 camelCase 는 구 호출부 — 둘 다 받는다 (#943)
-      outputFormat: extractOptionValue(paramOrDefault('output_format',
-        inputData.additionalParams?.output_format
-        || inputData.additionalParams?.outputFormat
-        || inputData.outputFormat
-      )) || 'png',
-      background: extractOptionValue(paramOrDefault('background', inputData.additionalParams?.background)),
-      outputCompression: extractOptionValue(paramOrDefault('output_compression', inputData.additionalParams?.output_compression)),
+      model: values.model,
+      size: plain(values.imageSize),
+      quality: plain(param('quality', { blankToo: true })),
+      n: plain(values.of('n')) || 1,
+      // 칸 이름은 snake_case(output_format)가 작업판 관례이고 camelCase 는 구 호출부 — 칸 값을 읽는 곳이 둘 다 받는다 (#943)
+      outputFormat: plain(param('output_format', { blankToo: true })) || 'png',
+      background: plain(param('background')),
+      outputCompression: plain(param('output_compression')),
       // GPT Image 2.6 (#1132) — 2.6 판에만 있는 필드라 다른 판에서는 비어 있다
-      complexity: extractOptionValue(paramOrDefault('complexity', inputData.additionalParams?.complexity)),
-      frameCount: extractOptionValue(paramOrDefault('frame_count', inputData.additionalParams?.frame_count)),
-      frameDurationMs: extractOptionValue(paramOrDefault('frame_duration_ms', inputData.additionalParams?.frame_duration_ms)),
-      svgModel: extractOptionValue(paramOrDefault('svg_model', inputData.additionalParams?.svg_model)),
+      complexity: plain(param('complexity')),
+      frameCount: plain(param('frame_count')),
+      frameDurationMs: plain(param('frame_duration_ms')),
+      svgModel: plain(param('svg_model')),
       timeout: workboardData.timeout,
       signal,
     }
@@ -605,13 +608,6 @@ const processImageGeneration = async (job) => {
   }
 };
 
-const extractOptionValue = (value) => {
-  if (value && typeof value === 'object' && value.value !== undefined) {
-    return value.value;
-  }
-  return value;
-};
-
 const deriveAspectRatio = (imageSize) => {
   if (!imageSize || typeof imageSize !== 'string') return undefined;
 
@@ -630,8 +626,9 @@ const deriveAspectRatio = (imageSize) => {
 };
 
 const buildGeminiPrompt = (inputData, workboard) => {
-  const prompt = getFieldValueByRole(workboard, inputData, FIELD_ROLES.PROMPT);
-  const negativePrompt = getNegativePromptValue(workboard, inputData);   // 안 보냈으면 판 기본값 (#1262)
+  const values = jobValuesOf(workboard, inputData);
+  const prompt = values.prompt;
+  const negativePrompt = values.negativePrompt;   // 안 보냈으면 판 기본값 (#1262)
   const segments = [prompt];
 
   if (negativePrompt) {
@@ -897,9 +894,12 @@ const injectInputsIntoWorkflow = async (workflowTemplate, inputData, workboard =
     return field || '';
   };
   
+  // 입력에서 읽는 값은 칸마다 값 하나를 읽는 곳(jobFieldValues, #1435)에서만 읽는다 — 사전 검사가 본 그 값이다
+  const values = jobValuesOf(workboard, inputData);
+
   // 시드 값 처리: 사용자 지정 또는 랜덤 생성
   let seedValue;
-  const seedFromRole = getFieldValueByRole(workboard, inputData, FIELD_ROLES.SEED);
+  const seedFromRole = values.seed;
   if (seedFromRole !== undefined && seedFromRole !== null && seedFromRole !== '') {
     // extractValue를 사용하여 키-값 객체에서 값 추출
     const extractedSeed = extractValue(seedFromRole);
@@ -926,7 +926,7 @@ const injectInputsIntoWorkflow = async (workflowTemplate, inputData, workboard =
   
   // 이미지 크기 추출 (예: "512x768" 또는 {key: "512x768", value: "512x768"}).
   // 요청에 없으면 판의 크기 칸 기본값, 그것도 없으면 1024x1024 (#1221 — 전에는 512x512 로 떨어졌다)
-  const extractedImageSize = extractValue(getImageSizeValue(workboard, inputData)) || DEFAULT_IMAGE_SIZE;
+  const extractedImageSize = extractValue(values.imageSize) || DEFAULT_IMAGE_SIZE;
   console.log(`📐 Extracted image size: ${logFields({ size: extractedImageSize })}`);
 
   const [defaultWidth, defaultHeight] = DEFAULT_IMAGE_SIZE.split('x').map(Number);
@@ -947,9 +947,9 @@ const injectInputsIntoWorkflow = async (workflowTemplate, inputData, workboard =
   // 유저 ID 해시 생성
   const hashedUserId = hashUserId(inputData.userId);
 
-  const promptValue = getFieldValueByRole(workboard, inputData, FIELD_ROLES.PROMPT) || '';
-  const negativePromptValue = getNegativePromptValue(workboard, inputData) || '';   // 안 보냈으면 판 기본값 (#1262)
-  const modelValue = getModelValue(workboard, inputData);
+  const promptValue = values.prompt || '';
+  const negativePromptValue = values.negativePrompt || '';   // 안 보냈으면 판 기본값 (#1262)
+  const modelValue = values.model;
 
   // placeholder 키 정의는 src/constants/workflowVariables.js 와 frontend mirror 에 등록.
   // 신규 placeholder 추가 시 세 곳 모두 갱신 필요.
@@ -965,31 +965,17 @@ const injectInputsIntoWorkflow = async (workflowTemplate, inputData, workboard =
   
   console.log(`🔧 Built replacements: ${val(Object.keys(replacements || {}).length)}개`);
 
-  // 칸이 비었을 때 요청의 내장 칸 값 (#1174) — REST 의 top-level `aiModel`·`imageSize` 는 판의 모델 칸·크기 칸으로 받는다.
-  // 위 {{##base_model##}}·{{##width##}}/{{##height##}} 는 이미 이 값으로 채워졌다. 칸 반복이 같은 자리를 칸 기본값으로
-  // 다시 써서 보낸 모델·크기가 무시되던 것을 막는다. 칸 값이 따로 오면 위에서 그 값이 먼저 잡힌다.
-  const builtInSlotValue = (field) => {
-    if (field.type === 'baseModel') return modelValue;
-    if (WELL_KNOWN_FIELD_NAME_TO_ROLE[field.name] === FIELD_ROLES.IMAGE_SIZE) {
-      return getFieldValueByRole(workboard, inputData, FIELD_ROLES.IMAGE_SIZE);
-    }
-    return undefined;
-  };
-
   // 추가 입력 필드들의 커스톰 형식 문자열 처리
   if (workboard && workboard.additionalInputFields) {
     workboard.additionalInputFields.forEach(field => {
       const fieldName = field.name;
       const formatString = field.formatString || `{{##${fieldName}##}}`;
-      
-      // additionalParams에서 필드 값 추출
-      let rawValue;
-      if (inputData.additionalParams && inputData.additionalParams[fieldName] !== undefined) {
-        rawValue = inputData.additionalParams[fieldName];
-      } else {
-        rawValue = inputData[fieldName] || builtInSlotValue(field) || field.defaultValue || '';
-      }
-      
+
+      // 칸의 값 — 칸에 보낸 값, 없으면 짝인 내장 입력(모델 칸 ← aiModel, 크기 칸 ← imageSize, #1174), 없으면 판 기본값.
+      // 순서는 jobFieldValues 한 곳에 있다. 위 {{##base_model##}} · {{##width##}}/{{##height##}} 도 같은 값으로 채워졌다
+      let rawValue = values.of(fieldName);
+      if (rawValue === undefined) rawValue = '';
+
       // 키-값 객체에서 값 추출
       let value = extractValue(rawValue);
       // 선택 칸에 숫자 0 을 보내면 위에서 빈 값으로 바뀐다 — 선택지 "0" 으로 넣는다 (#1163).
@@ -1003,7 +989,8 @@ const injectInputsIntoWorkflow = async (workflowTemplate, inputData, workboard =
           value = parseFloat(value) || 0;
           break;
         case 'boolean':
-          value = Boolean(value);
+          // 스위치가 켜졌는지는 값을 읽는 곳이 답한다 — 스위치를 보는 사전 검사(무음 영상)와 같은 답이다
+          value = values.switchOn(fieldName);
           break;
         case 'image':
           // 이미지 필드는 업로드된 파일명 사용
@@ -1211,6 +1198,9 @@ const saveGeneratedMedia = async (jobId, mediaItems, inputData, mediaType, workb
   const savedItems = [];
   const subDir = GENERATED_MEDIA_DIRS[mediaType] || GENERATED_MEDIA_DIRS.image;
 
+  // 결과물에 적는 생성 값 — 실행기가 쓴 그 값이다 (#1435)
+  const values = jobValuesOf(workboard, inputData);
+
   // 결과물에 다는 태그는 쓰기 직전에 작업 주인 기준으로 다시 푼다 (#1428) — 대기열에서 기다리는 사이 태그가 지워지거나
   // 프로젝트 공유가 풀렸을 수 있다. 풀지 못하면 태그 없이 저장한다 (결과물을 잃지 않는다)
   let mediaTags = [];
@@ -1333,14 +1323,15 @@ const saveGeneratedMedia = async (jobId, mediaItems, inputData, mediaType, workb
         metadata,
         tags: mediaTags,
         generationParams: {
-          prompt: getFieldValueByRole(workboard, inputData, FIELD_ROLES.PROMPT),
-          negativePrompt: getNegativePromptValue(workboard, inputData),
-          model: getModelValue(workboard, inputData),
-          seed: getFieldValueByRole(workboard, inputData, FIELD_ROLES.SEED),
-          imageSize: getFieldValueByRole(workboard, inputData, FIELD_ROLES.IMAGE_SIZE),
-          stylePreset: getFieldValueByRole(workboard, inputData, FIELD_ROLES.STYLE_PRESET),
-          upscaleMethod: getFieldValueByRole(workboard, inputData, FIELD_ROLES.UPSCALE_METHOD),
-          referenceImageMethod: getFieldValueByRole(workboard, inputData, FIELD_ROLES.REFERENCE_IMAGE_METHOD),
+          prompt: values.prompt,
+          negativePrompt: values.negativePrompt,
+          model: values.model,
+          seed: values.seed,
+          imageSize: values.imageSize,
+          stylePreset: values.stylePreset,
+          upscaleMethod: values.upscaleMethod,
+          referenceImageMethod: values.referenceImageMethod,
+          // 받은 칸 값의 기록이다 — 판에 없는 이름으로 적힌 값도 적힌 그대로 남는다 (실행기는 읽지 않는다)
           additionalParams: inputData.additionalParams
         }
       };

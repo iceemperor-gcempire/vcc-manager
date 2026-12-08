@@ -15,6 +15,7 @@ const { probeVideoMetadata } = require('../utils/videoUpload');
 const fs = require('fs');
 const { errorMessage, logFields, val } = require('../utils/logError');
 const { attachmentIdsOf, loadAttachmentDoc } = require('./attachmentOwnership');
+const { jobValuesOf } = require('./jobFieldValues');
 
 // true/false = 판정, null = 미상 (문서 없음 · 쓸 수 없는 영상 · 파일 없음 · probe 실패)
 // ownerIds — 이 요청이 첨부로 쓸 수 있는 미디어의 소유자 ('any' 또는 id 배열). 안 주면 아무것도 찾지 않는다
@@ -37,12 +38,6 @@ const videoHasAudioTrack = async (videoId, ownerIds) => {
   return probed.hasAudio;
 };
 
-// 제출 데이터에서 첨부값 조회 — additionalParams 우선, top-level fallback (generate 라우트 관례)
-const fieldValueOf = (inputLike, name) => {
-  const ap = inputLike.additionalParams || {};
-  return ap[name] !== undefined ? ap[name] : inputLike[name];
-};
-
 /**
  * 켜진 소리 참조 스위치가 무음 영상을 가리키면 사용자용 사유 문자열을, 문제없으면 null 을 반환.
  * @param workboard additionalInputFields 를 가진 Workboard 문서 (lean 가능)
@@ -52,11 +47,12 @@ const fieldValueOf = (inputLike, name) => {
 const findSilentVideoViolation = async (workboard, inputLike, ownerIds) => {
   const fields = workboard.additionalInputFields || [];
   const checked = [];
+  // 스위치가 켜졌는지는 실행기가 워크플로에 넣는 값과 같은 식으로 읽는다 (#1435) — 보내지 않았으면 판의 기본값이다
+  const values = jobValuesOf(workboard, inputLike);
 
   for (const field of fields) {
     if (field.type !== 'boolean' || !field.audioOfVideoField) continue;
-    const flag = fieldValueOf(inputLike, field.name);
-    if (!(flag === true || flag === 'true')) continue;
+    if (!values.switchOn(field.name)) continue;
 
     // 스위치가 가리키는 칸이 **판의 영상 칸일 때만** 본다 — 이름만으로 영상 칸을 지어내지 않는다.
     // 소유 확인은 판의 첨부 칸만 보므로, 첨부 칸이 아닌 칸의 값을 여기서 영상 id 로 읽으면 확인을 거치지 않은 값이다

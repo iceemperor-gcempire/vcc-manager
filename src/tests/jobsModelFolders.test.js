@@ -54,7 +54,10 @@ const wb = {
   isActive: true,
   outputFormat: 'image',
   allowedModelFolders: ['qwen/'],
-  additionalInputFields: [{ name: 'base_model', label: '베이스 모델', type: 'baseModel', required: true }],
+  additionalInputFields: [
+    { name: 'base_model', label: '베이스 모델', type: 'baseModel', required: true },
+    { name: 'image_size', label: '크기', type: 'select' },
+  ],
 };
 // 실행 판정은 서버를 붙여 읽는다 (#1431) — 판에 서버 문서가 없으면(식별자만 있거나 적지 않았으면) 켜진 서버를 붙여 준다
 const withServer = (doc) => (doc && typeof doc.serverId !== 'object'
@@ -174,20 +177,35 @@ describe('POST /api/jobs/generate — 모델 노출 목록 (#1261)', () => {
 });
 
 describe('검사한 모델과 실행하는 모델이 같다 (#1261)', () => {
-  const { findModelFolderViolation, candidateModelValues } = require('../services/modelFolderGuard');
+  const { findModelFolderViolation } = require('../services/modelFolderGuard');
+  const { jobValuesOf } = require('../services/jobFieldValues');
   const board = { modelExposurePolicy: 'whitelist', modelWhitelist: ['qwen\\ok.safetensors'], additionalInputFields: [{ name: 'base_model', type: 'baseModel' }] };
   const OK = 'qwen\\ok.safetensors'; const BAD = 'qwen\\field.safetensors';
 
-  test('같은 칸 값이 top-level 과 additionalParams 에 다르게 오면 둘 다 검사한다 — 한쪽만 허용 모델이어도 막는다', () => {
-    // 기록하는 쪽은 top-level 을, 워크플로에 넣는 쪽은 additionalParams 를 먼저 본다
+  // 검사가 보는 것은 실행기가 쓰는 그 모델 하나다 (#1435) — 값을 읽는 곳(jobFieldValues)이 돌려준 값이다.
+  // 입력 최상위에 칸 이름으로 적힌 값은 검사도 기록도 실행도 읽지 않는다
+  test('입력 최상위에 칸 이름으로 적힌 값은 읽지 않는다 — 칸 값을 검사한다', () => {
     expect(findModelFolderViolation(board, { base_model: OK, additionalParams: { base_model: BAD } })).toMatch(/정해 둔 모델만/);
-    expect(findModelFolderViolation(board, { base_model: BAD, additionalParams: { base_model: OK } })).toMatch(/정해 둔 모델만/);
+    expect(findModelFolderViolation(board, { base_model: BAD, additionalParams: { base_model: OK } })).toBeNull();
     expect(findModelFolderViolation(board, { base_model: OK, additionalParams: { base_model: OK } })).toBeNull();
+    expect(findModelFolderViolation(board, { base_model: OK, aiModel: BAD })).toMatch(/정해 둔 모델만/);
   });
 
   test('칸 값이 있으면 top-level aiModel 은 쓰이지 않으므로 검사하지 않는다 (#1174)', () => {
-    expect(candidateModelValues(board, { aiModel: BAD, additionalParams: { base_model: OK } })).toEqual([OK]);
+    expect(jobValuesOf(board, { aiModel: BAD, additionalParams: { base_model: OK } }).model).toBe(OK);
     expect(findModelFolderViolation(board, { aiModel: BAD, additionalParams: { base_model: OK } })).toBeNull();
+  });
+
+  test('칸 값이 비었으면(빈 글 · null) 보내지 않은 것이다 — top-level aiModel 을 검사한다', () => {
+    expect(findModelFolderViolation(board, { aiModel: BAD, additionalParams: { base_model: '' } })).toMatch(/정해 둔 모델만/);
+    expect(findModelFolderViolation(board, { aiModel: BAD, additionalParams: { base_model: null } })).toMatch(/정해 둔 모델만/);
+    expect(findModelFolderViolation(board, { aiModel: OK, additionalParams: { base_model: '' } })).toBeNull();
+  });
+
+  test('칸을 보내지 않으면 판 기본값을 검사한다 — 실행기가 그 값으로 돈다', () => {
+    const withDefault = { ...board, additionalInputFields: [{ name: 'base_model', type: 'baseModel', defaultValue: BAD }] };
+    expect(findModelFolderViolation(withDefault, { additionalParams: {} })).toMatch(/정해 둔 모델만/);
+    expect(findModelFolderViolation(withDefault, { additionalParams: { base_model: OK } })).toBeNull();
   });
 
   test('칸 값이 없으면 top-level aiModel 을 검사한다', () => {
@@ -198,7 +216,10 @@ describe('검사한 모델과 실행하는 모델이 같다 (#1261)', () => {
   test('모델 칸의 이름이 달라도 그 이름으로 온 값을 본다', () => {
     const custom = { ...board, additionalInputFields: [{ name: 'my_model', type: 'baseModel' }] };
     expect(findModelFolderViolation(custom, { additionalParams: { my_model: BAD } })).toMatch(/정해 둔 모델만/);
-    expect(findModelFolderViolation(custom, { my_model: BAD, additionalParams: { my_model: OK } })).toMatch(/정해 둔 모델만/);
+    expect(findModelFolderViolation(custom, { aiModel: BAD, additionalParams: {} })).toMatch(/정해 둔 모델만/);
+    expect(findModelFolderViolation(custom, { additionalParams: { my_model: OK } })).toBeNull();
+    // 판에 없는 이름(base_model)으로 적힌 값은 읽지 않는다 — 실행기도 그 값을 쓰지 않는다
+    expect(findModelFolderViolation(custom, { additionalParams: { my_model: OK, base_model: BAD } })).toBeNull();
   });
 
   test.each([
@@ -216,7 +237,29 @@ describe('검사한 모델과 실행하는 모델이 같다 (#1261)', () => {
     expect(findModelFolderViolation(board, { additionalParams: { base_model: { key: 'k', value: BAD } } })).toMatch(/정해 둔 모델만/);
   });
 
-  test('폴더 제한만 있는 판에서도 양쪽 자리를 모두 검사한다', () => {
+  // 모델로 들어가는 자리가 여럿인 판 — 워크플로는 칸마다 그 칸의 값을 넣는다. 검사도 칸마다 본다 (#1435)
+  test('모델 칸이 둘인 판은 두 칸을 모두 검사한다', () => {
+    const two = { ...board, additionalInputFields: [{ name: 'main_model', type: 'baseModel' }, { name: 'ref_model', type: 'baseModel' }] };
+    expect(findModelFolderViolation(two, { additionalParams: { main_model: OK, ref_model: BAD } })).toMatch(/정해 둔 모델만/);
+    expect(findModelFolderViolation(two, { additionalParams: { main_model: BAD, ref_model: OK } })).toMatch(/정해 둔 모델만/);
+    expect(findModelFolderViolation(two, { additionalParams: { main_model: OK, ref_model: OK } })).toBeNull();
+    expect(findModelFolderViolation(two, { additionalParams: { main_model: OK, ref_model: [OK] } })).toMatch(/형식이 올바르지 않습니다/);
+    // 둘째 칸의 기본값도 본다 — 보내지 않으면 그 값으로 돈다
+    const withDefault = { ...board, additionalInputFields: [{ name: 'main_model', type: 'baseModel' }, { name: 'ref_model', type: 'baseModel', defaultValue: BAD }] };
+    expect(findModelFolderViolation(withDefault, { additionalParams: { main_model: OK } })).toMatch(/정해 둔 모델만/);
+    // top-level aiModel 은 첫 모델 칸의 값이다 — 둘째 칸으로 가지 않는다
+    expect(findModelFolderViolation(two, { aiModel: OK, additionalParams: { ref_model: OK } })).toBeNull();
+    expect(findModelFolderViolation(two, { aiModel: BAD, additionalParams: { ref_model: OK } })).toMatch(/정해 둔 모델만/);
+  });
+
+  test('모델 칸의 이름이 base_model 이 아닌 판에 이름이 base_model 인 다른 칸이 있으면 그 칸의 값도 검사한다', () => {
+    const mixed = { ...board, additionalInputFields: [{ name: 'unet', type: 'baseModel' }, { name: 'base_model', type: 'string' }] };
+    expect(findModelFolderViolation(mixed, { additionalParams: { unet: OK, base_model: BAD } })).toMatch(/정해 둔 모델만/);
+    expect(findModelFolderViolation(mixed, { additionalParams: { unet: OK, base_model: OK } })).toBeNull();
+    expect(findModelFolderViolation(mixed, { additionalParams: { unet: OK } })).toBeNull();
+  });
+
+  test('폴더 제한만 있는 판에서도 칸 값을 검사한다', () => {
     const folderOnly = { allowedModelFolders: ['qwen/'], additionalInputFields: [{ name: 'base_model', type: 'baseModel' }] };
     expect(findModelFolderViolation(folderOnly, { base_model: OK, additionalParams: { base_model: 'Z-Image\\z.safetensors' } })).toContain('qwen/');
   });
