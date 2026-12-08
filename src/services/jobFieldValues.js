@@ -16,7 +16,7 @@
 //   4. 판의 칸 기본값
 // 1 ~ 3 이 "보낸 값"(`sent`)이고, 4 까지가 "쓰는 값"(`of`)이다.
 //
-// 짝은 둘이다 (PAIRED — docs/API.md 가 약속한 것): 모델 칸 ↔ `aiModel`, 크기 칸(`image_size`) ↔ `imageSize`.
+// 짝은 둘이다 (PAIRED — docs/API.md 가 약속한 것): 모델 칸 ↔ `aiModel`, 크기 칸(`image_size`, 없으면 옛 표기 `imageSize`) ↔ `imageSize`.
 // 모델 · 크기의 값은 짝인 칸이 있으면 그 칸의 값이고, 없으면 최상위에 적힌 값이다.
 // 그 밖의 내장 입력(프롬프트 · 부정 프롬프트 · 시드 · 스타일 프리셋 · 업스케일 방식 · 참조 이미지 방식)은 최상위에 적힌 값이다 —
 // 판에 그 이름의 칸이 있어도 그 칸은 그냥 칸이고, 내장 입력과 값을 주고받지 않는다.
@@ -39,8 +39,9 @@ const isBlank = (v) => { const p = plain(v); return p === undefined || p === nul
 const PAIRED = Object.freeze({
   // 모델 칸: 종류가 baseModel 인 첫 칸, 없으면 이름이 base_model 인 칸
   aiModel: (fields) => fields.find((f) => f.type === 'baseModel') || fields.find((f) => f.name === 'base_model'),
-  // 크기 칸: 이름이 image_size 인 칸
-  imageSize: (fields) => fields.find((f) => f.name === 'image_size'),
+  // 크기 칸: 이름이 image_size 인 칸, 없으면 옛 표기 imageSize 인 칸. 최상위 `imageSize` 가 가로 · 세로를 정하므로,
+  // 그 이름의 칸이 크기의 선택지를 정해 둔 판에서 최상위 값이 그 칸의 검사를 지나야 한다
+  imageSize: (fields) => fields.find((f) => f.name === 'image_size') || fields.find((f) => f.name === 'imageSize'),
 });
 
 // 옛 이름 — OpenAI 이미지 판의 출력 형식 칸은 예전 호출부가 `outputFormat` 으로 보냈다 (#943)
@@ -54,8 +55,9 @@ class JobValues {
     this.params = params && typeof params === 'object' && !Array.isArray(params) ? params : {};
     this.board = workboard || {};
     this.fields = (Array.isArray(this.board.additionalInputFields) ? this.board.additionalInputFields : []).filter((f) => f && f.name);
-    // 내장 입력마다 짝인 칸 하나 (없으면 null)
-    this.pairs = Object.freeze({ aiModel: PAIRED.aiModel(this.fields) || null, imageSize: PAIRED.imageSize(this.fields) || null });
+    // 내장 입력마다 짝인 칸 하나 (없으면 null). 한 칸이 두 내장 입력의 짝이 되지 않는다 — 모델 칸은 크기 칸으로 찾지 않는다
+    const modelField = PAIRED.aiModel(this.fields) || null;
+    this.pairs = Object.freeze({ aiModel: modelField, imageSize: PAIRED.imageSize(this.fields.filter((f) => f !== modelField)) || null });
     Object.freeze(this);
   }
 

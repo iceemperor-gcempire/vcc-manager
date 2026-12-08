@@ -76,6 +76,15 @@ describe('선택 칸', () => {
     expect(check({ steps: '12' }, { steps: '2' })).toContain('스텝 = 12'); // 보는 것은 칸 값이다
   });
 
+  // 크기 칸의 이름이 옛 표기(imageSize)인 판 — 최상위 imageSize 가 가로 · 세로를 정하므로 그 칸의 선택지 검사를 지난다 (#1435)
+  test('크기 칸의 이름이 imageSize 인 판도 top-level imageSize 를 그 칸의 값으로 검사한다', () => {
+    const old = { additionalInputFields: [{ name: 'imageSize', label: '크기', type: 'select', defaultValue: '512x512', options: [{ key: 'a', value: '512x512' }] }] };
+    expect(findFieldValueViolation(old, { imageSize: '768x768', additionalParams: {} })).toContain('크기 = 768x768');
+    expect(findFieldValueViolation(old, { imageSize: '512x512', additionalParams: {} })).toBeNull();
+    expect(findFieldValueViolation(old, { additionalParams: { imageSize: '768x768' } })).toContain('크기 = 768x768');
+    expect(findFieldValueViolation(old, { additionalParams: {} })).toBeNull();
+  });
+
   test('크기 칸은 top-level imageSize 도 본다 (#1174)', () => {
     expect(check({}, { imageSize: '4096x4096' })).toContain('크기 = 4096x4096');
     expect(check({}, { imageSize: '1024x1024' })).toBeNull();

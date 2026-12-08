@@ -168,12 +168,23 @@ describe('크기 — 크기 칸 ↔ imageSize (#1174 · #1221)', () => {
     expect(values.of('image_size')).toBe(expected);
   });
 
-  test('크기 칸은 이름이 image_size 인 칸이다 — 이름이 imageSize 인 칸은 그냥 칸이다', () => {
-    const wb = { additionalInputFields: [{ name: 'imageSize', type: 'select', defaultValue: '512x512' }] };
-    const values = jobValuesOf(wb, { imageSize: '640x640', additionalParams: { imageSize: '320x320' } });
-    expect(values.imageSize).toBe('640x640');          // 내장 크기 — 최상위의 값
-    expect(values.of('imageSize')).toBe('320x320');    // 그 칸의 값 — 칸에 적힌 값
-    expect(jobValuesOf(wb, { imageSize: '640x640', additionalParams: {} }).of('imageSize')).toBe('512x512');   // 최상위의 값을 받지 않는다
+  test('크기 칸은 이름이 image_size 인 칸이고, 없으면 옛 표기 imageSize 인 칸이다', () => {
+    const old = { additionalInputFields: [{ name: 'imageSize', type: 'select', defaultValue: '512x512' }] };
+    expect(jobValuesOf(old, { imageSize: '640x640', additionalParams: {} }).of('imageSize')).toBe('640x640');   // 최상위의 크기가 그 칸의 값이다 — 그 칸의 검사를 지난다
+    expect(jobValuesOf(old, { imageSize: '640x640', additionalParams: { imageSize: '320x320' } }).imageSize).toBe('320x320');
+    expect(jobValuesOf(old, { additionalParams: {} }).imageSize).toBe('512x512');
+    // 두 이름의 칸이 다 있는 판은 image_size 가 크기 칸이다 (판에 적힌 순서와 무관하다) — 다른 칸은 그냥 칸이다
+    const fields = [{ name: 'imageSize', type: 'select', defaultValue: '512x512' }, { name: 'image_size', type: 'select', defaultValue: '1024x1024' }];
+    for (const additionalInputFields of [fields, [...fields].reverse()]) {
+      const values = jobValuesOf({ additionalInputFields }, { imageSize: '640x640', additionalParams: {} });
+      expect([values.imageSize, values.of('image_size'), values.of('imageSize')]).toEqual(['640x640', '640x640', '512x512']);
+    }
+  });
+
+  test('한 칸이 두 내장 입력의 짝이 되지 않는다 — 모델 칸은 크기 칸으로 찾지 않는다', () => {
+    const wb = { additionalInputFields: [{ name: 'image_size', type: 'baseModel', defaultValue: 'd/model' }] };
+    const values = jobValuesOf(wb, { aiModel: 'top/m', imageSize: '640x640', additionalParams: {} });
+    expect([values.model, values.imageSize, values.of('image_size')]).toEqual(['top/m', '640x640', 'top/m']);
   });
 
   test('판에 크기 칸이 없으면 최상위 imageSize, 그것도 없으면 undefined — 경로마다 자기 기본값을 쓴다', () => {
@@ -231,7 +242,7 @@ describe('짝이 아닌 내장 입력 — 최상위에 적힌 값이다', () => 
     expect(Object.keys(PAIRED).sort()).toEqual(['aiModel', 'imageSize']);
     const fields = [{ name: 'imageSize', type: 'select' }, { name: 'image_size', type: 'select' }, { name: 'base_model', type: 'string' }, { name: 'unet', type: 'baseModel' }];
     expect([PAIRED.aiModel(fields).name, PAIRED.imageSize(fields).name]).toEqual(['unet', 'image_size']);
-    expect([PAIRED.aiModel([fields[2]]).name, PAIRED.aiModel([]), PAIRED.imageSize([fields[0]])]).toEqual(['base_model', undefined, undefined]);
+    expect([PAIRED.aiModel([fields[2]]).name, PAIRED.aiModel([]), PAIRED.imageSize([fields[0]]).name, PAIRED.imageSize([])]).toEqual(['base_model', undefined, 'imageSize', undefined]);
   });
 });
 
