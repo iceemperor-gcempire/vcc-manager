@@ -1,6 +1,6 @@
 // 작업을 실행하는 순간에 서버 연결 정보를 읽는다 (#1411).
 //
-// 대기열에 넣는 작업 데이터에는 식별자만 둔다 — 서버 주소와 키를 넣어 두면 대기열(Redis)에 평문으로 남고,
+// 작업에 적어 두는 것은 서버의 식별자뿐이다 (작업 문서의 실행 명세 — services/jobRun). 서버 주소와 키를 적어 두면 그 사본이 평문으로 남고,
 // 넣은 뒤에 서버 설정을 고쳐도 옛 값으로 실행된다. 그래서 서버 종류 · 주소 · 키 · 제한 시간은 실행하는 쪽이
 // **같은 서버 문서에서 함께** 읽는다. 종류만 옛 값이고 주소 · 키가 새 값이면, 새 키를 옛 방식으로 보내게 된다.
 
@@ -10,7 +10,7 @@ const { serverApiKey } = require('../utils/serverSecrets');
 const OBJECT_ID = /^[a-f0-9]{24}$/i;
 
 /**
- * @param {{ serverId?: string }} ref 대기열 작업 데이터의 식별자
+ * @param {{ serverId?: string }} ref 작업의 실행 명세에 적힌 서버의 식별자
  * @returns {Promise<{ serverType: string, serverUrl: string, apiKey: string|null|undefined, timeout: number|undefined }>}
  */
 async function resolveJobConnection({ serverId } = {}) {

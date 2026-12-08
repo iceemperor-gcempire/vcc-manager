@@ -1,9 +1,12 @@
 /**
- * 작업에 적어 둔 판의 워크플로 본문은 응답으로 나갈 꼴에 없다 (#1437) — src/models/ImageGenerationJob.js 의 toJSON
+ * 작업에 적어 둔 판의 워크플로 본문과 실행 명세는 응답으로 나갈 꼴에 없다 (#1437 · #1422) — src/models/ImageGenerationJob.js 의 toJSON
  *
  * 작업은 만들 때 판의 워크플로 본문을 `workflowData` 칸에 적어 둔다. 판의 응답이 관리자가 아닌 사용자에게 싣지 않는 칸이라
  * (services/workboardView 의 "싣지 않는다"), 그 사본도 작업의 응답으로 나가지 않게 작업 스키마가 응답으로 나갈 꼴에서 뺀다.
- * 싣는 줄마다 빼는 것이 아니라 스키마 한 곳에서 뺀다 (서버 스키마가 저장된 키를 빼는 것과 같다). 여기서 고정하는 것:
+ * 싣는 줄마다 빼는 것이 아니라 스키마 한 곳에서 뺀다 (서버 스키마가 저장된 키를 빼는 것과 같다).
+ * 같은 때에 워커가 읽을 실행 명세를 `runSpec` 칸에 적어 둔다 (services/jobRun — 판의 입력 칸 정의 · 서버의 식별자 · 출력 종류 ·
+ * 첨부를 읽을 소유자). 입력 칸 정의에는 판의 응답이 관리자가 아닌 사용자에게 싣지 않는 칸(`formatString`)이 들어 있고, 실행할 때
+ * 워커가 읽는 값이다 — 같은 자리에서 뺀다. 아래에서 "그 칸"은 이 둘이다. 여기서 고정하는 것:
  *   1. 응답으로 나갈 꼴에는 그 칸이 없고, 나머지 칸은 그대로다 — 직접 실을 때도, 생성물에 붙어 실릴 때도
  *   2. 입력을 채워 만든 워크플로(`resolvedWorkflowData`)는 실린다 — 작업 상세 화면이 작업 주인에게 보여 주는 값이다
  *      ("요청 워크플로우 JSON"). **판의 워크플로에 입력을 채운 것이라, 이 칸을 읽는 사람은 판의 워크플로를 읽는다** — 채울 자리가
@@ -47,6 +50,7 @@ const traverse = require('@babel/traverse').default;
 const { ast, flat, literal, isMember, memberName, sourceFiles, rel, read } = require('./setup/sourceScan');
 const queueService = require('../services/queueService');
 const comfyUIService = require('../services/comfyUIService');
+const { writeRunSpec } = require('../services/jobRun');
 
 afterAll(() => {
   KEY_NAMES.forEach((name, index) => {
@@ -55,23 +59,29 @@ afterAll(() => {
 });
 
 const COPY = 'ImageGenerationJob:workflowData';
+const SPEC = 'ImageGenerationJob:runSpec';
 const SENT_WORKFLOW = 'ImageGenerationJob:resolvedWorkflowData';
+const WITHHELD = ['workflowData', 'runSpec'];
 // 그 칸만 뺀 것 — 스키마의 변환을 쓰지 않고 따로 만든다 (견줄 대상이 같은 코드에서 나오지 않게)
-const copyless = ({ workflowData: _copy, ...rest }) => rest;
+const copyless = ({ workflowData: _copy, runSpec: _spec, ...rest }) => rest;
 
-describe('응답으로 나갈 꼴에는 판의 워크플로 사본이 없다', () => {
-  test('그 칸은 판의 응답이 관리자가 아닌 사용자에게 싣지 않는 칸이다', () => {
+describe('응답으로 나갈 꼴에는 판의 워크플로 사본과 실행 명세가 없다', () => {
+  test('그 칸은 판의 응답이 관리자가 아닌 사용자에게 싣지 않는 칸이다 — 실행 명세에는 입력 칸 정의가 통째로 들어 있다', () => {
     expect(Object.keys(SHAPES.BOARD_NOT_SHOWN)).toContain('workflowData');
+    expect(Object.keys(SHAPES.INPUT_FIELD_NOT_SHOWN)).toEqual(['formatString']);
+    const field = { name: 'steps', type: 'number', formatString: '{{##steps##}}' };
+    expect(JSON.parse(writeRunSpec({ additionalInputFields: [field] }, [])).additionalInputFields).toEqual([field]);
   });
 
   test('문서 한 건 · 목록 · 다른 값 안에 든 문서 — 나머지 칸은 그대로다', () => {
     const job = fullDoc(ImageGenerationJob);
     const whole = sent(job.toObject());
-    expect(marksIn(whole)).toEqual(expect.arrayContaining([COPY, SENT_WORKFLOW]));
+    expect(marksIn(whole)).toEqual(expect.arrayContaining([COPY, SPEC, SENT_WORKFLOW]));
     expect(sent(job)).toEqual(copyless(whole));
     for (const value of [job, job.toJSON(), { jobs: [job, fullDoc(ImageGenerationJob)] }, { data: { job } }]) {
-      expect(keysNamed(sent(value), ['workflowData'])).toEqual([]);
+      expect(keysNamed(sent(value), WITHHELD)).toEqual([]);
       expect(marksIn(JSON.stringify(value))).not.toContain(COPY);
+      expect(marksIn(JSON.stringify(value))).not.toContain(SPEC);
       // 실제로 보낸 워크플로는 실린다
       expect(marksIn(JSON.stringify(value))).toContain(SENT_WORKFLOW);
     }
@@ -85,10 +95,11 @@ describe('응답으로 나갈 꼴에는 판의 워크플로 사본이 없다', (
     const media = fullDoc(Media);
     media.jobId = fullDoc(ImageGenerationJob);
     expect(media.populated('jobId')).toBeTruthy();
-    expect(marksIn(sent(media.toObject()).jobId)).toContain(COPY);
+    expect(marksIn(sent(media.toObject()).jobId)).toEqual(expect.arrayContaining([COPY, SPEC]));
     const wire = sent({ item: media });
-    expect(keysNamed(wire, ['workflowData'])).toEqual([]);
+    expect(keysNamed(wire, WITHHELD)).toEqual([]);
     expect(marksIn(wire)).not.toContain(COPY);
+    expect(marksIn(wire)).not.toContain(SPEC);
     // 붙은 작업의 다른 칸은 실린다
     expect(marksIn(wire.item.jobId)).toEqual(expect.arrayContaining([SENT_WORKFLOW, 'ImageGenerationJob:inputData.prompt']));
     expect(wire.item.jobId).toEqual(copyless(sent(media.toObject()).jobId));
@@ -97,9 +108,10 @@ describe('응답으로 나갈 꼴에는 판의 워크플로 사본이 없다', (
   test('그 칸을 빼고 읽은 문서 — 던지지 않고, 빈 칸이 생기지도 않는다', () => {
     const raw = fullDoc(ImageGenerationJob).toObject();
     delete raw.workflowData;
+    delete raw.runSpec;
     delete raw.resolvedWorkflowData;
     // 목록 조회가 읽는 꼴 (historyItems.withJobListFields)
-    const listed = ImageGenerationJob.hydrate(raw, { workflowData: 0, resolvedWorkflowData: 0 });
+    const listed = ImageGenerationJob.hydrate(raw, { workflowData: 0, runSpec: 0, resolvedWorkflowData: 0 });
     expect(sent(listed)).toEqual(sent(raw));
     // 이름으로 고른 칸만 읽은 문서
     const id = 'a'.repeat(24);
@@ -111,10 +123,14 @@ describe('문서에는 그대로 있다', () => {
   test('문서 · toObject() — 응답으로 나갈 꼴로 바꾼 뒤에도 같다', () => {
     const job = fullDoc(ImageGenerationJob);
     const stored = job.workflowData;
+    const spec = job.runSpec;
+    expect([stored, spec]).toEqual([`§${COPY}§`, `§${SPEC}§`]);
     JSON.stringify(job);
     job.toJSON();
     expect(job.workflowData).toBe(stored);
     expect(job.toObject().workflowData).toBe(stored);
+    expect(job.runSpec).toBe(spec);
+    expect(job.toObject().runSpec).toBe(spec);
   });
 
   test('백업에 적는 줄에는 그대로 있다 — 백업은 lean 으로 읽고, 문서를 받아도 그 칸을 빼지 않는다', () => {
@@ -122,7 +138,7 @@ describe('문서에는 그대로 있다', () => {
     expect(config.model).toBe(ImageGenerationJob);
     expect([config.sensitiveFields || [], config.encryptFields || []]).toEqual([[], []]);
     const stored = fullDoc(ImageGenerationJob).toObject();
-    expect(marksIn(processDoc(stored, config))).toEqual(expect.arrayContaining([COPY, SENT_WORKFLOW]));
+    expect(marksIn(processDoc(stored, config))).toEqual(expect.arrayContaining([COPY, SPEC, SENT_WORKFLOW]));
   });
 });
 

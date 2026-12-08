@@ -101,7 +101,7 @@ async function submitGenerationRequest({ user, body }) {
   const aiModel = getModelValue(wb, lookupInput);
   const imageSize = getImageSizeValue(wb, lookupInput);   // 빠지면 판 기본값 — 실행과 같은 값을 기록한다 (#1221)
 
-  // 대기열에 넣을 작업 입력 (#1422) — 여기서 한 번 만든다. 아래의 첨부 검사들(필수 · 소유 · 무음 영상 · 방향)과 대기열이
+  // 작업으로 만들 입력 (#1422) — 여기서 한 번 만든다. 아래의 첨부 검사들(필수 · 소유 · 무음 영상 · 방향)과 대기열에 넣는 자리가
   // **이 값 하나**를 읽는다. 요청 본문을 따로 읽는 검사를 두면 검사한 값과 실행되는 값이 어긋난다 (본문 최상위의 임의 칸은 여기에 실리지 않는다).
   // 첨부 주소는 서명을 떼고 /uploads 경로로 저장한다 (#966) — 응답에서 다시 서명하므로 만료가 남지 않는다
   const queued = reverseUploadUrls({
@@ -132,7 +132,7 @@ async function submitGenerationRequest({ user, body }) {
     }
   }
 
-  // 이 요청이 첨부로 쓸 수 있는 미디어의 소유자 (#1422) — 아래 확인 · 첨부의 내용을 읽는 사전 검사 · 대기열이 **같은 값**을 쓴다.
+  // 이 요청이 첨부로 쓸 수 있는 미디어의 소유자 (#1422) — 아래 확인 · 첨부의 내용을 읽는 사전 검사 · 대기열에 넣는 자리가 **같은 값**을 쓴다.
   // 관리자만 가리지 않는다
   const attachmentOwners = user.isAdmin ? ANY_OWNER : [user._id];
 

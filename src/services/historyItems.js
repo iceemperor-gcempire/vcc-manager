@@ -17,10 +17,10 @@ require('../models/Pipeline');
 require('../models/Project');
 require('../models/SequenceRun');
 
-/** 생성 작업 목록 조회에 필드 선택 · 참조 붙이기를 건다 (워크플로 본문은 싣지 않는다) */
+/** 생성 작업 목록 조회에 필드 선택 · 참조 붙이기를 건다 (워크플로 본문 · 실행 명세는 읽지 않는다) */
 function withJobListFields(query) {
   return query
-    .select('-resolvedWorkflowData -workflowData')
+    .select('-resolvedWorkflowData -workflowData -runSpec')
     .populate('resultImages')
     .populate('resultVideos')
     .populate('resultAudios')

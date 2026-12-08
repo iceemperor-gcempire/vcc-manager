@@ -20,6 +20,7 @@ const GeneratedAudio = require('../models/GeneratedAudio');
 const { DEFAULT_IMAGE_SIZE, getFieldValueByRole, getImageSizeValue, getModelValue, getNegativePromptValue } = require('../utils/customFieldHelpers');
 const { FIELD_ROLES, WELL_KNOWN_FIELD_NAME_TO_ROLE } = require('../constants/fieldRoles');
 const { resolveJobConnection } = require('./jobConnection');
+const { writeRunSpec, storedInputOf, storedSpecOf } = require('./jobRun');
 const {
   ANY_OWNER, attachmentIdsOf, loadAttachmentDoc, carriesRetiredReferenceInput, RetiredInputError,
   findUnusableAttachments, findStoredAttachmentMismatch, resolveAttachmentOwners, AttachmentRefusedError,
@@ -139,10 +140,11 @@ const initializeQueues = async () => {
         onRefused: async (currentStatus) => {
           if (currentStatus !== 'cancelled' && currentStatus !== null) return;
           const { discardJobResults } = require('./jobDeletionService');
+          // 결과물의 주인은 워커가 결과와 함께 돌려준 값이다 — 대기열 항목의 데이터에는 작업의 식별자만 있고, 지워진 작업은 문서도 없다 (#1422)
           await discardJobResults(
             job.data.jobId,
             { images: result.images, videos: result.videos, audios: result.audios },
-            { userId: job.data.inputData?.userId }
+            { userId: result.userId }
           );
         },
       });
@@ -435,12 +437,13 @@ const abortActiveJob = (jobId) => {
 
 /**
  * 워커가 생성을 시작해도 되는지 작업 기록에서 승인받는다 (#1333).
- * @returns {Promise<{ ok: true } | { ok: false, reason: string }>}
+ * 승인되면 그 갱신이 돌려준 작업 문서를 함께 준다 — 워커는 실행할 것을 그 문서에서 읽는다 (#1422)
+ * @returns {Promise<{ ok: true, job: object } | { ok: false, reason: string }>}
  *   조회가 실패하면 던진다 (작업은 실패로 끝난다)
  */
 const claimStart = async (jobId) => {
   const started = await ImageGenerationJob.transitionStatus(jobId, 'processing');
-  if (started) return { ok: true };
+  if (started) return { ok: true, job: started };
   const current = await ImageGenerationJob.findById(jobId).select('status').lean();
   if (!current) return { ok: false, reason: '기록 없음(지워짐)' };
   // 이미 processing — 하다 만 작업을 대기열이 다시 넘긴 것이다 (백엔드가 죽었거나 잠금이 풀렸다).
@@ -462,7 +465,8 @@ const isJobCancelled = async (jobId) => {
 };
 
 const processImageGeneration = async (job) => {
-  const { jobId, workboardData: queued, inputData } = job.data;
+  // 대기열에서 읽는 것은 작업의 식별자 하나다 (#1422) — 실행할 것(입력 · 판의 사본 · 허용 소유자)은 아래에서 작업 문서에서 읽는다
+  const { jobId } = job.data;
 
   // 같은 작업을 이 프로세스가 지금 돌리고 있는데 대기열이 한 번 더 넘겼다 (잠금만 풀린 경우).
   // 살아 있는 실행이 끝까지 하게 두고, 이 호출은 아무것도 건드리지 않고 끝낸다 — 작업을 실패로 바꾸지도,
@@ -489,16 +493,20 @@ const processImageGeneration = async (job) => {
       return { cancelled: true };
     }
 
+    // 실행할 입력은 방금 시작을 승인받은 그 작업 문서의 것이다 (#1422) — 재시도 · 계속하기 · 작업 상세가 읽는 값과 같은 문서다
+    const inputData = storedInputOf(start.job);
+
     // 없어진 입력 (#1422, v5) 에 값이 실린 작업은 돌리지 않는다 — 그 칸을 없애기 전에 대기열에 들어간 작업이다.
     // 예전에는 그 이미지를 모델에 보냈으므로, 읽지 않고 돌리면 이미지가 빠진 결과가 나온다 (유료 API 면 과금도 된다).
-    // 실패로 끝내고, 사유에 대신 쓸 자리를 남긴다
+    // 실패로 끝내고, 사유에 대신 쓸 자리를 남긴다. 실행 명세를 읽기 전에 본다 — 그런 작업에는 명세도 없고, 다시 시도해도 이 안내에서 멈춘다
     if (carriesRetiredReferenceInput(inputData)) throw new RetiredInputError();
 
-    // 서버 종류 · 주소 · 키는 대기열에 싣지 않는다 — 지금 서버 문서에서 함께 읽어 이 실행 동안만 들고 있는다 (#1411).
-    // (이 변경 전에 대기열에 들어간 작업은 데이터에 주소나 키가 실려 있다 — 그런 작업은 실린 대로 끝낸다)
-    // 주소가 실제로 실려 있을 때만이다 — 주소 없이 키만 있는 것을 그대로 돌리면 키가 서비스의 기본 주소로 나간다
-    const isOlderShape = !queued.serverId && typeof queued.serverUrl === 'string' && queued.serverUrl.trim() !== '';
-    const workboardData = isOlderShape ? queued : { ...queued, ...(await resolveJobConnection(queued)) };
+    // 넣을 때 적어 둔 판의 사본과 허용 소유자 (#1422). 명세가 없거나 객체를 적은 글로 읽히지 않는 문서는 돌리지 않고, 다시 시도하라는
+    // 안내를 사유로 실패로 끝낸다 — 이 구조를 넣기 전에 대기열에 들어간 작업의 문서가 그렇다 (대기열 항목에 실려 있는 값으로 돌리지 않는다)
+    const { workboardData: queued, attachmentOwnerIds } = storedSpecOf(start.job);
+
+    // 서버 종류 · 주소 · 키는 적어 두지 않는다 — 지금 서버 문서에서 함께 읽어 이 실행 동안만 들고 있는다 (#1411)
+    const workboardData = { ...queued, ...(await resolveJobConnection(queued)) };
 
     const { key, serverType, outputFormat } = resolveServiceKey(workboardData);
     const handler = SERVICE_MAP[key];
@@ -509,9 +517,9 @@ const processImageGeneration = async (job) => {
     }
     console.log(`[dispatch] job ${val(jobId)} → ${val(key)}`);
 
-    // 첨부를 읽을 수 있는 소유자 — 대기열에 넣을 때 정한 범위다 (#1422). 처리기는 파일을 읽기 직전에 이 범위로 다시 확인한다.
-    // 이 변경 전에 대기열에 들어간 작업에는 이 값이 없다 — 그런 작업은 작업 주인의 미디어만 읽는다
-    const attachmentOwners = resolveAttachmentOwners(job.data.attachmentOwnerIds, inputData?.userId);
+    // 첨부를 읽을 수 있는 소유자 — 대기열에 넣을 때 정해 작업 문서에 적어 둔 범위다 (#1422). 처리기는 파일을 읽기 직전에 이 범위로 다시 확인한다.
+    // 명세의 그 값을 대기열 입구와 같은 함수로 읽는다: 가리지 않는 범위('any')는 그대로, 목록은 식별자 꼴인 것만, 하나도 없으면 작업 주인 한 사람
+    const attachmentOwners = resolveAttachmentOwners(attachmentOwnerIds, inputData.userId);
 
     const generationResult = await handler({ workboardData, inputData, job, jobId, signal: aborter.signal, attachmentOwners });
 
@@ -564,6 +572,8 @@ const processImageGeneration = async (job) => {
       images: savedImages,
       videos: savedVideos,
       audios: savedAudios,   // #805
+      // 결과물의 주인 — 완료 기록이 거절되면(그 사이 취소 · 삭제) 완료 처리가 이 값으로 방금 저장한 결과를 거둔다 (#1337 · #1422)
+      userId: inputData.userId,
       usage: generationResult.usage,
       costEstimate: generationResult.costEstimate,
     };
@@ -1405,22 +1415,23 @@ const addImageGenerationJob = async (userId, workboardId, inputData, marker = {}
     if (carriesRetiredReferenceInput(inputData)) throw new RetiredInputError();
 
     // 첨부를 쓸 수 있는 소유자 (#1422). 작업을 만드는 길이 여럿이라(생성 · 재시도 · 파이프라인 · 작업 절차 · 채팅 도구) 각자 확인하고 오지만,
-    // 모두가 지나는 이 자리에서 **대기열에 들어갈 그 입력으로** 한 번 더 확인한다 — 확인을 빠뜨린 길이 생겨도 남의 미디어가 실행되지 않는다.
-    // 호출하는 쪽이 범위를 정해 주지 않으면 작업 주인 한 사람이다. 관리자가 넣는 작업만 가리지 않는다
+    // 모두가 지나는 이 자리에서 **작업으로 만들 그 입력으로** 한 번 더 확인한다 — 확인을 빠뜨린 길이 생겨도 허용 범위 밖의 미디어가 실행되지 않는다.
+    // 호출하는 쪽이 범위를 정해 주지 않으면 작업 주인 한 사람이다. 가리지 않는 범위('any' — 관리자가 넣는 작업)면 이 확인을 하지 않는다
     const attachmentOwners = resolveAttachmentOwners(marker.attachmentOwnerIds, userId);
     if (attachmentOwners !== ANY_OWNER) {
       const unusable = await findUnusableAttachments({ workboard, inputData, ownerIds: attachmentOwners, label: 'enqueue' });
       if (unusable.length > 0) throw new AttachmentRefusedError(unusable);
     }
 
-    // 저장될 값과 견준다 (#1422). 작업 입력은 저장될 때 스키마에 맞춰 꼴이 바뀐다 — 워커는 여기서 넣는 값을, 재시도 · 계속하기는 저장된 값을 읽으므로
-    // 두 값에서 읽히는 첨부가 다르면 위에서 확인한 것과 다른 것이 나중에 실행된다. 꼴마다 규칙을 두지 않고, 실제 스키마로 바꿔 본 값과 견주어
-    // 다르면 받지 않는다. 소유가 아니라 꼴의 문제라 관리자가 넣는 작업도 같다
+    // 스키마로 바꿔 본 값과 견준다 (#1422). 작업 입력은 저장될 때 스키마에 맞춰 꼴이 바뀌고, 워커 · 재시도 · 계속하기는 그 저장된 값을 읽는다.
+    // 꼴마다 규칙을 두지 않고, 받은 값과 실제 스키마로 바꿔 본 값에서 읽히는 첨부가 다르면 받지 않는다 — 스키마가 꼴을 바꾸는 입력
+    // (저장되지 않는 최상위 칸에 적힌 첨부)을 걸러 내는 문이다. 견주는 것은 그 두 값이다: 아래에서 태그 칸을 덮어 저장하고 저장 형식을 지나
+    // 다시 읽어 온 문서는 여기서 만들지 않는다 (attachmentOwnership.findStoredAttachmentMismatch). 소유가 아니라 꼴의 문제라 관리자가 넣는 작업도 같다
     const storedInputData = require('./historyService').storedFormOf(ImageGenerationJob, { userId, workboardId: workboard._id, inputData }).inputData;
     const mismatched = findStoredAttachmentMismatch({ workboard, inputData, storedInputData, label: 'enqueue-shape' });
     if (mismatched.length > 0) throw new AttachmentRefusedError(mismatched);
 
-    // 달 수 있는 태그만 싣는다 (#1428) — 작업 주인 기준이다 (재시도는 누가 누르든 주인). 작업 문서와 대기열에 이 값을 쓰고,
+    // 달 수 있는 태그만 싣는다 (#1428) — 작업 주인 기준이다 (재시도는 누가 누르든 주인). 작업 문서에 이 값을 쓰고,
     // 결과물을 저장할 때 한 번 더 푼다. 받은 입력(inputData)은 고치지 않는다 — 위의 첨부 확인이 받은 값 그대로를 본다
     const usableTags = await usableTagIdsForUserId(userId, inputData.tags, 'enqueue');
     
@@ -1435,30 +1446,18 @@ const addImageGenerationJob = async (userId, workboardId, inputData, marker = {}
       inputData,
       // 입력의 태그 칸만 풀어 낸 값으로 덮는다 (#1428)
       'inputData.tags': usableTags,
+      // 워커가 읽을 판의 사본 — 워크플로 본문과, 그 밖의 것(입력 칸 정의 · 출력 종류 · 서버의 식별자)을 적은 실행 명세다 (#1422).
+      // 허용 소유자도 명세에 적는다: 워커가 첨부 파일을 읽기 직전에 이 범위로 다시 확인한다. 입력(inputData)과 따로 둔다 — 입력은 사용자가 보낸 것이다
       workflowData: workboard.workflowData,
+      runSpec: writeRunSpec(workboard, attachmentOwners),
       queueJobId: jobId.toString(),
       ...(marker.sequenceRunId ? { sequenceRunId: marker.sequenceRunId } : {})
     }, { outputFormat: workboard.outputFormat, workboardName: workboard.name });
     
     try {
+    // 대기열에는 작업의 식별자만 싣는다 (#1422) — 실행할 것은 워커가 위에서 저장한 작업 문서에서 읽는다
     await imageGenerationQueue.add('generateImage', {
-      jobId: job._id.toString(),
-      workboardData: {
-        serverType: workboard.serverId?.serverType,
-        outputFormat: workboard.outputFormat,
-        // 서버 주소 · 키 · 제한 시간은 넣지 않는다 — 실행하는 쪽이 식별자로 그 자리에서 읽는다 (#1411, jobConnection).
-        // serverType 은 대기열을 들여다볼 때 알아보기 위한 것이고, 실행은 그때 읽은 서버 문서의 종류로 한다
-        serverId: workboard.serverId?._id ? String(workboard.serverId._id) : undefined,
-        workflowData: workboard.workflowData,
-        additionalInputFields: workboard.additionalInputFields
-      },
-      inputData: {
-        ...inputData,
-        userId,
-        tags: usableTags
-      },
-      // 워커가 첨부 파일을 읽기 직전에 이 범위로 다시 확인한다 (#1422). 입력(inputData)과 따로 둔다 — 입력은 사용자가 보낸 것이다
-      attachmentOwnerIds: attachmentOwners
+      jobId: job._id.toString()
     }, {
       priority: inputData.priority || 0,
       jobId: job.queueJobId

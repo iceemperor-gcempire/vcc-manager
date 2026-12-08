@@ -67,6 +67,10 @@ const imageGenerationJobSchema = new mongoose.Schema({
     type: String,
     required: false
   },
+  // 실행 명세 (#1422) — 대기열에 넣을 때 적어 두는 JSON 글: 넣을 때의 판의 입력 칸 정의 · 출력 종류 · 서버의 식별자,
+  // 그리고 첨부를 읽을 수 있는 소유자 범위. 대기열 항목의 데이터는 작업의 식별자 하나이고, 워커가 이 칸을 읽는다.
+  // 적는 함수와 읽는 함수는 services/jobRun 에 있다 (백업 · 복원은 문서를 통째로 다룬다). 응답으로 나갈 꼴에는 싣지 않는다 (아래 toJSON)
+  runSpec: String,
   comfyJobId: String,
   // Bull 큐 잡 ID — 취소 시 큐에서 제거하기 위해 보존 (#521)
   queueJobId: String,
@@ -137,9 +141,12 @@ const imageGenerationJobSchema = new mongoose.Schema({
   // 입력을 채워 만든 워크플로(`resolvedWorkflowData`)는 작업 상세 화면이 작업 주인에게 보여 주는 값이라 싣는다.
   // 판의 워크플로에 입력을 채운 것이라, 그 칸을 읽는 사람은 판의 워크플로를 읽는다 — 여기서 빼는 것은 만들 때마다 적어 두는 사본이다.
   // 그 칸에 적는 자리와 때는 jobStoredWorkflow.test.js 가 고정한다 (자리는 표로, 때는 워커의 처리기를 돌려서)
+  // 실행 명세(`runSpec`)도 같은 식으로 뺀다 (#1422) — 판의 입력 칸 정의의 사본과 첨부의 허용 소유자가 들어 있다. 실행할 때 워커가 읽는
+  // 값이고, 화면과 MCP 서버의 소스에는 그 칸의 이름이 없다 (jobRun.test.js)
   toJSON: {
     transform(doc, ret) {
       delete ret.workflowData;
+      delete ret.runSpec;
       return ret;
     },
   },
@@ -219,7 +226,7 @@ imageGenerationJobSchema.statics.STATUS_FROM = STATUS_FROM;
 
 /**
  * @deprecated 상태를 바꾸는 데 쓰지 않는다 — 읽고-고치고-저장이라 다른 쪽이 쓴 상태를 덮어쓴다 (#1328).
- * 상태 전이는 `transitionStatus` 로 한다. `jobStatusWriters.test.js` 가 호출처가 생기면 실패한다.
+ * 상태 전이는 `transitionStatus` 로 한다. 이 메서드를 이름 그대로 적어 부르는 호출이 소스에 생기면 `jobStatusAtomic.test.js` 가 실패한다.
  */
 imageGenerationJobSchema.methods.updateStatus = function(status, data = {}) {
   // cancelled 는 종결 상태 — worker 의 active/completed/failed 이벤트가 덮어쓰지 않음 (#521)

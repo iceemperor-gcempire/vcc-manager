@@ -268,7 +268,7 @@ router.post('/:id/retry', requireAuth, async (req, res) => {
     // 무음 영상 + "소리도 참조" 조합의 재시도는 반드시 같은 이유로 죽는다 — 여기서 사유를 알린다 (#859)
     const retryWb = await Workboard.findById(job.workboardId).lean();
     // 재시도가 쓸 수 있는 첨부는 작업 주인 한 사람의 것이다 (#959) — 누가 누르든(관리자 포함) 넓히지 않는다.
-    // 아래 확인 · 첨부의 내용을 읽는 사전 검사 · 대기열이 같은 값을 쓴다 (#1422)
+    // 아래 확인 · 첨부의 내용을 읽는 사전 검사 · 대기열에 넣는 자리가 같은 값을 쓴다 (#1422)
     const retryOwners = [job.userId];
     if (retryWb) {
       // 저장된 입력이 재시도로 검증을 비켜가지 않게
