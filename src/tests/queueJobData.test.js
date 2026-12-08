@@ -1,11 +1,14 @@
 /**
  * 대기열에 넣는 작업 데이터 (#1411 · #1422) — 실제 queueService 코드를 돌린다. 이 파일 맨 위에 jest.mock 으로 적은 모듈(대기열 · Redis ·
- * 판과 서버의 조회 · 모델 서버를 부르는 함수)은 흉내다.
+ * 판 · 서버 · 사용자의 조회 · 모델 서버를 부르는 함수)은 흉내다.
  *
  * - 넣을 때: 대기열 항목에는 작업의 식별자 하나만 싣는다. 실행할 것은 작업 문서에 적어 둔다 — 서버는 식별자만 적고,
  *   주소 · 키 · 제한 시간은 문서에도 적지 않는다
  * - 실행할 때: 시작을 승인받으며 돌려받은 작업 문서에서 입력과 실행 명세를 읽고, 거기 적힌 식별자로 서버 문서를 읽어
  *   주소와 키를 같은 문서에서 함께 가져다 쓴다. 대기열 항목에 실려 온 다른 값은 읽지 않는다
+ * - 그 사이에 워커는 꺼낸 작업을 판정한다 (#1452 — 작업 주인이 지금 그 판을 실행할 수 있는가). 이 파일의 견본은 "넣은 뒤 달라진 것이 없다"다:
+ *   켜져 있고 승인된 주인이 판의 접근 그룹에 들고, 판은 넣을 때의 서버에 연결돼 있다 (setup/queueRecheckDoubles). 판정에 막히는 경우는
+ *   queueRecheckOnStart.test.js 가 본다
  *
  * 작업 모델도 jest.mock 으로 바꿔 끼운다 — 실제 스키마에 저장소만 흉내 낸 것이다 (setup/storedJobs): 입구가 만든 문서가 저장 형식을 지나
  * 워커에게 간다.
@@ -22,14 +25,17 @@ jest.mock('bull', () => jest.fn(() => mockQueue));
 jest.mock('redis', () => ({ createClient: () => ({ connect: async () => {}, on: () => {} }) }));
 jest.mock('../models/Workboard', () => ({ findById: jest.fn() }));
 jest.mock('../models/Server', () => ({ findById: jest.fn() }));
+jest.mock('../models/User', () => ({ findById: jest.fn() }));
 jest.mock('../models/ImageGenerationJob', () => jest.requireActual('./setup/storedJobs').storedJobModel());
 jest.mock('../services/geminiService', () => ({ generateImage: jest.fn() }));
 
 const Workboard = require('../models/Workboard');
 const Server = require('../models/Server');
+const User = require('../models/User');
 const geminiService = require('../services/geminiService');
 const ImageGenerationJob = require('../models/ImageGenerationJob');
 const { DEFAULT_USER: USER } = require('./setup/storedJobs');
+const { boardReads, ownerReads, ownerRow, RECHECK_GROUP } = require('./setup/queueRecheckDoubles');
 const { RetiredInputError, RETIRED_REFERENCE_INPUT_GUIDE } = require('../services/attachmentOwnership');
 const { RunRecordMissingError, RUN_RECORD_MISSING } = require('../services/jobRun');
 const { encryptSecret } = require('../utils/secretCrypto');
@@ -72,6 +78,10 @@ beforeEach(() => {
   ImageGenerationJob.resetStore();
   geminiService.generateImage.mockReset();
   Server.findById.mockReset();
+  // 워커가 꺼낸 작업을 판정할 때 읽는 주인과 판 (#1452) — 넣은 뒤 달라진 것이 없는 견본이다. 사례가 판을 따로 놓으면 그 판이 읽힌다
+  User.findById.mockReset().mockImplementation(ownerReads((id) => ownerRow(id)));
+  Workboard.findById.mockReset();
+  readsBoard(workboardDoc());
   jest.spyOn(console, 'log').mockImplementation(() => {});
   jest.spyOn(console, 'warn').mockImplementation(() => {});
   jest.spyOn(console, 'error').mockImplementation(() => {});
@@ -81,6 +91,7 @@ afterEach(() => jest.restoreAllMocks());
 const workboardDoc = (over = {}) => ({
   _id: BOARD_ID,
   isActive: true,
+  allowedGroupIds: [RECHECK_GROUP],
   workflowData: '{}',
   outputFormat: 'image',
   // 판에 복사돼 있는 주소는 옛 값이다 — 서버 문서의 주소가 기준이다
@@ -90,10 +101,12 @@ const workboardDoc = (over = {}) => ({
   incrementUsage: jest.fn(async () => {}),
   ...over,
 });
+/** 지금의 판을 놓는다 — 대기열 입구(통째로)와 워커의 판정(고른 칸만)이 이 판을 읽는다 */
+const readsBoard = (doc) => Workboard.findById.mockImplementation(boardReads(() => doc));
 
 describe('넣을 때 — 대기열에는 작업의 식별자만 싣는다', () => {
   test('대기열 항목의 데이터는 작업의 식별자 하나다', async () => {
-    Workboard.findById.mockReturnValue({ populate: async () => workboardDoc() });
+    readsBoard(workboardDoc());
     const job = await queueService.addImageGenerationJob(USER, BOARD_ID, { prompt: 'p' });
 
     expect(mockQueue.added).toHaveLength(1);
@@ -104,7 +117,7 @@ describe('넣을 때 — 대기열에는 작업의 식별자만 싣는다', () =
 
   test('실행할 것은 작업 문서에 적는다 — 서버는 식별자만, 주소 · 키 · 제한 시간은 문서에도 없다', async () => {
     const field = { name: 'steps', label: '스텝', type: 'number', formatString: '{{##steps##}}', defaultValue: 20 };
-    Workboard.findById.mockReturnValue({ populate: async () => workboardDoc({ workflowData: '{"1":{}}', additionalInputFields: [field] }) });
+    readsBoard(workboardDoc({ workflowData: '{"1":{}}', additionalInputFields: [field] }));
     const job = await queueService.addImageGenerationJob(USER, BOARD_ID, { prompt: 'p' });
 
     const stored = storedOf(job._id);
@@ -130,14 +143,14 @@ describe('넣을 때 — 대기열에는 작업의 식별자만 싣는다', () =
     ['서버가 꺼진 작업판', { serverId: { _id: SERVER_ID, serverType: 'Gemini', isActive: false } }, '작업판의 서버가 비활성'],
     ['꺼진 작업판', { isActive: false }, '작업판이 비활성'],
   ])('%s 은 대기열에 넣지 않는다 — 작업 문서도 만들지 않는다', async (_name, over, message) => {
-    Workboard.findById.mockReturnValue({ populate: async () => workboardDoc(over) });
+    readsBoard(workboardDoc(over));
     await expect(queueService.addImageGenerationJob(USER, BOARD_ID, { prompt: 'p' })).rejects.toThrow(message);
     expect(mockQueue.added).toHaveLength(0);
     expect(ImageGenerationJob.created).toHaveLength(0);
   });
 
   test('없는 작업판 · 식별자 꼴이 아닌 값도 넣지 않는다', async () => {
-    Workboard.findById.mockReturnValue({ populate: async () => null });
+    readsBoard(null);
     await expect(queueService.addImageGenerationJob(USER, BOARD_ID, { prompt: 'p' })).rejects.toThrow('작업판이 삭제됨');
     Workboard.findById.mockClear();
     await expect(queueService.addImageGenerationJob(USER, { $ne: null }, { prompt: 'p' })).rejects.toThrow('작업판이 삭제됨');
@@ -152,7 +165,7 @@ describe('실행할 때 — 작업 문서에서 읽고, 서버는 그 자리에�
   const STOP = new Error('여기까지만 본다');
 
   test('넣은 작업을 워커가 돌린다 — 주소와 키를 지금의 서버 문서에서 함께 읽어 넘긴다', async () => {
-    Workboard.findById.mockReturnValue({ populate: async () => workboardDoc() });
+    readsBoard(workboardDoc());
     const job = await queueService.addImageGenerationJob(USER, BOARD_ID, { prompt: '넣은 프롬프트' });
     serverNow({ serverType: 'Gemini', serverUrl: `${NOW_URL}/`, configuration: { apiKey: encryptSecret(SECRET), timeout: 4321 } });
     geminiService.generateImage.mockRejectedValue(STOP);
@@ -180,7 +193,9 @@ describe('실행할 때 — 작업 문서에서 읽고, 서버는 그 자리에�
     expect(geminiService.generateImage.mock.calls[0].slice(0, 3)).toEqual([NOW_URL, SECRET, '문서의 프롬프트']);
   });
 
-  test('서버가 지워졌으면 생성을 시작하지 않고 실패한다 — 문구에 식별자를 싣지 않는다', async () => {
+  // 넣은 뒤에 지워진 서버는 꺼낸 작업의 판정에서 먼저 멈춘다 (#1452 — queueRecheckOnStart.test.js). 여기서 보는 것은 그 판정을 지난 뒤다:
+  // 판정이 읽을 때는 있던 서버 문서가 연결을 읽을 때 없다
+  test('판정을 지난 뒤 서버 문서를 읽지 못하면(그 사이에 지워졌다) 생성을 시작하지 않고 실패한다 — 문구에 식별자를 싣지 않는다', async () => {
     serverNow(null);
     const run = work(ImageGenerationJob.put());
     await expect(run).rejects.toThrow('작업판에 연결된 서버를 찾을 수 없습니다');

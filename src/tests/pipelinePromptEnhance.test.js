@@ -6,6 +6,10 @@
  *   (3) 빈 결과면 원래 프롬프트로 대신하는지 (#1204)
  *   (4) 텍스트 판 접근을 실행 직전에 다시 보는지 (#802)
  *   (5) 요청·이미지가 없으면 멈추고, 이미지만 있으면 고정 요청을 보내는지
+ *
+ * 단계 판과 늘려 쓰기 판의 판정은 실제 판정 파일(services/workboardUse)이 저장된 실행 주인을 읽어서 한다 (#1452) — 사용자 대역은
+ * 판정 파일의 읽기(`.select(…)`)를 받는다. 단계 사이 · 단계 판정과 늘려 쓰기 판정 사이에 사정이 바뀌는 경우는
+ * runRecheckBetweenSteps.test.js 가 본다.
  */
 jest.mock('bull', () => jest.fn());
 jest.mock('../models/PipelineRun', () => ({ findById: jest.fn() }));
@@ -50,6 +54,9 @@ jest.mock('../middleware/auth', () => {
   return {
     userHasWorkboardAccess: actual.userHasWorkboardAccess,
     userHasSequenceAccess: actual.userHasSequenceAccess,
+    // 단계 직전의 판정이 쓰는 둘 (#1452) — 계정이 지금 요청을 낼 수 있는지, 실행자가 파이프라인의 프로젝트를 읽을 수 있는지
+    userHasProjectAccess: actual.userHasProjectAccess,
+    accountCanAct: actual.accountCanAct,
   };
 });
 
@@ -71,9 +78,12 @@ const { IMAGE_ONLY_REQUEST } = require('../utils/promptEnhance');
 const WB_TEXT = 'a'.repeat(24);
 const WB_IMAGE = 'b'.repeat(24);
 const DOC_SP = 'c'.repeat(24);
-const runner = { _id: 'u1', groupIds: ['g1'] };
+// 판정 파일은 켜져 있고 승인된 계정만 주인으로 읽는다 (#1452)
+const runner = { _id: 'u1', groupIds: ['g1'], isActive: true, approvalStatus: 'approved' };
 
 const lean = (value) => ({ lean: async () => value });
+// 사용자 조회 — 판정 파일은 `.select(…)` 로 읽는다 (작업 절차의 머리는 `.lean()`)
+const userQuery = (user) => ({ lean: async () => user, select: () => Promise.resolve(user) });
 
 function workboardDoc(id, overrides = {}) {
   const base = id === WB_TEXT
@@ -124,7 +134,7 @@ beforeEach(() => {
   jest.clearAllMocks();
   consoleSpies = ['log', 'warn', 'error'].map((m) => jest.spyOn(console, m).mockImplementation(() => {}));
   mockWorkboards({ [WB_TEXT]: workboardDoc(WB_TEXT), [WB_IMAGE]: workboardDoc(WB_IMAGE) });
-  User.findById.mockReturnValue(lean(runner));
+  User.findById.mockImplementation(() => userQuery(runner));
   Project.findById.mockReturnValue(lean(null));
   ConversationJob.create.mockImplementation(async (doc) => ({ ...doc, _id: 'conv1', messages: [...doc.messages], save: jest.fn() }));
   openAIChatService.complete.mockResolvedValue({ content: '생성된 프롬프트', usage: {} });
@@ -352,7 +362,7 @@ describe('글 모델을 부르기 전의 실행 판정 (#1431)', () => {
   });
 
   test('글 단계 — 실행자가 관리자여도 꺼진 판은 실행하지 않는다', async () => {
-    User.findById.mockReturnValue(lean({ _id: 'u1', isAdmin: true, groupIds: [] }));
+    User.findById.mockImplementation(() => userQuery({ _id: 'u1', isAdmin: true, groupIds: [], isActive: true, approvalStatus: 'approved' }));
     mockWorkboards({ [WB_TEXT]: workboardDoc(WB_TEXT, { isActive: false, allowedGroupIds: [] }) });
     const run = pipelineRun([{ workboardId: WB_TEXT }]);
     await runPipeline(run, [{ workboardId: WB_TEXT }]);
@@ -412,7 +422,7 @@ describe('글 모델을 부르기 전의 실행 판정 (#1431)', () => {
   });
 
   test('이미지 단계 — 실행자가 관리자여도 서버가 꺼진 판은 실행하지 않는다', async () => {
-    User.findById.mockReturnValue(lean({ _id: 'u1', isAdmin: true, groupIds: [] }));
+    User.findById.mockImplementation(() => userQuery({ _id: 'u1', isAdmin: true, groupIds: [], isActive: true, approvalStatus: 'approved' }));
     mockWorkboards({ [WB_IMAGE]: workboardDoc(WB_IMAGE, { allowedGroupIds: [], serverId: imageServer({ isActive: false }) }) });
     const run = pipelineRun([{ workboardId: WB_IMAGE }]);
     await runPipeline(run, [{ workboardId: WB_IMAGE, inputs: { prompt: '고양이' } }]);
@@ -433,7 +443,7 @@ describe('글 모델을 부르기 전의 실행 판정 (#1431)', () => {
   });
 
   test('실행자를 찾을 수 없으면 판을 읽지 않고 멈춘다', async () => {
-    User.findById.mockReturnValue(lean(null));
+    User.findById.mockImplementation(() => userQuery(null));
     const run = pipelineRun([{ workboardId: WB_IMAGE }]);
     await runPipeline(run, [{ workboardId: WB_IMAGE }]);
 

@@ -13,7 +13,11 @@ jest.mock('../middleware/auth', () => ({
   requireAuth: (req, res, next) => { req.user = mockCurrentUser; next(); },
   userHasWorkboardAccess: () => true,
   userHasProjectAccess: () => true,
+  // 재시도는 작업 주인을 지금 읽어 판정한다 (#1452) — 계정 상태를 묻는 함수는 실물을 쓴다
+  accountCanAct: jest.requireActual('../middleware/auth').accountCanAct,
 }));
+// 재시도의 판정이 읽는 작업 주인 (#1452). 연결 없는 실제 모델로 읽으면 기한까지 기다린다
+jest.mock('../models/User', () => ({ findById: jest.fn() }));
 jest.mock('../services/queueService', () => ({
   addImageGenerationJob: jest.fn(async () => ({ _id: 'job-new', status: 'pending', progress: 0, createdAt: new Date() })),
   getQueueStats: jest.fn(),
@@ -42,6 +46,7 @@ jest.mock('../models/mediaModels', () => {
 });
 
 const Workboard = require('../models/Workboard');
+const User = require('../models/User');
 const ServerLoraCache = require('../models/ServerLoraCache');
 const ImageGenerationJob = require('../models/ImageGenerationJob');
 const { addImageGenerationJob } = require('../services/queueService');
@@ -63,6 +68,10 @@ const wbQuery = (doc) => ({
   lean: async () => doc,
   then: (resolve, reject) => Promise.resolve(doc).then(resolve, reject),
 });
+// 재시도의 판정이 지금 읽는 작업 주인 (#1452) — 켜져 있고 승인된 계정이다. 접근 그룹은 위의 접근 대역이 늘 통과시킨다
+const ownerQuery = (id) => ({
+  select: async () => ({ _id: id, isAdmin: false, groupIds: [], isActive: true, approvalStatus: 'approved' }),
+});
 const LORAS = [
   'style\\ZImage\\AnimeLora3.safetensors',
   'style\\openmoss\\MOSS-Image-Anime-LoRA-ComfyUI.safetensors',
@@ -83,6 +92,7 @@ beforeEach(() => {
   logSpy = jest.spyOn(console, 'log').mockImplementation(() => {});
   mockCurrentUser = { _id: 'user-1', isAdmin: false };
   Workboard.findById.mockImplementation(() => wbQuery(wb));
+  User.findById.mockImplementation(ownerQuery);
   ServerLoraCache.findOne.mockReturnValue({
     select: () => ({ lean: async () => ({ loraModels: LORAS.map((filename) => ({ filename })) }) }),
   });

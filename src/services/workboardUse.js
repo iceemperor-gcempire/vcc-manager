@@ -29,12 +29,18 @@
 // DB 에 직접 써 넣은 꼴(불리언도 `null` 도 아닌 활성 칸 · 식별자가 아닌 서버 칸 등). 그런 꼴이 저장돼 있다면 lean 으로 읽을 때와
 // 문서로 읽을 때의 판정이 다를 수 있다 (문서로 읽으면 Mongoose 가 스키마의 꼴로 바꿔 준다)
 //
-// 사용자는 `{ _id, isAdmin, groupIds }` 만 있으면 된다 (문서든 lean 이든). 그래서 나중에 다시 확인해야 하는 자리
-// (대기열에서 꺼낸 뒤 · 재시도)가 그때의 사용자를 읽어 같은 함수를 부를 수 있다.
+// 사용자는 `{ _id, isAdmin, groupIds }` 만 있으면 된다 (문서든 lean 이든).
+//
+// **요청 밖의 판정 (#1452).** 요청에서는 인증이 요청마다 계정을 읽어 `req.user` 를 만든다. 요청이 없는 자리 — 대기열에서 꺼낸 작업 ·
+// 도는 실행의 단계 — 와, 저장된 주인의 이름으로 새 작업을 만드는 재시도에는 그 값이 없다. 그런 자리는 사용자 값을 넘기지 않고
+// **저장된 주인의 식별자**를 넘긴다 (loadWorkboardForOwner): 이 파일이 그 주인을 부를 때마다 지금 읽어 판정한다. 앞서 읽어 둔
+// 사용자 값으로 판정할 길을 두지 않는다 — 판정한 뒤에 그룹에서 빠진 사람이 옛 값으로 통과하지 않는다. 지금 요청을 낼 수 없는 계정
+// (없다 · 꺼져 있다 · 승인되지 않았다)은 주인으로 읽히지 않는다.
 
 const mongoose = require('mongoose');
 const Workboard = require('../models/Workboard');
-const { userHasWorkboardAccess, buildWorkboardAccessFilter } = require('../middleware/auth');
+const User = require('../models/User');
+const { userHasWorkboardAccess, buildWorkboardAccessFilter, accountCanAct } = require('../middleware/auth');
 
 // 쓰임마다 보는 것. 보는 순서는 어느 쓰임이든 같다: 있음 → 접근 → 활성 → 서버.
 // 접근을 활성보다 먼저 본다 — 접근할 수 없는 사람에게 그 판이 켜져 있는지를 알려 주지 않는다.
@@ -258,6 +264,36 @@ async function loadWorkboards(user, ids, use, options) {
   };
 }
 
+// 저장된 주인을 지금 읽는다 — 판정에 쓰는 세 칸만 든 값으로 돌려준다. 문서로 읽는다 (lean 이 아니다): 계정 상태 칸이 없는
+// 옛 문서에는 스키마의 기본값이 채워져, 요청의 인증이 읽는 값과 같아진다. 지금 요청을 낼 수 없는 계정은 주인이 아니다
+async function ownerNow(ownerId) {
+  if (!ownerId) return null;
+  const user = await User.findById(ownerId).select('_id isAdmin groupIds isActive approvalStatus');
+  if (!accountCanAct(user)) return null;
+  return { _id: user._id, isAdmin: !!user.isAdmin, groupIds: [...(user.groupIds || [])] };
+}
+
+/**
+ * 저장된 주인의 이름으로 쓰는 자리의 판정 (#1452) — 재시도 · 대기열에서 꺼낸 작업 · 도는 실행의 단계.
+ * 사용자 값을 받지 않는다: 주인의 식별자를 받아 **부를 때마다** 그 주인을 읽고, loadWorkboard 와 같은 판정을 한다.
+ * @param {*} ownerId 저장된 문서의 주인 칸 (작업 · 실행 기록의 `userId`)
+ * @param {*} id 작업판 식별자
+ * @param {'reference'|'open'|'run'} use
+ * @param {ReadOptions & { onServer?: * }} [options]
+ * @returns {Promise<{ workboard: Object|null, block: string|null, owner: { _id, isAdmin: boolean, groupIds: Array }|null }>}
+ *   owner 는 판정에 쓴 바로 그 값이다 — 같은 자리에서 주인의 다른 범위(프로젝트 · 작업 절차 · 문서)를 볼 때 이 값을 쓴다.
+ *   지금 요청을 낼 수 없는 계정이면 owner 는 null 이고, 판을 읽지 않고 `no_access` 로 답한다
+ */
+async function loadWorkboardForOwner(ownerId, id, use, options) {
+  // 쓰임과 읽기 옵션은 주인을 읽기 전에 본다 — 틀린 호출은 주인이 없는 자리에서도 드러난다
+  ruleOf(use);
+  checkedOptions(options);
+  const owner = await ownerNow(ownerId);
+  if (!owner) return { workboard: null, block: 'no_access', owner: null };
+  const judged = await loadWorkboard(owner, id, use, options);
+  return { workboard: judged.workboard, block: judged.block, owner };
+}
+
 /**
  * 대기열에 넣기 직전 — 판과 서버의 상태만 본다 (실행의 상태 부분). 여기에는 사용자 문서가 없어 접근 그룹은 보지 않는다:
  * 접근 판정은 넣는 쪽의 일이다. 서버 문서를 통째로 붙여 돌려준다. 넣는 쪽은 돌려받은 문서의 `_id` 를 작업에 적는다.
@@ -347,6 +383,7 @@ function describeBlock(block) {
 module.exports = {
   loadWorkboard,
   loadWorkboards,
+  loadWorkboardForOwner,
   loadWorkboardForQueue,
   wasJudgedRunnable,
   openableWorkboardFilter,

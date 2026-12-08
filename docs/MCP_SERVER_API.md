@@ -188,7 +188,7 @@ VCC Manager MCP 서버가 제공하는 도구(Tool) 목록과 파라미터 명�
 | `completedAt` | 완료 시간 |
 | `resultImages[]` | 완료 시 생성된 이미지 목록 (`id`, `filename`, `size`) |
 | `resultVideos[]` | 완료 시 생성된 비디오 목록 (`id`, `filename`, `size`) |
-| `error` | 실패 시 에러 메시지 |
+| `error` | 실패 시 사유 — `message` 와 `code`. 대기하는 동안 작업판을 쓸 수 없게 되어 실행하지 않은 작업은 `code` 가 `WORKBOARD_UNUSABLE` 이다 |
 
 ---
 

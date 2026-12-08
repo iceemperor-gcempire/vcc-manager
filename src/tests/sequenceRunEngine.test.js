@@ -7,6 +7,10 @@
  *   (3) 작업 절차 접근과 작업판 접근을 각각 다시 보고
  *   (4) 실행을 만든 뒤 정의가 바뀌면 섞어 돌리지 않는지
  * 를 검증한다.
+ *
+ * 단계 직전의 판정은 실제 판정 파일(services/workboardUse)이 저장된 실행 주인을 읽어서 한다 (#1452) — 그래서 사용자 대역은
+ * 머리의 읽기(`.lean()`)와 판정 파일의 읽기(`.select(…)`)를 둘 다 받고, 작업 절차 대역은 머리의 읽기(문서)와 단계 직전의 읽기
+ * (`.select(…).lean()`)를 둘 다 받는다. 단계 사이에 사정이 바뀌는 경우는 runRecheckBetweenSteps.test.js 가 본다.
  */
 jest.mock('bull', () => jest.fn());
 jest.mock('../models/PipelineRun', () => ({ findById: jest.fn() }));
@@ -51,6 +55,9 @@ jest.mock('../middleware/auth', () => {
   return {
     userHasWorkboardAccess: actual.userHasWorkboardAccess,
     userHasSequenceAccess: actual.userHasSequenceAccess,
+    // 단계 직전의 판정이 쓰는 둘 (#1452) — 계정이 지금 요청을 낼 수 있는지, 실행자가 파이프라인의 프로젝트를 읽을 수 있는지
+    userHasProjectAccess: actual.userHasProjectAccess,
+    accountCanAct: actual.accountCanAct,
   };
 });
 
@@ -71,9 +78,20 @@ const { processSequenceRun, processPipelineRun } = require('../services/pipeline
 const WB_TEXT = 'a'.repeat(24);
 const WB_IMAGE = 'b'.repeat(24);
 const DOC_SP = 'c'.repeat(24);
-const runner = { _id: 'u1', groupIds: ['g1'] };
+// 판정 파일은 켜져 있고 승인된 계정만 주인으로 읽는다 (#1452)
+const runner = { _id: 'u1', groupIds: ['g1'], isActive: true, approvalStatus: 'approved' };
+// 단계 실행이 받는 실행자 — 판정 파일이 그 단계에서 읽어 돌려준 세 칸이다
+const stepRunner = { _id: 'u1', isAdmin: false, groupIds: ['g1'] };
 
 const lean = (value) => ({ lean: async () => value });
+// 사용자 조회 — 머리는 `.lean()` 으로, 판정 파일은 `.select(…)` 로 읽는다
+const userQuery = (user) => ({ lean: async () => user, select: () => Promise.resolve(user) });
+// 작업 절차 조회 — 머리는 문서로, 단계 직전에는 `.select(…).lean()` 으로 읽는다
+const sequenceQuery = (doc) => ({
+  then: (resolve, reject) => Promise.resolve(doc).then(resolve, reject),
+  select: () => lean(doc),
+});
+const mockSequence = (doc) => Sequence.findById.mockImplementation(() => sequenceQuery(doc));
 
 function workboardDoc(id, overrides = {}) {
   const base = id === WB_TEXT
@@ -124,7 +142,7 @@ beforeEach(() => {
   jest.clearAllMocks();
   consoleSpies = ['log', 'warn', 'error'].map((m) => jest.spyOn(console, m).mockImplementation(() => {}));
   mockWorkboards({ [WB_TEXT]: workboardDoc(WB_TEXT), [WB_IMAGE]: workboardDoc(WB_IMAGE) });
-  User.findById.mockReturnValue(lean(runner));
+  User.findById.mockImplementation(() => userQuery(runner));
   Project.findById.mockReturnValue(lean(null));
   ConversationJob.create.mockImplementation(async (doc) => ({ ...doc, _id: 'conv1', messages: [...doc.messages], save: jest.fn() }));
   openAIChatService.complete.mockResolvedValue({ content: '생성된 프롬프트', usage: {} });
@@ -143,7 +161,7 @@ describe('processSequenceRun', () => {
     jest.useFakeTimers();
     const run = fakeRun();
     SequenceRun.findById.mockResolvedValue(run);
-    Sequence.findById.mockResolvedValue(definition());
+    mockSequence(definition());
 
     const done = processSequenceRun({ data: { runId: 'run1', fromStep: 0 } });
     await jest.advanceTimersByTimeAsync(3000); // 이미지 단계 폴링 간격
@@ -152,7 +170,8 @@ describe('processSequenceRun', () => {
     expect(run.status).toBe('completed');
     expect(run.steps.map((s) => s.status)).toEqual(['completed', 'completed']);
 
-    expect(createSequenceDocSource).toHaveBeenCalledWith({ viewer: runner });
+    // 문서 출처는 단계마다, 그 단계에서 읽은 실행자 값으로 새로 만든다 (#1452)
+    expect(createSequenceDocSource.mock.calls).toEqual([[{ viewer: stepRunner }], [{ viewer: stepRunner }]]);
     expect(createProjectDocSource).not.toHaveBeenCalled();
     const source = createSequenceDocSource.mock.results[0].value;
     expect(source.loadSystemPrompt).toHaveBeenCalledWith(expect.objectContaining({ docId: DOC_SP }));
@@ -177,7 +196,7 @@ describe('processSequenceRun', () => {
   ])('실행 시점에 작업 절차 접근이 없으면(%s) 단계를 시작하지 않는다', async (_, change) => {
     const run = fakeRun();
     SequenceRun.findById.mockResolvedValue(run);
-    Sequence.findById.mockResolvedValue(definition(change));
+    mockSequence(definition(change));
 
     await processSequenceRun({ data: { runId: 'run1' } });
 
@@ -191,7 +210,7 @@ describe('processSequenceRun', () => {
     mockWorkboards({ [WB_TEXT]: workboardDoc(WB_TEXT, { allowedGroupIds: ['g-other'] }), [WB_IMAGE]: workboardDoc(WB_IMAGE) });
     const run = fakeRun();
     SequenceRun.findById.mockResolvedValue(run);
-    Sequence.findById.mockResolvedValue(definition());
+    mockSequence(definition());
 
     await processSequenceRun({ data: { runId: 'run1' } });
 
@@ -205,7 +224,7 @@ describe('processSequenceRun', () => {
   test('실행을 만든 뒤 단계 작업판이 바뀌었으면 섞어 돌리지 않고 멈춘다', async () => {
     const run = fakeRun();
     SequenceRun.findById.mockResolvedValue(run);
-    Sequence.findById.mockResolvedValue(definition({ steps: [{ workboardId: WB_IMAGE }, { workboardId: WB_IMAGE }] }));
+    mockSequence(definition({ steps: [{ workboardId: WB_IMAGE }, { workboardId: WB_IMAGE }] }));
 
     await processSequenceRun({ data: { runId: 'run1' } });
 
@@ -224,7 +243,7 @@ describe('processSequenceRun', () => {
       ],
     });
     SequenceRun.findById.mockResolvedValue(run);
-    Sequence.findById.mockResolvedValue(definition({ steps: [{ workboardId: WB_TEXT }] }));
+    mockSequence(definition({ steps: [{ workboardId: WB_TEXT }] }));
 
     await processSequenceRun({ data: { runId: 'run1', fromStep: 1 } });
 
@@ -236,7 +255,7 @@ describe('processSequenceRun', () => {
     findUnusableAttachments.mockResolvedValueOnce([{ label: '시작 이미지' }]);
     const run = fakeRun();
     SequenceRun.findById.mockResolvedValue(run);
-    Sequence.findById.mockResolvedValue(definition());
+    mockSequence(definition());
 
     await processSequenceRun({ data: { runId: 'run1' } });
 
@@ -255,7 +274,7 @@ describe('processSequenceRun', () => {
     SequenceRun.findById.mockResolvedValue(run);
     const def = definition();
     def.steps[1].inputs = { seed: 7, length: '362' }; // 선택지가 줄기 전에 저장한 값
-    Sequence.findById.mockResolvedValue(def);
+    mockSequence(def);
 
     await processSequenceRun({ data: { runId: 'run1' } });
 
@@ -266,10 +285,10 @@ describe('processSequenceRun', () => {
   test('admin 실행자는 첨부 검증을 건너뛴다', async () => {
     jest.useFakeTimers();
     const { findUnusableAttachments } = require('../services/attachmentOwnership');
-    User.findById.mockReturnValue(lean({ _id: 'u1', isAdmin: true, groupIds: [] }));
+    User.findById.mockImplementation(() => userQuery({ _id: 'u1', isAdmin: true, groupIds: [], isActive: true, approvalStatus: 'approved' }));
     const run = fakeRun();
     SequenceRun.findById.mockResolvedValue(run);
-    Sequence.findById.mockResolvedValue(definition());
+    mockSequence(definition());
 
     const done = processSequenceRun({ data: { runId: 'run1' } });
     await jest.advanceTimersByTimeAsync(3000);
@@ -292,7 +311,7 @@ describe('processSequenceRun', () => {
     });
     const run = fakeRun({ initialPrompt: '', runInputs: { st1: { prompt: '실행자 입력' }, st2: { quality: 'low', steps: 99 } } });
     SequenceRun.findById.mockResolvedValue(run);
-    Sequence.findById.mockResolvedValue(definition({
+    mockSequence(definition({
       steps: [
         { _id: 'st1', workboardId: WB_TEXT, inputs: {} },
         { _id: 'st2', workboardId: WB_IMAGE, inputs: { steps: 12 } },
@@ -314,7 +333,7 @@ describe('processSequenceRun', () => {
   test('작업 절차가 삭제됐으면 실패로 닫는다', async () => {
     const run = fakeRun();
     SequenceRun.findById.mockResolvedValue(run);
-    Sequence.findById.mockResolvedValue(null);
+    mockSequence(null);
 
     await processSequenceRun({ data: { runId: 'run1' } });
 

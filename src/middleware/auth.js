@@ -38,6 +38,18 @@ const requireAuth = (req, res, next) => {
   return next();
 };
 
+/**
+ * 이 계정이 지금 요청을 낼 수 있는 상태인가 — 켜져 있고 승인된 계정이다 (#1452).
+ * 요청에서는 위의 requireAuth 가 같은 조건으로 막는다. 요청이 없는 자리(대기열에서 꺼낸 작업 · 도는 실행)가 저장된 주인을 지금 읽어
+ * 판정할 때 이 함수로 묻는다 (services/workboardUse 의 loadWorkboardForOwner). 제품의 쓰기가 남기는 값(활성은 참 · 거짓, 승인은
+ * `pending` · `approved` · `rejected`)에서 requireAuth 와 답이 같다 — accountCanAct.test.js 가 견준다. 그 밖의 값은 승인되지 않은 것으로 읽는다
+ * @param {{ isActive?: boolean, approvalStatus?: string }|null} user 스키마의 기본값이 채워진 사용자 문서
+ * @returns {boolean}
+ */
+function accountCanAct(user) {
+  return !!user && user.isActive === true && user.approvalStatus === 'approved';
+}
+
 const requireAdmin = async (req, res, next) => {
   if (!req.user) {
     return res.status(401).json({ message: 'Authentication required' });
@@ -400,6 +412,7 @@ module.exports = {
   userCanManageProject,
   buildProjectAccessFilter,
   requireAuth,
+  accountCanAct,
   requireAdmin,
   optionalAuth,
   generateJWT,

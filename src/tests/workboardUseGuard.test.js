@@ -12,6 +12,9 @@
  *   - 활성 칸(`isActive`)을 따로 읽어 판정하는 자리가 늘지 않는다 — 그 이름이 나오는 자리를 표로 적는다
  *   - 꺼진 것까지 싣는 목록(`includeInactive`)은 판정 파일의 함수 하나가 정한다
  *   - 사용자 문서의 즐겨찾기 칸은 src/services/favorites.js 만 읽고 쓴다
+ *   - 요청 밖의 자리(재시도 · 대기열에서 꺼낸 작업 · 도는 실행의 단계)는 사용자 값을 넘기지 않고 저장된 주인의 식별자를 넘긴다
+ *     (`loadWorkboardForOwner`, #1452) — 판정 파일이 그 주인을 부를 때마다 읽는다. 부르는 자리 · 첫 인자 · 그 자리의 순서는
+ *     맨 아래 묶음("요청 밖에서는 저장된 주인을 지금 읽어 판정한다")이 적어 둔다
  *
  * **이 검사가 보는 것과 못 보는 것.** src/ 의 코드(테스트 제외 — src/scripts/ 포함)를 문법 트리로 읽고, **이름을 그대로 적은
  * 코드**를 본다. 실행해 보는 검사가 아니다 — 소스에 적힌 꼴과 순서를 본다.
@@ -25,9 +28,15 @@
  *   - 작업판 · 서버 모델: `const 이름 = require('…/models/…')` 로 담은 이름을 따라간다 (이름은 무엇이든). 다른 꼴로 들이면
  *     문제로 적힌다. 적는 것은 어느 라우트에서 어느 메서드를 부르는가까지다 — 조회 조건에 든 값이 어디서 왔는지는 보지 않는다
  *   - 활성 칸(`isActive`): 그 낱말이 나오는 자리 — 식별자 · 속성 이름 · 글 안의 낱말(붙여 읽는 칸 목록에 적은 것 포함)
+ *   - 요청 밖의 판정(#1452): 대기열 처리기를 등록하는 호출(`x.process(…)`)이 있는 파일, 주인으로 판정하는 호출의 첫 인자에
+ *     **적힌 글**과 그 호출을 감싼 함수, 그리고 재시도 처리기 · 워커 · 단계 루프 안에서 이름으로 찾은 호출과 글이 같은 문장이
+ *     **소스에 놓인 순서**. 막혔을 때 멈추는 문장은 판정과 같은 블록에 바로 놓였는지까지 본다 (조건 가지 안이면 깨진다)
  * 못 보는 것: 계산해 만든 이름(`obj[name]`), 펼쳐 넣는 객체(`{ ...body }`), 요청의 값을 다른 이름의 변수에 옮겨 담은 뒤의 흐름
  * (옮겨 담는 줄까지만 적힌다), 요청에서 오지 않은 식별자를 인자의 자리로 넘기는 것(`f(userId, job.workboardId)` — 대기열 입구만
  * 따로 적는다), 응답에 무엇을 싣는가. 저장소 맨 위의 scripts/ 는 서버가 받는 요청을 다루지 않아 읽지 않는다.
+ * 요청 밖의 판정에서 못 보는 것: 첫 인자의 글(`job.userId`)이 가리키는 값이 실제로 저장된 문서의 주인 칸인지, 사용자 값을 다른
+ * 이름에 옮겨 담아 넘긴 것, 판정과 외부 서버 호출 사이에 다른 파일의 함수가 하는 일, `process` 를 다른 이름에 담아 등록한 처리기.
+ * 판정이 실제로 주인을 다시 읽는지 · 막힌 작업과 단계가 어떻게 끝나는지는 workboardUse.test.js 와 길마다의 테스트가 실행으로 본다.
  *
  * **채팅 탭의 파일**(CHAT_FILES)은 다른 작업 줄기에서 고치는 중이다. 줄을 적는 표(splitChat 을 지나는 표)는 그 파일들의 줄을
  * 고정하지 않고 어느 파일에 그런 자리가 있는지만 적는다 — 새 파일에 같은 자리가 생기면 깨진다. 가져오는 꼴의 검사와
@@ -54,6 +63,8 @@ const HOME = 'src/services/workboardUse.js';
 const FAVORITES = 'src/services/favorites.js';
 const SERVERS = 'src/routes/servers.js';
 const RUNS = 'src/services/pipelineRunService.js';
+const QUEUE = 'src/services/queueService.js';
+const JOBS = 'src/routes/jobs.js';
 
 // ── 수집기 ── 글자가 아니라 문법 트리의 구조를 견준다 (띄어쓰기 · 줄바꿈 · 따옴표의 종류 · `?.` 에 따라 달라지지 않는다)
 // 이름을 그대로 적은 칸. 계산해 만든 이름은 null 이다 (이 검사가 보지 못한다)
@@ -286,6 +297,198 @@ function guardedFirstUse(code, functionName, paramName, guardName) {
   return verdict;
 }
 
+// ── 요청 밖의 판정(#1452)을 읽는 수집기 ──
+// 함수의 이름 — `function 이름() {}` · `const 이름 = (…) => {}` · `{ 이름: (…) => {} }`. 이름 없이 넘긴 함수는 null
+const functionNameOf = (fn) => {
+  if (fn.node.id) return fn.node.id.name;
+  const parent = fn.parentPath;
+  if (parent.isVariableDeclarator() && parent.node.init === fn.node && parent.node.id.type === 'Identifier') return parent.node.id.name;
+  if (parent.isObjectProperty() && parent.node.value === fn.node) return keyName(parent.node);
+  return null;
+};
+// 이 자리를 감싼 라우트, 라우트 밖이면 가장 가까운 이름 있는 함수
+function placeOf(at) {
+  const route = routeAround(at);
+  if (route) return routeName(route);
+  for (let fn = at.getFunctionParent(); fn; fn = fn.getFunctionParent()) {
+    const name = functionNameOf(fn);
+    if (name) return name;
+  }
+  return '(함수 밖)';
+}
+
+// 파일 맨 위에 선언한 함수 — `function 이름() {}` 또는 `const 이름 = (…) => {}`. 없으면 null
+function topFunction(code, name) {
+  let found = null;
+  traverse(ast(code), {
+    FunctionDeclaration(at) { if (at.parentPath.isProgram() && at.node.id && at.node.id.name === name) found = at; },
+    VariableDeclarator(at) {
+      const init = at.get('init');
+      if (at.node.id.type === 'Identifier' && at.node.id.name === name && init.node && /Function/.test(init.node.type) && at.parentPath.parentPath.isProgram()) found = init;
+    },
+  });
+  return found;
+}
+
+// `router.<verb>('<길>', …, 처리기)` 의 처리기. 없으면 null
+function routeHandler(code, verb, routePath) {
+  let found = null;
+  traverse(ast(code), {
+    'CallExpression|OptionalCallExpression'(at) {
+      const { node } = at;
+      if (!isMember(node.callee) || memberName(node.callee) !== verb || flat(code, node.callee.object) !== 'router') return;
+      if (!node.arguments[0] || literal(node.arguments[0]) !== routePath) return;
+      const last = node.arguments.length - 1;
+      if (/Function/.test(node.arguments[last].type)) found = at.get(`arguments.${last}`);
+    },
+  });
+  return found;
+}
+
+// 함수 안에서 찾을 것(marks)마다 그 자리들을 소스 순서로 모은다 — 찾을 것 → 자리의 목록.
+// 찾을 것은 글 하나다: `이름(` 은 그 이름으로 부르는 호출(`이름(…)` · `x.이름(…)`), 그 밖의 글은 글이 같은 문장 (띄어쓰기 · 줄바꿈은 하나로 읽는다)
+function marksIn(code, fn, marks) {
+  const found = new Map(marks.map((mark) => [mark, []]));
+  const calls = new Map(marks.filter((mark) => /^\w+\($/.test(mark)).map((mark) => [mark.slice(0, -1), mark]));
+  fn.traverse({
+    enter(at) {
+      if (isCall(at.node)) {
+        const { callee } = at.node;
+        const called = callee.type === 'Identifier' ? callee.name : isMember(callee) ? memberName(callee) : null;
+        if (calls.has(called)) found.get(calls.get(called)).push(at);
+      } else if (at.isStatement()) {
+        const text = flat(code, at.node);
+        if (found.has(text)) found.get(text).push(at);
+      }
+    },
+  });
+  return found;
+}
+// 찾은 것을 소스에 처음 나오는 순서로 — `찾을 것 × 횟수`. 없는 것(× 0)은 맨 앞에 온다
+const orderOf = (found) => [...found.entries()]
+  .map(([mark, places]) => ({ row: `${mark} × ${places.length}`, start: places.length > 0 ? places[0].node.start : -1 }))
+  .sort((a, b) => a.start - b.start)
+  .map((entry) => entry.row);
+
+// 판정 호출을 담은 문장과, 풀어 받은 이름 — `const { workboard: retryWb, block } = await 판정(…);` → { workboard: 'retryWb', block: 'block' }.
+// 그렇게 풀어 받지 않았으면 names 는 null 이다
+function judgedOf(code, call) {
+  const declarator = call.parentPath.isAwaitExpression() && call.parentPath.parentPath.isVariableDeclarator() ? call.parentPath.parentPath : null;
+  const statement = call.getStatementParent();
+  if (!declarator || declarator.node.id.type !== 'ObjectPattern') return { statement, text: flat(code, statement.node), names: null };
+  const names = {};
+  for (const prop of declarator.node.id.properties) {
+    if (prop.type !== 'ObjectProperty' || prop.value.type !== 'Identifier' || keyName(prop) === null) return { statement, text: flat(code, statement.node), names: null };
+    names[keyName(prop)] = prop.value.name;
+  }
+  return { statement, text: flat(code, statement.node), names };
+}
+// 그 자리에서 이 이름이 판정이 풀어 준 바로 그 변수인가 (같은 이름의 다른 변수가 가리고 있지 않다)
+const isJudged = (at, judged, key) => !!judged.names && !!judged.names[key]
+  && at.scope.getBinding(judged.names[key]) === judged.statement.scope.getBinding(judged.names[key]);
+// 판정을 담은 문장과 같은 블록에 바로 놓인 문장인가 — 조건 가지 · 안쪽 함수 안에 있지 않다
+const besideJudgment = (at, judged) => at.parentPath.node === judged.statement.parentPath.node;
+
+// 판정을 담은 문장이 놓인 자리 — 어느 반복문 안인가(같은 함수 안에서), try 블록의 첫 문장인가, 그 try 가 반복문의 몸에 바로 놓였는가
+function judgmentSeat(code, judged) {
+  const block = judged.statement.parentPath;
+  const tried = block.parentPath;
+  const around = judged.statement.findParent((up) => up.isLoop() || up.isFunction());
+  const loop = around && around.isLoop() ? around : null;
+  const head = !loop ? null
+    : loop.isForStatement() ? `for (${['init', 'test', 'update'].map((part) => (loop.node[part] ? flat(code, loop.node[part]) : '')).join('; ')})`
+      : loop.node.type;
+  return {
+    loop: head,
+    firstInTry: tried.isTryStatement() && tried.node.block === block.node && block.node.body[0] === judged.statement.node,
+    tryInLoop: !!loop && tried.isTryStatement() && tried.parentPath.node === loop.node.body,
+  };
+}
+
+// 이름으로 부르는 호출과 그 자리 — `이름(인자) @ 감싼 라우트 또는 함수`
+function callPlaces(code, name) {
+  if (!code.includes(name)) return [];
+  const rows = [];
+  traverse(ast(code), {
+    'CallExpression|OptionalCallExpression'(at) {
+      const { callee } = at.node;
+      const called = callee.type === 'Identifier' ? callee.name : isMember(callee) ? memberName(callee) : null;
+      if (called === name) rows.push(`${name}(${argsText(at.node, code)}) @ ${placeOf(at)}`);
+    },
+  });
+  return rows;
+}
+
+// 판정이 풀어 준 변수를 쓰는 자리 — `받는 호출 ← 넘긴 식` (소스 순서)
+function usesOfJudged(code, judged, key) {
+  const binding = judged.names && judged.names[key] ? judged.statement.scope.getBinding(judged.names[key]) : null;
+  if (!binding) return [];
+  return [...binding.referencePaths].sort((a, b) => a.node.start - b.node.start).map((use) => {
+    const parent = use.parentPath;
+    const passed = isMember(parent.node) && parent.node.object === use.node ? parent
+      : parent.isObjectProperty() && parent.node.value === use.node ? parent : use;
+    const call = use.findParent((up) => isCall(up.node));
+    return `${call ? flat(code, call.node.callee) : '(호출 밖)'} ← ${flat(code, passed.node)}`;
+  });
+}
+
+// 판정 파일에서 가져온 loadWorkboardForOwner 를 부르는 자리 — `첫 인자 @ 감싼 라우트 또는 함수`
+function ownerJudgments(code, fromRel) {
+  if (!code.includes('loadWorkboardForOwner')) return [];
+  return importedUses(code, fromRel, HOME, (name, call, source, at) => {
+    if (name !== 'loadWorkboardForOwner') return '';
+    return call && call.arguments[0] ? `${flat(source, call.arguments[0])} @ ${placeOf(at)}` : `(부르지 않는다) @ ${placeOf(at)}`;
+  }).rows.filter(Boolean);
+}
+
+// 대기열 처리기를 등록하는 호출 — `대기열.process('이름', …, 처리기)` 를 `대기열.process('이름') → 처리기` 로 적는다
+function processorRows(code) {
+  if (!code.includes('process')) return [];
+  const rows = [];
+  traverse(ast(code), {
+    'CallExpression|OptionalCallExpression'(at) {
+      const { callee, arguments: args } = at.node;
+      if (!isMember(callee) || memberName(callee) !== 'process' || args.length === 0) return;
+      rows.push(`${flat(code, callee)}(${flat(code, args[0])}) → ${flat(code, args[args.length - 1])}`);
+    },
+  });
+  return rows;
+}
+
+// 사용자 모델(`const 이름 = require('…/models/User')` 로 담은 이름)을 쓰는 자리 — 이어 부른 것까지의 글과 감싼 함수
+function userModelUses(code) {
+  if (!code.includes('models/User')) return [];
+  const pattern = /(^|\/)models\/User(\.js)?$/;
+  const rows = [];
+  traverse(ast(code), {
+    Identifier(at) {
+      if (!at.isReferencedIdentifier()) return;
+      const binding = at.scope.getBinding(at.node.name);
+      const init = binding && binding.path.isVariableDeclarator() ? binding.path.node.init : null;
+      if (!init || !isCall(init) || init.callee.type !== 'Identifier' || init.callee.name !== 'require' || init.arguments.length !== 1) return;
+      const source = literal(init.arguments[0]);
+      if (source === null || !pattern.test(source)) return;
+      let top = at;
+      while ((isMember(top.parentPath.node) && top.parentPath.node.object === top.node) || (isCall(top.parentPath.node) && top.parentPath.node.callee === top.node)) top = top.parentPath;
+      rows.push(`${flat(code, top.node)} @ ${placeOf(at)}`);
+    },
+  });
+  return rows;
+}
+
+// 함수 안에서 `const <이름> = { … }` 로 만든 객체의 바로 아래 칸 이름 — 선언마다 한 목록. 펼쳐 넣은 것은 `...식` 으로 적는다
+function objectKeysIn(code, fn, name) {
+  const out = [];
+  fn.traverse({
+    VariableDeclarator(at) {
+      const { id, init } = at.node;
+      if (id.type !== 'Identifier' || id.name !== name || !init || init.type !== 'ObjectExpression') return;
+      out.push(init.properties.map((prop) => (prop.type === 'SpreadElement' ? `...${flat(code, prop.argument)}` : keyName(prop) === null ? '(계산한 이름)' : keyName(prop))));
+    },
+  });
+  return out;
+}
+
 // 파일마다 collect(code, 파일) 가 돌려준 줄을 모은다 — 파일 → 줄 목록 (정렬). 겹치는 줄도 그대로 둔다: 같은 꼴이 하나 더 생기면 드러난다
 function tableOf(collect, only = () => true) {
   const table = {};
@@ -315,7 +518,7 @@ test('검사할 파일을 찾았다', () => {
     ours: { 'src/routes/a.js': ['y'] }, chat: ['src/routes/chat.js', 'src/services/chatTools.js'],
   });
   expect(files.length).toBeGreaterThan(150);
-  for (const file of [HOME, AUTH, FAVORITES, SERVERS, RUNS, ...CHAT_FILES]) expect(fs.existsSync(path.join(ROOT, file))).toBe(true);
+  for (const file of [HOME, AUTH, FAVORITES, SERVERS, RUNS, QUEUE, JOBS, ...CHAT_FILES]) expect(fs.existsSync(path.join(ROOT, file))).toBe(true);
   expect(files.filter((file) => rel(file).startsWith('src/routes/')).length).toBeGreaterThan(20);
 });
 
@@ -358,6 +561,7 @@ describe('판정 파일이 내보내는 것', () => {
       'inactiveIncluded',         // 꺼진 것까지 싣는 목록을 청할 수 있는가
       'listedWorkboardFilter',    // 목록 조건
       'loadWorkboard',            // 하나를 읽어 판정
+      'loadWorkboardForOwner',    // 요청 밖의 자리 — 저장된 주인을 지금 읽어 판정 (#1452)
       'loadWorkboardForQueue',    // 대기열 입구 — 판과 서버의 상태만
       'loadWorkboards',           // 여럿을 읽어 판정
       'openableWorkboardFilter',  // 열 수 있는 판의 조회 조건
@@ -365,7 +569,8 @@ describe('판정 파일이 내보내는 것', () => {
       'wasJudgedRunnable',        // 실행 판정으로 읽어 통과시킨 그 문서인가 (판정하지 않는다)
     ]);
     // 함수가 받는 것 — 식별자를 받아 스스로 읽는다 (식별자 자리에 문서를 건네도 `_id` 만 읽고 문서는 다시 읽는다).
-    // 판정된 문서 그 자체를 받는 것은 wasJudgedRunnable 하나다
+    // 판정된 문서 그 자체를 받는 것은 wasJudgedRunnable 하나다.
+    // 요청 밖의 판정(loadWorkboardForOwner)은 사용자 값을 받지 않는다 — 첫 자리가 주인의 식별자다 (#1452)
     const signatures = [];
     traverse(ast(source), {
       FunctionDeclaration(at) {
@@ -378,6 +583,7 @@ describe('판정 파일이 내보내는 것', () => {
       'inactiveIncluded(user, raw)',
       'listedWorkboardFilter(user, includeInactive)',
       'loadWorkboard(user, id, use, options)',
+      'loadWorkboardForOwner(ownerId, id, use, options)',
       'loadWorkboardForQueue(id)',
       'loadWorkboards(user, ids, use, options)',
       'openableWorkboardFilter(user)',
@@ -394,7 +600,7 @@ describe('판정 파일이 내보내는 것', () => {
 describe('판정 함수를 부르는 자리', () => {
   const HOME_MODULE = /(^|\/)workboardUse(\.js)?$/;
   const VALUES = ['INACTIVE_LIST_REFUSAL', 'BLOCK_REASONS'];
-  const READS = ['loadWorkboard', 'loadWorkboards'];
+  const READS = ['loadWorkboard', 'loadWorkboards', 'loadWorkboardForOwner'];
   // 판정 파일에서 가져온 이름이 나오는 자리를 줄로 적는다. 읽어 판정하는 함수는 쓰임을 그 자리에 글로 적어야 한다
   const judgeRow = (name, call, code) => {
     if (VALUES.includes(name)) return call === null ? `${name} (값)` : null;
@@ -421,9 +627,12 @@ describe('판정 함수를 부르는 자리', () => {
       'src/routes/dashboard.js': [
         'openableWorkboardFilter(req.user)',  // 대시보드의 판 사용량 — 열 수 있는 판만
       ],
-      'src/routes/jobs.js': [
+      [JOBS]: [
         "loadWorkboard(req.user, workboardId, 'run')",  // 프롬프트 생성 — 글 판을 실행한다
+        // 재시도 (#1452) — 누가 누르든(관리자 포함) 작업 주인으로. 주인은 판정 파일이 지금 읽는다
+        "loadWorkboardForOwner(job.userId, job.workboardId, 'run')",
         'refusalOf(block, PROMPT_RUN_REFUSALS)',
+        'refusalOf(block, RETRY_REFUSALS)',             // 재시도가 판정에 막혔을 때의 답
       ],
       'src/routes/pipelines.js': [
         // 정의에 적는 단계의 판 · 프롬프트 늘려 쓰기의 판 — 적는 것은 접근할 수 있는 판만
@@ -490,14 +699,18 @@ describe('판정 함수를 부르는 자리', () => {
         "loadWorkboard(user, workboardId, 'run')",  // 생성 요청 — 다른 검사보다 먼저
         'refusalOf(block, RUN_REFUSALS)',
       ],
+      // 실행 루프 (#1452) — 사용자 값을 넘기지 않는다. 저장된 실행 주인의 식별자를 넘기고, 판정 파일이 그 자리에서 주인을 읽는다
       [RUNS]: [
         'describeBlock(block)',
-        "loadWorkboard(ctx.runner || null, pe.workboardId, 'run')",  // 프롬프트 늘려 쓰기의 글 판 — 실행 주인으로
-        "loadWorkboard(runner, runStep.workboardId, 'run')",         // 단계의 판 — 실행 주인으로, 단계를 돌리기 직전에
-        'wasJudgedRunnable(textWorkboard)',                          // 글 모델을 부르는 자리의 확인
+        "loadWorkboardForOwner(run.userId, runStep.workboardId, 'run')",  // 단계의 판 — 단계마다, 돌리기 직전에
+        "loadWorkboardForOwner(userId, pe.workboardId, 'run')",           // 프롬프트 늘려 쓰기의 글 판 — userId 는 단계 루프가 넘긴 run.userId (아래 #1452 묶음)
+        'wasJudgedRunnable(textWorkboard)',                               // 글 모델을 부르는 자리의 확인
       ],
-      'src/services/queueService.js': [
+      [QUEUE]: [
         'describeBlock(block)',
+        // 워커 (#1452) — 꺼낸 작업의 주인이 지금 그 판을 실행할 수 있는가. 판의 식별자와 판정에 쓰는 칸만 읽고,
+        // 판의 지금 서버가 명세에 적힌 서버여야 한다 (명세의 식별자 꼴이 틀리면 specServerId 가 판정보다 먼저 던진다)
+        "loadWorkboardForOwner(start.job.userId, start.job.workboardId, 'run', { fields: '_id', serverFields: '_id', onServer: specServerId(queued) })",
         'loadWorkboardForQueue(workboardId)',  // 대기열 입구 — 판과 서버의 상태
       ],
       'src/services/targetWorkboardInstructions.js': [
@@ -534,6 +747,16 @@ describe('판정 함수를 부르는 자리', () => {
       `${imported}const judged = await loadWorkboards(req.user, ids, mode, {});`,
       `${imported}const refusal = INACTIVE_LIST_REFUSAL();`,                            // 값인 것을 부른다
     ]) expect(collect(bad, SAMPLE).problems).toHaveLength(1);
+    // 주인으로 판정하는 함수도 같다 — 쓰임을 글로 적지 않았거나 값으로 넘기면 문제다
+    const importedOwner = "const { loadWorkboardForOwner } = require('../services/workboardUse');\n";
+    for (const bad of [
+      `${importedOwner}const { block } = await loadWorkboardForOwner(job.userId, job.workboardId, use);`,
+      `${importedOwner}const { block } = await loadWorkboardForOwner(job.userId, job.workboardId);`,
+      `${importedOwner}const judge = loadWorkboardForOwner;`,
+    ]) expect(collect(bad, SAMPLE).problems).toHaveLength(1);
+    expect(collect(`${importedOwner}const { block } = await loadWorkboardForOwner(job.userId, job.workboardId, 'run');`, SAMPLE)).toEqual({
+      rows: ["loadWorkboardForOwner(job.userId, job.workboardId, 'run')"], problems: [],
+    });
     const fine = collect(`${imported}async function handler(req, res) {\n  const { workboard, block } = await loadWorkboard(req.user, req.params.id, 'open', { lean: true });\n  if (block) return refusalOf(block);\n  return res.status(INACTIVE_LIST_REFUSAL.status).json(workboard);\n}`, SAMPLE);
     expect(fine.problems).toEqual([]);
     expect(fine.rows).toEqual(["loadWorkboard(req.user, req.params.id, 'open', { lean: true })", 'refusalOf(block)', 'INACTIVE_LIST_REFUSAL (값)']);
@@ -649,9 +872,9 @@ describe('판의 식별자 — 저장하거나 넘기는 값은 판정이 돌려
 
   test('대기열 입구에 넘기는 판의 식별자는 판정이 읽은 문서의 것이다', () => {
     expect(tableOf((code) => callsNamed(code, 'addImageGenerationJob'))).toEqual({
-      'src/routes/jobs.js': [
-        // 재시도 — 저장된 작업에 적힌 식별자를 그대로 넘긴다 (입구가 그 식별자로 판을 다시 읽는다)
-        'addImageGenerationJob(job.userId, job.workboardId, job.inputData, { attachmentOwnerIds: retryOwners })',
+      [JOBS]: [
+        // 재시도 — 작업 주인의 실행 판정이 돌려준 문서(retryWb)의 식별자를 넘긴다. 저장된 작업에 적힌 값을 그대로 넘기지 않는다 (#1452)
+        'addImageGenerationJob(job.userId, retryWb._id, job.inputData, { attachmentOwnerIds: retryOwners })',
       ],
       'src/services/generationRequest.js': [
         'addImageGenerationJob(user._id, wb._id, queued, { attachmentOwnerIds: attachmentOwners })',
@@ -752,11 +975,7 @@ describe('작업판 · 서버 모델을 판정 파일 밖에서 직접 읽는 �
       'src/migrations/repairDanglingGroupRefs.js': ['Workboard.find(…) @ (라우트 밖)', 'Workboard.updateOne(…) @ (라우트 밖)'],
       // 대시보드의 판 사용량 — 조회 조건은 판정 파일의 것 그대로다 (openableWorkboardFilter)
       'src/routes/dashboard.js': ['Workboard.find(…) @ get /workboard-usage'],
-      // 재시도 — 작업의 주인(또는 관리자)인지 본 뒤, 저장된 작업의 판을 읽어 첨부 · 모델 · 입력값을 다시 확인한다.
-      // 판과 서버의 상태는 대기열 입구가 다시 본다. 이 읽기는 판정 파일을 지나지 않는다 (요청한 사용자에 대한 판정이 아니다) —
-      // 사전 검사의 문구도 여기서 읽은 판으로 만든다. 판정한 뒤에 사정이 바뀌는 경우(재시도 · 오래 도는 실행)를 다루는 묶음에서
-      // 함께 정한다 (#1437 의 범위 밖). 그때까지 이 줄을 판정 파일로 옮기는 일을 다른 변경에 끼워 넣지 않는다
-      'src/routes/jobs.js': ['Workboard.findById(…) @ post /:id/retry'],
+      // (재시도는 여기 없다 — 저장된 작업의 판을 직접 읽던 줄은 작업 주인의 실행 판정으로 옮겼다, #1452. 작업 라우트는 작업판 모델을 들이지 않는다)
       // 관리 보기 · 편집 미리보기(loadStepWorkboards)와 정의 저장(prepareSteps) — 부르는 자리는 관리자만 지난다
       'src/routes/sequences.js': ['Workboard.find(…) @ (라우트 밖)', 'Workboard.find(…) @ (라우트 밖)'],
       // 판 목록 — 누구에게 무엇을 싣는가(접근 그룹 · 활성)는 판정 파일의 조건이다 (listedWorkboardFilter).
@@ -902,6 +1121,8 @@ describe('활성 칸(isActive) 이름이 나오는 자리', () => {
         '!user.isActive @ (라우트 밖)',
         'isActive: true @ (라우트 밖)',                  // 작업 절차의 접근 조건
         'sequence.isActive === false @ (라우트 밖)',     // 작업 절차의 접근 판정
+        // 사용자 계정 — 지금 요청을 낼 수 있는 계정인가 (accountCanAct, #1452). 판정 파일이 저장된 주인을 읽을 때 묻는다
+        'user.isActive === true @ (라우트 밖)',
       ],
       'src/routes/auth.js': [
         '!user.isActive @ get /google/callback',  // 사용자 계정
@@ -936,10 +1157,17 @@ describe('활성 칸(isActive) 이름이 나오는 자리', () => {
       [FAVORITES]: [
         "'isActive allowedGroupIds' @ (라우트 밖)",  // 판정 파일에 넘기는 읽을 칸
       ],
+      [RUNS]: [
+        // 작업 절차 문서의 칸 — 단계마다 지금의 절차를 읽어 접근 미들웨어 파일의 판정(userHasSequenceAccess)에 넘긴다 (#1452).
+        // 작업판의 활성이 아니다 (단계의 판은 판정 파일이 본다)
+        "'isActive allowedGroupIds' @ (라우트 밖)",
+      ],
       'src/services/promptGuideService.js': [
         'isActive: true @ (라우트 밖)',  // 켜진 가이드만 적용한다
       ],
       [HOME]: [
+        // 저장된 주인을 읽을 때 고르는 칸 — 사용자 계정의 활성 · 승인이다 (판의 활성이 아니다, #1452)
+        "'_id isAdmin groupIds isActive approvalStatus' @ (라우트 밖)",
         "'isActive' @ (라우트 밖)",                      // 판정에 쓰는 칸은 늘 더해 읽는다 (판 · 서버)
         "'isActive' @ (라우트 밖)",
         'isActive: { $ne: false } @ (라우트 밖)',        // 열 수 있는 판의 조회 조건
@@ -1076,6 +1304,323 @@ describe('즐겨찾기 칸은 한 파일만 읽고 쓴다', () => {
     expect(collect(`${imported}const toggle = toggleFavorite;`, SAMPLE).problems).toHaveLength(1);
     expect(collect(`${imported}await toggleFavorite(req.user, 'workboard', req.params.id);`, SAMPLE)).toEqual({
       rows: ["toggleFavorite(req.user, 'workboard', req.params.id)"], problems: [],
+    });
+  });
+});
+
+// 요청에서는 인증이 요청마다 계정을 읽어 `req.user` 를 만든다. 요청이 없는 자리(대기열에서 꺼낸 작업 · 도는 실행의 단계)와, 저장된
+// 주인의 이름으로 새 작업을 만드는 재시도에는 그 값이 없다 — 그런 자리는 저장된 주인의 식별자를 넘기고, 판정 파일이 그 주인을 지금 읽는다.
+// 이 묶음이 보는 것은 소스에 적힌 꼴이다: 어느 파일이 어느 판정 함수를 부르는가, 첫 인자에 무엇이 적혀 있는가, 함수 안에서 판정과
+// 그 앞뒤의 호출 · 문장이 놓인 순서. 못 보는 것은 파일 머리말에 있다 (첫 인자의 글이 가리키는 값 · 다른 파일의 함수가 하는 일).
+// 깨지면 표를 고치기 전에 본다: 그 자리가 앞서 읽어 둔 사용자 값으로 판정하게 되지 않았는가, 판정이 외부 서버를 부르는 줄이나
+// 남의 것을 읽는 줄보다 뒤로 가지 않았는가, 막혔을 때 멈추는 문장이 남아 있는가
+describe('요청 밖에서는 저장된 주인을 지금 읽어 판정한다 (#1452)', () => {
+  const OWNER_JUDGMENT = 'loadWorkboardForOwner(';
+  const STEP_RUNNERS = ['runTextStep', 'enhanceStepPrompt', 'runImageStep'];
+
+  describe('대기열 처리기를 등록하는 파일', () => {
+    const registered = () => tableOf((code) => processorRows(code));
+
+    test('그 파일은 둘이고, 등록한 처리기는 셋이다', () => {
+      expect(registered()).toEqual({
+        [RUNS]: [
+          "pipelineRunQueue.process('runPipeline') → processPipelineRun",
+          "pipelineRunQueue.process('runSequence') → processSequenceRun",
+        ],
+        [QUEUE]: ["imageGenerationQueue.process('generateImage') → processImageGeneration"],
+      });
+    });
+
+    // 사용자 값을 받는 판정 호출은 적힌 글만으로는 그 값이 지금 읽은 것인지 앞서 읽어 둔 것인지 가를 수 없다 — 그래서 그 파일들에는 두지 않는다
+    test('그 파일들은 사용자 값을 받는 판정 함수(loadWorkboard · loadWorkboards)를 부르지 않는다 — 주인의 식별자로 판정한다', () => {
+      const registering = Object.keys(registered());
+      expect(registering).toHaveLength(2);
+      for (const file of registering) {
+        const code = read(file);
+        expect({ file, calls: [...callsNamed(code, 'loadWorkboard'), ...callsNamed(code, 'loadWorkboards')] }).toEqual({ file, calls: [] });
+      }
+      // 그 파일들이 판정 파일에서 가져와 쓰는 이름 (loadWorkboardForQueue 는 대기열 입구다 — 사용자를 받지 않고 판과 서버의 상태만 본다)
+      const used = (file) => [...new Set(importedUses(read(file), file, HOME, (name) => name).rows)].sort();
+      expect(used(RUNS)).toEqual(['describeBlock', 'loadWorkboardForOwner', 'wasJudgedRunnable']);
+      expect(used(QUEUE)).toEqual(['describeBlock', 'loadWorkboardForOwner', 'loadWorkboardForQueue']);
+    });
+  });
+
+  describe('주인으로 판정하는 자리', () => {
+    // 줄마다: 첫 인자에 적힌 글 @ 그 호출을 감싼 라우트 · 함수. 첫 인자는 저장된 문서의 주인 칸이다 — 요청한 사용자가 아니다
+    test('부르는 자리와 첫 인자는 정해져 있다 — 요청의 값으로 시작하는 첫 인자는 없다', () => {
+      const { ours, chat } = splitChat(tableOf((code, file) => (file === HOME ? [] : ownerJudgments(code, file))));
+      expect(chat).toEqual([]);
+      expect(ours).toEqual({
+        [JOBS]: ['job.userId @ post /:id/retry'],                // 재시도 — 저장된 작업의 주인 (누르는 사람이 아니다)
+        [RUNS]: [
+          'run.userId @ executeRunSteps',                        // 단계 루프 — 실행 기록의 주인
+          'userId @ enhanceStepPrompt',                          // 늘려 쓰기의 글 판 — 넘겨받은 주인의 식별자 (부르는 쪽은 아래 사례)
+        ],
+        [QUEUE]: ['start.job.userId @ processImageGeneration'],  // 워커 — 시작을 승인받으며 돌려받은 작업 문서의 주인
+      });
+      expect(Object.values(ours).flat().filter((row) => /^req\b/.test(row))).toEqual([]);
+    });
+
+    test('늘려 쓰기가 받는 주인의 식별자는 단계 루프가 넘긴 실행 기록의 주인이다', () => {
+      const source = read(RUNS);
+      // 부르는 자리는 단계 루프 하나이고 `userId: run.userId` 로 넘긴다
+      expect(tableOf((code) => callsNamed(code, 'enhanceStepPrompt'))).toEqual({
+        [RUNS]: ['enhanceStepPrompt({ userId: run.userId, run, stepWorkboard: workboard, definitionStep, inputData, stepIndex: i, ctx: stepCtx, })'],
+      });
+      // 그 함수 안의 `userId` 는 받은 인자 그대로다 — 다른 값을 다시 담지 않는다
+      const fn = topFunction(source, 'enhanceStepPrompt');
+      const calls = marksIn(source, fn, [OWNER_JUDGMENT]).get(OWNER_JUDGMENT);
+      expect(calls).toHaveLength(1);
+      const binding = calls[0].scope.getBinding('userId');
+      expect({ kind: binding.kind, ofThatFunction: binding.scope.block === fn.node, rewritten: binding.constantViolations.length })
+        .toEqual({ kind: 'param', ofThatFunction: true, rewritten: 0 });
+    });
+  });
+
+  describe('자리의 순서', () => {
+    // 꺼낸 작업 — 넣을 때 적어 둔 명세를 읽은 뒤, 서버 문서를 읽기 전 · 처리기(외부 서버를 부른다)를 부르기 전
+    test('워커 — 명세를 읽은 뒤 · 서버 문서를 읽기 전에 판정하고, 막히면 그 자리에서 던진다', () => {
+      const source = read(QUEUE);
+      const STOP = 'if (block) throw new RecheckBlockedError(block);';
+      const found = marksIn(source, topFunction(source, 'processImageGeneration'), ['storedSpecOf(', OWNER_JUDGMENT, STOP, 'resolveJobConnection(', 'handler(']);
+      expect(orderOf(found)).toEqual([
+        'storedSpecOf( × 1',
+        `${OWNER_JUDGMENT} × 1`,
+        `${STOP} × 1`,
+        'resolveJobConnection( × 1',
+        'handler( × 1',
+      ]);
+      const judged = judgedOf(source, found.get(OWNER_JUDGMENT)[0]);
+      expect(judged.text).toBe("const { block } = await loadWorkboardForOwner(start.job.userId, start.job.workboardId, 'run', { fields: '_id', serverFields: '_id', onServer: specServerId(queued) });");
+      // 던지는 문장은 판정과 같은 블록에 바로 놓여 있고(조건 가지 안이 아니다), 보는 값은 판정이 돌려준 이유다
+      const stop = found.get(STOP)[0];
+      expect({ beside: besideJudgment(stop, judged), judgedBlock: isJudged(stop, judged, 'block') }).toEqual({ beside: true, judgedBlock: true });
+    });
+
+    // 재시도 — 받지 않은 재시도는 횟수를 쓰지 않는다: 판정 · 사전 검사 · 대기열 입구가 받아들인 뒤에 센다
+    test('재시도 — 없앤 입력의 판정 뒤에 주인으로 판정하고, 막히면 답하고 끝낸다. 사전 검사 · 대기열 입구가 그 뒤이고, 횟수는 입구 뒤에 쓴다', () => {
+      const source = read(JOBS);
+      const REFUSE = 'if (block) { const refusal = refusalOf(block, RETRY_REFUSALS); return res.status(refusal.status).json({ message: refusal.message }); }';
+      const COUNT = 'await job.incrementRetry();';
+      const found = marksIn(source, routeHandler(source, 'post', '/:id/retry'), [
+        'carriesRetiredReferenceInput(', OWNER_JUDGMENT, REFUSE, 'findUnusableAttachments(', 'addImageGenerationJob(', COUNT,
+      ]);
+      expect(orderOf(found)).toEqual([
+        'carriesRetiredReferenceInput( × 1',
+        `${OWNER_JUDGMENT} × 1`,
+        `${REFUSE} × 1`,
+        'findUnusableAttachments( × 1',   // 사전 검사의 첫 줄
+        'addImageGenerationJob( × 1',
+        `${COUNT} × 1`,
+      ]);
+      const judged = judgedOf(source, found.get(OWNER_JUDGMENT)[0]);
+      expect(judged.text).toBe("const { workboard: retryWb, block } = await loadWorkboardForOwner(job.userId, job.workboardId, 'run');");
+      // 거절하는 문장과 횟수를 쓰는 문장은 판정과 같은 블록에 바로 놓여 있다 (조건 가지 안이 아니다). 거절이 보는 값은 판정이 돌려준 이유다
+      const refuse = found.get(REFUSE)[0];
+      expect({ beside: besideJudgment(refuse, judged), judgedBlock: isJudged(refuse, judged, 'block') }).toEqual({ beside: true, judgedBlock: true });
+      expect(besideJudgment(found.get(COUNT)[0], judged)).toBe(true);
+      // 횟수를 쓰는 호출은 그 파일에 이 하나다
+      expect(callsNamed(source, 'incrementRetry')).toEqual(['incrementRetry()']);
+      // 판정이 돌려준 문서(retryWb)가 가는 자리 — 사전 검사 여섯(LoRA 는 호출이 둘)과 대기열 입구. 입구에는 그 문서의 식별자를 넘긴다
+      expect(usesOfJudged(source, judged, 'workboard')).toEqual([
+        'findUnusableAttachments ← workboard: retryWb',
+        'findSilentVideoViolation ← retryWb',
+        'findOrientationViolation ← retryWb',
+        'findModelFolderViolation ← retryWb',
+        'findLoraFolderViolation ← retryWb',
+        'findLoraFieldViolation ← retryWb',
+        'findFieldValueViolation ← retryWb',
+        'addImageGenerationJob ← retryWb._id',
+      ]);
+    });
+
+    // 도는 실행 — 단계마다 주인을 다시 읽고, 그 주인 값으로 컨테이너(프로젝트 · 작업 절차)의 접근과 그 단계가 읽을 범위를 다시 정한다
+    test('단계 루프 — 단계마다 try 의 첫 문장으로 판정하고, 그 주인으로 범위를 정한 뒤에 단계 실행을 부른다', () => {
+      const source = read(RUNS);
+      const NO_OWNER = "if (!owner) throw new Error('실행자를 찾을 수 없음');";
+      const BLOCKED = 'if (block) throw new Error(blockedBoardMessage(block, workboard, STEP_BLOCK_TEXT));';
+      const SCOPE = 'const scope = await ctx.scopeFor(owner);';
+      const REFUSED = 'if (scope.refusal) throw new Error(scope.refusal);';
+      const STEP_CTX = 'const stepCtx = { ...ctx, runner: owner, ...scope };';
+      const found = marksIn(source, topFunction(source, 'executeRunSteps'), [
+        OWNER_JUDGMENT, NO_OWNER, BLOCKED, SCOPE, 'scopeFor(', REFUSED, STEP_CTX, ...STEP_RUNNERS.map((name) => `${name}(`),
+      ]);
+      expect(orderOf(found)).toEqual([
+        `${OWNER_JUDGMENT} × 1`,
+        `${NO_OWNER} × 1`,
+        `${BLOCKED} × 1`,
+        `${SCOPE} × 1`,
+        'scopeFor( × 1',              // 위 문장 안의 호출 — 그 함수에서 범위를 정하는 호출은 이 하나다
+        `${REFUSED} × 1`,
+        `${STEP_CTX} × 1`,
+        'runTextStep( × 1',
+        'enhanceStepPrompt( × 1',
+        'runImageStep( × 1',
+      ]);
+      const judged = judgedOf(source, found.get(OWNER_JUDGMENT)[0]);
+      expect(judged.text).toBe("const { workboard, block, owner } = await loadWorkboardForOwner(run.userId, runStep.workboardId, 'run');");
+      // 판정은 단계를 도는 for 문 안, try 블록의 첫 문장이다 — 루프 밖에서 한 번 읽어 두는 꼴이면 깨진다
+      expect(judgmentSeat(source, judged)).toEqual({ loop: 'for (let i = fromStep; i < run.steps.length; i++)', firstInTry: true, tryInLoop: true });
+      // 멈추는 문장 · 범위를 정하는 문장은 판정과 같은 블록에 바로 놓여 있고, 판정이 돌려준 값(owner · block)을 본다
+      for (const mark of [NO_OWNER, BLOCKED, SCOPE, REFUSED, STEP_CTX]) expect({ mark, beside: besideJudgment(found.get(mark)[0], judged) }).toEqual({ mark, beside: true });
+      expect({
+        noOwner: isJudged(found.get(NO_OWNER)[0], judged, 'owner'),
+        blocked: isJudged(found.get(BLOCKED)[0], judged, 'block'),
+        scopeFor: isJudged(found.get(SCOPE)[0], judged, 'owner'),
+        runner: isJudged(found.get(STEP_CTX)[0], judged, 'owner'),
+      }).toEqual({ noOwner: true, blocked: true, scopeFor: true, runner: true });
+      // 단계 실행 셋에 넘기는 것은 그 단계에서 만든 stepCtx 와 판정이 돌려준 문서다 (머리에서 만든 ctx 를 그대로 넘기지 않는다)
+      expect(STEP_RUNNERS.map((name) => flat(source, found.get(`${name}(`)[0].node))).toEqual([
+        'runTextStep(run.userId, run, workboard, definitionStep, inputData, stepCtx)',
+        'enhanceStepPrompt({ userId: run.userId, run, stepWorkboard: workboard, definitionStep, inputData, stepIndex: i, ctx: stepCtx, })',
+        'runImageStep(run.userId, run, workboard, inputData, stepCtx)',
+      ]);
+      const stepCtx = found.get(STEP_CTX)[0].scope.getBinding('stepCtx');
+      for (const name of STEP_RUNNERS) {
+        const call = found.get(`${name}(`)[0];
+        expect({ name, stepCtx: call.scope.getBinding('stepCtx') === stepCtx, judgedBoard: isJudged(call, judged, 'workboard') }).toEqual({ name, stepCtx: true, judgedBoard: true });
+      }
+      // 단계 실행 셋을 부르는 곳은 그 파일뿐이다
+      for (const name of STEP_RUNNERS) expect({ name, files: Object.keys(tableOf((code) => callsNamed(code, name))) }).toEqual({ name, files: [RUNS] });
+    });
+  });
+
+  describe('머리에서 읽어 담아 두지 않는다', () => {
+    test('두 머리가 만드는 ctx 의 바로 아래 칸에 실행자 · 문서 범위 · 프로젝트가 없다 — 단계마다 scopeFor 가 지금의 값으로 정한다', () => {
+      const source = read(RUNS);
+      const keys = (name) => objectKeysIn(source, topFunction(source, name), 'ctx');
+      expect(keys('processPipelineRun')).toEqual([['scopeFor', 'kindLabel', 'logLabel']]);
+      expect(keys('processSequenceRun')).toEqual([['scopeFor', 'jobMarker', 'resolveStepInput', 'kindLabel', 'logLabel']]);
+      for (const head of ['processPipelineRun', 'processSequenceRun']) {
+        for (const stale of ['runner', 'docs', 'project']) expect(`${head} · ${stale} → ${keys(head).flat().includes(stale)}`).toBe(`${head} · ${stale} → false`);
+      }
+      // 단계 루프에 넘기는 것이 그 ctx 다
+      expect(callsNamed(source, 'executeRunSteps')).toEqual([
+        'executeRunSteps({ run, definition: pipeline, fromStep, ctx })',
+        'executeRunSteps({ run, definition: sequence, fromStep, ctx })',
+      ]);
+      // 실행자 칸(runner)에 값을 적는 자리는 단계마다 만드는 stepCtx 하나이고, 그 값은 판정이 돌려준 주인이다
+      expect(slotRows(source, 'runner')).toEqual(['stepCtx = ← runner: owner']);
+    });
+
+    // 사용자 모델을 읽는 자리가 늘면, 그 값이 판정에 쓰이는지부터 본다 — 판정에 쓸 주인은 판정 파일이 읽는다
+    test('사용자 모델을 읽는 줄 — 판정 파일은 주인을 읽는 한 줄, 실행 서비스는 작업 절차 머리의 한 줄이고, 대기열 서비스는 사용자 모델을 들이지 않는다', () => {
+      // 판정 파일: 문서로 읽는다 (lean 을 붙이지 않는다 — 계정 상태 칸이 없는 옛 문서에 스키마 기본값이 채워져야 한다)
+      expect(userModelUses(read(HOME))).toEqual(["User.findById(ownerId).select('_id isAdmin groupIds isActive approvalStatus') @ ownerNow"]);
+      // 실행 서비스: 작업 절차 머리의 확인(실행자가 있는가 · 절차에 접근할 수 있는가). 단계의 판정에 쓰는 주인은 여기서 읽은 값이 아니다
+      expect(userModelUses(read(RUNS))).toEqual(['User.findById(run.userId).lean() @ processSequenceRun']);
+      expect(userModelUses(read(QUEUE))).toEqual([]);
+      expect(modelUses(read(QUEUE), QUEUE, 'User')).toEqual({ free: [], pinned: [], problems: [], registers: 0 });
+      expect(read(QUEUE)).not.toMatch(/models\/User(\.js)?['"`]/);
+      for (const file of [HOME, RUNS]) expect({ file, problems: modelUses(read(file), file, 'User').problems }).toEqual({ file, problems: [] });
+      // 주인을 읽는 함수를 부르는 곳은 주인으로 판정하는 함수 하나다. 지금 요청을 낼 수 있는 계정인지는 접근 미들웨어 파일의 함수에 묻는다
+      expect(callPlaces(read(HOME), 'ownerNow')).toEqual(['ownerNow(ownerId) @ loadWorkboardForOwner']);
+      expect(callPlaces(read(HOME), 'accountCanAct')).toEqual(['accountCanAct(user) @ ownerNow']);
+      expect(Object.keys(tableOf((code) => (mentions(code, ['accountCanAct']) > 0 ? ['나온다'] : [])))).toEqual([AUTH, HOME]);
+    });
+  });
+
+  // 되돌린 꼴을 수집기에 먹여 본다 — 위 사례들이 무엇에 깨지는지의 근거다
+  describe('검사가 되돌린 꼴을 실제로 잡는다', () => {
+    const SERVICE = 'src/services/example.js';
+    const head = "const { loadWorkboard, loadWorkboardForOwner } = require('./workboardUse');\n";
+    const STOP = 'if (block) throw new RecheckBlockedError(block);';
+
+    test('처리기 등록 · 사용자 값으로 판정하는 호출 · 첫 인자', () => {
+      expect(processorRows("queue.process('generateImage', 5, handle);\nqueue?.process(run);\nif (process.env.OFF) process.exit(1);")).toEqual([
+        "queue.process('generateImage') → handle", 'queue?.process(run) → run',
+      ]);
+      // 앞서 읽어 둔 사용자 값으로 판정하던 꼴 — 이름이 비슷한 주인 판정은 그 호출이 아니다
+      const stale = `${head}async function loop(run, runner) {\n  const { workboard, block } = await loadWorkboard(runner, run.workboardId, 'run');\n}`;
+      expect(callsNamed(stale, 'loadWorkboard')).toEqual(["loadWorkboard(runner, run.workboardId, 'run')"]);
+      expect(callsNamed(`${head}const judged = await loadWorkboardForOwner(run.userId, run.workboardId, 'run');`, 'loadWorkboard')).toEqual([]);
+      // 첫 인자와 감싼 자리 — 요청의 사용자를 넘기면 그 글이 줄에 드러난다
+      const pressed = "const { loadWorkboardForOwner } = require('../services/workboardUse');\n"
+        + "router.post('/:id/retry', requireAuth, async (req, res) => { const { block } = await loadWorkboardForOwner(req.user._id, job.workboardId, 'run'); });";
+      expect(ownerJudgments(pressed, SAMPLE)).toEqual(['req.user._id @ post /:id/retry']);
+      expect(ownerJudgments(pressed, SAMPLE).filter((row) => /^req\b/.test(row))).toHaveLength(1);
+      const inService = `${head}const work = async (job) => { await loadWorkboardForOwner(start.job.userId, start.job.workboardId, 'run'); };\n`
+        + "const ctx = { scopeFor: async (owner) => loadWorkboardForOwner(owner._id, id, 'run') };";
+      expect(ownerJudgments(inService, SERVICE)).toEqual(['start.job.userId @ work', 'owner._id @ scopeFor']);
+      // 이름만 같은 다른 함수는 판정 파일의 것이 아니다
+      expect(ownerJudgments("const loadWorkboardForOwner = (id) => id;\nloadWorkboardForOwner(job.userId);", SERVICE)).toEqual([]);
+    });
+
+    test('순서 — 판정이 서버 문서를 읽는 줄 뒤로 가거나, 멈추는 문장이 없어지거나 조건 가지 안으로 들어가면 드러난다', () => {
+      const marks = ['storedSpecOf(', OWNER_JUDGMENT, STOP, 'resolveJobConnection('];
+      const scan = (body) => { const code = `${head}const work = async (job) => {\n${body}\n};`; return { code, found: marksIn(code, topFunction(code, 'work'), marks) }; };
+      const SPEC = 'const queued = storedSpecOf(start.job);';
+      const JUDGE = "const { block } = await loadWorkboardForOwner(start.job.userId, start.job.workboardId, 'run');";
+      const CONNECT = 'const connection = await resolveJobConnection(queued);';
+      expect(orderOf(scan([SPEC, JUDGE, STOP, CONNECT].join('\n')).found)).toEqual(['storedSpecOf( × 1', `${OWNER_JUDGMENT} × 1`, `${STOP} × 1`, 'resolveJobConnection( × 1']);
+      // 서버 문서를 먼저 읽는다
+      expect(orderOf(scan([SPEC, CONNECT, JUDGE, STOP].join('\n')).found)).toEqual(['storedSpecOf( × 1', 'resolveJobConnection( × 1', `${OWNER_JUDGMENT} × 1`, `${STOP} × 1`]);
+      // 판정만 하고 멈추지 않는다 · 판정이 없다
+      expect(orderOf(scan([SPEC, JUDGE, CONNECT].join('\n')).found)).toEqual([`${STOP} × 0`, 'storedSpecOf( × 1', `${OWNER_JUDGMENT} × 1`, 'resolveJobConnection( × 1']);
+      expect(orderOf(scan([SPEC, CONNECT].join('\n')).found).slice(0, 2)).toEqual([`${OWNER_JUDGMENT} × 0`, `${STOP} × 0`]);
+      // 멈추는 문장이 조건 가지 안에 있다
+      const nested = scan([SPEC, JUDGE, `if (strict) { ${STOP} }`, CONNECT].join('\n'));
+      const seat = (scanned) => {
+        const judged = judgedOf(scanned.code, scanned.found.get(OWNER_JUDGMENT)[0]);
+        const stop = scanned.found.get(STOP)[0];
+        return { beside: besideJudgment(stop, judged), judgedBlock: isJudged(stop, judged, 'block') };
+      };
+      expect(seat(nested)).toEqual({ beside: false, judgedBlock: true });
+      // 멈추는 문장이 보는 값이 판정의 이유가 아니다 (같은 이름의 다른 변수)
+      expect(seat(scan([SPEC, JUDGE, `{ const block = null; ${STOP} }`, CONNECT].join('\n')))).toEqual({ beside: false, judgedBlock: false });
+      expect(seat(scan([SPEC, JUDGE, STOP, CONNECT].join('\n')))).toEqual({ beside: true, judgedBlock: true });
+      // 결과를 풀어 받지 않으면 판정이 돌려준 값을 따라갈 수 없다
+      const whole = scan([SPEC, "const judged = await loadWorkboardForOwner(start.job.userId, start.job.workboardId, 'run');", CONNECT].join('\n'));
+      expect(judgedOf(whole.code, whole.found.get(OWNER_JUDGMENT)[0]).names).toBeNull();
+    });
+
+    test('재시도 — 횟수를 먼저 쓰거나, 저장된 식별자를 입구에 그대로 넘기면 드러난다', () => {
+      const route = (body) => `${head}router.post('/:id/retry', requireAuth, async (req, res) => {\n${body}\n});`;
+      const JUDGE = "const { workboard: retryWb, block } = await loadWorkboardForOwner(job.userId, job.workboardId, 'run');";
+      const COUNT = 'await job.incrementRetry();';
+      const early = route([COUNT, JUDGE, 'const bad = findModelFolderViolation(retryWb, job.inputData);', 'await addImageGenerationJob(job.userId, job.workboardId, job.inputData);'].join('\n'));
+      const handler = routeHandler(early, 'post', '/:id/retry');
+      expect(routeHandler(early, 'post', '/:id/cancel')).toBeNull();
+      const found = marksIn(early, handler, [OWNER_JUDGMENT, 'addImageGenerationJob(', COUNT]);
+      expect(orderOf(found)).toEqual([`${COUNT} × 1`, `${OWNER_JUDGMENT} × 1`, 'addImageGenerationJob( × 1']);
+      // 입구에 판정이 돌려준 문서의 식별자가 가지 않는다 — 그 문서가 가는 자리에 입구가 없다
+      expect(usesOfJudged(early, judgedOf(early, found.get(OWNER_JUDGMENT)[0]), 'workboard')).toEqual(['findModelFolderViolation ← retryWb']);
+    });
+
+    test('단계 루프 — 판정을 루프 밖으로 꺼내거나, 머리에서 실행자 · 범위를 담아 두면 드러난다', () => {
+      const loop = (before, inside) => `${head}async function executeRunSteps({ run, ctx }) {\n${before}\nfor (let i = 0; i < run.steps.length; i++) {\n  try {\n${inside}\n  } catch (err) { fail(err); }\n}\n}`;
+      const JUDGE = "const { workboard, block, owner } = await loadWorkboardForOwner(run.userId, run.steps[i].workboardId, 'run');";
+      const seatOf = (code) => {
+        const calls = marksIn(code, topFunction(code, 'executeRunSteps'), [OWNER_JUDGMENT]).get(OWNER_JUDGMENT);
+        return judgmentSeat(code, judgedOf(code, calls[0]));
+      };
+      expect(seatOf(loop('', JUDGE))).toEqual({ loop: 'for (let i = 0; i < run.steps.length; i++)', firstInTry: true, tryInLoop: true });
+      // 루프 밖에서 한 번 읽는다
+      expect(seatOf(loop(JUDGE.replace('[i]', '[0]'), 'await runImageStep(run.userId, run, workboard, {}, ctx);'))).toEqual({ loop: null, firstInTry: false, tryInLoop: false });
+      // try 의 첫 문장이 아니다 (판정보다 먼저 하는 일이 있다)
+      expect(seatOf(loop('', `const scope = await ctx.scopeFor(run.runner);\n${JUDGE}`))).toEqual({ loop: 'for (let i = 0; i < run.steps.length; i++)', firstInTry: false, tryInLoop: true });
+      // 머리가 실행자 · 범위를 읽어 ctx 에 담아 둔다
+      const stale = "async function processPipelineRun(job) {\n  const runner = await User.findById(run.userId).lean();\n  const ctx = { runner, project, docs: createProjectDocSource({ viewer: runner, project }), ...base, [name]: 1, kindLabel: '파이프라인' };\n}";
+      expect(objectKeysIn(stale, topFunction(stale, 'processPipelineRun'), 'ctx')).toEqual([['runner', 'project', 'docs', '...base', '(계산한 이름)', 'kindLabel']]);
+      expect(slotRows(stale, 'runner')).toEqual(['ctx = ← runner: runner']);
+    });
+
+    test('사용자 모델을 읽는 줄 — 이어 부른 것까지의 글과 감싼 함수를 적는다', () => {
+      const code = "const User = require('../models/User');\n"
+        + 'async function processSequenceRun(job) { const runner = await User.findById(run.userId).lean(); }\n'
+        + "const ctx = { scopeFor: async (owner) => User.findById(owner._id).select('groupIds') };\n"
+        + 'const models = [User];';
+      expect(userModelUses(code)).toEqual([
+        'User.findById(run.userId).lean() @ processSequenceRun',
+        "User.findById(owner._id).select('groupIds') @ scopeFor",
+        'User @ (함수 밖)',
+      ]);
+      // 다른 모델 · 이름만 같은 값은 사용자 모델이 아니다
+      expect(userModelUses("const User = require('../models/UserGroup');\nUser.find({});")).toEqual([]);
+      expect(userModelUses("const Sequence = require('../models/Sequence');\nSequence.findById(id);")).toEqual([]);
+      expect(callPlaces('async function loadWorkboardForOwner(ownerId) { const owner = await ownerNow(ownerId); }\nconst late = () => ownerNow(saved);', 'ownerNow'))
+        .toEqual(['ownerNow(ownerId) @ loadWorkboardForOwner', 'ownerNow(saved) @ late']);
     });
   });
 });

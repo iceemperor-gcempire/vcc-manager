@@ -2,8 +2,11 @@
  * 워커는 실행할 것을 작업 문서에서 읽는다 (#1422) — src/services/jobRun.js
  *
  * 대기열(Redis)에는 작업의 식별자만 싣는다. 워커는 시작을 승인받으며 돌려받은 작업 문서에서 입력 · 판의 사본 · 허용 소유자를 읽는다.
- * 실제 queueService 코드를 돌린다 — 이 파일 맨 위에 jest.mock 으로 적은 모듈(대기열 · Redis · 판과 서버의 조회 · 모델 서버와 ComfyUI 를
- * 부르는 함수)은 흉내다. 작업 모델은 실제 스키마에 저장소만 흉내 낸 것이다 (setup/storedJobs). 여기서 고정하는 것:
+ * 실제 queueService 코드를 돌린다 — 이 파일 맨 위에 jest.mock 으로 적은 모듈(대기열 · Redis · 판 · 서버 · 사용자의 조회 · 모델 서버와
+ * ComfyUI 를 부르는 함수)은 흉내다. 작업 모델은 실제 스키마에 저장소만 흉내 낸 것이다 (setup/storedJobs).
+ * 워커는 꺼낸 작업을 실행하기 전에 판정한다 (#1452 — 작업 주인이 지금 그 판을 실행할 수 있는가). 그 판정은 지금의 판을 **판정에만** 읽고,
+ * 실행은 여기서 고정하는 사본으로 한다. 이 파일의 견본은 판정을 지나는 주인과 판이다 (setup/queueRecheckDoubles) — 판정에 막히는 경우는
+ * queueRecheckOnStart.test.js 가 본다. 여기서 고정하는 것:
  *   1. 실행 명세(`runSpec`)은 적은 글 그대로 읽힌다 — 스키마와 저장 형식이 다듬지 않는다
  *   2. 실행 명세가 없거나 객체로 읽히지 않는 문서는 고정된 안내로 멈춘다
  *   3. 처리기가 받는 입력은 저장된 입력을 JSON 으로 바꾼 값에 문서 주인의 식별자를 붙인 것이다
@@ -44,6 +47,7 @@ jest.mock('bull', () => jest.fn(() => mockQueue));
 jest.mock('redis', () => ({ createClient: () => ({ connect: async () => {}, on: () => {} }) }));
 jest.mock('../models/Workboard', () => ({ findById: jest.fn() }));
 jest.mock('../models/Server', () => ({ findById: jest.fn() }));
+jest.mock('../models/User', () => ({ findById: jest.fn() }));
 jest.mock('../models/ImageGenerationJob', () => jest.requireActual('./setup/storedJobs').storedJobModel());
 jest.mock('../services/geminiService', () => ({ generateImage: jest.fn() }));
 jest.mock('../services/gptImageService', () => ({ generateImage: jest.fn() }));
@@ -57,6 +61,7 @@ const mongoose = require('mongoose');
 const traverse = require('@babel/traverse').default;
 const Workboard = require('../models/Workboard');
 const Server = require('../models/Server');
+const User = require('../models/User');
 const ImageGenerationJob = require('../models/ImageGenerationJob');
 const GeneratedImage = require('../models/GeneratedImage');
 const geminiService = require('../services/geminiService');
@@ -65,6 +70,7 @@ const dIceAllService = require('../services/dIceAllService');
 const comfyUIService = require('../services/comfyUIService');
 const { writeRunSpec, storedInputOf, storedSpecOf, RunRecordMissingError, RUN_RECORD_MISSING } = require('../services/jobRun');
 const { handlerArgsOf, DEFAULT_USER: USER } = require('./setup/storedJobs');
+const { boardReads, ownerReads, ownerRow, RECHECK_GROUP } = require('./setup/queueRecheckDoubles');
 const { ast, flat, literal, isMember, isCall, memberName, sourceFiles, rel, read, importProblems, importedUses, CHAT_FILES } = require('./setup/sourceScan');
 const { ROOT, listSourceFiles } = require('../../scripts/log-call-rule');
 const queueService = require('../services/queueService');
@@ -77,14 +83,20 @@ const MODEL_URL = 'http://model.example.com';
 const PROMPT = '보낸 프롬프트';
 
 const boardDoc = (over = {}) => ({
-  _id: BOARD_ID, isActive: true, name: '판', workflowData: '{}', outputFormat: 'image',
+  _id: BOARD_ID, isActive: true, allowedGroupIds: [RECHECK_GROUP], name: '판', workflowData: '{}', outputFormat: 'image',
   serverId: { _id: SERVER_ID, serverType: 'Gemini' },
   additionalInputFields: [],
   incrementUsage: jest.fn(async () => {}),
   ...over,
 });
+/** 지금의 판을 놓는다 — 대기열 입구(통째로)와 워커의 판정(고른 칸만)이 이 판을 읽는다. 조회마다 한 줄이 `reads` 에 적힌다 */
+const readsBoard = (doc) => {
+  const reads = boardReads(() => doc);
+  Workboard.findById.mockReset().mockImplementation(reads);
+  return reads;
+};
 const enqueue = (inputData, { marker, board } = {}) => {
-  Workboard.findById.mockReturnValue({ populate: async () => boardDoc(board) });
+  readsBoard(boardDoc(board));
   return queueService.addImageGenerationJob(USER, BOARD_ID, inputData, marker);
 };
 /** 방금 넣은 대기열 항목의 데이터 — 대기열 저장소를 지난 꼴(JSON) */
@@ -104,6 +116,9 @@ beforeEach(() => {
   for (const provider of [geminiService.generateImage, gptImageService.generateImage, dIceAllService.generateImage, comfyUIService.submitWorkflow, comfyUIService.uploadImage]) provider.mockReset();
   // 워커가 실행하는 자리에서 읽는 서버 문서 (#1411)
   Server.findById.mockReset().mockReturnValue({ select: async () => ({ serverType: 'Gemini', serverUrl: MODEL_URL, configuration: {} }) });
+  // 워커가 꺼낸 작업을 판정할 때 읽는 주인 (#1452) — 켜져 있고 승인된 계정이고 판의 접근 그룹에 든다. 판은 사례가 놓는다 (readsBoard)
+  User.findById.mockReset().mockImplementation(ownerReads((id) => ownerRow(id)));
+  Workboard.findById.mockReset();
   jest.spyOn(console, 'log').mockImplementation(() => {});
   jest.spyOn(console, 'warn').mockImplementation(() => {});
   jest.spyOn(console, 'error').mockImplementation(() => {});
@@ -341,10 +356,14 @@ describe('넣은 작업이 워커를 지나 완료 기록까지 간다', () => {
     const job = await enqueue({ prompt: '넣은 프롬프트', additionalParams: { resolution: '2K' }, tags: [] });
     expect(lastItem()).toEqual({ jobId: String(job._id) });
 
-    Workboard.findById.mockClear();
+    // 넣은 뒤에 판을 고쳤다 — 지금의 판에는 다른 워크플로 · 다른 출력 종류(이 서버 종류에 처리기가 없는 조합) · 다른 칸이 적혀 있다
+    const boardNow = readsBoard(boardDoc({ workflowData: '{"고친":1}', outputFormat: 'video', additionalInputFields: [{ name: 'resolution', label: '고친 칸', type: 'image' }] }));
     const result = await work(lastItem());
-    // 워커는 판을 다시 읽지 않는다 — 넣을 때 적어 둔 사본으로 돈다 (판 모델의 흉내에는 이 조회 하나만 있다)
-    expect(Workboard.findById).not.toHaveBeenCalled();
+    // 워커는 판을 **판정에만** 읽는다 (#1452) — 한 번, 판의 식별자와 판정에 쓰는 칸(활성 · 접근 그룹 · 서버)과 서버의 식별자 · 활성 칸만 골라서.
+    // 실행은 넣을 때 적어 둔 사본으로 한다: 지금의 판의 출력 종류로 돌렸다면 처리기를 찾지 못하고 멈춘다 (판 모델의 흉내에는 이 조회 하나만 있다)
+    expect(boardNow.reads).toEqual([{ id: BOARD_ID, select: ['_id isActive allowedGroupIds serverId'], populate: [['serverId', '_id isActive']], lean: 0 }]);
+    expect(Workboard.findById).toHaveBeenCalledTimes(1);
+    expect(geminiService.generateImage).toHaveBeenCalledTimes(1);
     const [url, , prompt, options] = geminiService.generateImage.mock.calls[0];
     expect([url, prompt, options.resolution]).toEqual([MODEL_URL, '넣은 프롬프트', '2K']);
     expect(saved).toHaveLength(1);

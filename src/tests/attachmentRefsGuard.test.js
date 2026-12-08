@@ -220,7 +220,8 @@ describe('값은 하나다 — 한 요청 안에서 검사와 대기열에 넘�
     ];
     for (const call of calls) expect(`${call} × ${countOf(source, call)}`).toBe(`${call} × 1`);
     expect(source).toMatch(/findUnusableAttachments\(\{\s*workboard: retryWb, inputData: job\.inputData \|\| \{\}, ownerIds: retryOwners, label: 'retry',\s*\}\)/);
-    expect(source).toMatch(/addImageGenerationJob\(\s*job\.userId,\s*job\.workboardId,\s*job\.inputData,\s*\{ attachmentOwnerIds: retryOwners \}\s*\)/);
+    // 입구에 넘기는 입력은 저장된 작업 입력 그대로다. 판의 식별자는 작업 주인의 실행 판정이 돌려준 문서의 것이다 (#1452)
+    expect(source).toMatch(/addImageGenerationJob\(\s*job\.userId,\s*retryWb\._id,\s*job\.inputData,\s*\{ attachmentOwnerIds: retryOwners \}\s*\)/);
     expect(source.match(READER_CALL)).toHaveLength(4);
   });
 
@@ -474,10 +475,16 @@ describe('없어진 입력(작업 입력 최상위의 참조 이미지) — 판�
     expect(source).toMatch(/if \(carriesRetiredReferenceInput\(job\.inputData\)\) \{\s*return res\.status\(400\)\.json\(\{ message: RETIRED_REFERENCE_INPUT_GUIDE \}\);\s*\}/);
     const gate = at(source, 'if (carriesRetiredReferenceInput(job.inputData)) {');
     expect(at(source, 'if (!job.canRetry()) {')).toBeLessThan(gate);
-    expect(gate).toBeLessThan(at(source, 'const retryWb = await Workboard.findById(job.workboardId).lean();'));
+    // 판을 읽는 줄은 작업 주인의 실행 판정이다 (#1452 — 판정 파일이 주인과 판을 읽는다). 없앤 입력의 안내는 그보다 먼저다
+    const board = at(source, "const { workboard: retryWb, block } = await loadWorkboardForOwner(job.userId, job.workboardId, 'run');");
+    expect(gate).toBeLessThan(board);
     expect(gate).toBeLessThan(at(source, 'workboard: retryWb, inputData: job.inputData || {}, ownerIds: retryOwners'));
     expect(gate).toBeLessThan(at(source, 'await job.incrementRetry();'));
     expect(countOf(source, 'job.incrementRetry()')).toBe(1);
+    // 판을 읽는 줄은 그 하나다 — 작업 라우트는 작업판 모델을 들이지 않고, 첨부 확인은 그 줄이 돌려준 판으로 한다
+    expect(source).not.toMatch(/require\(['"]\.\.\/models\/Workboard['"]\)/);
+    expect(countOf(source, 'const { workboard: retryWb')).toBe(1);
+    expect(board).toBeLessThan(at(source, 'workboard: retryWb, inputData: job.inputData || {}, ownerIds: retryOwners'));
   });
 
   // 실행 루프가 단계 입력을 만든 뒤, 생성 단계의 가지에서 본다 (글 단계는 이 판정을 지나지 않는다). 프롬프트를 늘려 쓰는
@@ -487,10 +494,11 @@ describe('없어진 입력(작업 입력 최상위의 참조 이미지) — 판�
     const gate = at(source, 'if (stepCarriesRetiredReferenceInput(workboard, inputData)) throw new RetiredInputError();');
     expect(at(source, 'inputData = ctx.resolveStepInput({ workboard, definitionStep, stepIndex: i, previousWorkboard, prevOutput });')).toBeLessThan(gate);
     expect(at(source, 'inputData = buildStepInput(workboard, autoInject ? prevOutput : null, definitionStep.inputs, i, run.initialPrompt);')).toBeLessThan(gate);
-    expect(at(source, 'stepResult = await runTextStep(run.userId, run, workboard, definitionStep, inputData, ctx);')).toBeLessThan(gate);
+    // 단계 실행에 넘기는 것은 그 단계에서 만든 범위(stepCtx)다 (#1452 — 실행 루프가 단계마다 주인과 범위를 다시 정한다)
+    expect(at(source, 'stepResult = await runTextStep(run.userId, run, workboard, definitionStep, inputData, stepCtx);')).toBeLessThan(gate);
     expect(gate).toBeLessThan(at(source, 'if (isPromptEnhanceOn(definitionStep)) {'));
     expect(gate).toBeLessThan(at(source, 'const enh = await enhanceStepPrompt({'));
-    expect(gate).toBeLessThan(at(source, 'stepResult = await runImageStep(run.userId, run, workboard, inputData, ctx);'));
+    expect(gate).toBeLessThan(at(source, 'stepResult = await runImageStep(run.userId, run, workboard, inputData, stepCtx);'));
     expect(countOf(source, 'await enhanceStepPrompt(')).toBe(1);
     expect(countOf(source, 'await runImageStep(')).toBe(1);
     // 단계 실행 함수는 작업 입력에 그 칸을 싣지 않는다 — 만드는 최상위 칸은 이것이 전부다

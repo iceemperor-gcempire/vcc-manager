@@ -11,6 +11,11 @@
  *
  * 사용자 · 프로젝트 · 태그는 조회 조건을 평가하는 메모리 모델이고, 프로젝트를 읽을 수 있는지는 실제 규칙(middleware/auth)이 정한다.
  *
+ * **파이프라인의 프로젝트(실행 기록의 projectId)를 실행한 사람이 읽을 수 없으면 단계가 돌지 않는다 (#1452)** — 단계 직전마다
+ * 다시 본다. 그런 실행은 대화도 생성 작업도 남기지 않으므로 태그를 따질 문서가 없다. "달 수 없는 태그"가 문서에 닿는 길은
+ * 결과를 귀속하는 프로젝트(targetProjectId)다: 그 프로젝트는 실행을 만들 때 한 번 확인하고, 태그는 쓸 때마다 다시 푼다.
+ * 단계 사이에 사정이 바뀌는 경우는 runRecheckBetweenSteps.test.js 가 본다.
+ *
  * 같은 실행 루프와 대역으로, 이미지 단계가 입구에 넘기는 입력에서 없어진 입력(작업 입력 최상위의 참조 이미지, #1422)을 다루는 것도 여기서 본다.
  */
 jest.mock('bull', () => jest.fn());
@@ -81,7 +86,10 @@ const GONE_USER = hex('d9');
 const GROUP = hex('e5');        // 프로젝트를 공유받은 그룹
 const BOARD_GROUP = hex('e6');  // 작업판을 쓸 수 있는 그룹 — 실행하는 사람은 모두 여기 든다 (프로젝트 공유와 따로 본다)
 
-const P = { shared: hex('f1'), priv: hex('f2'), pub: hex('f3'), target: hex('f4'), gone: hex('f9') };
+// untagged — 공유 그룹이 읽을 수 있고 태그가 없는 프로젝트
+const P = { shared: hex('f1'), priv: hex('f2'), pub: hex('f3'), target: hex('f4'), untagged: hex('f6'), gone: hex('f9') };
+// 단계 직전에 프로젝트를 읽을 수 없을 때 실행 기록에 남는 말 (#1452)
+const PROJECT_REFUSAL = '프로젝트를 읽을 수 없어 실행을 멈췄습니다';
 const T = { shared: hex('0a'), priv: hex('0b'), pub: hex('0c'), target: hex('0d'), readerOwn: hex('0e') };
 
 const strings = (list) => {
@@ -98,6 +106,12 @@ function workboardDoc(id) {
     : { _id: WB_IMAGE, name: '이미지 판', outputFormat: 'image', allowedGroupIds: [BOARD_GROUP], serverId: { isActive: true, serverType: 'ComfyUI' }, additionalInputFields: [{ name: 'prompt', type: 'string' }] };
   return { ...base, isActive: true, incrementUsage: jest.fn() };
 }
+
+// 작업 절차 조회 — 머리는 문서로, 단계 직전에는 `.select(…).lean()` 으로 읽는다 (#1452)
+const mockSequence = (doc) => Sequence.findById.mockImplementation(() => ({
+  then: (resolve, reject) => Promise.resolve(doc).then(resolve, reject),
+  select: () => ({ lean: async () => doc }),
+}));
 
 function fakeRun(fields) {
   return {
@@ -131,12 +145,14 @@ let consoleSpies = [];
 beforeEach(() => {
   jest.clearAllMocks();
   consoleSpies = ['log', 'warn', 'error'].map((method) => jest.spyOn(console, method).mockImplementation(() => {}));
-  // 사용자 · 그룹 · 프로젝트의 식별자는 실제 조회가 돌려주는 꼴(ObjectId)로 둔다
+  // 사용자 · 그룹 · 프로젝트의 식별자는 실제 조회가 돌려주는 꼴(ObjectId)로 둔다.
+  // 단계 직전의 판정은 켜져 있고 승인된 계정만 실행 주인으로 읽는다 (#1452)
+  const account = { isActive: true, approvalStatus: 'approved' };
   User.docs = [
-    { _id: OWNER, isAdmin: false, groupIds: [oid('e6')] },
-    { _id: READER, isAdmin: false, groupIds: [oid('e6'), oid('e5')] },
-    { _id: OUTSIDER, isAdmin: false, groupIds: [oid('e6')] },
-    { _id: ADMIN, isAdmin: true, groupIds: [] },
+    { _id: OWNER, isAdmin: false, groupIds: [oid('e6')], ...account },
+    { _id: READER, isAdmin: false, groupIds: [oid('e6'), oid('e5')], ...account },
+    { _id: OUTSIDER, isAdmin: false, groupIds: [oid('e6')], ...account },
+    { _id: ADMIN, isAdmin: true, groupIds: [], ...account },
   ];
   Tag.docs = [
     { _id: T.shared, userId: OWNER, isProjectTag: true },
@@ -150,6 +166,7 @@ beforeEach(() => {
     { _id: P.priv, userId: oid('b2'), tagId: oid('0b'), isPublic: false, allowedGroupIds: [] },
     { _id: P.pub, userId: oid('b2'), tagId: oid('0c'), isPublic: true, allowedGroupIds: [] },
     { _id: P.target, userId: oid('b2'), tagId: oid('0d'), isPublic: false, allowedGroupIds: [oid('e5')] },
+    { _id: P.untagged, userId: oid('b2'), isPublic: false, allowedGroupIds: [oid('e5')] },
   ];
   Workboard.findById.mockImplementation((id) => {
     const wb = [WB_TEXT, WB_IMAGE].includes(String(id)) ? workboardDoc(String(id)) : null;
@@ -177,13 +194,26 @@ describe('글 단계가 남기는 대화 — 실행한 사람이 달 수 있을 
     ['공유 그룹의 독자가 실행', READER, P.shared, [T.shared]],
     ['공개 프로젝트 — 누가 실행하든', OUTSIDER, P.pub, [T.pub]],
     ['관리자가 실행 (프로젝트를 다 읽는다)', ADMIN, P.priv, [T.priv]],
-    ['공유받지 않은 사람의 실행 (공유 그룹 프로젝트)', OUTSIDER, P.shared, []],
-    ['공유받지 않은 사람의 실행 (공유하지 않은 프로젝트)', READER, P.priv, []],
-    ['지워진 프로젝트', OWNER, P.gone, []],
   ])('%s', async (name, userId, projectId, expected) => {
     const run = await runPipeline({ userId, projectId, steps: [WB_TEXT] });
     expect(run.status).toBe('completed');
     expect(conversationTags()).toEqual(expected);
+  });
+
+  // #1452 전에는 이 실행들이 끝까지 돌고 대화에 태그만 달리지 않았다. 이제 단계 직전의 판정에서 멈춘다 —
+  // 글 모델을 부르지 않고, 대화를 남기지 않고, 태그를 푸는 곳까지 가지 않는다
+  test.each([
+    ['공유받지 않은 사람의 실행 (공유 그룹 프로젝트)', OUTSIDER, P.shared],
+    ['공유받지 않은 사람의 실행 (공유하지 않은 프로젝트)', READER, P.priv],
+    ['지워진 프로젝트', OWNER, P.gone],
+  ])('%s — 단계가 돌지 않는다. 대화가 남지 않아 달릴 태그도 없다', async (name, userId, projectId) => {
+    const run = await runPipeline({ userId, projectId, steps: [WB_TEXT] });
+    expect(run.status).toBe('failed');
+    expect(run.steps[0]).toMatchObject({ status: 'failed', error: { message: PROJECT_REFUSAL } });
+    expect(openAIChatService.complete).not.toHaveBeenCalled();
+    expect(ConversationJob.create).not.toHaveBeenCalled();
+    expect(tagAccessLines()).toEqual([]);
+    expect(Tag.find).not.toHaveBeenCalled();
   });
 
   test('결과를 다른 프로젝트에 귀속하면(targetProjectId) 그 프로젝트의 태그다 — 파이프라인의 프로젝트 태그가 아니다', async () => {
@@ -231,12 +261,17 @@ describe('글 단계가 남기는 대화 — 실행한 사람이 달 수 있을 
     expect(tagAccessLines()).toEqual(['[tagAccess] pipeline conversation project tag: asked=1 usable=1 dropped=0 droppedIds=']);
   });
 
-  test('달 수 없으면 걸러진 수가 로그에 남는다. 프로젝트가 없으면 푸는 곳을 지나지 않는다', async () => {
-    await runPipeline({ userId: OUTSIDER, projectId: P.shared, steps: [WB_TEXT] });
-    expect(tagAccessLines()).toEqual([`[tagAccess] pipeline conversation project tag: asked=1 usable=0 dropped=1 droppedIds=${T.shared}`]);
-    jest.clearAllMocks();
-    await runPipeline({ userId: OUTSIDER, projectId: P.gone, steps: [WB_TEXT] });
+  // 달 수 없는 태그가 대화까지 오는 길은 결과를 귀속하는 프로젝트다 (파이프라인의 프로젝트를 읽을 수 없는 실행은 단계가 돌지 않는다, #1452).
+  // 태그가 없는 프로젝트의 실행은 풀 것이 없어 푸는 곳을 지나지 않는다
+  test('달 수 없으면 걸러진 수가 로그에 남는다. 프로젝트에 태그가 없으면 푸는 곳을 지나지 않는다', async () => {
+    await runPipeline({ userId: READER, projectId: P.shared, targetProjectId: P.priv, steps: [WB_TEXT] });
     expect(conversationTags()).toEqual([]);
+    expect(tagAccessLines()).toEqual([`[tagAccess] pipeline conversation project tag: asked=1 usable=0 dropped=1 droppedIds=${T.priv}`]);
+    jest.clearAllMocks();
+    const run = await runPipeline({ userId: READER, projectId: P.untagged, steps: [WB_TEXT] });
+    expect(run.status).toBe('completed');
+    expect(conversationTags()).toEqual([]);
+    expect(String(ConversationJob.create.mock.calls[0][0].projectId)).toBe(P.untagged);
     expect(tagAccessLines()).toEqual([]);
     expect(Tag.find).not.toHaveBeenCalled();
   });
@@ -244,7 +279,7 @@ describe('글 단계가 남기는 대화 — 실행한 사람이 달 수 있을 
   test('프로젝트가 없는 실행(작업 절차)은 태그가 없다', async () => {
     const run = fakeRun({ userId: READER, sequenceId: 'seq1', steps: [WB_TEXT] });
     SequenceRun.findById.mockResolvedValue(run);
-    Sequence.findById.mockResolvedValue({ _id: 'seq1', isActive: true, allowedGroupIds: [BOARD_GROUP], steps: [{ workboardId: WB_TEXT, inputs: {} }] });
+    mockSequence({ _id: 'seq1', isActive: true, allowedGroupIds: [BOARD_GROUP], steps: [{ workboardId: WB_TEXT, inputs: {} }] });
     await processSequenceRun({ data: { runId: 'run1' } });
     expect(run.status).toBe('completed');
     expect(conversationTags()).toEqual([]);
@@ -255,7 +290,7 @@ describe('글 단계가 남기는 대화 — 실행한 사람이 달 수 있을 
       jest.clearAllMocks();
       const run = fakeRun({ userId: READER, sequenceId: 'seq1', targetProjectId, steps: [WB_TEXT] });
       SequenceRun.findById.mockResolvedValue(run);
-      Sequence.findById.mockResolvedValue({ _id: 'seq1', isActive: true, allowedGroupIds: [BOARD_GROUP], steps: [{ workboardId: WB_TEXT, inputs: {} }] });
+      mockSequence({ _id: 'seq1', isActive: true, allowedGroupIds: [BOARD_GROUP], steps: [{ workboardId: WB_TEXT, inputs: {} }] });
       await processSequenceRun({ data: { runId: 'run1' } });
       return conversationTags();
     };
@@ -328,11 +363,22 @@ describe('이미지 단계가 대기열 입구에 넘기는 태그 — 단계의
     await runPipeline({ userId: READER, projectId: P.shared, steps: [WB_IMAGE], stepInputs: { tags: T.readerOwn } });
     expect(handedTags()).toEqual([T.shared]);
     jest.clearAllMocks();
-    await runPipeline({ userId: READER, projectId: P.gone, steps: [WB_IMAGE], stepInputs: { tags: [T.readerOwn] } });
+    await runPipeline({ userId: READER, projectId: P.untagged, steps: [WB_IMAGE], stepInputs: { tags: [T.readerOwn] } });
     expect(handedTags()).toEqual([T.readerOwn]);
     jest.clearAllMocks();
-    await runPipeline({ userId: READER, projectId: P.gone, steps: [WB_IMAGE] });
+    await runPipeline({ userId: READER, projectId: P.untagged, steps: [WB_IMAGE] });
     expect(handedTags()).toEqual([]);
+  });
+
+  // #1452 전에는 지워진 프로젝트의 실행도 단계의 태그만 들고 입구까지 갔다. 이제 단계 직전의 판정에서 멈춘다
+  test.each([
+    ['지워진 프로젝트', READER, P.gone],
+    ['실행한 사람이 읽을 수 없는 프로젝트', OUTSIDER, P.shared],
+  ])('파이프라인의 프로젝트가 %s면 이미지 단계는 입구에 아무것도 넘기지 않는다', async (name, userId, projectId) => {
+    const run = await runPipeline({ userId, projectId, steps: [WB_IMAGE], stepInputs: { tags: [T.readerOwn] } });
+    expect(run.status).toBe('failed');
+    expect(run.steps[0]).toMatchObject({ status: 'failed', error: { message: PROJECT_REFUSAL } });
+    expect(queueService.addImageGenerationJob).not.toHaveBeenCalled();
   });
 
   test('작업 주인은 실행한 사람이다 — 입구가 그 사람 기준으로 푼다', async () => {
@@ -410,7 +456,7 @@ describe('이미지 단계가 대기열 입구에 넘기는 입력 — 없어진
     const runSequence = async ({ inputs = {}, runInputs = {} }) => {
       const run = fakeRun({ userId: READER, sequenceId: 'seq1', steps: [WB_IMAGE], runInputs: { [STEP_ID]: runInputs } });
       SequenceRun.findById.mockResolvedValue(run);
-      Sequence.findById.mockResolvedValue({ _id: 'seq1', isActive: true, allowedGroupIds: [BOARD_GROUP], steps: [{ _id: STEP_ID, workboardId: WB_IMAGE, inputs }] });
+      mockSequence({ _id: 'seq1', isActive: true, allowedGroupIds: [BOARD_GROUP], steps: [{ _id: STEP_ID, workboardId: WB_IMAGE, inputs }] });
       jest.useFakeTimers();
       const done = processSequenceRun({ data: { runId: 'run1' } });
       await jest.advanceTimersByTimeAsync(3000);
