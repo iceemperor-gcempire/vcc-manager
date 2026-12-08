@@ -512,7 +512,6 @@ const processImageGeneration = async (job) => {
     // 어느 길로 들어왔든 (생성 · 재시도 · 실행의 단계 · 채팅 도구 · 재시작 뒤 남아 있던 대기 작업) 이 줄을 지난다.
     // 판정에는 판의 식별자와 판정에 쓰는 칸, 서버의 식별자와 활성 칸만 읽는다 — 실행은 넣을 때 적어 둔 사본으로 한다.
     // 막히면 서버의 주소 · 키를 읽기 전에 멈추고, 고정된 안내를 사유로 작업을 실패로 끝낸다.
-    // 판정은 여기서 한 번이다 — 이 뒤에 이어지는 읽기와 외부 서버 호출은 다시 판정하지 않는다
     const { block } = await loadWorkboardForOwner(start.job.userId, start.job.workboardId, 'run', { fields: '_id', serverFields: '_id', onServer: specServerId(queued) });
     console.log(`[recheck] job ${val(jobId)} 꺼낸 뒤의 판정: ${val(block || 'ok')}`);
     if (block) throw new RecheckBlockedError(block);

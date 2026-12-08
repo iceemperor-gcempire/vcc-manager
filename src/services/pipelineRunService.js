@@ -500,8 +500,8 @@ async function failRun(run, message, { failStepIndex = -1 } = {}) {
 // **실행자와 그 단계가 읽을 범위는 머리에서 읽어 ctx 에 담아 두지 않는다 (#1452).** 단계마다 저장된 실행 주인을 지금 읽어 판정하고
 // (loadWorkboardForOwner), 그 값으로 그 단계의 범위(stepCtx.runner · docs · project)를 새로 만든다 — 실행 도중 주인이 그룹에서
 // 빠지거나 프로젝트 공유 · 작업 절차의 공개가 풀리면 다음 단계에서 멈춘다. 대기열에서 꺼낸 뒤의 첫 단계도 같은 줄을 지난다.
-// 머리에서 한 번 읽어 끝까지 쓰는 것은 둘이다: 단계 정의(무엇을 읽고 넣을지 — 정의가 실행을 만든 뒤 바뀌었는지는 아래에서 본다)와
-// 결과를 담을 프로젝트(그 프로젝트의 태그는 쓸 때마다 다시 풀린다 — tagAccess)
+// 머리에서 한 번 읽는 것은 둘이다: 단계 정의(단계 수 · 단계의 판이 실행 기록과 같은지는 아래에서 본다 — findDefinitionMismatch)와
+// 따로 정한 결과 프로젝트(targetProjectId — 그 프로젝트의 태그는 쓸 때마다 다시 풀린다, tagAccess)
 async function executeRunSteps({ run, definition, fromStep = 0, ctx }) {
   // 실행 기록을 만든 뒤 정의가 바뀌었으면 옛 작업판에 새 입력·문서가 섞인다 — 멈춘다.
   const mismatch = findDefinitionMismatch(definition.steps, run.steps);
@@ -543,7 +543,7 @@ async function executeRunSteps({ run, definition, fromStep = 0, ctx }) {
       // 주체는 저장된 실행 주인이고, 판정 파일이 **이 단계에서 지금** 읽는다 (앞 단계에서 읽은 값을 쓰지 않는다).
       // 작업 절차 권한은 작업판 권한을 열지 않는다. 판정한 그 문서를 단계 실행에 넘긴다 (생성 단계는 그 문서의 식별자를 대기열 입구에
       // 넘기고, 입구가 그 판을 읽어 작업에 사본을 적는다 — 꺼낼 때 워커가 주인으로 다시 판정한다).
-      // 판정은 단계를 시작할 때 한 번이다: 그 단계 안에서 이어지는 읽기 · 호출(문서 · 첨부 확인 · 늘려 쓰기의 문서 범위)은 아래에서 정한 범위를 쓴다
+      // 이 단계의 문서 읽기 · 첨부 확인 · 늘려 쓰기의 문서 범위는 아래에서 정한 범위(stepCtx)를 쓴다
       const { workboard, block, owner } = await loadWorkboardForOwner(run.userId, runStep.workboardId, 'run');
       console.log(`[${val(ctx.logLabel)}] step ${val(i)} 단계 직전의 판정: ${val(owner ? (block || 'ok') : '계정을 쓸 수 없음')}`);
       if (!owner) throw new Error(OWNER_REFUSAL);

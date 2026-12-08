@@ -160,6 +160,7 @@ const setRunner = (change) => swap(User, RUNNER, change);
 // 메모리 모델의 원래 조회 — 조회를 감싸는 대역을 사례마다 다시 걸 때 쓴다
 const userFindById = User.findById.getMockImplementation();
 const projectFindById = Project.findById.getMockImplementation();
+const sequenceFindById = Sequence.findById.getMockImplementation();
 
 // 판정 파일이 실행 주인을 읽은 기록 — 읽을 때마다 그때까지의 글 모델 호출 수와 대기열 등록 수를 적는다.
 // 주인 읽기는 계정 상태 칸까지 고르는 조회다 (작업 절차 머리의 읽기 · 태그를 푸는 곳의 읽기는 그 칸을 고르지 않아 세지 않는다)
@@ -215,6 +216,8 @@ beforeEach(() => {
   });
   Project.findById.mockReset();
   Project.findById.mockImplementation(projectFindById);
+  Sequence.findById.mockReset();
+  Sequence.findById.mockImplementation(sequenceFindById);
   openAIChatService.complete.mockReset();
   openAIChatService.complete.mockImplementation(async () => reply('글 모델이 쓴 글'));
   queueService.addImageGenerationJob.mockReset();
@@ -361,7 +364,8 @@ describe('계정 상태 — 지금 요청을 낼 수 없는 계정은 실행 주
 // 판정이 답을 내지 못한 경우 — 조회가 오류로 끝났다. 확인할 수 없으면 그 단계를 돌리지 않는다 (통과로 읽지 않는다)
 describe('판정에 쓰는 조회가 실패했을 때 — 그 단계는 돌지 않는다', () => {
   // 다음 조회 한 번만 실패한다 — 2단계의 판정이 부르는 조회다
-  const broken = () => { throw new Error('조회가 실패했다'); };
+  const BROKEN = '조회가 실패했다';
+  const broken = () => { throw new Error(BROKEN); };
 
   test('주인 조회가 실패하면 그 단계가 실패하고, 글 모델을 부르지 않고 판도 읽지 않는다', async () => {
     pipelineOf(twoText());
@@ -369,7 +373,8 @@ describe('판정에 쓰는 조회가 실패했을 때 — 그 단계는 돌지 �
     await runPipelineJob();
 
     expect(statuses(pipelineRun())).toEqual(['completed', 'failed']);
-    expect(pipelineRun().status).toBe('failed');
+    // 멈춘 까닭이 그 조회의 실패다 (다른 까닭으로 멈춘 것이 아니다)
+    failedAt(pipelineRun(), 1, BROKEN);
     expect(modelCalls()).toBe(1);
     expect(Workboard.findById.mock.calls.map(([id]) => String(id))).toEqual([BOARD.text1]);
     expect(ConversationJob.create).toHaveBeenCalledTimes(1);
@@ -382,6 +387,7 @@ describe('판정에 쓰는 조회가 실패했을 때 — 그 단계는 돌지 �
     await runPipelineJob();
 
     expect(statuses(pipelineRun())).toEqual(['completed', 'failed']);
+    failedAt(pipelineRun(), 1, BROKEN);
     expect(modelCalls()).toBe(1);
     expect(docReads()).toBe(readsAfterFirstStep.count);
   });
@@ -392,6 +398,7 @@ describe('판정에 쓰는 조회가 실패했을 때 — 그 단계는 돌지 �
     await runSequenceJob();
 
     expect(statuses(sequenceRun())).toEqual(['completed', 'failed']);
+    failedAt(sequenceRun(), 1, BROKEN);
     expect(modelCalls()).toBe(1);
   });
 });

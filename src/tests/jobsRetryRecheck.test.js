@@ -292,7 +292,8 @@ describe('POST /api/jobs/:id/retry — 판정에 쓰는 조회가 실패했을 �
     arrange();
     const job = failedJob();
     const res = await retryOf(job);
-    expect(res.status).toBe(400);
+    // 멈춘 까닭이 그 조회의 실패다 (다른 까닭의 400 이 아니다)
+    expect([res.status, res.body]).toEqual([400, { message: '조회가 실패했다' }]);
     expect(mediaReads()).toBe(0);
     expect(ServerLoraCache.findOne).not.toHaveBeenCalled();
     expect(addImageGenerationJob).not.toHaveBeenCalled();

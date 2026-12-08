@@ -235,8 +235,10 @@ describe('넣은 뒤에 사정이 바뀐 작업 — 실행하지 않고, 그 이
     const jobId = await enqueue();
     arrange();
     const failure = await failureOf(jobId);
+    // 멈춘 까닭이 그 조회의 실패다 (판정이 막았다는 안내가 아니다)
     expect(failure).toBeInstanceOf(Error);
     expect(failure).not.toBeInstanceOf(RecheckBlockedError);
+    expect(failure.message).toBe('조회가 실패했다');
     expect(handled).toEqual([]);
     expect(Server.findById).not.toHaveBeenCalled();
     expect((await failedRow(jobId, failure)).status).toBe('failed');
