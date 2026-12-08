@@ -663,8 +663,8 @@ function JobCard({ job, onView, onRetry, onCancel, onDelete, onImageView, onCont
 }
 
 // 옛 작업의 참조 이미지 (#1447). 작업 입력 최상위의 이 칸은 v5 에서 없앤 입력이다 (#1422) — 옛 작업에 { imageId, method, strength } 로 남아 있다.
-// 적힌 id 로 지금 읽은 이미지를 그린다 (#1419, 말풍선의 첨부와 같은 조회). 읽어 오지 못한 이미지(지워졌다 · 내가 첨부할 수 있는 것이 아니다)는
-// 그리지 않고, 그릴 것이 없으면 이 자리를 그리지 않는다.
+// 적힌 id 로 첨부 조회(#1419 — 말풍선의 첨부와 같은 조회, useAttachedMedia)의 결과에 있는 이미지를 그린다. 결과에 없는 이미지는
+// 그리지 않고, 그릴 것이 없으면 이 자리를 그리지 않는다. 서버는 지워진 이미지와 내가 첨부할 수 없는 이미지를 결과에 싣지 않는다.
 // 응답의 항목에는 목록 항목 자신의 `_id` 도 실려 온다 — 미디어의 id 로 읽는 칸은 `imageId` 다
 function JobReferenceImages({ references }) {
   const entries = (Array.isArray(references) ? references : []).filter((ref) => ref?.imageId);
