@@ -65,6 +65,7 @@ import { useJobActions } from '../../hooks/useJobActions';
 import { formatDuration } from '../../utils/formatDuration';   // #879 공용 승격
 import JobMemoDialog from './JobMemoDialog';   // #879
 import { useContinueJob } from '../../hooks/useContinueJob';
+import { useAttachedMedia } from '../../hooks/useAttachedMedia';
 import { relativeTime } from '../../utils/relativeTime';
 import { attachedBoardName } from '../../utils/workboardResponseText';
 import {
@@ -661,6 +662,36 @@ function JobCard({ job, onView, onRetry, onCancel, onDelete, onImageView, onCont
   );
 }
 
+// 옛 작업의 참조 이미지 (#1447). 작업 입력 최상위의 이 칸은 v5 에서 없앤 입력이다 (#1422) — 옛 작업에 { imageId, method, strength } 로 남아 있다.
+// 적힌 id 로 첨부 조회(#1419 — 말풍선의 첨부와 같은 조회, useAttachedMedia)의 결과에 있는 이미지를 그린다. 결과에 없는 이미지는
+// 그리지 않고, 그릴 것이 없으면 이 자리를 그리지 않는다. 서버는 지워진 이미지와 내가 첨부할 수 없는 이미지를 결과에 싣지 않는다.
+// 응답의 항목에는 목록 항목 자신의 `_id` 도 실려 온다 — 미디어의 id 로 읽는 칸은 `imageId` 다
+function JobReferenceImages({ references }) {
+  const entries = (Array.isArray(references) ? references : []).filter((ref) => ref?.imageId);
+  const media = useAttachedMedia('image', entries.map((ref) => String(ref.imageId)));
+  const shown = entries
+    .map((ref) => ({ ref, image: media.get(String(ref.imageId).toLowerCase()) }))
+    .filter(({ image }) => image);
+  if (shown.length === 0) return null;
+  return (
+    <Box mb={3}>
+      <Typography variant="h6" gutterBottom>참조 이미지</Typography>
+      <Grid container spacing={2}>
+        {shown.map(({ ref, image }, index) => (
+          <Grid item xs={6} sm={4} md={3} key={`${image._id}-${index}`}>
+            <Box>
+              <img src={image.url} alt="Reference"
+                style={{ width: '100%', height: '120px', objectFit: 'cover', borderRadius: '8px' }}
+              />
+              <Typography variant="caption" display="block" textAlign="center" mt={1}>{ref.method}</Typography>
+            </Box>
+          </Grid>
+        ))}
+      </Grid>
+    </Box>
+  );
+}
+
 export function JobDetailDialog({ job, open, onClose, onImageView }) {
   const [showWorkflow, setShowWorkflow] = useState(false);
 
@@ -811,23 +842,7 @@ export function JobDetailDialog({ job, open, onClose, onImageView }) {
           )}
         </Grid>
 
-        {job.inputData?.referenceImages?.length > 0 && (
-          <Box mb={3}>
-            <Typography variant="h6" gutterBottom>참조 이미지</Typography>
-            <Grid container spacing={2}>
-              {job.inputData.referenceImages.map((ref, index) => (
-                <Grid item xs={6} sm={4} md={3} key={index}>
-                  <Box>
-                    <img src={ref.image?.url} alt="Reference"
-                      style={{ width: '100%', height: '120px', objectFit: 'cover', borderRadius: '8px' }}
-                    />
-                    <Typography variant="caption" display="block" textAlign="center" mt={1}>{ref.method}</Typography>
-                  </Box>
-                </Grid>
-              ))}
-            </Grid>
-          </Box>
-        )}
+        <JobReferenceImages references={job.inputData?.referenceImages} />
 
         {job.resultImages?.length > 0 && (
           <Box mb={3}>
