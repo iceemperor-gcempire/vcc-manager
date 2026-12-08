@@ -8,6 +8,9 @@
  * 작업 모델과 결과물 모델은 실제 스키마다 — **저장되는 꼴**로 판정한다. 만들 때 넘기는 값(fields)에는 요청의 태그가 그대로 들어 있고
  * 그 위에 태그 칸만 덮어쓰므로, 넘긴 값을 보면 틀린 이유로 통과한다. 태그 · 프로젝트 · 사용자는 조건을 평가하는 메모리 모델이다.
  * "워커가 받는 값"은 워커를 실제로 돌려 처리기가 받은 입력이다 (setup/storedJobs 의 handlerArgsOf).
+ * 워커는 처리기에 넘기기 전에 꺼낸 작업을 판정한다 (#1452 — 작업 주인이 지금 그 판을 실행할 수 있는가). 그래서 견본의 사용자는 켜져 있고
+ * 승인된 계정이고, 작업을 넣는 두 사람(ME · OWNER)은 판의 접근 그룹(GROUP_BOARD)에 든다 — 태그의 판정에 쓰는 그룹(GROUP_MINE)과 따로 둔다.
+ * 판 조회의 흉내는 입구의 읽기와 그 판정의 읽기를 함께 받는다 (setup/queueRecheckDoubles). 판정에 막히는 경우는 queueRecheckOnStart.test.js 가 본다.
  */
 const mockQueue = {
   handlers: {},
@@ -39,6 +42,7 @@ const Workboard = require('../models/Workboard');
 const Server = require('../models/Server');
 const ImageGenerationJob = require('../models/ImageGenerationJob');
 const { handlerArgsOf } = require('./setup/storedJobs');
+const { boardReads } = require('./setup/queueRecheckDoubles');
 const GeneratedImage = require('../models/GeneratedImage');
 const GeneratedVideo = require('../models/GeneratedVideo');
 const GeneratedAudio = require('../models/GeneratedAudio');
@@ -54,6 +58,7 @@ const OWNER = hex('b2');
 const STRANGER = hex('c3');
 const ADMIN = hex('d4');
 const GROUP_MINE = hex('e5');
+const GROUP_BOARD = hex('e7');   // 판의 접근 그룹 — 프로젝트의 공유 그룹(GROUP_MINE)과 겹치지 않는다
 const BOARD_ID = '5f0000000000000000000002';
 const SERVER_ID = '5f0000000000000000000001';
 
@@ -104,22 +109,25 @@ beforeEach(() => {
     { _id: hex('f2'), userId: OWNER, tagId: T.sharedProject, isPublic: false, allowedGroupIds: [GROUP_MINE] },
     { _id: hex('f4'), userId: OWNER, tagId: T.privateProject, isPublic: false, allowedGroupIds: [] },
   ];
+  // 계정 상태 칸과 판의 그룹(GROUP_BOARD)은 워커의 판정(#1452)이 읽는다. 태그의 판정은 사용자의 그룹으로 읽을 수 있는 프로젝트를 찾는데,
+  // 위 프로젝트들은 GROUP_BOARD 를 공유 그룹으로 두지 않는다 — 그 그룹을 더해도 달 수 있는 태그는 그대로다
   User.docs = [
-    { _id: ME, isAdmin: false, groupIds: [GROUP_MINE] },
-    { _id: OWNER, isAdmin: false, groupIds: [] },
-    { _id: ADMIN, isAdmin: true, groupIds: [] },
+    { _id: ME, isAdmin: false, groupIds: [GROUP_MINE, GROUP_BOARD], isActive: true, approvalStatus: 'approved' },
+    { _id: OWNER, isAdmin: false, groupIds: [GROUP_BOARD], isActive: true, approvalStatus: 'approved' },
+    { _id: ADMIN, isAdmin: true, groupIds: [], isActive: true, approvalStatus: 'approved' },
   ];
 });
 afterEach(() => jest.restoreAllMocks());
 
 const board = () => ({
-  _id: BOARD_ID, isActive: true, workflowData: '{}', outputFormat: 'image',
+  _id: BOARD_ID, isActive: true, allowedGroupIds: [GROUP_BOARD], workflowData: '{}', outputFormat: 'image',
   serverId: { _id: SERVER_ID, serverType: 'ComfyUI' },
   additionalInputFields: [],
   incrementUsage: jest.fn(async () => {}),
 });
 const enqueue = (inputData, userId = ME) => {
-  Workboard.findById.mockReturnValue({ populate: async () => board() });
+  // 대기열 입구(통째로)와 워커의 판정(고른 칸만)이 이 판을 읽는다
+  Workboard.findById.mockImplementation(boardReads(() => board()));
   return queueService.addImageGenerationJob(userId, BOARD_ID, inputData);
 };
 const counts = () => Object.fromEntries(Tag.docs.filter((tag) => tag.usageCount).map((tag) => [tag._id, tag.usageCount]));

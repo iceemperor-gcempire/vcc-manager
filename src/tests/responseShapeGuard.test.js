@@ -15,7 +15,8 @@
  * 인자 안에서, "그 문서에서 온 값"을 담은 이름이 꼴 함수의 호출 밖에 나오는 자리를 줄로 적는다. 관리자 전용 라우트는 적지 않는다.
  * "그 문서에서 온 값"은 이렇게 따라간다 (응답을 보내는 호출을 감싼 가장 바깥 함수 안에서):
  *   - 작업판 · 서버 · 가이드 모델을 부른 결과 (`const X = require('…/models/<모델>')` 로 담은 이름)
- *   - 판정 파일이 읽어 준 문서 — `loadWorkboard` · `loadWorkboardForQueue` 의 `workboard`, `loadWorkboards` 의 결과
+ *   - 판정 파일이 읽어 준 문서 — `loadWorkboard` · `loadWorkboardForOwner` · `loadWorkboardForQueue` 의 `workboard`, `loadWorkboards` 의 결과
+ *     (`loadWorkboardForOwner` 가 함께 돌려주는 `owner` 는 판정에 쓴 사용자 값이다 — 이 검사가 따라가는 문서가 아니다)
  *   - 즐겨찾기 목록의 `items`
  *   - 같은 파일에서, 위의 것을 부르는 함수를 부른 결과
  *   - 위의 값에서 만든 값 (그 이름이 나오는 식으로 채운 변수 · 그 이름을 대입한 변수)
@@ -60,7 +61,7 @@ const VIEWS = ['boardCard', 'boardDetail', 'serverStatus', 'guideLabel'];
 const SHOWN_TO = 'shownTo';
 // 문서를 읽어 주는 함수 — 풀어 받을 때 문서가 담기는 이름 (null 이면 결과가 통째로 문서를 담는다)
 const READERS = {
-  [USE]: { loadWorkboard: ['workboard'], loadWorkboardForQueue: ['workboard'], loadWorkboards: null },
+  [USE]: { loadWorkboard: ['workboard'], loadWorkboardForOwner: ['workboard'], loadWorkboardForQueue: ['workboard'], loadWorkboards: null },
   [FAVORITES]: { listFavorites: ['items'] },
 };
 const MODELS = ['Workboard', 'Server', 'PromptGuide'];
@@ -286,7 +287,7 @@ describe('수집기 — 무엇을 잡는가', () => {
     "const { requireAuth, requireAdmin } = require('../middleware/auth');",
     "const Workboard = require('../models/Workboard');",
     "const Server = require('../models/Server');",
-    "const { loadWorkboard, loadWorkboards, refusalOf } = require('../services/workboardUse');",
+    "const { loadWorkboard, loadWorkboards, loadWorkboardForOwner, refusalOf } = require('../services/workboardUse');",
     "const { listFavorites } = require('../services/favorites');",
     "const { boardCard, boardDetail, shownTo, serverStatus } = require('../services/workboardView');",
     '',
@@ -311,6 +312,17 @@ describe('수집기 — 무엇을 잡는가', () => {
     // 둘로 갈린 식 — 두 쪽이 같은 읽기면 같게 본다
     expect(rows("const { workboard, block } = req.user.isAdmin ? await loadWorkboard(req.user, id, 'reference') : await loadWorkboard(req.user, id, 'open'); res.json({ ok: !block, name: workboard.name });"))
       .toEqual(['get /x · workboard.name']);
+  });
+
+  // 저장된 주인으로 판정해 읽은 문서 (#1452 — 재시도). 다른 이름으로 풀어 받아도 따라가고, 함께 돌려주는 이유 · 주인 값은 문서가 아니다
+  test('주인으로 판정해 읽은 문서도 따라간다 — 문서가 담기는 이름(workboard)만', () => {
+    const judged = "const { workboard: retryWb, block, owner } = await loadWorkboardForOwner(job.userId, job.workboardId, 'run'); ";
+    expect(rows(`${judged}res.json({ name: retryWb.name });`)).toEqual(['get /x · retryWb.name']);
+    expect(rows(`${judged}const refusal = refusalOf(block); res.status(refusal.status).json({ message: refusal.message, ownerId: owner._id });`)).toEqual([]);
+    // 그 문서를 받은 함수가 돌려준 값(거절 문구 · 새로 만든 작업)도 그 문서에서 만든 값으로 따라간다
+    expect(rows(`${judged}const violation = findModelFolderViolation(retryWb, job.inputData); if (violation) return res.status(400).json({ message: violation }); `
+      + 'const newJob = await addImageGenerationJob(job.userId, retryWb._id, job.inputData); res.json({ job: { id: newJob._id } });'))
+      .toEqual(['get /x · violation', 'get /x · newJob._id']);
   });
 
   test('그 값에서 만든 값도 따라간다', () => {
@@ -421,13 +433,20 @@ describe('꼴 함수 밖에서 작업판 · 서버 · 가이드 문서의 값이
     expect(tableOf(rawResponseRows)).toEqual({
       'src/routes/chat.js': '(채팅 탭의 파일 — 줄을 고정하지 않는다)',
       'src/routes/jobs.js': [
-        // 재시도의 사전 검사가 돌려준 거절 문구 — 판의 문서를 싣지 않는다 (문구에 칸 이름 · 허용 폴더가 들어갈 수 있다)
+        // 재시도의 사전 검사가 돌려준 거절 문구 — 판의 문서를 싣지 않는다 (문구에 칸 이름 · 허용 폴더가 들어갈 수 있다).
+        // 사전 검사가 읽는 판은 작업 주인의 실행 판정을 지난 문서다 (#1452) — 누르는 사람은 그 주인이거나 관리자다
         'post /:id/retry · unusable',
         'post /:id/retry · silentViolation',
         'post /:id/retry · orientationViolation',
         'post /:id/retry · folderViolation',
         'post /:id/retry · loraViolation',
         'post /:id/retry · valueViolation',
+        // 방금 만든 새 작업의 식별자 · 상태 · 진행률 · 만든 때 — 작업 문서의 칸이고 판의 칸이 아니다.
+        // 대기열 입구에 판정이 돌려준 판의 식별자(retryWb._id)를 넘겨서, 입구가 돌려준 작업이 "그 문서에서 만든 값"으로 따라온다
+        'post /:id/retry · newJob._id',
+        'post /:id/retry · newJob.status',
+        'post /:id/retry · newJob.progress',
+        'post /:id/retry · newJob.createdAt',
       ],
       'src/routes/pipelines.js': [
         'post / · check.message',       // 단계 검사의 거절 문구

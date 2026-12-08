@@ -1,13 +1,15 @@
 /**
- * 파이프라인의 글 단계가 싣는 문서 — 실행한 사람이 프로젝트를 읽을 수 있는지는 실행을 만들 때 한 번 보고 끝나지 않는다 (#923 · #1428).
+ * 파이프라인의 글 단계가 싣는 문서 — 실행한 사람이 프로젝트를 읽을 수 있는지는 실행을 만들 때 한 번 보고 끝나지 않는다 (#923 · #1428 · #1452).
  *
  * 정의에 적힌 문서는 컨테이너(프로젝트 주인) 범위로 푼다 (services/containerDocAccess). 그 범위는 실행한 사람이 그 프로젝트를
  * 읽을 수 있을 때만 열린다. 판정은 두 군데서 다시 한다:
  *   - 재시도는 새 요청이다 — 라우트가 프로젝트 접근을 다시 본다 (읽을 수 없으면 404, 대기열에 넣지 않는다)
- *   - 대기열에서 꺼낸 **워커 작업은 시작할 때** 실행한 사람과 프로젝트를 새로 읽어 판정한다
- * 그래서 공유가 풀린 뒤에 시작한 워커 작업은 주인의 문서를 싣지 않는다.
+ *   - 대기열에서 꺼낸 워커 작업은 **단계 직전마다** 실행한 사람과 프로젝트를 새로 읽어 판정한다 (#1452)
+ * 실행한 사람이 그 프로젝트를 읽을 수 없게 됐으면 **그 단계가 실패한다** — 주인의 문서만 빼고 이어 가지 않는다
+ * (#1452 전에는 실행한 사람의 문서만 싣고 끝까지 돌았다).
  *
- * 한 워커 작업이 도는 동안에는 시작할 때 읽은 값으로 판정한다. 도는 중에 공유가 풀리는 경우는 여기서 정하지 않는다.
+ * 이 파일의 실행은 단계가 하나다: 꺼낸 뒤 첫 단계 전에 이미 풀려 있는 경우와, 같은 실행을 다시 꺼낸 경우를 본다.
+ * 한 워커 작업이 도는 중(단계와 단계 사이)에 풀리는 경우는 runRecheckBetweenSteps.test.js 가 본다.
  *
  * 문서 · 프로젝트 · 사용자 · 실행 기록은 조회 조건을 평가하는 메모리 모델이고, 판정 규칙(middleware/auth · middleware/projectAccess ·
  * services/containerDocAccess)은 실물이다. 본문에는 표식 문자열을 넣고, 그 표식이 LLM 호출과 저장되는 대화에 실리는지로 본다.
@@ -79,6 +81,8 @@ const DOC = { ownerContext: hex('d1'), ownerSystem: hex('d2'), readerContext: he
 const OWNER_CONTEXT = 'CANARY_OWNER_CONTEXT_DOC';
 const OWNER_SYSTEM = 'CANARY_OWNER_SYSTEM_PROMPT_DOC';
 const READER_CONTEXT = 'CANARY_READER_OWN_CONTEXT_DOC';
+// 단계 직전에 프로젝트를 읽을 수 없을 때 실행 기록에 남는 말 (#1452)
+const PROJECT_REFUSAL = '프로젝트를 읽을 수 없어 실행을 멈췄습니다';
 
 function createApp() {
   const app = express();
@@ -95,9 +99,10 @@ beforeEach(() => {
   mockQueued.length = 0;
   consoleSpies = ['log', 'warn', 'error'].map((method) => jest.spyOn(console, method).mockImplementation(() => {}));
   mockCurrentUser = { _id: READER, isAdmin: false, groupIds: [BOARD_GROUP, GROUP] };
+  // 단계 직전의 판정은 켜져 있고 승인된 계정만 실행 주인으로 읽는다 (#1452)
   User.docs = [
-    { _id: OWNER, isAdmin: false, groupIds: [BOARD_GROUP] },
-    { _id: READER, isAdmin: false, groupIds: [BOARD_GROUP, GROUP] },
+    { _id: OWNER, isAdmin: false, groupIds: [BOARD_GROUP], isActive: true, approvalStatus: 'approved' },
+    { _id: READER, isAdmin: false, groupIds: [BOARD_GROUP, GROUP], isActive: true, approvalStatus: 'approved' },
   ];
   Project.docs = [{ _id: PROJECT, userId: OWNER, isPublic: false, allowedGroupIds: [GROUP] }];
   UploadedText.docs = [
@@ -137,7 +142,10 @@ const replaceDoc = (Model, id, change) => { Model.docs = Model.docs.map((doc) =>
 const revokeSharing = () => replaceDoc(Project, PROJECT, { allowedGroupIds: [] });
 const leaveGroup = () => replaceDoc(User, READER, { groupIds: [BOARD_GROUP] });
 
-describe('워커 작업 — 시작할 때 실행한 사람의 프로젝트 접근을 다시 본다', () => {
+// 문서를 읽는 조회 — 본문을 읽는 조회와 사유 분류용 조회 모두
+const docReads = () => UploadedText.find.mock.calls.length + UploadedText.findOne.mock.calls.length;
+
+describe('워커 작업 — 단계 직전에 실행한 사람의 프로젝트 접근을 다시 본다', () => {
   test('프로젝트를 읽을 수 있는 독자의 실행에는 주인이 정의에 걸어 둔 문서가 실린다 (#923)', async () => {
     await startWorkerJob();
     expect(theRun().status).toBe('completed');
@@ -147,48 +155,50 @@ describe('워커 작업 — 시작할 때 실행한 사람의 프로젝트 접�
     }
   });
 
+  // #1452 전에는 이 워커 작업이 끝까지 돌았다 — 주인의 문서만 빠지고 실행한 사람의 문서는 실렸다 (문서 조회의 소유자 범위가
+  // 실행한 사람 한 명이었다). 이제 그 단계가 실패한다: 글 모델을 부르지 않고, 대화를 남기지 않고, 문서를 읽지 않는다
   test.each([
     ['프로젝트의 공유가 풀린 뒤', revokeSharing],
     ['실행한 사람이 공유 그룹에서 빠진 뒤', leaveGroup],
-  ])('%s에 시작한 워커 작업은 주인의 문서를 싣지 않는다 — 자기 문서는 그대로 실린다', async (name, revoke) => {
+  ])('%s에 시작한 워커 작업은 그 단계에서 멈춘다 — 글 모델을 부르지 않고 문서를 읽지 않는다', async (name, revoke) => {
     revoke();
     await startWorkerJob();
-    expect(theRun().status).toBe('completed');
-    for (const canary of [OWNER_CONTEXT, OWNER_SYSTEM]) {
-      expect(sentText()).not.toContain(canary);
-      expect(savedText()).not.toContain(canary);
-    }
-    expect(sentText()).toContain(READER_CONTEXT);
-    // 본문을 읽는 조회의 소유자 범위는 실행한 사람 한 명이다 (사유 분류용 조회는 소유자 조건이 없다)
-    const bodyReads = [...UploadedText.find.mock.calls, ...UploadedText.findOne.mock.calls].map((call) => call[0]).filter((filter) => filter.userId !== undefined);
-    expect(bodyReads.length).toBe(2);
-    for (const filter of bodyReads) expect(filter.userId).toEqual({ $in: [READER] });
+    expect(theRun().status).toBe('failed');
+    expect(theRun().steps[0]).toMatchObject({ status: 'failed', error: { message: PROJECT_REFUSAL } });
+    expect(theRun().error).toEqual({ message: `단계 1 실패: ${PROJECT_REFUSAL}` });
+    expect(openAIChatService.complete).not.toHaveBeenCalled();
+    expect(ConversationJob.create).not.toHaveBeenCalled();
+    expect(docReads()).toBe(0);
   });
 
-  // 프로젝트도 실행한 사람도 작업마다 새로 읽는다 — 앞 작업에서 읽은 값을 다음 작업이 물려받지 않는다
+  // 프로젝트도 실행한 사람도 작업마다 새로 읽는다 — 앞 작업에서 읽은 값을 다음 작업이 물려받지 않는다.
+  // #1452 전에는 다음 작업도 끝까지 돌았다 (글 모델 호출 2회, 둘째 호출에 주인의 문서만 빠졌다)
   test.each([
     ['프로젝트의 공유가 풀리면', revokeSharing],
     ['실행한 사람이 공유 그룹에서 빠지면', leaveGroup],
-  ])('같은 실행이라도 워커 작업마다 새로 판정한다 — 앞 작업 뒤에 %s 다음 작업에는 주인의 문서가 실리지 않는다', async (name, revoke) => {
+  ])('같은 실행이라도 워커 작업마다 새로 판정한다 — 앞 작업 뒤에 %s 다음 작업은 그 단계에서 멈춘다', async (name, revoke) => {
     await startWorkerJob();
+    expect(theRun().status).toBe('completed');
     for (const canary of [OWNER_CONTEXT, OWNER_SYSTEM]) {
       expect(sentText(0)).toContain(canary);
       expect(savedText(0)).toContain(canary);
     }
+    const readsBefore = docReads();
     revoke();
     await startWorkerJob({ runId: RUN, fromStep: 0 });
-    expect(openAIChatService.complete).toHaveBeenCalledTimes(2);
-    for (const canary of [OWNER_CONTEXT, OWNER_SYSTEM]) {
-      expect(sentText(1)).not.toContain(canary);
-      expect(savedText(1)).not.toContain(canary);
-    }
-    expect(sentText(1)).toContain(READER_CONTEXT);
+    expect(theRun().status).toBe('failed');
+    expect(theRun().steps[0]).toMatchObject({ status: 'failed', error: { message: PROJECT_REFUSAL } });
+    // 둘째 작업은 글 모델을 부르지 않았고 대화를 남기지 않았고 문서를 읽지 않았다
+    expect(openAIChatService.complete).toHaveBeenCalledTimes(1);
+    expect(ConversationJob.create).toHaveBeenCalledTimes(1);
+    expect(docReads()).toBe(readsBefore);
   });
 
   test('실행한 사람이 지워졌으면 단계가 돌지 않는다', async () => {
     User.docs = User.docs.filter((user) => user._id !== READER);
     await startWorkerJob();
     expect(theRun().status).toBe('failed');
+    expect(theRun().steps[0].error).toEqual({ message: '실행한 계정을 지금 쓸 수 없어 실행을 멈췄습니다' });
     expect(openAIChatService.complete).not.toHaveBeenCalled();
     expect(ConversationJob.create).not.toHaveBeenCalled();
   });

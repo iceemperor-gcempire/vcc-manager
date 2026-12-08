@@ -1,6 +1,6 @@
 const express = require('express');
 const { requireAuth, userHasProjectAccess } = require('../middleware/auth');
-const { loadWorkboard, refusalOf } = require('../services/workboardUse');
+const { loadWorkboard, loadWorkboardForOwner, refusalOf } = require('../services/workboardUse');
 const { attachBoards } = require('../services/attachedBoards');
 const { loadRequesterContextDocs, loadRequesterSystemPromptDoc } = require('../services/containerDocAccess');
 const { usableTagIds } = require('../services/tagAccess');
@@ -14,7 +14,6 @@ const ConversationJob = require('../models/ConversationJob');
 const { isChatConversation } = require('../utils/conversationView');
 const GeneratedImage = require('../models/GeneratedImage');
 const GeneratedVideo = require('../models/GeneratedVideo');
-const Workboard = require('../models/Workboard');
 const { escapeRegex } = require('../utils/escapeRegex');
 const Server = require('../models/Server');
 const { getFieldValueByRole } = require('../utils/customFieldHelpers');
@@ -77,6 +76,10 @@ const PROMPT_RUN_REFUSALS = {
   server_missing: { message: 'Server is not available' },
   server_inactive: { message: 'Server is not available' },
 };
+
+// 재시도가 판정에 막혔을 때의 답 (#1452). 판정의 주체는 누르는 사람이 아니라 작업 주인이라, 접근이 없을 때의 문구만 따로 둔다 —
+// 관리자가 남의 작업을 눌렀을 때 "내 권한"으로 읽히지 않게. 나머지는 판정 파일의 기본값을 쓴다
+const RETRY_REFUSALS = { no_access: { message: '작업 주인이 지금 이 작업판을 쓸 수 없어 다시 시도할 수 없습니다.' } };
 
 router.post('/generate', requireAuth, async (req, res) => {
   try {
@@ -265,53 +268,63 @@ router.post('/:id/retry', requireAuth, async (req, res) => {
       return res.status(400).json({ message: RETIRED_REFERENCE_INPUT_GUIDE });
     }
 
-    // 무음 영상 + "소리도 참조" 조합의 재시도는 반드시 같은 이유로 죽는다 — 여기서 사유를 알린다 (#859)
-    const retryWb = await Workboard.findById(job.workboardId).lean();
+    // 작업 주인이 지금 이 판을 실행할 수 있는가 (#1452) — 생성 요청과 같은 판정이다 (있는가 · 접근 그룹 · 판의 활성 · 서버의 활성).
+    // 주체는 누가 누르든(관리자 포함) 작업 주인이다: 새 작업의 주인 · 첨부의 범위 · 태그가 모두 주인 기준이고, 대기열에서 꺼낼 때의
+    // 확인도 주인으로 한다. 주인은 판정 파일이 지금 읽는다. 아래 사전 검사들은 판정을 지난 판만 읽는다 — 거절 문구에 실리는
+    // 판의 설정(허용 폴더 · 칸의 이름)이 그 판을 쓸 수 없는 사람에게 가지 않는다
+    const { workboard: retryWb, block } = await loadWorkboardForOwner(job.userId, job.workboardId, 'run');
+    console.log(`[retry] job ${val(job._id)}: 판정 ${val(block || 'ok')}`);
+    if (block) {
+      const refusal = refusalOf(block, RETRY_REFUSALS);
+      return res.status(refusal.status).json({ message: refusal.message });
+    }
+
     // 재시도가 쓸 수 있는 첨부는 작업 주인 한 사람의 것이다 (#959) — 누가 누르든(관리자 포함) 넓히지 않는다.
     // 아래 확인 · 첨부의 내용을 읽는 사전 검사 · 대기열에 넣는 자리가 같은 값을 쓴다 (#1422)
     const retryOwners = [job.userId];
-    if (retryWb) {
-      // 저장된 입력이 재시도로 검증을 비켜가지 않게
-      const unusable = await findUnusableAttachments({
-        workboard: retryWb, inputData: job.inputData || {}, ownerIds: retryOwners, label: 'retry',
-      });
-      if (unusable.length > 0) {
-        return res.status(400).json({ message: describeUnusableAttachments(unusable) });
-      }
-      const silentViolation = await findSilentVideoViolation(retryWb, job.inputData || {}, retryOwners);
-      if (silentViolation) {
-        return res.status(400).json({ message: silentViolation });
-      }
-      const orientationViolation = await findOrientationViolation(retryWb, job.inputData || {}, retryOwners);
-      if (orientationViolation) {
-        return res.status(400).json({ message: orientationViolation });
-      }
-      // 판의 폴더 제한이 나중에 생겼으면 예전 작업의 모델이 밖일 수 있다 (#1086)
-      const folderViolation = findModelFolderViolation(retryWb, job.inputData || {});
-      if (folderViolation) {
-        return res.status(400).json({ message: folderViolation });
-      }
-      const loraViolation = await findLoraFolderViolation(retryWb, (job.inputData || {}).prompt)
-        || findLoraFieldViolation(retryWb, job.inputData || {});
-      if (loraViolation) {
-        return res.status(400).json({ message: loraViolation });
-      }
-      // 판의 선택지가 나중에 줄었으면 예전 작업의 값이 밖일 수 있다 (#1163)
-      const valueViolation = findFieldValueViolation(retryWb, job.inputData || {});
-      if (valueViolation) {
-        return res.status(400).json({ message: valueViolation });
-      }
+    // 저장된 입력이 재시도로 검증을 비켜가지 않게
+    const unusable = await findUnusableAttachments({
+      workboard: retryWb, inputData: job.inputData || {}, ownerIds: retryOwners, label: 'retry',
+    });
+    if (unusable.length > 0) {
+      return res.status(400).json({ message: describeUnusableAttachments(unusable) });
+    }
+    // 무음 영상 + "소리도 참조" 조합의 재시도는 반드시 같은 이유로 죽는다 — 여기서 사유를 알린다 (#859)
+    const silentViolation = await findSilentVideoViolation(retryWb, job.inputData || {}, retryOwners);
+    if (silentViolation) {
+      return res.status(400).json({ message: silentViolation });
+    }
+    const orientationViolation = await findOrientationViolation(retryWb, job.inputData || {}, retryOwners);
+    if (orientationViolation) {
+      return res.status(400).json({ message: orientationViolation });
+    }
+    // 판의 폴더 제한이 나중에 생겼으면 예전 작업의 모델이 밖일 수 있다 (#1086)
+    const folderViolation = findModelFolderViolation(retryWb, job.inputData || {});
+    if (folderViolation) {
+      return res.status(400).json({ message: folderViolation });
+    }
+    const loraViolation = await findLoraFolderViolation(retryWb, (job.inputData || {}).prompt)
+      || findLoraFieldViolation(retryWb, job.inputData || {});
+    if (loraViolation) {
+      return res.status(400).json({ message: loraViolation });
+    }
+    // 판의 선택지가 나중에 줄었으면 예전 작업의 값이 밖일 수 있다 (#1163)
+    const valueViolation = findFieldValueViolation(retryWb, job.inputData || {});
+    if (valueViolation) {
+      return res.status(400).json({ message: valueViolation });
     }
 
-    await job.incrementRetry();
-    
+    // 입구에는 판정이 돌려준 판의 식별자를 넘긴다 (저장된 값이 아니다)
     const newJob = await addImageGenerationJob(
       job.userId,
-      job.workboardId,
+      retryWb._id,
       job.inputData,
       { attachmentOwnerIds: retryOwners }
     );
-    
+
+    // 재시도 횟수는 대기열이 받아들인 뒤에 센다 (#1452) — 위의 거절(판정 · 사전 검사 · 입구)은 횟수를 쓰지 않는다
+    await job.incrementRetry();
+
     res.json({
       message: 'Job retry initiated successfully',
       job: {

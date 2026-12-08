@@ -19,7 +19,7 @@ const GeneratedVideo = require('../models/GeneratedVideo');
 const GeneratedAudio = require('../models/GeneratedAudio');
 const { DEFAULT_IMAGE_SIZE, getFieldValueByRole, getImageSizeValue, getModelValue, getNegativePromptValue } = require('../utils/customFieldHelpers');
 const { FIELD_ROLES, WELL_KNOWN_FIELD_NAME_TO_ROLE } = require('../constants/fieldRoles');
-const { resolveJobConnection } = require('./jobConnection');
+const { resolveJobConnection, specServerId } = require('./jobConnection');
 const { writeRunSpec, storedInputOf, storedSpecOf } = require('./jobRun');
 const {
   ANY_OWNER, attachmentIdsOf, loadAttachmentDoc, carriesRetiredReferenceInput, RetiredInputError,
@@ -29,7 +29,8 @@ const { jsonErrorPlace } = require('../utils/outsideText');
 const { describeConnectionTarget, parseRedisUrl } = require('../utils/connectionTarget');
 const { errorMessage, logError, logFields, val } = require('../utils/logError');
 const { usableTagIdsForUserId } = require('./tagAccess');
-const { loadWorkboardForQueue, describeBlock } = require('./workboardUse');
+const { loadWorkboardForQueue, loadWorkboardForOwner, describeBlock } = require('./workboardUse');
+const { RecheckBlockedError } = require('./recheckOnUse');
 const { incrementTagCounts } = require('../utils/tagUsage');
 
 let imageGenerationQueue;
@@ -504,6 +505,16 @@ const processImageGeneration = async (job) => {
     // 넣을 때 적어 둔 판의 사본과 허용 소유자 (#1422). 명세가 없거나 객체를 적은 글로 읽히지 않는 문서는 돌리지 않고, 다시 시도하라는
     // 안내를 사유로 실패로 끝낸다 — 이 구조를 넣기 전에 대기열에 들어간 작업의 문서가 그렇다 (대기열 항목에 실려 있는 값으로 돌리지 않는다)
     const { workboardData: queued, attachmentOwnerIds } = storedSpecOf(start.job);
+
+    // 꺼낸 작업의 다시 확인 (#1452) — 넣은 뒤에 사정이 바뀌었을 수 있다 (주인이 접근 그룹에서 빠졌다 · 판이나 서버가 꺼졌다 ·
+    // 판이 다른 서버로 옮겨졌다 · 계정의 승인이 풀렸다). 작업 주인이 **지금** 이 판을 실행할 수 있는지를 판정 파일에 묻는다:
+    // 주인은 판정 파일이 지금 읽고, 판의 지금 서버가 이 작업이 나갈 서버(명세에 적힌 식별자)여야 한다. 처리기까지 가는 작업은
+    // 어느 길로 들어왔든 (생성 · 재시도 · 실행의 단계 · 채팅 도구 · 재시작 뒤 남아 있던 대기 작업) 이 줄을 지난다.
+    // 판정에는 판의 식별자와 판정에 쓰는 칸, 서버의 식별자와 활성 칸만 읽는다 — 실행은 넣을 때 적어 둔 사본으로 한다.
+    // 막히면 서버의 주소 · 키를 읽기 전에 멈추고, 고정된 안내를 사유로 작업을 실패로 끝낸다.
+    const { block } = await loadWorkboardForOwner(start.job.userId, start.job.workboardId, 'run', { fields: '_id', serverFields: '_id', onServer: specServerId(queued) });
+    console.log(`[recheck] job ${val(jobId)} 꺼낸 뒤의 판정: ${val(block || 'ok')}`);
+    if (block) throw new RecheckBlockedError(block);
 
     // 서버 종류 · 주소 · 키는 적어 두지 않는다 — 지금 서버 문서에서 함께 읽어 이 실행 동안만 들고 있는다 (#1411)
     const workboardData = { ...queued, ...(await resolveJobConnection(queued)) };

@@ -4,13 +4,21 @@
  * 쓰임 셋(걸어 둔 것 알아보기 · 열기 · 실행)이 무엇을 보는지, 보는 순서, 판정에 쓰는 칸을 이 파일이 늘 읽는지,
  * 그리고 같은 판정을 조회 조건으로 적은 것(목록)과 문서 하나를 놓고 한 판정이 같은 답을 내는지를 본다.
  * 접근 그룹의 규칙 자체는 middleware/auth 의 것을 그대로 쓴다 (모의로 바꾸지 않는다).
+ *
+ * 요청 밖의 자리(재시도 · 대기열에서 꺼낸 작업 · 도는 실행의 단계)가 쓰는 판정(loadWorkboardForOwner, #1452)도 여기서 본다:
+ * 사용자 값을 받지 않고 저장된 주인을 부를 때마다 읽는지, 지금 요청을 낼 수 없는 계정을 주인으로 읽지 않는지,
+ * 같은 사용자 값이면 loadWorkboard 와 같은 답인지. 계정이 요청을 낼 수 있는지의 규칙도 middleware/auth 의 것 그대로다
+ * (accountCanAct — 요청의 인증과 같은 답인지는 accountCanAct.test.js 가 견준다).
  */
 jest.mock('../models/Workboard', () => ({ findById: jest.fn(), find: jest.fn(), exists: jest.fn() }));
+// 사용자 모델을 읽는 곳은 저장된 주인을 읽는 한 줄이다 (판정 파일의 ownerNow)
+jest.mock('../models/User', () => ({ findById: jest.fn() }));
 
 const mongoose = require('mongoose');
 const Workboard = require('../models/Workboard');
+const User = require('../models/User');
 const {
-  loadWorkboard, loadWorkboards, loadWorkboardForQueue, wasJudgedRunnable,
+  loadWorkboard, loadWorkboards, loadWorkboardForOwner, loadWorkboardForQueue, wasJudgedRunnable,
   openableWorkboardFilter, listedWorkboardFilter, hasOpenableWorkboardOn, inactiveIncluded,
   refusalOf, describeBlock, BLOCK_REASONS,
 } = require('../services/workboardUse');
@@ -77,10 +85,27 @@ function findsMany(result) {
   return chain;
 }
 
+// 사용자 조회 흉내 — `User.findById(식별자).select(칸)` 에서 끝나는 문서 읽기다 (그 뒤에 lean 을 붙이면 그런 함수가 없어 깨진다).
+// 부를 때마다 차례로 다음 계정을 돌려주고(마지막 것은 되풀이한다), **고른 칸만 남긴다** — 판정에 쓰는 칸이나 계정 상태 칸을 고르지 않으면
+// 실제 조회처럼 그 칸이 없는 값이 판정된다. 계정 자리에 함수를 주면 고른 칸을 받아 문서를 만든다 (실제 스키마로 읽은 문서를 줄 때).
+// 돌려주는 목록에 읽기마다 무엇으로 찾고 무엇을 골랐는지 적힌다
+function readsOwner(...accounts) {
+  const reads = [];
+  User.findById.mockImplementation((id) => ({
+    select: (fields) => {
+      const stored = accounts[Math.min(reads.length, accounts.length - 1)];
+      reads.push({ id, fields });
+      return Promise.resolve(typeof stored === 'function' ? stored(fields) : stored && only(stored, fields));
+    },
+  }));
+  return reads;
+}
+
 beforeEach(() => {
   Workboard.findById.mockReset();
   Workboard.find.mockReset();
   Workboard.exists.mockReset();
+  User.findById.mockReset();
 });
 
 describe('쓰임마다 보는 것', () => {
@@ -568,6 +593,340 @@ describe('대기열에 넣기 직전 — 상태만 다시 본다', () => {
     expect(await loadWorkboardForQueue(ID.a)).toEqual({ workboard: doc, block: expected });
     // 통째로 읽는다 — 칸을 골라 읽지 않는다
     expect(chain.calls).toEqual({ select: [], populate: [['serverId']], lean: 0 });
+  });
+});
+
+// 요청이 없는 자리와 재시도는 사용자 값을 넘기지 않고 저장된 주인의 식별자를 넘긴다 (#1452). 판정 파일이 부를 때마다 그 주인을 읽는다 —
+// 판정한 뒤에 그룹에서 빠졌거나 계정이 꺼진 사람이 옛 값으로 통과하지 않는다
+describe('저장된 주인의 이름으로 — 부를 때마다 주인을 지금 읽어 판정한다 (#1452)', () => {
+  const OWNER = '6e0000000000000000000001';
+  const OWNER_FIELDS = '_id isAdmin groupIds isActive approvalStatus';
+  // 지금 요청을 낼 수 있는 계정 — 켜져 있고 승인됐다
+  const account = (extra = {}) => ({ _id: OWNER, isAdmin: false, groupIds: ['g1'], isActive: true, approvalStatus: 'approved', ...extra });
+  const judgedAs = (extra = {}) => ({ _id: OWNER, isAdmin: false, groupIds: ['g1'], ...extra });
+
+  test('부를 때마다 주인을 읽는다 — 받은 식별자로, 판정에 쓰는 세 칸과 계정 상태 두 칸을 골라, 판보다 먼저', async () => {
+    const reads = readsOwner(account());
+    for (let n = 1; n <= 3; n += 1) {
+      findsOne(board());
+      expect((await loadWorkboardForOwner(OWNER, ID.a, 'run')).block).toBeNull();
+      expect(User.findById).toHaveBeenCalledTimes(n);
+      expect(Workboard.findById).toHaveBeenCalledTimes(n);
+    }
+    expect(reads).toEqual([{ id: OWNER, fields: OWNER_FIELDS }, { id: OWNER, fields: OWNER_FIELDS }, { id: OWNER, fields: OWNER_FIELDS }]);
+    User.findById.mock.invocationCallOrder.forEach((order, index) => {
+      expect(order).toBeLessThan(Workboard.findById.mock.invocationCallOrder[index]);
+    });
+    // 저장된 문서의 주인 칸은 ObjectId 다 — 받은 값 그대로 찾는다
+    const stored = new ObjectId(OWNER);
+    findsOne(board());
+    await loadWorkboardForOwner(stored, ID.a, 'run');
+    expect(User.findById).toHaveBeenLastCalledWith(stored);
+  });
+
+  test('두 호출 사이에 주인의 그룹 · 관리자 칸이 바뀌면 다음 답이 달라진다 — 앞서 읽은 값을 쓰지 않는다', async () => {
+    readsOwner(account(), account({ groupIds: ['g9'] }), account(), account({ groupIds: [], isAdmin: true }), account({ groupIds: [] }));
+    const doc = board();
+    const answers = [];
+    for (let n = 0; n < 5; n += 1) {
+      findsOne(doc);
+      answers.push(await loadWorkboardForOwner(OWNER, ID.a, 'run'));
+    }
+    expect(answers).toEqual([
+      { workboard: doc, block: null, owner: judgedAs() },
+      { workboard: null, block: 'no_access', owner: judgedAs({ groupIds: ['g9'] }) },   // 그룹에서 빠졌다
+      { workboard: doc, block: null, owner: judgedAs() },                                // 다시 들어왔다
+      { workboard: doc, block: null, owner: judgedAs({ groupIds: [], isAdmin: true }) }, // 관리자가 됐다
+      { workboard: null, block: 'no_access', owner: judgedAs({ groupIds: [] }) },        // 관리자가 아니게 됐다
+    ]);
+    expect(User.findById).toHaveBeenCalledTimes(5);
+  });
+
+  test('두 호출 사이에 계정이 꺼지거나 승인이 풀리거나 지워지면 다음 답은 주인 없음이다', async () => {
+    readsOwner(account(), account({ approvalStatus: 'rejected' }), account(), account({ isActive: false }), account(), null);
+    const blocks = [];
+    for (let n = 0; n < 6; n += 1) {
+      findsOne(board());
+      const { block, owner } = await loadWorkboardForOwner(OWNER, ID.a, 'run');
+      blocks.push([block, owner === null ? '주인 없음' : '주인']);
+    }
+    expect(blocks).toEqual([
+      [null, '주인'], ['no_access', '주인 없음'], [null, '주인'], ['no_access', '주인 없음'], [null, '주인'], ['no_access', '주인 없음'],
+    ]);
+    // 주인이 없던 세 번은 판을 읽지 않았다
+    expect(Workboard.findById).toHaveBeenCalledTimes(3);
+  });
+
+  // 지금 요청을 낼 수 없는 계정 — 요청이었다면 인증에서 막혔을 계정이다. 손으로 적은 표다
+  const NOT_OWNERS = [
+    ['계정이 없다', null],
+    ['승인을 기다리는 계정', account({ approvalStatus: 'pending' })],
+    ['승인이 거절된 계정', account({ approvalStatus: 'rejected' })],
+    ['꺼진 계정', account({ isActive: false })],
+    ['꺼지고 승인도 기다리는 계정', account({ isActive: false, approvalStatus: 'pending' })],
+    ['꺼진 관리자 계정', account({ isAdmin: true, isActive: false })],
+    ['승인이 거절된 관리자 계정', account({ isAdmin: true, approvalStatus: 'rejected' })],
+  ];
+  test.each(NOT_OWNERS)('지금 요청을 낼 수 없는 계정은 주인이 아니다 — %s: 판을 읽지 않고 접근 없음으로 답한다', async (_name, stored) => {
+    for (const use of ['reference', 'open', 'run']) {
+      // 판이 없든 식별자 꼴이 틀리든 답은 같다 — 판을 읽지 않으므로 그 사정을 답하지 않는다
+      for (const boardId of [ID.a, ID.gone, 'not-an-id', null]) {
+        readsOwner(stored);
+        findsOne(board());
+        expect(await loadWorkboardForOwner(OWNER, boardId, use)).toEqual({ workboard: null, block: 'no_access', owner: null });
+      }
+    }
+    expect(User.findById).toHaveBeenCalledTimes(12);
+    expect(Workboard.findById).not.toHaveBeenCalled();
+    // 같은 계정이 켜져 있고 승인돼 있으면 통과한다 — 위의 답이 "누구에게나 접근 없음"이어서가 아니다
+    readsOwner(account({ isAdmin: !!(stored && stored.isAdmin) }));
+    findsOne(board());
+    expect((await loadWorkboardForOwner(OWNER, ID.a, 'run')).block).toBeNull();
+    expect(Workboard.findById).toHaveBeenCalledTimes(1);
+  });
+
+  test('주인의 식별자가 비어 있으면 주인도 판도 읽지 않는다', async () => {
+    readsOwner(account());
+    for (const empty of [undefined, null, '', 0, false]) {
+      findsOne(board());
+      expect(await loadWorkboardForOwner(empty, ID.a, 'run')).toEqual({ workboard: null, block: 'no_access', owner: null });
+    }
+    expect(User.findById).not.toHaveBeenCalled();
+    expect(Workboard.findById).not.toHaveBeenCalled();
+  });
+
+  test('주인이 있으면 판의 사정은 그대로 답한다 — 식별자 꼴이 틀린 판은 주인을 읽은 뒤 없는 판으로 읽는다', async () => {
+    readsOwner(account());
+    for (const bad of ['not-an-id', null, undefined, [ID.a], { $ne: null }]) {
+      expect(await loadWorkboardForOwner(OWNER, bad, 'run')).toEqual({ workboard: null, block: 'missing', owner: judgedAs() });
+    }
+    expect(User.findById).toHaveBeenCalledTimes(5);
+    expect(Workboard.findById).not.toHaveBeenCalled();
+    findsOne(null);
+    expect(await loadWorkboardForOwner(OWNER, ID.gone, 'run')).toEqual({ workboard: null, block: 'missing', owner: judgedAs() });
+    expect(Workboard.findById).toHaveBeenLastCalledWith(ID.gone);
+  });
+
+  test('관리자인 주인 — 접근 그룹과 무관하게 지나지만 판 · 서버의 활성은 관리자에게도 같다', async () => {
+    const owner = judgedAs({ isAdmin: true, groupIds: [] });
+    // [읽힌 문서, 막힌 이유]
+    const CASES = [
+      [board({ allowedGroupIds: [] }), null],
+      [board({ allowedGroupIds: ['g9'] }), null],
+      [board({ allowedGroupIds: [], isActive: false }), 'inactive'],
+      [board({ allowedGroupIds: [], serverId: server({ isActive: false }) }), 'server_inactive'],
+      [board({ allowedGroupIds: [], serverId: null }), 'server_missing'],
+    ];
+    for (const [doc, block] of CASES) {
+      readsOwner(account({ isAdmin: true, groupIds: [] }));
+      findsOne(doc);
+      // 접근할 수 있는 판이라 막혀도 문서는 읽힌 대로 돌아온다
+      expect(await loadWorkboardForOwner(OWNER, ID.a, 'run')).toEqual({ workboard: doc, block, owner });
+    }
+    // 같은 판이 관리자가 아닌 주인에게는 접근 없음이다
+    readsOwner(account());
+    findsOne(board({ allowedGroupIds: [] }));
+    expect((await loadWorkboardForOwner(OWNER, ID.a, 'run')).block).toBe('no_access');
+  });
+
+  // 워커가 꺼낸 작업을 다시 확인할 때의 읽기 그대로다 — 판의 식별자와 판정에 쓰는 칸, 서버의 식별자와 활성 칸만 읽는다
+  test('그 서버의 판인가(onServer)까지 본다 — 판이 다른 서버로 옮겨졌으면 막히고, 앞의 이유가 먼저다', async () => {
+    const QUEUED_READ = { fields: '_id', serverFields: '_id' };
+    const judge = (doc, onServer) => { findsOne(doc); return loadWorkboardForOwner(OWNER, ID.a, 'run', { ...QUEUED_READ, onServer }); };
+    readsOwner(account());
+    const chain = findsOne(board());
+    const passed = await loadWorkboardForOwner(OWNER, ID.a, 'run', { ...QUEUED_READ, onServer: ID.server });
+    expect(chain.calls).toEqual({ select: ['_id isActive allowedGroupIds serverId'], populate: [['serverId', '_id isActive']], lean: 0 });
+    // 읽힌 문서에는 고른 칸뿐이다 — 판의 이름 · 서버의 주소가 없다
+    expect(passed).toEqual({
+      workboard: { _id: ID.a, isActive: true, allowedGroupIds: ['g1'], serverId: { _id: ID.server, isActive: true } }, block: null, owner: judgedAs(),
+    });
+    expect((await judge(board(), new ObjectId(ID.server))).block).toBeNull();
+    expect((await judge(board(), ID.otherServer)).block).toBe('other_server');
+    expect((await judge(board({ serverId: server({ _id: ID.otherServer }) }), ID.server)).block).toBe('other_server');   // 넣은 뒤에 판의 서버를 바꿨다
+    expect((await judge(board(), 'not-an-id')).block).toBe('other_server');
+    // 앞의 이유가 먼저다: 꺼진 판 · 서버 없음 · 꺼진 서버는 서버가 달라도 그 이유로 답한다
+    expect((await judge(board({ isActive: false }), ID.otherServer)).block).toBe('inactive');
+    expect((await judge(board({ serverId: null }), ID.server)).block).toBe('server_missing');
+    expect((await judge(board({ serverId: server({ _id: ID.otherServer, isActive: false }) }), ID.server)).block).toBe('server_inactive');
+    readsOwner(account({ groupIds: ['g9'] }));
+    expect(await judge(board(), ID.otherServer)).toEqual({ workboard: null, block: 'no_access', owner: judgedAs({ groupIds: ['g9'] }) });
+    readsOwner(account({ isActive: false }));
+    expect(await judge(board(), ID.otherServer)).toEqual({ workboard: null, block: 'no_access', owner: null });
+  });
+
+  test('주인이 접근할 수 없는 판의 문서는 돌려주지 않는다 — 이유와 주인 값뿐이다', async () => {
+    const marked = () => board({
+      name: '표식-이름', description: '표식-설명', additionalInputFields: [{ name: '표식-칸' }],
+      serverId: server({ name: '표식-서버', serverUrl: 'http://comfy.invalid/표식' }),
+    });
+    readsOwner(account({ groupIds: ['g9'] }));
+    for (const use of ['reference', 'open', 'run']) {
+      findsOne(marked());
+      const answer = await loadWorkboardForOwner(OWNER, ID.a, use);
+      expect(answer).toEqual({ workboard: null, block: 'no_access', owner: judgedAs({ groupIds: ['g9'] }) });
+      expect(JSON.stringify(answer)).not.toContain('표식');
+    }
+    // 같은 문서가 접근할 수 있는 주인에게는 읽힌 대로 간다
+    readsOwner(account());
+    const doc = marked();
+    findsOne(doc);
+    expect((await loadWorkboardForOwner(OWNER, ID.a, 'run')).workboard).toBe(doc);
+  });
+
+  // 같은 사용자 값이면 loadWorkboard 와 답이 같다 — 막힌 이유마다 한 줄. 기대값은 손으로 적었다 (판정 코드로 계산하지 않는다)
+  const SAME = [
+    // [설명, 계정의 칸, 읽힌 문서, 쓰임, 읽기 옵션, 막힌 이유]
+    ['쓸 수 있다', {}, () => board(), 'run', undefined, null],
+    ['없는 판 (missing)', {}, () => null, 'run', undefined, 'missing'],
+    ['접근 그룹이 다르다 (no_access)', { groupIds: ['g9'] }, () => board(), 'run', undefined, 'no_access'],
+    ['그룹이 없다 (no_access)', { groupIds: [] }, () => board(), 'reference', undefined, 'no_access'],
+    ['꺼진 판 (inactive)', {}, () => board({ isActive: false }), 'open', undefined, 'inactive'],
+    ['꺼진 판 · 적기 — 막히지 않는다', {}, () => board({ isActive: false }), 'reference', undefined, null],
+    ['서버가 없다 (server_missing)', {}, () => board({ serverId: null }), 'run', undefined, 'server_missing'],
+    ['서버가 꺼졌다 (server_inactive)', {}, () => board({ serverId: server({ isActive: false }) }), 'run', undefined, 'server_inactive'],
+    ['다른 서버의 판 (other_server)', {}, () => board(), 'run', { onServer: ID.otherServer }, 'other_server'],
+    ['고른 칸으로 읽어도 같다', {}, () => board({ isActive: false }), 'run', { fields: '_id', serverFields: '_id', lean: true }, 'inactive'],
+    ['관리자 · 접근 그룹이 빈 판', { isAdmin: true, groupIds: [] }, () => board({ allowedGroupIds: [] }), 'run', undefined, null],
+    ['관리자 · 꺼진 판 (inactive)', { isAdmin: true, groupIds: [] }, () => board({ isActive: false }), 'run', undefined, 'inactive'],
+  ];
+  test.each(SAME)('같은 사용자 값으로 한 loadWorkboard 와 답이 같다 — %s', async (_name, fields, make, use, options, expected) => {
+    const user = judgedAs(fields);
+    const doc = make();
+    findsOne(doc);
+    const direct = await loadWorkboard(user, ID.a, use, options);
+    readsOwner(account(fields));
+    const chain = findsOne(doc);
+    const { owner, ...judged } = await loadWorkboardForOwner(OWNER, ID.a, use, options);
+    expect(direct.block).toBe(expected);
+    expect(judged).toEqual(direct);
+    expect(owner).toEqual(user);
+    // 읽는 방법도 받은 옵션 그대로 넘어간다
+    expect(chain.calls.lean).toBe(options && options.lean ? 1 : 0);
+  });
+
+  test('막힌 이유의 표는 이유 여섯을 모두 지난다', () => {
+    expect([...new Set(SAME.map((row) => row[5]).filter(Boolean))].sort()).toEqual([...BLOCK_REASONS].sort());
+  });
+
+  test('돌려주는 주인 값은 세 칸뿐이다 — 판정에 쓴 값이고, 계정의 다른 칸은 싣지 않는다', async () => {
+    const stored = account({ nickname: '표식-이름', password: '표식-비밀', favoriteWorkboards: ['표식-즐겨찾기'], preferences: { note: '표식-설정' } });
+    // 조회가 계정을 통째로 돌려줘도(고른 칸만 남기는 흉내를 지나지 않게 한다) 세 칸만 나온다
+    User.findById.mockImplementation(() => ({ select: () => Promise.resolve(stored) }));
+    findsOne(board());
+    const answer = await loadWorkboardForOwner(OWNER, ID.a, 'run');
+    expect(Object.keys(answer).sort()).toEqual(['block', 'owner', 'workboard']);
+    expect(Object.keys(answer.owner).sort()).toEqual(['_id', 'groupIds', 'isAdmin']);
+    expect(answer.owner).toEqual(judgedAs());
+    expect(JSON.stringify(answer.owner)).not.toContain('표식');
+    // 그룹 목록은 옮겨 담은 새 목록이다 — 돌려받은 쪽이 고쳐도 읽은 계정이 달라지지 않는다
+    expect(answer.owner.groupIds).not.toBe(stored.groupIds);
+    answer.owner.groupIds.push('g9');
+    expect(stored.groupIds).toEqual(['g1']);
+  });
+
+  test('주인 값의 꼴 — 관리자 칸은 참 · 거짓이고, 그룹 칸이 없거나 null 이면 빈 목록이다', async () => {
+    for (const groupIds of [undefined, null]) {
+      User.findById.mockImplementation(() => ({ select: () => Promise.resolve({ _id: OWNER, isActive: true, approvalStatus: 'approved', groupIds }) }));
+      findsOne(board());
+      const answer = await loadWorkboardForOwner(OWNER, ID.a, 'run');
+      expect(answer).toEqual({ workboard: null, block: 'no_access', owner: { _id: OWNER, isAdmin: false, groupIds: [] } });
+      expect(answer.owner.isAdmin).toBe(false);
+    }
+  });
+
+  test('모르는 쓰임 · 틀린 읽기 옵션은 주인을 읽기 전에 던진다 — 주인이 없는 자리에서도 드러난다', async () => {
+    readsOwner(null);
+    for (const ownerId of [OWNER, null]) {
+      for (const use of ['view', undefined, 'constructor']) {
+        await expect(loadWorkboardForOwner(ownerId, ID.a, use)).rejects.toThrow('모르는 쓰임');
+      }
+      await expect(loadWorkboardForOwner(ownerId, ID.a, 'run', { populate: 'serverId' })).rejects.toThrow('모르는 읽기 옵션이다');
+      await expect(loadWorkboardForOwner(ownerId, ID.a, 'run', { fields: '-isActive' })).rejects.toThrow('workboardUse: fields 는');
+      await expect(loadWorkboardForOwner(ownerId, ID.a, 'run', { serverFields: '' })).rejects.toThrow('workboardUse: serverFields 는');
+      await expect(loadWorkboardForOwner(ownerId, ID.a, 'run', { lean: 1 })).rejects.toThrow('lean 은 참 · 거짓으로');
+      await expect(loadWorkboardForOwner(ownerId, ID.a, 'run', null)).rejects.toThrow('읽기 옵션은 객체로');
+    }
+    expect(User.findById).not.toHaveBeenCalled();
+    expect(Workboard.findById).not.toHaveBeenCalled();
+  });
+
+  test('주인으로 한 실행 판정을 지난 문서는 "실행 판정을 통과한 그 문서"다 — 막힌 문서는 아니다', async () => {
+    readsOwner(account());
+    const doc = board();
+    findsOne(doc);
+    const { workboard } = await loadWorkboardForOwner(OWNER, ID.a, 'run');
+    expect(workboard).toBe(doc);
+    expect(wasJudgedRunnable(workboard)).toBe(true);
+    const off = board({ isActive: false });
+    findsOne(off);
+    expect((await loadWorkboardForOwner(OWNER, ID.a, 'run')).block).toBe('inactive');
+    expect(wasJudgedRunnable(off)).toBe(false);
+    // 같은 문서 객체가 접근할 수 없는 주인으로 다시 판정되면 더는 아니다
+    readsOwner(account({ groupIds: ['g9'] }));
+    findsOne(doc);
+    expect((await loadWorkboardForOwner(OWNER, ID.a, 'run')).block).toBe('no_access');
+    expect(wasJudgedRunnable(doc)).toBe(false);
+  });
+
+  // 주인은 문서로 읽는다 (lean 이 아니다) — 계정 상태 칸이 없는 옛 문서에 스키마의 기본값이 채워져, 요청의 인증이 읽는 값과 같아진다.
+  // 실제 사용자 스키마로, 판정 파일이 고른 칸 그대로 읽은 문서를 넘겨 본다 (고른 칸에서 계정 상태 칸이 빠지면 기본값도 채워지지 않는다)
+  describe('실제 스키마로 읽은 계정', () => {
+    const RealUser = jest.requireActual('../models/User');
+    const group = '6d0000000000000000000001';
+    const projection = (fields) => Object.fromEntries(fields.split(' ').map((name) => [name, 1]));
+    const storedAs = (raw) => (fields) => RealUser.hydrate({ _id: new ObjectId(OWNER), ...raw }, projection(fields));
+    const groupBoard = (extra = {}) => board({ allowedGroupIds: [new ObjectId(group)], ...extra });
+
+    test('활성 칸이 없는 옛 문서 — 스키마 기본값(켜짐)으로 읽혀, 승인된 계정이면 주인이다', async () => {
+      const reads = readsOwner(storedAs({ approvalStatus: 'approved', groupIds: [new ObjectId(group)] }));
+      const doc = groupBoard();
+      findsOne(doc);
+      const answer = await loadWorkboardForOwner(new ObjectId(OWNER), ID.a, 'run');
+      expect(reads.map((read) => read.fields)).toEqual([OWNER_FIELDS]);
+      expect({ workboard: answer.workboard, block: answer.block }).toEqual({ workboard: doc, block: null });
+      // 돌려준 값은 읽은 문서가 아니라 세 칸을 옮겨 담은 값이다
+      expect(Object.keys(answer.owner).sort()).toEqual(['_id', 'groupIds', 'isAdmin']);
+      expect({ id: String(answer.owner._id), isAdmin: answer.owner.isAdmin, groupIds: answer.owner.groupIds.map(String) })
+        .toEqual({ id: OWNER, isAdmin: false, groupIds: [group] });
+    });
+
+    test('승인 칸도 없는 옛 문서 — 스키마 기본값(승인 대기)으로 읽혀 주인이 아니다', async () => {
+      readsOwner(storedAs({ groupIds: [new ObjectId(group)] }));
+      findsOne(groupBoard());
+      expect(await loadWorkboardForOwner(OWNER, ID.a, 'run')).toEqual({ workboard: null, block: 'no_access', owner: null });
+      expect(Workboard.findById).not.toHaveBeenCalled();
+    });
+
+    test.each([
+      ['꺼진 계정', { isActive: false, approvalStatus: 'approved' }],
+      ['거절된 계정', { isActive: true, approvalStatus: 'rejected' }],
+      ['승인을 기다리는 계정', { isActive: true, approvalStatus: 'pending' }],
+    ])('%s으로 저장된 문서는 주인이 아니다', async (_name, state) => {
+      readsOwner(storedAs({ ...state, groupIds: [new ObjectId(group)] }));
+      findsOne(groupBoard());
+      expect(await loadWorkboardForOwner(OWNER, ID.a, 'run')).toEqual({ workboard: null, block: 'no_access', owner: null });
+      expect(Workboard.findById).not.toHaveBeenCalled();
+    });
+
+    test('관리자로 저장된 문서 — 그룹이 없어도 접근 그룹이 빈 판을 지난다', async () => {
+      readsOwner(storedAs({ isAdmin: true, approvalStatus: 'approved' }));
+      const doc = board({ allowedGroupIds: [] });
+      findsOne(doc);
+      const answer = await loadWorkboardForOwner(OWNER, ID.a, 'run');
+      expect({ workboard: answer.workboard, block: answer.block, isAdmin: answer.owner.isAdmin, groupIds: answer.owner.groupIds }).toEqual({
+        workboard: doc, block: null, isAdmin: true, groupIds: [],
+      });
+    });
+
+    test('그룹이 다른 계정으로 저장된 문서 — 접근 없음이고 주인 값은 돌아온다', async () => {
+      readsOwner(storedAs({ approvalStatus: 'approved', groupIds: [new ObjectId('6d0000000000000000000009')] }));
+      findsOne(groupBoard());
+      const answer = await loadWorkboardForOwner(OWNER, ID.a, 'run');
+      expect({ workboard: answer.workboard, block: answer.block, groupIds: answer.owner.groupIds.map(String) }).toEqual({
+        workboard: null, block: 'no_access', groupIds: ['6d0000000000000000000009'],
+      });
+    });
   });
 });
 

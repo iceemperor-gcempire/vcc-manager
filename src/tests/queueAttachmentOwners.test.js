@@ -1,6 +1,6 @@
 /**
  * 첨부한 미디어는 허용된 소유자의 것만 읽는다 (#1422) — 실제 queueService 코드를 돌린다. 이 파일 맨 위에 jest.mock 으로 적은 모듈
- * (대기열 · Redis · 판과 서버의 조회 · 작업 모델의 저장소 · 기동 때의 작업 정리 · ComfyUI 를 부르는 함수 · 미디어 모델)은 흉내다.
+ * (대기열 · Redis · 판 · 서버 · 사용자의 조회 · 작업 모델의 저장소 · 기동 때의 작업 정리 · ComfyUI 를 부르는 함수 · 미디어 모델)은 흉내다.
  *
  * - 넣을 때: 작업을 만드는 길이 여럿이지만 모두 addImageGenerationJob 을 지난다. 거기서 **작업으로 만들 그 입력으로** 다시 확인하고,
  *   허용 소유자를 작업 문서의 실행 명세에 적는다. 대기열 항목에는 작업의 식별자만 싣는다
@@ -10,6 +10,9 @@
  * 작업 모델도 jest.mock 으로 바꿔 끼운다 — 실제 스키마에 저장소만 흉내 낸 것이다 (setup/storedJobs): 입구가 만든 문서가 저장 형식을 지나
  * 워커에게 간다.
  * "워커가 받는 값"은 워커를 실제로 돌려 처리기가 받은 값이다 (workerSees).
+ * 워커는 처리기에 넘기기 전에 꺼낸 작업을 판정한다 (#1452 — 작업 주인이 지금 그 판을 실행할 수 있는가). 이 파일의 견본은 그 판정을 지난다:
+ * 켜져 있고 승인된 주인이 판의 접근 그룹에 들고, 판은 넣을 때의 서버에 연결돼 있다 (setup/queueRecheckDoubles). 넣을 때 정해 명세에 적은
+ * 허용 소유자는 그 판정과 무관하게 그대로 쓰인다. 판정에 막히는 경우는 queueRecheckOnStart.test.js 가 본다.
  */
 const mockQueue = {
   handlers: {},
@@ -23,6 +26,8 @@ jest.mock('bull', () => jest.fn(() => mockQueue));
 jest.mock('redis', () => ({ createClient: () => ({ connect: async () => {}, on: () => {} }) }));
 jest.mock('../models/Workboard', () => ({ findById: jest.fn() }));
 jest.mock('../models/Server', () => ({ findById: jest.fn() }));
+// 워커의 판정(#1452)이 읽는 작업 주인 — 실제 모델로 DB 없이 조회하면 기다리다 끝난다
+jest.mock('../models/User', () => ({ findById: jest.fn() }));
 // 작업 모델은 실제 스키마를 쓴다 — 저장될 꼴(바뀌는 값 · 받지 않는 값)은 진짜가 정하고, 저장하는 일만 흉내 낸다 (setup/storedJobs).
 // 스키마가 받지 않는 입력으로 "들어갔다"고 통과하는 테스트가 되지 않게
 jest.mock('../models/ImageGenerationJob', () => jest.requireActual('./setup/storedJobs').storedJobModel());
@@ -51,6 +56,7 @@ const os = require('os');
 const path = require('path');
 const Workboard = require('../models/Workboard');
 const Server = require('../models/Server');
+const User = require('../models/User');
 const ImageGenerationJob = require('../models/ImageGenerationJob');
 const comfyUIService = require('../services/comfyUIService');
 const mongoose = require('mongoose');
@@ -60,6 +66,7 @@ const {
 } = require('../services/attachmentOwnership');
 const { storedInputOf } = require('../services/jobRun');
 const { handlerArgsOf } = require('./setup/storedJobs');
+const { boardReads, ownerReads, ownerRow, RECHECK_GROUP } = require('./setup/queueRecheckDoubles');
 const queueService = require('../services/queueService');
 
 const ME = 'a1'.repeat(12);
@@ -106,6 +113,9 @@ beforeEach(() => {
   seenByJob.clear();
   // 워커가 실행하는 자리에서 읽는 서버 문서 (#1411)
   Server.findById.mockReset().mockReturnValue({ select: async () => ({ serverType: 'ComfyUI', serverUrl: 'http://comfy.example.com', configuration: {} }) });
+  // 워커가 꺼낸 작업을 판정할 때 읽는 주인과 판 (#1452) — 넣은 뒤 달라진 것이 없는 견본이다. 사례가 판을 따로 놓으면(enqueue) 그 판이 읽힌다
+  User.findById.mockReset().mockImplementation(ownerReads((id) => ownerRow(id)));
+  Workboard.findById.mockReset().mockImplementation(boardReads(() => board()));
   comfyUIService.submitWorkflow.mockReset();
   comfyUIService.uploadImage.mockReset().mockImplementation(async (url, buffer, filename) => ({ name: `comfy-${filename}`, sent: buffer.toString() }));
   jest.spyOn(console, 'log').mockImplementation(() => {});
@@ -115,13 +125,14 @@ beforeEach(() => {
 afterEach(() => jest.restoreAllMocks());
 
 const board = (fields = FIELDS) => ({
-  _id: BOARD_ID, isActive: true, workflowData: '{}', outputFormat: 'video',
+  _id: BOARD_ID, isActive: true, allowedGroupIds: [RECHECK_GROUP], workflowData: '{}', outputFormat: 'video',
   serverId: { _id: SERVER_ID, serverType: 'ComfyUI' },
   additionalInputFields: fields,
   incrementUsage: jest.fn(async () => {}),
 });
 const enqueue = (inputData, marker, fields) => {
-  Workboard.findById.mockReturnValue({ populate: async () => board(fields) });
+  // 대기열 입구(통째로)와 워커의 판정(고른 칸만)이 이 판을 읽는다
+  Workboard.findById.mockImplementation(boardReads(() => board(fields)));
   return queueService.addImageGenerationJob(ME, BOARD_ID, inputData, marker);
 };
 

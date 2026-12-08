@@ -10,14 +10,25 @@ const { serverApiKey } = require('../utils/serverSecrets');
 const OBJECT_ID = /^[a-f0-9]{24}$/i;
 
 /**
+ * 실행 명세에 적힌 서버의 식별자를 읽는다 — 꼴이 틀리면 고정된 안내로 멈춘다.
+ * 워커는 서버 문서를 읽기 전에, 꺼낸 작업을 다시 판정하는 자리에서 먼저 부른다 (#1452 — 판의 지금 서버가 이 식별자의 서버여야 한다)
  * @param {{ serverId?: string }} ref 작업의 실행 명세에 적힌 서버의 식별자
- * @returns {Promise<{ serverType: string, serverUrl: string, apiKey: string|null|undefined, timeout: number|undefined }>}
+ * @returns {string}
  */
-async function resolveJobConnection({ serverId } = {}) {
+function specServerId({ serverId } = {}) {
   // 식별자의 꼴을 먼저 본다 — 틀린 값을 DB 에 넘기면 그 값이 실린 오류가 작업 기록까지 간다
   if (typeof serverId !== 'string' || !OBJECT_ID.test(serverId)) {
     throw new Error('작업을 실행할 서버 정보를 찾을 수 없습니다. 작업판에 서버가 연결돼 있는지 확인하세요.');
   }
+  return serverId;
+}
+
+/**
+ * @param {{ serverId?: string }} ref 작업의 실행 명세에 적힌 서버의 식별자
+ * @returns {Promise<{ serverType: string, serverUrl: string, apiKey: string|null|undefined, timeout: number|undefined }>}
+ */
+async function resolveJobConnection(ref) {
+  const serverId = specServerId(ref);
   // lean 으로 읽지 않는다 — 제한 시간처럼 스키마가 채워 주는 기본값을 그대로 받는다
   const server = await Server.findById(serverId).select('serverType serverUrl configuration');
   if (!server) throw new Error('작업판에 연결된 서버를 찾을 수 없습니다. 서버가 삭제됐는지 확인하세요.');
@@ -32,4 +43,4 @@ async function resolveJobConnection({ serverId } = {}) {
   };
 }
 
-module.exports = { resolveJobConnection };
+module.exports = { resolveJobConnection, specServerId };

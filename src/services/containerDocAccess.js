@@ -27,7 +27,7 @@ const { logFields, val } = require('../utils/logError');
 // 않는다 (requestIdsGuard.test.js 가 고정한다).
 //
 // 작업 절차 모드 (#952): 작업 절차 단계의 문서는 소유자 없는 SequenceDoc 이다. 컨테이너는
-// 작업 절차이고, 그 접근 판정은 실행 시작 전에 끝나므로 소유자 필터가 없다. 단계 실행 루프는
+// 작업 절차이고, 그 접근 판정은 실행 루프가 단계마다 한다 (#1452 — pipelineRunService 의 scopeFor). 그래서 여기에는 소유자 필터가 없다. 단계 실행 루프는
 // createProjectDocSource / createSequenceDocSource 가 돌려주는 로더 묶음만 보고 어디서 읽는지는 모른다.
 //
 // 0건일 때도 로그를 남긴다 — "정상인데 없었다" 와 "잘못 걸러냈다" 를 구분하기 위해

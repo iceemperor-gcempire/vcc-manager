@@ -12,7 +12,7 @@ const Tag = require('../models/Tag');
 const openAIChatService = require('./openAIChatService');
 const geminiService = require('./geminiService');
 const { getFieldValueByRole } = require('../utils/customFieldHelpers');
-const { userHasSequenceAccess } = require('../middleware/auth');
+const { userHasSequenceAccess, userHasProjectAccess } = require('../middleware/auth');
 const { serverApiKey } = require('../utils/serverSecrets');
 const { parseRedisUrl } = require('../utils/connectionTarget');
 const { FIELD_ROLES } = require('../constants/fieldRoles');
@@ -30,7 +30,8 @@ const { IMAGE_ONLY_REQUEST, isPromptEnhanceOn, findPromptEnhanceProblem } = requ
 const { findLoraFolderViolation, findLoraFieldViolation } = require('./loraFolderGuard');
 const { findFieldValueViolation } = require('./fieldValueGuard');
 const { buildSequenceStepInput } = require('../utils/sequenceInputs');
-const { loadWorkboard, wasJudgedRunnable, describeBlock } = require('./workboardUse');
+const { loadWorkboardForOwner, wasJudgedRunnable, describeBlock } = require('./workboardUse');
+const { recheckGuideOf } = require('./recheckOnUse');
 const queueService = require('./queueService');
 
 // 파이프라인·작업 절차 실행 background worker (#407, #952).
@@ -351,9 +352,9 @@ async function enhanceStepPrompt({ userId, run, stepWorkboard, definitionStep, i
   const viewer = ctx.runner || { _id: userId };
   const docs = ctx.docs || createProjectDocSource({ viewer, project: ctx.project });
   const pe = definitionStep.promptEnhance || {};
-  // 실행 직전 판정 (#802 · #1431) — 단계 판과 같은 최종 방어선. 저장 이후 그룹 · 판 권한 · 활성 상태가 바뀔 수 있다.
-  // 판의 종류를 따지는 것은 판정 뒤다 — 쓸 수 없는 판의 종류를 먼저 알려 주지 않는다.
-  const { workboard: enhancer, block } = await loadWorkboard(ctx.runner || null, pe.workboardId, 'run');
+  // 실행 직전 판정 (#802 · #1431 · #1452) — 단계 판과 같은 최종 방어선. 저장 이후 그룹 · 판 권한 · 활성 상태가 바뀔 수 있다.
+  // 주체는 저장된 실행 주인이고 판정 파일이 지금 읽는다. 판의 종류를 따지는 것은 판정 뒤다 — 쓸 수 없는 판의 종류를 먼저 알려 주지 않는다.
+  const { workboard: enhancer, block } = await loadWorkboardForOwner(userId, pe.workboardId, 'run');
   if (block) throw new Error(blockedBoardMessage(block, enhancer, ENHANCER_BLOCK_TEXT));
   const problem = findPromptEnhanceProblem({ stepWorkboard, enhancerWorkboard: enhancer, stepNumber: stepIndex + 1 });
   if (problem) throw new Error(problem);
@@ -455,11 +456,20 @@ async function runImageStep(userId, run, workboard, inputData, ctx = {}) {
       };
     }
     if (fresh.status === 'failed') {
-      throw new Error(fresh.errorMessage || '이미지 생성 실패');
+      // 워커가 꺼낸 뒤의 판정에서 멈춘 작업이면 그 고정 안내를 단계의 사유로 옮긴다 (#1452). 그 밖의 실패 사유는 옮기지 않는다
+      throw new Error(recheckGuideOf(fresh) || '이미지 생성 실패');
     }
   }
   throw new Error('이미지 생성 시간 초과 (10분)');
 }
+
+// 단계 직전에 실행 주인이나 컨테이너(프로젝트 · 작업 절차)에서 막혔을 때 실행 기록에 남기는 말 (#1452) — 고정된 글이고 이름을 싣지 않는다.
+// 주인은 계정이 없는 것 · 꺼진 것 · 승인이 풀린 것을 한 말로 알린다 (판정 파일이 그 셋을 "지금 요청을 낼 수 없는 계정"으로 읽는다).
+// 프로젝트는 없는 것과 읽을 수 없는 것을 같은 말로 알린다 (프로젝트를 읽는 라우트와 같다)
+const OWNER_REFUSAL = '실행한 계정을 지금 쓸 수 없어 실행을 멈췄습니다';
+const PROJECT_REFUSAL = '프로젝트를 읽을 수 없어 실행을 멈췄습니다';
+const SEQUENCE_REFUSAL = '작업 절차 접근 권한이 없습니다';
+const SEQUENCE_GONE = '작업 절차가 삭제됨';
 
 // 실행을 멈추고 기록을 닫는다 — 남은 대기 단계는 건너뜀으로.
 async function failRun(run, message, { failStepIndex = -1 } = {}) {
@@ -483,10 +493,15 @@ async function failRun(run, message, { failStepIndex = -1 } = {}) {
 // 정의(파이프라인·작업 절차)와 실행 기록을 받아 단계를 순서대로 실행한다.
 // 두 실행 종류가 이 루프 하나를 쓴다 — 작업판 접근 재검사·입력 조립·결과 기록을 한쪽만
 // 고치는 사고(#794/#802)를 막기 위해서다. 실행 종류별 차이는 ctx 로만 들어온다:
-//   ctx.runner     실행자 (lean User)
-//   ctx.docs       단계 문서·비전 이미지 로더 (containerDocAccess.create*DocSource)
+//   ctx.scopeFor   단계 직전에 부른다 — 그 단계의 주인 값을 받아, 실행 종류의 컨테이너(프로젝트 · 작업 절차)를 지금 다시 읽어
+//                  접근을 보고, 그 단계가 읽을 범위를 돌려준다: { refusal } 또는 { docs, project?, destProject? }
 //   ctx.jobMarker  단계 작업에 남길 소속 표시 (작업 절차만 — { sequenceRunId })
 //   ctx.kindLabel  오류 메시지용 이름, ctx.logLabel 로그 접두
+// **실행자와 그 단계가 읽을 범위는 머리에서 읽어 ctx 에 담아 두지 않는다 (#1452).** 단계마다 저장된 실행 주인을 지금 읽어 판정하고
+// (loadWorkboardForOwner), 그 값으로 그 단계의 범위(stepCtx.runner · docs · project)를 새로 만든다 — 실행 도중 주인이 그룹에서
+// 빠지거나 프로젝트 공유 · 작업 절차의 공개가 풀리면 다음 단계에서 멈춘다. 대기열에서 꺼낸 뒤의 첫 단계도 같은 줄을 지난다.
+// 머리에서 한 번 읽는 것은 둘이다: 단계 정의(단계 수 · 단계의 판이 실행 기록과 같은지는 아래에서 본다 — findDefinitionMismatch)와
+// 따로 정한 결과 프로젝트(targetProjectId — 그 프로젝트의 태그는 쓸 때마다 다시 풀린다, tagAccess)
 async function executeRunSteps({ run, definition, fromStep = 0, ctx }) {
   // 실행 기록을 만든 뒤 정의가 바뀌었으면 옛 작업판에 새 입력·문서가 섞인다 — 멈춘다.
   const mismatch = findDefinitionMismatch(definition.steps, run.steps);
@@ -508,7 +523,6 @@ async function executeRunSteps({ run, definition, fromStep = 0, ctx }) {
     if (prevRunStep?.output) prevOutput = prevRunStep.output;
   }
 
-  const { runner } = ctx;
   // 작업 절차의 기본 입력 출처는 앞 단계 작업판의 출력 형식에 따라 달라진다 (#953) — 재시도면 앞 단계를 읽어 둔다
   let previousWorkboard = ctx.resolveStepInput && fromStep > 0
     ? await Workboard.findById(run.steps[fromStep - 1].workboardId).lean()
@@ -523,13 +537,21 @@ async function executeRunSteps({ run, definition, fromStep = 0, ctx }) {
     await run.save();
 
     try {
-      // 실행 시점 판정 (#802 · #1431) — **최종 방어선**.
+      // 실행 시점 판정 (#802 · #1431 · #1452) — **최종 방어선**.
       // 정의 저장·실행 요청 시에도 검사하지만, 그 이후에 실행자가 그룹에서 빠지거나 작업판의 접근 그룹 · 활성 상태 ·
       // 서버가 바뀔 수 있다. 실행 직전에 다시 보지 않으면 그 창으로 쓸 수 없는 판의 실행이 통과한다.
-      // 작업 절차 권한은 작업판 권한을 열지 않는다. 판정한 그 문서를 단계 실행에 넘긴다 — 다시 읽은 다른 문서로 실행하지 않는다.
-      if (!runner) throw new Error('실행자를 찾을 수 없음');
-      const { workboard, block } = await loadWorkboard(runner, runStep.workboardId, 'run');
+      // 주체는 저장된 실행 주인이고, 판정 파일이 **이 단계에서 지금** 읽는다 (앞 단계에서 읽은 값을 쓰지 않는다).
+      // 작업 절차 권한은 작업판 권한을 열지 않는다. 판정한 그 문서를 단계 실행에 넘긴다 (생성 단계는 그 문서의 식별자를 대기열 입구에
+      // 넘기고, 입구가 그 판을 읽어 작업에 사본을 적는다 — 꺼낼 때 워커가 주인으로 다시 판정한다).
+      // 이 단계의 문서 읽기 · 첨부 확인 · 늘려 쓰기의 문서 범위는 아래에서 정한 범위(stepCtx)를 쓴다
+      const { workboard, block, owner } = await loadWorkboardForOwner(run.userId, runStep.workboardId, 'run');
+      console.log(`[${val(ctx.logLabel)}] step ${val(i)} 단계 직전의 판정: ${val(owner ? (block || 'ok') : '계정을 쓸 수 없음')}`);
+      if (!owner) throw new Error(OWNER_REFUSAL);
       if (block) throw new Error(blockedBoardMessage(block, workboard, STEP_BLOCK_TEXT));
+      // 컨테이너(프로젝트 · 작업 절차)의 접근과 이 단계가 읽을 범위 — 판정에 쓴 바로 그 주인 값으로, 지금의 컨테이너로 정한다
+      const scope = await ctx.scopeFor(owner);
+      if (scope.refusal) throw new Error(scope.refusal);
+      const stepCtx = { ...ctx, runner: owner, ...scope };
 
       let inputData;
       if (ctx.resolveStepInput) {
@@ -541,7 +563,7 @@ async function executeRunSteps({ run, definition, fromStep = 0, ctx }) {
 
       let stepResult;
       if (workboard.outputFormat === 'text') {
-        stepResult = await runTextStep(run.userId, run, workboard, definitionStep, inputData, ctx);
+        stepResult = await runTextStep(run.userId, run, workboard, definitionStep, inputData, stepCtx);
         runStep.conversationJobId = stepResult.conversationJobId;
       } else {
         // 없어진 입력 (#1422, v5) — 프롬프트를 늘려 쓰기 전에 본다: 멈출 단계에 모델을 부르지 않는다.
@@ -552,7 +574,7 @@ async function executeRunSteps({ run, definition, fromStep = 0, ctx }) {
         let enhancement = null;
         if (isPromptEnhanceOn(definitionStep)) {
           const enh = await enhanceStepPrompt({
-            userId: run.userId, run, stepWorkboard: workboard, definitionStep, inputData, stepIndex: i, ctx,
+            userId: run.userId, run, stepWorkboard: workboard, definitionStep, inputData, stepIndex: i, ctx: stepCtx,
           });
           runStep.conversationJobId = enh.conversationJobId;
           run.markModified('steps');
@@ -560,7 +582,7 @@ async function executeRunSteps({ run, definition, fromStep = 0, ctx }) {
           applyStepPrompt(workboard, inputData, enh.prompt);
           enhancement = { enhancedPrompt: enh.prompt, ...(enh.fallback ? { promptEnhanceFallback: true } : {}) };
         }
-        stepResult = await runImageStep(run.userId, run, workboard, inputData, ctx);
+        stepResult = await runImageStep(run.userId, run, workboard, inputData, stepCtx);
         runStep.imageGenerationJobId = stepResult.imageGenerationJobId;
         if (enhancement) stepResult.output = { ...stepResult.output, ...enhancement };
       }
@@ -607,16 +629,16 @@ async function processPipelineRun(job) {
     return;
   }
 
-  // 실행자 — 단계마다 작업판 접근을 검사하는 데 쓴다 (#802)
-  const runner = await User.findById(run.userId).lean();
-  // 컨테이너 기준 문서 주입 + 결과 귀속 (#923) — 단계마다 다시 읽지 않도록 한 번 로드
-  const project = run.projectId ? await Project.findById(run.projectId).lean() : null;
-  const destProject = run.targetProjectId ? await Project.findById(run.targetProjectId).lean() : project;
+  // 결과를 담을 프로젝트 (#923) — 따로 정했을 때만 여기서 한 번 읽는다 (그 프로젝트의 태그는 쓸 때마다 다시 풀린다 — tagAccess)
+  const targetProject = run.targetProjectId ? await Project.findById(run.targetProjectId).lean() : null;
   const ctx = {
-    runner,
-    project,
-    destProject,
-    docs: createProjectDocSource({ viewer: runner || { _id: run.userId }, project }),
+    // 컨테이너 기준 문서 주입 (#923) — 프로젝트와 그 공유는 단계마다 지금의 값으로 본다 (#1452). 실행자가 그 프로젝트를 읽을 수 없게
+    // 됐으면(공유가 풀렸다 · 공유 그룹에서 빠졌다 · 프로젝트가 없다) 그 단계에서 멈춘다 — 프로젝트 주인의 문서 없이 이어 가지 않는다
+    scopeFor: async (owner) => {
+      const project = run.projectId ? await Project.findById(run.projectId).lean() : null;
+      if (run.projectId && !userHasProjectAccess(owner, project)) return { refusal: PROJECT_REFUSAL };
+      return { project, destProject: targetProject || project, docs: createProjectDocSource({ viewer: owner, project }) };
+    },
     kindLabel: '파이프라인',
     logLabel: `PipelineRun ${runId}`,
   };
@@ -631,7 +653,7 @@ async function processSequenceRun(job) {
 
   const sequence = await Sequence.findById(run.sequenceId);
   if (!sequence) {
-    await failRun(run, '작업 절차가 삭제됨');
+    await failRun(run, SEQUENCE_GONE);
     return;
   }
 
@@ -643,16 +665,19 @@ async function processSequenceRun(job) {
   // 요청 시점 검사만으로는 대기 중·재시도 사이에 그룹에서 빠지거나 작업 절차가 비활성화된 경우가
   // 통과한다. 작업판 접근은 여기가 아니라 단계마다 따로 본다.
   if (!userHasSequenceAccess(runner, sequence)) {
-    await failRun(run, '작업 절차 접근 권한이 없습니다');
+    await failRun(run, SEQUENCE_REFUSAL);
     return;
   }
 
   const destProject = run.targetProjectId ? await Project.findById(run.targetProjectId).lean() : null;
   const ctx = {
-    runner,
-    project: null,
-    destProject,
-    docs: createSequenceDocSource({ viewer: runner }),
+    // 작업 절차의 접근(공개 그룹 · 활성)은 위에서 한 번 보고, 단계마다 지금의 절차로 다시 본다 (#1452)
+    scopeFor: async (owner) => {
+      const now = await Sequence.findById(run.sequenceId).select('isActive allowedGroupIds').lean();
+      if (!now) return { refusal: SEQUENCE_GONE };
+      if (!userHasSequenceAccess(owner, now)) return { refusal: SEQUENCE_REFUSAL };
+      return { project: null, destProject, docs: createSequenceDocSource({ viewer: owner }) };
+    },
     jobMarker: { sequenceRunId: run._id },
     // 단계 입력은 필드별 출처(노출·잠금·앞 단계)로 정한다 (#953)
     resolveStepInput: ({ workboard, definitionStep, stepIndex, previousWorkboard, prevOutput }) => {
