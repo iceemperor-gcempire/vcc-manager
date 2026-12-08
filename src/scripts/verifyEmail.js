@@ -15,6 +15,7 @@ require('dotenv').config();
 const mongoose = require('mongoose');
 const { logError, val, logFields } = require('../utils/logError');
 const User = require('../models/User');
+const { isListedAdminEmail } = require('../utils/adminEmails');
 
 async function main() {
   const args = process.argv.slice(2);
@@ -36,7 +37,7 @@ async function main() {
   }
   const [user] = users;
   console.log(`계정: ${logFields({ nickname: user.nickname, authProvider: user.authProvider, createdAt: user.createdAt, isEmailVerified: user.isEmailVerified, approvalStatus: user.approvalStatus })}`);
-  const inList = (process.env.ADMIN_EMAILS || '').split(',').map((e) => e.trim().toLowerCase()).includes(String(user.email).toLowerCase());
+  const inList = isListedAdminEmail(user.email);
   if (inList) console.log('ADMIN_EMAILS 에 있는 주소다 — 확인 처리하면 다음 로그인부터 관리자다');
   else console.log('ADMIN_EMAILS 에 없는 주소다 — 확인 처리해도 관리자가 되지는 않는다');
   if (user.isEmailVerified === true) { console.log('이미 확인된 계정이다 — 바꿀 것이 없다'); return; }

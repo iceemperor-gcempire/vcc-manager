@@ -287,9 +287,13 @@ describe('reconcileAdminsAfterRestore — 복원 뒤 관리자 상태를 지금 
   beforeEach(() => { previousAdmins = process.env.ADMIN_EMAILS; process.env.ADMIN_EMAILS = 'Owner@Example.com, second@example.com'; jest.spyOn(console, 'log').mockImplementation(() => {}); });
   afterEach(() => { if (previousAdmins === undefined) delete process.env.ADMIN_EMAILS; else process.env.ADMIN_EMAILS = previousAdmins; });
 
+  // 관리자 표시가 켜진 계정 둘 — 하나는 목록에 있고(대문자가 섞여 저장된 주소), 하나는 없다
+  const KEPT = { _id: 'kept-admin', email: 'OWNER@example.com' };
+  const GONE = { _id: 'gone-admin', email: 'left@example.com' };
   const load = () => {
     User.countDocuments.mockReset().mockResolvedValue(1);
     User.updateMany.mockReset().mockResolvedValue({ modifiedCount: 1 });
+    User.find = jest.fn(() => ({ select: () => ({ lean: async () => [KEPT, GONE] }) }));
     return { User, ...require('../migrations/verifyExistingAdmins') };
   };
 
@@ -300,9 +304,10 @@ describe('reconcileAdminsAfterRestore — 복원 뒤 관리자 상태를 지금 
       // 먼저 로그인을 끊는다 — 복원이 넣지 않은 계정(백업에 없던 계정 · 건너뛴 계정)까지. 뒤 단계가 실패해도 끊겨 있다
       [{ sessionEpoch: { $ne: 'epoch-now' } }, { $set: { sessionEpoch: 'epoch-now' } }],
       [{ isAdmin: true, isEmailVerified: { $ne: true } }, { $set: { isEmailVerified: true } }],
-      // 목록은 소문자로 맞춰 견준다. 끄는 것은 관리자 표시뿐이다 — 계정을 지우거나 승인을 바꾸지 않는다
-      [{ isAdmin: true, email: { $nin: ['owner@example.com', 'second@example.com'] } }, { $set: { isAdmin: false } }],
+      // 주소는 소문자로 맞춰 견준다 (로그인 때와 같다). 끄는 것은 목록에 없는 계정의 관리자 표시뿐이다 — 계정을 지우거나 승인을 바꾸지 않는다
+      [{ _id: { $in: ['gone-admin'] }, isAdmin: true }, { $set: { isAdmin: false } }],
     ]);
+    expect(Model.find).toHaveBeenCalledWith({ isAdmin: true });
   });
 
   test('복원 세대를 받지 못했으면 계정의 세대를 건드리지 않는다 (빈 값으로 덮지 않는다)', async () => {

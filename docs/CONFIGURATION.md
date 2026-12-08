@@ -50,7 +50,7 @@ cp .env.production.example .env.production
 |---|---|
 | `JWT_SECRET` | JWT 서명 키 (프로덕션은 32자 이상). 미설정 시 부팅 실패 (v1.4.10 fail-fast) |
 | `JWT_EXPIRES_IN` | 토큰 만료 (예: `7d`) |
-| `ADMIN_EMAILS` | 관리자로 지정할 이메일 (쉼표 구분). **메일 소유가 확인된 계정**에만 권한이 붙는다 — [첫 관리자 만들기](INSTALLATION.md#첫-관리자-만들기) |
+| `ADMIN_EMAILS` | 관리자로 지정할 이메일 (쉼표 구분). **메일 소유가 확인된 계정**에만 권한이 붙는다 — [첫 관리자 만들기](INSTALLATION.md#첫-관리자-만들기). 목록에 없는 계정의 관리자 권한은 서버를 올릴 때 꺼진다 (비어 있으면 모두) — [관리자 목록을 고친 뒤](INSTALLATION.md#관리자-목록을-고친-뒤) |
 | `BACKUP_ENCRYPTION_KEY` | 백업 ZIP 의 API 키 등 민감정보 암호화 키. **64자리 hex** (`openssl rand -hex 32`). 분실 시 백업의 암호화 항목 복구 불가 |
 
 > Signed URL HMAC 키는 `JWT_SECRET` 을 재사용하므로 별도 설정 불필요.

@@ -1,4 +1,5 @@
 const mongoose = require('mongoose');
+const { isListedAdminEmail } = require('../utils/adminEmails');
 const { version: APP_VERSION } = require('../../package.json');
 const bcrypt = require('bcryptjs');
 const crypto = require('crypto');
@@ -192,10 +193,11 @@ userSchema.pre('save', async function(next) {
 // 관리자 지정 (#1413): ADMIN_EMAILS 에 적힌 주소이고 **그 메일의 주인임이 확인된 계정**에만 준다.
 // 주소가 같다는 것만으로는 주지 않는다 — 가입은 누구나 아무 주소로나 할 수 있다.
 // 메일 소유는 Google 로그인, 비밀번호 재설정 완료, 서버에서 실행하는 확인 명령(src/scripts/verifyEmail.js)으로 확인된다.
+// 켜는 곳은 여기 하나다 — 그 계정이 로그인 · 가입할 때 부른다. 목록에서 빠진 계정의 표시는 그 계정의 다음 로그인 때 여기서 꺼지고,
+// 서버를 올릴 때와 백업을 복원한 뒤에도 꺼진다 (#1454 — migrations/verifyExistingAdmins 의 demoteUnlistedAdmins).
 userSchema.methods.updateAdminStatus = function() {
-  // 주소는 소문자로 저장한다 — 목록도 소문자로 맞춰 견준다
-  const adminEmails = (process.env.ADMIN_EMAILS || '').split(',').map(email => email.trim().toLowerCase()).filter(Boolean);
-  this.isAdmin = this.isEmailVerified === true && adminEmails.includes(String(this.email || '').toLowerCase());
+  // 목록을 읽는 곳은 utils/adminEmails 하나다 (소문자로 맞춰 견준다)
+  this.isAdmin = this.isEmailVerified === true && isListedAdminEmail(this.email);
   // TEST_AUTO_ADMIN_DOMAIN 백도어 제거됨 (#379). dev 환경도 alpha 도메인으로 외부 노출되는 구조라
   // 도메인 기반 자동 admin 승격은 공격 표면이 됨. E2E 테스트는 후속 작업에서 별도 안전 경로로 재설계 필요.
   // 관리자는 자동으로 승인됨
