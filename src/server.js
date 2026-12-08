@@ -247,6 +247,7 @@ const startServer = async () => {
     await cleanupStuckBackupRestoreJobs();
     await cleanupOrphanBackupFiles();
     await verifyExistingAdmins(); // #1413 — 로그인을 받기 전에 끝나야 한다
+    await verifyExistingAdmins.demoteUnlistedAdmins(); // #1454 — 지정 목록에 없는 계정의 관리자 표시를 끈다. 요청을 받기 전에 끝나야 한다
     await verifyExistingAdmins.ensureTokenVersion();
     await initializeDefaultGroup();
     await assignDefaultGroupToWorkboards();
