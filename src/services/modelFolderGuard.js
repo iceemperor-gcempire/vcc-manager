@@ -30,8 +30,10 @@ function findModelWhitelistViolation(workboard, model) {
  * 판의 베이스 모델 제한(폴더 · 노출 목록) 밖의 모델이면 막는다.
  * 이름은 처음 만든 폴더 제한(#1086)에서 왔다 — 부르는 곳을 늘리지 않으려고 노출 목록(#1261)도 여기서 본다.
  *
- * 보는 값은 실행기가 쓰는 그 모델 하나다 (#1435) — 칸마다 값 하나를 읽는 곳(jobFieldValues)이 돌려준 값이다.
- * 전에는 모델이 적힐 수 있는 자리를 모두 모아 검사했다 (#1261): 읽는 자리마다 순서가 달라 한 자리만 보면 비켜 갔기 때문이다.
+ * 보는 값은 실행기가 모델로 쓰는 값 전부다 (#1435) — 칸마다 값 하나를 읽는 곳(jobFieldValues)이 돌려준 값으로:
+ * 종류가 baseModel 인 칸마다의 값과, 이름이 base_model 인 칸의 값. 내장 모델 자리({{##base_model##}} · 모델 서버의 model 인자)에는
+ * 종류가 baseModel 인 첫 칸의 값이 들어가므로 그 안에 든다 (이 검사는 그런 칸이 있는 판에서만 돈다).
+ * 전에는 한 칸의 값이 적힐 수 있는 자리를 모두 모아 검사했다 (#1261): 읽는 자리마다 순서가 달라 한 자리만 보면 비켜 갔기 때문이다.
  *
  * @param {Object} workboard — allowedModelFolders · modelExposurePolicy · modelWhitelist · additionalInputFields 를 가진 작업판
  * @param {Object} inputData — 생성 작업의 입력 (대기열에 넣으려고 만든 값, 또는 저장된 작업의 입력)
@@ -43,15 +45,21 @@ function findModelFolderViolation(workboard, inputData) {
   const whitelisted = workboard.modelExposurePolicy === 'whitelist';
   if (folders.length === 0 && !whitelisted) return null;
   if (!(workboard.additionalInputFields || []).some((f) => f.type === 'baseModel')) return null;
-  const model = plain(jobValuesOf(workboard, inputData).model);
-  // 비었으면 필수값 검사가 막는다
-  if (model === undefined || model === null || model === '') return null;
-  // 배열 · 객체는 워크플로에 넣을 때 문자열로 바뀐다 — 판정을 비켜 갈 수 있으므로 받지 않는다
-  if (typeof model !== 'string') return '베이스 모델 값의 형식이 올바르지 않습니다. 모델 파일 이름 하나를 문자열로 보내 주세요.';
-  if (folders.length > 0 && !isInModelFolders(model, folders)) {
-    return `이 작업판은 ${folders.join(', ')} 폴더의 모델만 쓸 수 있습니다 (받은 모델: ${model}). 모델 선택 목록에서 다시 골라 주세요.`;
+  const values = jobValuesOf(workboard, inputData);
+  const modelFields = values.fields.filter((f) => f.type === 'baseModel' || f.name === 'base_model');
+  for (const field of modelFields) {
+    const model = plain(values.of(field.name));
+    // 비었으면 필수값 검사가 막는다
+    if (model === undefined || model === null || model === '') continue;
+    // 배열 · 객체는 워크플로에 넣을 때 문자열로 바뀐다 — 판정을 비켜 갈 수 있으므로 받지 않는다
+    if (typeof model !== 'string') return '베이스 모델 값의 형식이 올바르지 않습니다. 모델 파일 이름 하나를 문자열로 보내 주세요.';
+    if (folders.length > 0 && !isInModelFolders(model, folders)) {
+      return `이 작업판은 ${folders.join(', ')} 폴더의 모델만 쓸 수 있습니다 (받은 모델: ${model}). 모델 선택 목록에서 다시 골라 주세요.`;
+    }
+    const whitelistViolation = findModelWhitelistViolation(workboard, model);
+    if (whitelistViolation) return whitelistViolation;
   }
-  return findModelWhitelistViolation(workboard, model);
+  return null;
 }
 
 module.exports = { findModelFolderViolation, findModelWhitelistViolation };

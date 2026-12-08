@@ -57,7 +57,8 @@ const findOrientationViolation = async (workboard, inputLike, ownerIds) => {
     const [imageId] = attachmentIdsOf(inputLike, field);
     if (!imageId) continue;
 
-    const size = parseSize(plain(values.of(field.anchorSizeField)));
+    // 크기 칸이 판에 없는 이름이면 내장 크기(가로 · 세로를 만드는 값)로 본다
+    const size = parseSize(plain(values.field(field.anchorSizeField) ? values.of(field.anchorSizeField) : values.imageSize));
     const dims = await imageDimensionsOf(imageId, ownerIds);
     if (!size || !dims) {
       checked.push({ field: field.name, verdict: 'unknown' });

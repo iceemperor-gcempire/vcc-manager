@@ -150,6 +150,34 @@ describe('폴더 검사와 실행이 같은 모델을 본다 (#1174)', () => {
   });
 });
 
+// 판에 내장 입력과 이름이 같은 칸이 있을 때 — 워크플로의 내장 자리 · 그 칸의 자리 · 기록이 갈리지 않는다 (#1435)
+describe('이름이 내장 입력과 같은 칸', () => {
+  test.each([
+    ['칸에 보낸 값', { negativePrompt: '최상위', additionalParams: { negative_prompt: '칸 값' } }, '칸 값'],
+    ['칸에 보낸 null — 비운 것이다', { negativePrompt: '최상위', additionalParams: { negative_prompt: null } }, ''],
+    ['칸에 보낸 빈 글', { negativePrompt: '최상위', additionalParams: { negative_prompt: '' } }, ''],
+    ['칸을 보내지 않았다 — 최상위의 값', { negativePrompt: '최상위', additionalParams: {} }, '최상위'],
+    ['둘 다 없다 — 판의 기본 부정 프롬프트', { additionalParams: {} }, '판 기본'],
+    ['싸인 값', { additionalParams: { negative_prompt: { key: 'k', value: '싸인 값' } } }, '싸인 값'],
+  ])('부정 프롬프트 칸 — %s', async (_n, inputData, expected) => {
+    const wb = { defaultNegativePrompt: '판 기본', additionalInputFields: [{ name: 'negative_prompt', type: 'string' }] };
+    const tpl = JSON.stringify({ 1: { inputs: { a: '{{##negative_prompt##}}' } } });
+    const { workflowJson } = await injectInputsIntoWorkflow(tpl, inputData, wb);
+    expect(workflowJson[1].inputs.a).toBe(expected);
+    expect(jobValuesOf(wb, inputData).negativePrompt || '').toBe(expected);   // 기록에 적히는 값
+  });
+
+  test('시드 칸 — 최상위로 보낸 시드가 워크플로의 숫자 시드와 기록에 쓰이고, 칸의 자리에는 칸 값이 들어간다', async () => {
+    const wb = { additionalInputFields: [{ name: 'seed', type: 'number', formatString: '{{##seed_field##}}' }] };
+    const tpl = JSON.stringify({ 1: { inputs: { seed: 0, a: '{{##seed##}}', b: '{{##seed_field##}}' } } });
+    const inputData = { seed: 42, additionalParams: { seed: -9 } };
+    const { workflowJson, actualSeed } = await injectInputsIntoWorkflow(tpl, inputData, wb);
+    expect([workflowJson[1].inputs.seed, workflowJson[1].inputs.a, workflowJson[1].inputs.b, actualSeed]).toEqual([42, 42, -9, 42]);
+    // 워커는 실제로 쓴 시드를 최상위에 얹어 결과물에 적는다
+    expect(jobValuesOf(wb, { ...inputData, seed: actualSeed }).seed).toBe(42);
+  });
+});
+
 describe('보낸 모델 (jobFieldValues 의 modelSent)', () => {
   test('칸 값이 빈 문자열이면 top-level aiModel', () => {
     expect(getModelValue(workboard, { aiModel: 'qwen/a.safetensors', additionalParams: { base_model: '' } })).toBe('qwen/a.safetensors');

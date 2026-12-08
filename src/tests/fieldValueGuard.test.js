@@ -53,6 +53,13 @@ describe('선택 칸', () => {
     expect(check({ steps: { foo: 1 } })).toContain('스텝');
   });
 
+  test('두 겹으로 싼 값은 빈 값으로 읽지 않는다 — 실행기는 한 겹만 벗겨 글로 바꿔 넣는다 (#1435)', () => {
+    expect(check({ steps: { value: { value: '' } } })).toContain('지원하지 않는 값입니다: 스텝');
+    expect(check({ steps: { value: { value: '4' } } })).toContain('지원하지 않는 값입니다: 스텝');
+    expect(check({ cfg: { value: { value: '' } } })).toContain('지원하지 않는 값입니다: CFG');
+    expect(check({ steps: { key: 'k', value: '' } })).toBeNull();   // 한 겹으로 싼 빈 값은 빈 값이다
+  });
+
   test('입력 최상위에 칸 이름으로 적힌 값은 읽지 않는다 — 실행기도 읽지 않는다 (#1435)', () => {
     expect(check({}, { steps: '12' })).toBeNull();               // 칸을 보내지 않은 것이다 — 판 기본값 '2' 로 돈다
     expect(check({ steps: '2' }, { steps: '12' })).toBeNull();

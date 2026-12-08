@@ -353,8 +353,9 @@ describe('ComfyUI 판 — 입력 꼴의 표', () => {
   );
 });
 
-describe('실행 루프의 생성 단계가 만드는 입력 — 단계 입력이 통째로 additionalParams 로 간다', () => {
-  // pipelineRunService.runImageStep 이 만드는 꼴이다: 최상위 내장 입력과 additionalParams 가 같은 단계 입력에서 나온다
+describe('실행 루프의 생성 단계가 만드는 입력의 꼴 — 단계 입력이 통째로 additionalParams 로 간다', () => {
+  // pipelineRunService.runImageStep 이 만드는 꼴을 여기서 만들어, 그 단계가 부르는 사전 검사 셋과 워커의 치환에 넣어 본다.
+  // 단계가 그 검사를 그 입력으로 부른다는 것은 jobFieldValuesGuard.test.js 가 소스로 본다 (단계를 실제로 돌리는 것은 sequenceRunEngine · pipeline 테스트의 일이다)
   const stepInput = (inputs) => ({
     prompt: String(inputs.prompt || inputs.userPrompt || ''), negativePrompt: inputs.negativePrompt, referenceImageMethod: inputs.referenceImageMethod,
     stylePreset: inputs.stylePreset, upscaleMethod: inputs.upscaleMethod, additionalParams: inputs, seed: inputs.seed, randomSeed: inputs.randomSeed, tags: [],
@@ -373,7 +374,7 @@ describe('실행 루프의 생성 단계가 만드는 입력 — 단계 입력�
     ['배열로 적은 LoRA', { base_model: 'ok/a', style_lora: ['evil/a'] }, ['통과', '막는다', '통과']],
     ['선택지 밖 값', { base_model: 'ok/a', steps: '99' }, ['통과', '통과', '막는다']],
     ['범위 밖 숫자', { base_model: 'ok/a', strength: 5 }, ['통과', '통과', '막는다']],
-  ])('%s 은 단계의 사전 검사에서 막힌다', (_n, inputs, verdict) => {
+  ])('%s — 단계가 만드는 꼴의 입력을 사전 검사가 막는다 (저장한 꼴로 다시 봐도 같다)', (_n, inputs, verdict) => {
     expect(verdictOf(board, stepInput(inputs))).toEqual(verdict);
     expect(verdictOf(board, storedOf(stepInput(inputs)))).toEqual(verdict);
   });
@@ -417,6 +418,27 @@ describe('결과물의 기록(generationParams) — 실행기가 쓴 그 값이 
       .toEqual([ran.model, `${ran.width}x${ran.height}`, ran.negative, ran.seed, ran.prompt]);
     // 받은 칸 값은 적힌 그대로 남는다
     expect(params.additionalParams).toEqual(stored.additionalParams);
+  });
+
+  // 이름이 내장 입력과 같은 칸이 있는 판 — 요청 → 저장 → 치환 → 결과물의 기록이 같은 값을 쓴다
+  test.each([
+    ['부정 프롬프트 칸에 싸인 값', { negativePrompt: '최상위', additionalParams: { negative_prompt: { key: 'k', value: '칸의 글' } } }, '칸의 글', 7],
+    ['부정 프롬프트 칸에 null — 비운 것이다', { negativePrompt: '최상위', additionalParams: { negative_prompt: null } }, '', 7],
+    ['부정 프롬프트 칸을 보내지 않고 최상위로', { negativePrompt: '최상위', additionalParams: {} }, '최상위', 7],
+    ['둘 다 보내지 않음 — 판의 기본 부정 프롬프트', { additionalParams: {} }, 'DEF', 7],
+  ])('부정 프롬프트 칸 · 시드 칸이 있는 판 — %s', async (_n, part, negative, seed) => {
+    const wb = { ...board, additionalInputFields: [...board.additionalInputFields, { name: 'negative_prompt', label: '부정', type: 'string' }, { name: 'seed', label: '시드 칸', type: 'number', formatString: '{{##seed_field##}}' }] };
+    Workboard.findById.mockReturnValue({ populate: async () => wb });
+    const body = { workboardId: WB, prompt: 'P', seed, ...part, additionalParams: { base_model: 'ok/a', seed: -9, ...part.additionalParams } };
+    const { queued, refused } = await request(body);
+    expect(refused).toBeUndefined();
+    expect(queued.negativePrompt).toBe(negative);          // 작업 기록 — 글로 적힌다 (싸인 값을 그대로 적지 않는다)
+    const stored = storedOf(queued);
+    const tpl = JSON.stringify({ 1: { inputs: { seed: 0, negative: '{{##negative_prompt##}}', seedField: '{{##seed_field##}}' } } });
+    const { workflowJson, actualSeed } = await queueService.injectInputsIntoWorkflow(tpl, stored, wb);
+    expect(workflowJson[1].inputs).toEqual({ seed, negative, seedField: -9 });
+    await queueService.saveGeneratedMedia('c'.repeat(24), [{ buffer: Buffer.from('made'), mimeType: 'image/png', filename: 'out.png' }], { ...stored, seed: actualSeed }, 'image', wb);
+    expect([saved[0].generationParams.negativePrompt || '', saved[0].generationParams.seed]).toEqual([negative, seed]);
   });
 
   // 모델 · 크기를 보내지 않은 입력 — 모델 칸이 선택 칸인 판은 모델 없이도 받는다. 실행기는 칸 기본값으로 돌고, 기록에도 그 값이 적힌다
@@ -494,7 +516,7 @@ const API_EXPECTED = {
   o09_full_quality_null: ['OK', [FULL_OPENAI, FULL_GEMINI, FULL_DICE]],
   o10_bare_many: ['OK', BARE_ARGS],                          // 판에 없는 이름 여덟 — 하나도 넘기지 않는다
   o11_full_quality_keyvalue_bad: ['VALUE'],
-  o12_full_top_quality_bad: ['OK', [FULL_OPENAI, FULL_GEMINI, FULL_DICE]],      // 입력 최상위의 값은 읽지 않는다 — 검사도 실행도
+  o12_full_top_quality_bad: ['OK', [FULL_OPENAI, FULL_GEMINI, FULL_DICE]],      // 본문 최상위의 값은 작업 입력에 실리지 않는다 — 검사가 읽지 않고, 워커에 닿지도 않는다
   o13_full_top_n: ['OK', [FULL_OPENAI, FULL_GEMINI, FULL_DICE]],
   o14_full_compression_over: ['VALUE'],
   o15_full_resolution_bad: ['VALUE'],

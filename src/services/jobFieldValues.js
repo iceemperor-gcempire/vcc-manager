@@ -11,15 +11,16 @@
 // 칸의 값 — 판의 입력 칸마다 하나, 이 순서로 읽는다:
 //   1. `additionalParams` 에 그 칸 이름으로 적힌 값. `undefined` 가 아니면 보낸 값이다 (빈 글 · null 도 보낸 값이다 — "선택 없음").
 //      모델 칸과 크기 칸만 빈 값을 보내지 않은 것으로 읽는다.
-//   2. 옛 이름으로 적힌 값 (FIELD_ALIASES — 1 이 없을 때, 비어 있지 않은 값)
-//   3. 그 칸과 짝인 내장 입력의 값 (비어 있지 않을 때)
-//   4. 판의 칸 기본값
+//   2. 옛 이름으로 적힌 값 (FIELD_ALIASES — 1 이 없거나 `undefined` 일 때, 비어 있지 않은 값)
+//   3. 그 칸과 짝인 내장 입력의 값 (비어 있지 않을 때. 부정 프롬프트는 빈 글도 값이다)
+//   4. 판의 칸 기본값 (부정 프롬프트 칸은 그것도 없으면 판의 기본 부정 프롬프트)
 // 1 ~ 3 이 "보낸 값"(`sent`)이고, 4 까지가 "쓰는 값"(`of`)이다.
 //
 // 짝 (BUILT_INS): 모델 칸 ↔ `aiModel`, 크기 칸 ↔ `imageSize`, 이름이 내장 입력과 같은 칸 ↔ 그 내장 입력.
-// 내장 입력의 값은 짝인 칸이 있으면 그 칸의 값이고, 없으면 최상위에 적힌 값이다 (프롬프트만 늘 최상위의 값이다).
+// 내장 입력의 값: 모델 · 크기 · 부정 프롬프트는 짝인 칸이 있으면 그 칸의 값이고(워크플로의 그 칸 자리와 내장 자리에 같은 값이 들어간다),
+// 없으면 최상위에 적힌 값이다. 프롬프트는 늘 최상위의 글이고, 시드는 최상위에 적혀 있으면 그 값이다 (없을 때만 시드 칸에 보낸 값).
 //
-// 읽지 않는 것: 입력 최상위에 칸 이름으로 적힌 값, `additionalParams` 에 판에 없는 이름으로 적힌 값.
+// 읽지 않는 것: 입력 최상위에 칸 이름으로 적힌 값, `additionalParams` 에 판의 칸 이름도 그 옛 이름도 아닌 이름으로 적힌 값.
 // `additionalParams` 는 객체일 때만 읽고(목록 · 글은 빈 객체로 읽는다), 그 객체가 직접 가진 이름만 읽는다.
 // 내장 입력은 입력의 그 이름을 그대로 읽는다 (저장된 작업 문서의 입력은 Mongoose 가 만든 객체라 "직접 가진 이름"으로 가리지 않는다).
 //
@@ -33,11 +34,13 @@ const plain = (v) => (v && typeof v === 'object' && v.value !== undefined ? v.va
 /** 빈 값인가 — 없다 · null · 빈 글 (싸인 값은 안의 값으로 본다) */
 const isBlank = (v) => { const p = plain(v); return p === undefined || p === null || p === ''; };
 
-// 내장 입력과 그 짝인 칸. `blankIsUnsent` — 그 칸에 적힌 빈 값을 보내지 않은 것으로 읽는다 (모델 · 크기: docs/API.md 의 약속)
+// 내장 입력과 그 짝인 칸. 짝은 `names` 의 앞 이름부터 찾는다 (판에 두 이름의 칸이 다 있으면 앞 이름의 칸이다).
+// `blankIsUnsent` — 그 칸에 적힌 빈 값을 보내지 않은 것으로 읽는다 (모델 · 크기: docs/API.md 의 약속).
+// `emptyIsValue` — 최상위에 적힌 빈 글도 보낸 값이다 (부정 프롬프트: 칸을 비운 것을 기본값으로 되돌리지 않는다, #1262)
 const BUILT_INS = Object.freeze({
   aiModel: { pick: (fields) => fields.find((f) => f.type === 'baseModel') || fields.find((f) => f.name === 'base_model'), blankIsUnsent: true },
   imageSize: { names: ['image_size', 'imageSize'], blankIsUnsent: true },
-  negativePrompt: { names: ['negative_prompt', 'negativePrompt'] },
+  negativePrompt: { names: ['negative_prompt', 'negativePrompt'], emptyIsValue: true },
   seed: { names: ['seed'] },
   stylePreset: { names: ['style_preset', 'stylePreset'] },
   upscaleMethod: { names: ['upscale_method', 'upscaleMethod'] },
@@ -59,7 +62,7 @@ class JobValues {
     // 내장 입력마다 짝인 칸 하나 (없으면 null). 같은 칸이 두 내장 입력의 짝이 되지 않는다 — 표의 이름이 겹치지 않는다
     this.pairs = {};
     for (const [key, rule] of Object.entries(BUILT_INS)) {
-      this.pairs[key] = (rule.pick ? rule.pick(this.fields) : this.fields.find((f) => rule.names.includes(f.name))) || null;
+      this.pairs[key] = (rule.pick ? rule.pick(this.fields) : rule.names.map((name) => this.fields.find((f) => f.name === name)).find(Boolean)) || null;
     }
     Object.freeze(this.pairs);
     Object.freeze(this);
@@ -84,17 +87,21 @@ class JobValues {
     const field = this.field(name);
     if (!field) return undefined;
     const builtIn = this.builtInOf(field);
-    if (own(this.params, field.name)) {
-      const value = this.params[field.name];
-      const unsent = value === undefined || (builtIn && BUILT_INS[builtIn].blankIsUnsent && isBlank(value));
+    const value = own(this.params, field.name) ? this.params[field.name] : undefined;
+    if (value !== undefined) {
+      const unsent = builtIn && BUILT_INS[builtIn].blankIsUnsent && isBlank(value);
       if (!unsent) return value;
     } else {
+      // `undefined` 로 적힌 칸은 저장되며 사라진다 — 없는 칸과 같게 읽어야 저장 전과 후에 같은 값이 읽힌다.
       // 칸 이름은 판을 만든 사람이 정한다 — 표가 직접 가진 이름만 읽는다 (`constructor` 같은 이름의 칸이 물려받은 것을 읽지 않게)
       for (const alias of own(FIELD_ALIASES, field.name) ? FIELD_ALIASES[field.name] : []) {
         if (own(this.params, alias) && !isBlank(this.params[alias])) return this.params[alias];
       }
     }
-    if (builtIn && !isBlank(this.input[builtIn])) return this.input[builtIn];
+    if (builtIn) {
+      const top = this.input[builtIn];
+      if (BUILT_INS[builtIn].emptyIsValue ? (top !== undefined && top !== null) : !isBlank(top)) return top;
+    }
     return undefined;
   }
 
@@ -106,7 +113,13 @@ class JobValues {
     const field = this.field(name);
     if (!field) return undefined;
     const sent = this.sent(name);
-    return sent !== undefined ? sent : field.defaultValue;
+    if (sent !== undefined) return sent;
+    const fallback = field.defaultValue;
+    // 부정 프롬프트 칸은 칸 기본값이 없으면 판의 기본 부정 프롬프트다 (#1262) — 내장 자리와 그 칸의 자리에 같은 값이 들어간다
+    if ((fallback === undefined || fallback === null) && this.builtInOf(field) === 'negativePrompt' && !isBlank(this.board.defaultNegativePrompt)) {
+      return this.board.defaultNegativePrompt;
+    }
+    return fallback;
   }
 
   // 내장 입력의 값 — 짝인 칸이 있으면 그 칸에서, 없으면 최상위에서
@@ -124,11 +137,17 @@ class JobValues {
   /**
    * 부정 프롬프트 (#1262) — 보낸 값이 먼저이고 **빈 글도 값이다** (칸을 비운 것). 보내지 않았을 때(없다 · null)만
    * 판의 기본 부정 프롬프트다. 판에 그 값이 없으면(워커가 읽는 판의 사본에는 없다) undefined.
+   * 판에 부정 프롬프트 칸이 있으면 그 칸의 값이다 — 워크플로의 그 칸 자리에 들어가는 값과 같다 (칸에 null 을 보냈으면 빈 글).
+   * 글이다: `{ key, value }` 로 싸인 값은 벗겨 돌려준다.
    */
   get negativePrompt() {
-    let value = this.builtIn('negativePrompt');
-    if (value === undefined || value === null) value = this.input.negativePrompt;
-    if (value !== undefined && value !== null) return value;
+    const field = this.pairs.negativePrompt;
+    if (field) {
+      const value = plain(this.of(field.name));
+      return value === null ? '' : value;
+    }
+    const top = plain(this.input.negativePrompt);
+    if (top !== undefined && top !== null) return top;
     return isBlank(this.board.defaultNegativePrompt) ? undefined : this.board.defaultNegativePrompt;
   }
 
@@ -150,10 +169,15 @@ class JobValues {
     return isBlank(value) ? undefined : value;
   }
 
-  /** 시드 — 보낸 값 그대로 (비었으면 실행기가 무작위로 정한다). 시드 칸에 빈 값을 보냈으면 최상위의 시드다 */
+  /**
+   * 시드 — 최상위에 적혀 있으면 그 값 그대로다 (비었으면 실행기가 무작위로 정한다). 워커는 실제로 쓴 시드를 최상위에 얹어 결과물에 적는다.
+   * 최상위에 없을 때만 판의 시드 칸에 보낸 값이다.
+   */
   get seed() {
-    const value = this.builtIn('seed');
-    return isBlank(value) ? this.input.seed : value;
+    const top = this.input.seed;
+    if (top !== undefined) return top;
+    const field = this.pairs.seed;
+    return field ? this.sent(field.name) : undefined;
   }
 
   get stylePreset() { return this.builtIn('stylePreset'); }

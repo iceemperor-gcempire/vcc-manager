@@ -17,7 +17,7 @@
 // 빈 값('' · null)을 직접 보낸 것은 여기서 보지 않는다. 작업 절차 · 파이프라인의 사전 입력에서 빈 값은
 // "선택 없음" 이고, 그 처리는 예전 그대로다.
 
-const { jobValuesOf, plain, isBlank } = require('./jobFieldValues');
+const { jobValuesOf, plain } = require('./jobFieldValues');
 
 // 실행기는 숫자 칸을 parseFloat 로 읽는다. "0x2" · "3abc" 처럼 Number 와 parseFloat 가 다르게 읽는 글자는 받지 않는다
 const NUMERIC_TEXT = /^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$/;
@@ -36,8 +36,9 @@ function findFieldValueViolation(workboard, inputData) {
   const values = jobValuesOf(workboard, inputData);
   for (const field of values.fields) {
     if (field.type !== 'select' && field.type !== 'number') continue;
+    // 싸인 값은 실행기처럼 한 겹만 벗긴다. 빈 값인지는 벗긴 그 값으로 본다 — 두 겹으로 싼 값을 빈 값으로 읽지 않는다
     const value = plain(values.of(field.name));
-    if (isBlank(value)) continue;
+    if (value === undefined || value === null || value === '') continue;
 
     if (field.type === 'select') {
       const options = field.options || [];

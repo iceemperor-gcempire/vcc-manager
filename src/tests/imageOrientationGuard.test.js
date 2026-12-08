@@ -198,6 +198,14 @@ describe('맞춤 방식 · 크기는 실행기가 쓰는 그 값으로 본다', 
     expect(await findOrientationViolation(WB, params, OWNERS)).toContain('864x480');
   });
 
+  test('크기 칸으로 적힌 이름이 판에 없으면 내장 크기(top-level imageSize)로 판정한다', async () => {
+    const wb = { additionalInputFields: WB.additionalInputFields.filter((f) => f.name !== 'image_size') };
+    mockImage(portrait);
+    expect(await findOrientationViolation(wb, { imageSize: '864x480', additionalParams: { first_frame: [{ imageId: IMG }], first_frame_fit: 'disabled' } }, OWNERS)).toContain('864x480');
+    // 판에 없는 이름으로 적힌 값은 읽지 않는다 — 크기를 모르면 막지 않는다
+    expect(await findOrientationViolation(wb, { additionalParams: { first_frame: [{ imageId: IMG }], first_frame_fit: 'disabled', image_size: '864x480' } }, OWNERS)).toBeNull();
+  });
+
   test('입력 최상위에 칸 이름으로 적힌 값은 읽지 않는다 — 실행기도 읽지 않는다', async () => {
     mockImage(portrait);
     const params = input(); delete params.additionalParams.first_frame_fit;

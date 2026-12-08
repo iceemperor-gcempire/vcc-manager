@@ -99,6 +99,7 @@ describe('옛 이름 (#943) — 칸 값이 없을 때만, 비어 있지 않은 �
     [{ output_format: '', outputFormat: 'webp' }, ''],          // 칸에 빈 값을 보냈다 — 옛 이름으로 넘어가지 않는다
     [{ output_format: null, outputFormat: 'webp' }, null],
     [{ outputFormat: '' }, 'png'],                              // 옛 이름의 빈 값은 보내지 않은 것이다
+    [{ output_format: undefined, outputFormat: 'webp' }, 'webp'],   // undefined 로 적힌 칸은 없는 칸이다 — 저장되며 사라지는 꼴이라 저장 전과 후에 같은 값이 읽힌다
     [{}, 'png'],
   ])('%j → %j', (additionalParams, expected) => {
     expect(read({ additionalParams }).of('output_format')).toBe(expected);
@@ -173,6 +174,16 @@ describe('크기 — 크기 칸 ↔ imageSize (#1174 · #1221)', () => {
     expect(jobValuesOf(wb, { additionalParams: { image_size: '640x640' } }).imageSize).toBe('512x512'); // 판에 없는 이름
   });
 
+  test('두 이름의 칸이 다 있는 판은 image_size 가 크기 칸이다 — 판에 적힌 순서와 무관하다', () => {
+    const fields = [{ name: 'imageSize', type: 'select', defaultValue: '512x512' }, { name: 'image_size', type: 'select', defaultValue: '1024x1024' }];
+    for (const additionalInputFields of [fields, [...fields].reverse()]) {
+      const wb = { additionalInputFields };
+      expect(jobValuesOf(wb, { additionalParams: { image_size: '1344x768' } }).imageSize).toBe('1344x768');
+      expect(jobValuesOf(wb, { additionalParams: {} }).imageSize).toBe('1024x1024');
+      expect(jobValuesOf(wb, { imageSize: '640x640', additionalParams: {} }).of('imageSize')).toBe('512x512');   // 다른 이름의 칸은 그냥 칸이다
+    }
+  });
+
   test('판에 크기 칸이 없으면 최상위 imageSize, 그것도 없으면 undefined — 경로마다 자기 기본값을 쓴다', () => {
     const wb = { additionalInputFields: [] };
     expect(jobValuesOf(wb, { imageSize: '640x640', additionalParams: { image_size: '1x1' } }).imageSize).toBe('640x640');
@@ -197,15 +208,28 @@ describe('부정 프롬프트 (#1262)', () => {
     expect(jobValuesOf({ additionalInputFields: [], defaultNegativePrompt: '' }, {}).negativePrompt).toBeUndefined();
   });
 
-  test('판에 부정 프롬프트 칸이 있으면 그 칸에 보낸 값이 먼저다 (빈 글도 값이다)', () => {
+  // 판에 부정 프롬프트 칸이 있으면 내장 부정 프롬프트는 그 칸의 값이다 — 워크플로의 그 칸 자리와 내장 자리, 기록에 같은 값이 들어간다
+  test.each([
+    ['칸에 보낸 값이 먼저다', { negativePrompt: 'A', additionalParams: { negative_prompt: 'B' } }, 'B', 'B'],
+    ['칸에 보낸 빈 글도 값이다', { negativePrompt: 'A', additionalParams: { negative_prompt: '' } }, '', ''],
+    ['칸에 보낸 null 은 빈 글이다 — 최상위로 넘어가지 않는다', { negativePrompt: 'A', additionalParams: { negative_prompt: null } }, null, ''],
+    ['싸인 값은 벗긴 글이다', { additionalParams: { negative_prompt: { key: 'k', value: 'W' } } }, { key: 'k', value: 'W' }, 'W'],
+    ['칸을 보내지 않았으면 최상위의 값', { negativePrompt: 'A', additionalParams: {} }, 'A', 'A'],
+    ['최상위의 빈 글도 값이다', { negativePrompt: '', additionalParams: {} }, '', ''],
+    ['둘 다 없으면 칸 기본값', { additionalParams: {} }, '칸 기본', '칸 기본'],
+  ])('부정 프롬프트 칸이 있는 판 — %s', (_n, input, fieldValue, builtIn) => {
     const wb = board({ additionalInputFields: [{ name: 'negative_prompt', type: 'string', defaultValue: '칸 기본' }] });
-    expect(jobValuesOf(wb, { negativePrompt: 'A', additionalParams: { negative_prompt: 'B' } }).negativePrompt).toBe('B');
-    expect(jobValuesOf(wb, { negativePrompt: 'A', additionalParams: { negative_prompt: '' } }).negativePrompt).toBe('');
-    expect(jobValuesOf(wb, { negativePrompt: 'A', additionalParams: {} }).negativePrompt).toBe('A');
-    expect(jobValuesOf(wb, { additionalParams: {} }).negativePrompt).toBe('판의 기본 부정');
-    // 그 칸의 값은 칸에 보낸 값 → 최상위 → 칸 기본값이다
-    expect(jobValuesOf(wb, { negativePrompt: 'A', additionalParams: {} }).of('negative_prompt')).toBe('A');
-    expect(jobValuesOf(wb, { additionalParams: {} }).of('negative_prompt')).toBe('칸 기본');
+    const values = jobValuesOf(wb, input);
+    expect(values.of('negative_prompt')).toEqual(fieldValue);
+    expect(values.negativePrompt).toBe(builtIn);
+  });
+
+  test('부정 프롬프트 칸에 기본값이 없으면 판의 기본 부정 프롬프트다 — 칸의 값도 내장 값도', () => {
+    const wb = board({ additionalInputFields: [{ name: 'negative_prompt', type: 'string' }] });
+    const values = jobValuesOf(wb, { additionalParams: {} });
+    expect([values.of('negative_prompt'), values.negativePrompt]).toEqual(['판의 기본 부정', '판의 기본 부정']);
+    const bare = jobValuesOf({ additionalInputFields: [{ name: 'negative_prompt', type: 'string' }] }, { additionalParams: {} });
+    expect([bare.of('negative_prompt'), bare.negativePrompt]).toEqual([undefined, undefined]);
   });
 });
 
@@ -219,14 +243,20 @@ describe('그 밖의 내장 입력', () => {
     expect(jobValuesOf(wb, { prompt: '', additionalParams: {} }).of('prompt')).toBe('d');
   });
 
-  test('시드는 최상위의 값이다. 판에 시드 칸이 있으면 그 칸에 보낸 값이 먼저이고, 빈 값을 보냈으면 최상위다', () => {
+  test('시드는 최상위에 적혀 있으면 그 값이다. 최상위에 없을 때만 판의 시드 칸에 보낸 값이다', () => {
     expect(read({ seed: 5 }).seed).toBe(5);
     expect(read({ seed: 5, additionalParams: { seed: 7 } }).seed).toBe(5);          // 판에 없는 이름
+    expect(read({ additionalParams: { seed: 7 } }).seed).toBeUndefined();           // 판에 없는 이름
     expect(read({}).seed).toBeUndefined();
     const wb = { additionalInputFields: [{ name: 'seed', type: 'number' }] };
-    expect(jobValuesOf(wb, { seed: 5, additionalParams: { seed: 7 } }).seed).toBe(7);
-    expect(jobValuesOf(wb, { seed: 5, additionalParams: { seed: '' } }).seed).toBe(5);
-    expect(jobValuesOf(wb, { seed: 5, additionalParams: {} }).seed).toBe(5);
+    // 화면 · MCP 는 시드를 최상위로 보낸다 — 워커가 실제로 쓴 시드를 최상위에 얹어 적는 값도 이 순서로 읽힌다
+    expect(jobValuesOf(wb, { seed: 42, additionalParams: { seed: -9 } }).seed).toBe(42);
+    expect(jobValuesOf(wb, { seed: null, additionalParams: { seed: 7 } }).seed).toBeNull();   // 최상위에 적힌 빈 값은 "무작위"다
+    expect(jobValuesOf(wb, { additionalParams: { seed: 7 } }).seed).toBe(7);
+    expect(jobValuesOf(wb, { additionalParams: {} }).seed).toBeUndefined();
+    // 시드 칸의 값은 칸에 보낸 값 → 최상위 → 칸 기본값이다
+    expect(jobValuesOf(wb, { seed: 42, additionalParams: { seed: -9 } }).of('seed')).toBe(-9);
+    expect(jobValuesOf(wb, { seed: 42, additionalParams: {} }).of('seed')).toBe(42);
   });
 
   test.each([
