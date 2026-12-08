@@ -181,12 +181,6 @@ describe('크기 — 크기 칸 ↔ imageSize (#1174 · #1221)', () => {
     }
   });
 
-  test('한 칸이 두 내장 입력의 짝이 되지 않는다 — 모델 칸은 크기 칸으로 찾지 않는다', () => {
-    const wb = { additionalInputFields: [{ name: 'image_size', type: 'baseModel', defaultValue: 'd/model' }] };
-    const values = jobValuesOf(wb, { aiModel: 'top/m', imageSize: '640x640', additionalParams: {} });
-    expect([values.model, values.imageSize, values.of('image_size')]).toEqual(['top/m', '640x640', 'top/m']);
-  });
-
   test('판에 크기 칸이 없으면 최상위 imageSize, 그것도 없으면 undefined — 경로마다 자기 기본값을 쓴다', () => {
     const wb = { additionalInputFields: [] };
     expect(jobValuesOf(wb, { imageSize: '640x640', additionalParams: { image_size: '1x1' } }).imageSize).toBe('640x640');

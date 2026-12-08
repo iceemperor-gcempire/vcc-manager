@@ -55,9 +55,8 @@ class JobValues {
     this.params = params && typeof params === 'object' && !Array.isArray(params) ? params : {};
     this.board = workboard || {};
     this.fields = (Array.isArray(this.board.additionalInputFields) ? this.board.additionalInputFields : []).filter((f) => f && f.name);
-    // 내장 입력마다 짝인 칸 하나 (없으면 null). 한 칸이 두 내장 입력의 짝이 되지 않는다 — 모델 칸은 크기 칸으로 찾지 않는다
-    const modelField = PAIRED.aiModel(this.fields) || null;
-    this.pairs = Object.freeze({ aiModel: modelField, imageSize: PAIRED.imageSize(this.fields.filter((f) => f !== modelField)) || null });
+    // 내장 입력마다 짝인 칸 하나 (없으면 null)
+    this.pairs = Object.freeze({ aiModel: PAIRED.aiModel(this.fields) || null, imageSize: PAIRED.imageSize(this.fields) || null });
     Object.freeze(this);
   }
 
