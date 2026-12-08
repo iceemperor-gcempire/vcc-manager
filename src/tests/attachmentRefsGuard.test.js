@@ -196,7 +196,11 @@ describe('값은 하나다 — 한 요청 안에서 검사와 대기열에 넘�
   test('생성 요청 — 작업 입력을 한 번 만들고, 첨부를 읽는 호출이 모두 그 값을 받는다', () => {
     const source = read(REQUEST);
     expect(countOf(source, 'reverseUploadUrls(')).toBe(1);
-    expect(source).toMatch(/const queued = reverseUploadUrls\(\{/);
+    // 본문에서 옮겨 실은 값(received)으로 내장 입력 셋을 읽어(#1435), 작업 입력(queued)을 한 번 만든다. 그 뒤의 호출은 모두 queued 를 받는다
+    expect(source).toMatch(/const received = reverseUploadUrls\(\{/);
+    expect(source).toMatch(/const sent = jobValuesOf\(wb, received\);/);
+    expect(source).toMatch(/const queued = \{ \.\.\.received, aiModel, imageSize, negativePrompt: sent\.negativePrompt \};/);
+    expect(countOf(source, 'received')).toBe(3);
     const calls = [
       'attachmentIdsOf(queued, field)',
       "findUnusableAttachments({ workboard: wb, inputData: queued, ownerIds: attachmentOwners, label: 'generate' })",
@@ -465,7 +469,7 @@ describe('없어진 입력(작업 입력 최상위의 참조 이미지) — 판�
     expect(source).toMatch(/if \(carriesRetiredReferenceInput\(body\)\) \{\s*throw new GenerationRequestError\(400, RETIRED_REFERENCE_INPUT_GUIDE\);\s*\}/);
     const gate = at(source, 'if (carriesRetiredReferenceInput(body)) {');
     expect(at(source, "await loadWorkboard(user, workboardId, 'run')")).toBeLessThan(gate);
-    expect(gate).toBeLessThan(at(source, 'const queued = reverseUploadUrls({'));
+    expect(gate).toBeLessThan(at(source, 'const received = reverseUploadUrls({'));
     expect(gate).toBeLessThan(at(source, 'findUnusableAttachments('));
     expect(gate).toBeLessThan(at(source, 'addImageGenerationJob('));
   });

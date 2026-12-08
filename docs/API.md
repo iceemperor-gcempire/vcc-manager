@@ -253,7 +253,11 @@ VCC Manager 의 REST API 엔드포인트 목록. 모든 요청의 기본 URL 은
 ```
 
 - 작업판의 입력 칸은 `additionalParams` 에 **칸 이름**으로 넣는다 (`GET /workboards/:id` 의 `additionalInputFields[].name`, 배포 판의 모델 칸은 `base_model`, 크기 칸은 `image_size`)
-- top-level `aiModel` 은 그 판의 모델 칸(`type: baseModel`) 값으로, `imageSize` 는 크기 칸(`image_size`) 값으로 받는다 (#1174). 같은 칸을 `additionalParams` 로도 보내면 **칸 값이 먼저**다. 모델 폴더 검사·실행·작업 기록이 같은 값을 쓴다
+- **칸 값은 그 자리에서만 읽는다** (v5, #1435). 본문 최상위에 칸 이름으로 적은 값과, `additionalParams` 에 그 판에 없는 이름으로 적은 값은 읽지 않는다 (오류도 아니다 — 저장만 되고 검사 · 실행에 쓰이지 않는다). 모델 서버에 넘기는 값(OpenAI 이미지 판의 품질 · 출력 형식 · 배경 · 장 수 `n`, Gemini 판의 해상도 등)도 그 판에 그 이름의 칸이 있을 때 그 칸의 값으로 넘긴다 — 칸이 없는 판은 서버의 기본값이고, 장 수는 한 장이다. 사전 검사 · 작업 기록 · 실행이 같은 값을 쓴다
+- top-level `aiModel` 은 그 판의 모델 칸(`type: baseModel`) 값으로, `imageSize` 는 크기 칸(`image_size`) 값으로 받는다 (#1174). 같은 칸을 `additionalParams` 로도 보내면 **칸 값이 먼저**다 — 칸 값이 비었으면(빈 글 · `null`) top-level 값을 쓴다
+- 그 밖의 칸에 빈 글 · `null` 을 보내면 그 칸을 비운 것이다 (판 기본값으로 바꾸지 않는다). 칸을 아예 보내지 않으면 판 기본값을 쓴다. 선택 칸 · 숫자 칸의 값(보내지 않았을 때의 판 기본값 포함)이 선택지 · 범위 밖이면 `400` 이다
+- 모델 칸 · LoRA 칸의 값은 파일 이름 하나를 문자열로 (또는 `{ key, value }` 의 `value` 로) 보낸다. 폴더 제한이 있는 판에서 배열 · 객체로 보내면 `400` 이다
+- 부정 프롬프트 · 시드 · 프롬프트는 top-level 의 `negativePrompt` · `seed` · `prompt` 로 보낸다
 - 크기를 보내지 않으면(빈 값 포함) **판의 크기 칸 기본값**으로 생성한다. 판에 크기 칸이나 기본값이 없으면 ComfyUI 판은 `1024x1024` 다 (#1221 — 전에는 `512x512` 로 떨어졌다). 작업 기록의 `imageSize` 도 실제로 쓴 값이다
 - 문자열과 `{ key, value }` 형태 둘 다 받는다 (`value` 를 쓴다)
 - 이미지 · 영상 · 오디오는 그 판의 첨부 칸(`type` 이 `image` · `video` · `audio` 인 칸)에 미디어 id 로 넣는다 — `additionalParams` 에 `{ "칸 이름": [{ "imageId": "<id>" }] }` (영상은 `videoId`, 오디오는 `audioId`). 요청한 사용자가 올렸거나 만든 미디어의 id 다 (관리자의 요청은 소유자를 가리지 않는다)

@@ -13,6 +13,7 @@
  */
 const { logFields, val } = require('../utils/logError');
 const { attachmentIdsOf, loadAttachmentDoc } = require('./attachmentOwnership');
+const { jobValuesOf, plain } = require('./jobFieldValues');
 
 // 'WxH' → { w, h } (파싱 불가 시 null)
 const parseSize = (value) => {
@@ -24,11 +25,6 @@ const parseSize = (value) => {
 const orientationOf = (w, h) => {
   if (!w || !h || w === h) return null;
   return w > h ? 'landscape' : 'portrait';
-};
-
-const fieldValueOf = (inputLike, name) => {
-  const ap = inputLike.additionalParams || {};
-  return ap[name] !== undefined ? ap[name] : inputLike[name];
 };
 
 const imageDimensionsOf = async (imageId, ownerIds) => {
@@ -48,23 +44,20 @@ const imageDimensionsOf = async (imageId, ownerIds) => {
 const findOrientationViolation = async (workboard, inputLike, ownerIds) => {
   const fields = workboard.additionalInputFields || [];
   const checked = [];
+  // 맞춤 방식 · 크기는 실행기가 쓰는 그 값으로 본다 (#1435) — 보내지 않았으면 판의 기본값이다
+  const values = jobValuesOf(workboard, inputLike);
 
   for (const field of fields) {
     if (field.type !== 'image' || !field.anchorSizeField) continue;
 
     // 맞춤 방식이 비율 보존 모드면 왜곡이 없다 — 늘리기(disabled)일 때만 검사
-    if (field.anchorFitField) {
-      const fit = fieldValueOf(inputLike, field.anchorFitField);
-      const fitField = fields.find((f) => f.name === field.anchorFitField);
-      const effective = fit !== undefined && fit !== null && fit !== '' ? fit : fitField?.defaultValue;
-      if (effective !== 'disabled') continue;
-    }
+    if (field.anchorFitField && plain(values.of(field.anchorFitField)) !== 'disabled') continue;
 
     // 첨부 값에서 id 를 꺼내는 규칙은 attachmentOwnership 한 곳에 있다 (#1422) — 여기서 따로 꺼내지 않는다
     const [imageId] = attachmentIdsOf(inputLike, field);
     if (!imageId) continue;
 
-    const size = parseSize(fieldValueOf(inputLike, field.anchorSizeField));
+    const size = parseSize(plain(values.of(field.anchorSizeField)));
     const dims = await imageDimensionsOf(imageId, ownerIds);
     if (!size || !dims) {
       checked.push({ field: field.name, verdict: 'unknown' });

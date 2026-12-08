@@ -176,3 +176,32 @@ describe('#862 helpers', () => {
     expect(orientationOf(100, 200)).toBe('portrait');
   });
 });
+
+// 맞춤 방식 · 크기는 실행기가 쓰는 그 값으로 본다 (#1435) — 값을 읽는 곳(jobFieldValues)의 답이다
+describe('맞춤 방식 · 크기는 실행기가 쓰는 그 값으로 본다', () => {
+  test('크기를 보내지 않으면 판의 크기 칸 기본값으로 판정한다', async () => {
+    const wb = { additionalInputFields: WB.additionalInputFields.map((f) => (f.name === 'image_size' ? { ...f, defaultValue: '864x480' } : f)) };
+    mockImage(portrait);
+    const params = input(); delete params.additionalParams.image_size;
+    expect(await findOrientationViolation(wb, params, OWNERS)).toContain('864x480');
+  });
+
+  test('크기 칸이 비었으면 최상위 imageSize 로 판정한다 (#1174)', async () => {
+    mockImage(portrait);
+    const params = { ...input({ image_size: '' }), imageSize: '864x480' };
+    expect(await findOrientationViolation(WB, params, OWNERS)).toContain('864x480');
+  });
+
+  test('{ key, value } 로 싸인 값은 안의 값으로 본다', async () => {
+    mockImage(portrait);
+    const params = input({ image_size: { key: '가로', value: '864x480' }, first_frame_fit: { key: '늘리기', value: 'disabled' } });
+    expect(await findOrientationViolation(WB, params, OWNERS)).toContain('864x480');
+  });
+
+  test('입력 최상위에 칸 이름으로 적힌 값은 읽지 않는다 — 실행기도 읽지 않는다', async () => {
+    mockImage(portrait);
+    const params = input(); delete params.additionalParams.first_frame_fit;
+    // 칸을 보내지 않았으므로 판 기본값(크롭)이다 — 최상위의 '늘리기'는 워크플로에 들어가지 않는다
+    expect(await findOrientationViolation(WB, { ...params, first_frame_fit: 'disabled' }, OWNERS)).toBeNull();
+  });
+});

@@ -252,3 +252,33 @@ describe('#859 findSilentVideoViolation', () => {
     expect(msg).not.toBeNull();
   });
 });
+
+// 스위치가 켜졌는지는 실행기가 워크플로에 넣는 값과 같은 식으로 읽는다 (#1435) — 값을 읽는 곳(jobFieldValues)의 답이다
+describe('스위치 값은 실행기가 쓰는 그 값으로 본다', () => {
+  const withSilentVideo = () => haveUploaded({ _id: V1, metadata: { hasAudio: false } });
+  const video = { ref_video_1: [{ videoId: V1 }] };
+
+  test.each([
+    ['참', true], ["글 'true'", 'true'], ["글 'false' — 워크플로에는 참으로 들어간다", 'false'], ['1', 1], ['싸인 참', { key: 'k', value: true }],
+  ])('켜진 값(%s)이면 무음 영상을 막는다', async (_n, flag) => {
+    withSilentVideo();
+    expect(await findSilentVideoViolation(WB, { additionalParams: { ...video, use_video_audio_1: flag } }, [ME])).toContain('오디오 트랙이 없습니다');
+  });
+
+  test.each([['거짓', false], ['빈 글', ''], ['null', null], ['0', 0], ['싸인 거짓', { key: 'k', value: false }]])('꺼진 값(%s)이면 보지 않는다', async (_n, flag) => {
+    withSilentVideo();
+    expect(await findSilentVideoViolation(WB, { additionalParams: { ...video, use_video_audio_1: flag } }, [ME])).toBeNull();
+  });
+
+  test('스위치를 보내지 않으면 판의 기본값이다 — 기본이 켜짐인 판은 막고, 꺼짐인 판은 보지 않는다', async () => {
+    const onByDefault = { additionalInputFields: WB.additionalInputFields.map((f) => (f.name === 'use_video_audio_1' ? { ...f, defaultValue: true } : f)) };
+    withSilentVideo();
+    expect(await findSilentVideoViolation(onByDefault, { additionalParams: { ...video } }, [ME])).toContain('오디오 트랙이 없습니다');
+    expect(await findSilentVideoViolation(WB, { additionalParams: { ...video } }, [ME])).toBeNull();
+  });
+
+  test('입력 최상위에 스위치 이름으로 적힌 값은 읽지 않는다 — 실행기도 읽지 않는다', async () => {
+    withSilentVideo();
+    expect(await findSilentVideoViolation(WB, { use_video_audio_1: true, additionalParams: { ...video } }, [ME])).toBeNull();
+  });
+});

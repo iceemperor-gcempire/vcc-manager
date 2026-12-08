@@ -11,36 +11,13 @@
 //
 // 조용히 기본값으로 바꾸지 않고 거절한다 — 요청한 것과 다른 결과가 나오면 원인을 알기 어렵다.
 
-const { WELL_KNOWN_FIELD_NAME_TO_ROLE, FIELD_ROLES } = require('../constants/fieldRoles');
-const { getFieldValueByRole } = require('../utils/customFieldHelpers');
-
-const valueOf = (v) => (v && typeof v === 'object' && v.value !== undefined ? v.value : v);
-const isBlank = (v) => v === undefined || v === null || v === '';
-const has = (obj, key) => !!obj && Object.prototype.hasOwnProperty.call(obj, key);
-
-// 실행기가 받는 다른 이름 — OpenAI 이미지 경로는 output_format 칸을 옛 이름 outputFormat 으로도 읽는다 (#943)
-const FIELD_NAME_ALIASES = Object.freeze({ output_format: ['outputFormat'] });
-
-// 워크플로·요청에 실제로 들어갈 값 — 실행기(queueService)와 같은 순서로 찾는다.
-// 칸 값(additionalParams) → 같은 이름의 top-level 값 → 크기 칸이면 top-level imageSize 등 (#1174) → 옛 이름
-// → 판 기본값. 칸을 보내지 않으면 판 기본값이 쓰이므로 기본값도 본다 — 판을 고치며 선택지에서 기본값을
-// 빼 두면, 칸을 생략한 API 호출만 그 값으로 도는 일이 생긴다.
+// 보는 값은 실행기가 쓰는 그 값이다 — 칸마다 값 하나를 읽는 곳(jobFieldValues, #1435)에서 읽는다.
+// 칸을 보내지 않으면 판 기본값이 쓰이므로 기본값도 본다 — 판을 고치며 선택지에서 기본값을 빼 두면, 칸을 생략한
+// API 호출만 그 값으로 도는 일이 생긴다.
 // 빈 값('' · null)을 직접 보낸 것은 여기서 보지 않는다. 작업 절차 · 파이프라인의 사전 입력에서 빈 값은
 // "선택 없음" 이고, 그 처리는 예전 그대로다.
-function effectiveValue(workboard, input, field) {
-  const params = input.additionalParams;
-  if (has(params, field.name) && params[field.name] !== undefined) return valueOf(params[field.name]);
-  if (!isBlank(valueOf(input[field.name]))) return valueOf(input[field.name]);
-  if (WELL_KNOWN_FIELD_NAME_TO_ROLE[field.name] === FIELD_ROLES.IMAGE_SIZE) {
-    const sent = valueOf(getFieldValueByRole(workboard, input, FIELD_ROLES.IMAGE_SIZE));
-    if (!isBlank(sent)) return sent;
-  }
-  for (const alias of (FIELD_NAME_ALIASES[field.name] || [])) {
-    const sent = valueOf(has(params, alias) && !isBlank(valueOf(params[alias])) ? params[alias] : input[alias]);
-    if (!isBlank(sent)) return sent;
-  }
-  return valueOf(field.defaultValue);
-}
+
+const { jobValuesOf, plain, isBlank } = require('./jobFieldValues');
 
 // 실행기는 숫자 칸을 parseFloat 로 읽는다. "0x2" · "3abc" 처럼 Number 와 parseFloat 가 다르게 읽는 글자는 받지 않는다
 const NUMERIC_TEXT = /^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$/;
@@ -52,14 +29,14 @@ const describe = (field, value) => {
 
 /**
  * @param {Object} workboard — additionalInputFields 를 가진 작업판
- * @param {Object} inputLike — 작업 입력 (top-level 또는 additionalParams 에 칸 값)
+ * @param {Object} inputData — 생성 작업의 입력 (대기열에 넣으려고 만든 값, 또는 저장된 작업의 입력)
  * @returns {string|null} 막을 때 사용자에게 보일 메시지, 통과면 null
  */
-function findFieldValueViolation(workboard, inputLike) {
-  const input = inputLike || {};
-  for (const field of ((workboard && workboard.additionalInputFields) || [])) {
-    if (!field || (field.type !== 'select' && field.type !== 'number')) continue;
-    const value = effectiveValue(workboard, input, field);
+function findFieldValueViolation(workboard, inputData) {
+  const values = jobValuesOf(workboard, inputData);
+  for (const field of values.fields) {
+    if (field.type !== 'select' && field.type !== 'number') continue;
+    const value = plain(values.of(field.name));
     if (isBlank(value)) continue;
 
     if (field.type === 'select') {

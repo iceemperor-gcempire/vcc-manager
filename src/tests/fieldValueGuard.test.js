@@ -53,9 +53,10 @@ describe('선택 칸', () => {
     expect(check({ steps: { foo: 1 } })).toContain('스텝');
   });
 
-  test('칸 값이 없으면 같은 이름의 top-level 값을 본다', () => {
-    expect(check({}, { steps: '12' })).toContain('스텝 = 12');
-    expect(check({ steps: '2' }, { steps: '12' })).toBeNull(); // 칸 값이 먼저다
+  test('입력 최상위에 칸 이름으로 적힌 값은 읽지 않는다 — 실행기도 읽지 않는다 (#1435)', () => {
+    expect(check({}, { steps: '12' })).toBeNull();               // 칸을 보내지 않은 것이다 — 판 기본값 '2' 로 돈다
+    expect(check({ steps: '2' }, { steps: '12' })).toBeNull();
+    expect(check({ steps: '12' }, { steps: '2' })).toContain('스텝 = 12'); // 보는 것은 칸 값이다
   });
 
   test('크기 칸은 top-level imageSize 도 본다 (#1174)', () => {
@@ -113,9 +114,16 @@ describe('판 기본값 · 옛 이름', () => {
   test('실행기가 읽는 옛 이름(outputFormat)으로 보낸 값도 본다 (#943)', () => {
     const ok = { length: '124' };
     expect(findFieldValueViolation(edited, { additionalParams: { ...ok, outputFormat: 'png' } })).toContain('출력 형식 = png');
-    expect(findFieldValueViolation(edited, { outputFormat: 'png', additionalParams: ok })).toContain('출력 형식 = png');
     expect(findFieldValueViolation(edited, { additionalParams: { ...ok, output_format: 'gif', outputFormat: 'png' } })).toBeNull(); // 칸 값이 먼저다
     expect(findFieldValueViolation(edited, { additionalParams: { ...ok, outputFormat: 'gif' } })).toBeNull();
+  });
+
+  test('옛 이름은 칸 값이 없을 때만 읽는다 — 칸에 빈 값을 보냈으면 옛 이름의 값은 실행에도 쓰이지 않는다 (#1435)', () => {
+    const ok = { length: '124' };
+    expect(findFieldValueViolation(edited, { additionalParams: { ...ok, output_format: '', outputFormat: 'png' } })).toBeNull();
+    expect(findFieldValueViolation(edited, { additionalParams: { ...ok, output_format: null, outputFormat: 'png' } })).toBeNull();
+    // 입력 최상위의 옛 이름은 읽지 않는다 (저장되지 않는 칸이라 실행기에 닿은 적이 없다)
+    expect(findFieldValueViolation(edited, { outputFormat: 'png', additionalParams: ok })).toBeNull();
   });
 });
 

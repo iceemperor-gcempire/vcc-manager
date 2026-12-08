@@ -769,12 +769,20 @@ describe('태그 — 문서에는 풀려 나온 태그만 쓴다', () => {
       'jobInput: findFieldValueViolation(…, 값)',
       'jobInput: queueService.addImageGenerationJob(…, …, 값, …)',   // 입구
     ].sort());
-    expect(uses(REQUEST, ['queued'], ['queued'])).toEqual([
+    // 생성 요청은 본문에서 옮겨 실은 값(received)으로 내장 입력을 읽어 작업 입력(queued)을 만든다 (#1435) — 사전 검사는 모두 queued 를 받는다
+    expect(uses(REQUEST, ['received', 'queued'], ['received', 'queued'])).toEqual([
+      'received: 받는다 ← (…)',
+      'received: jobValuesOf(…, 값)',                             // 내장 입력(모델 · 크기 · 부정 프롬프트)을 읽는다
+      'received: SpreadElement — ...received',                    // 작업 입력을 만든다
       'queued: 받는다 ← (…)',
       'queued: attachmentIdsOf(값, …)',                           // 필수 첨부
       'queued: { inputData: 값 }',                                // 첨부 확인
       'queued: findSilentVideoViolation(…, 값, …)',
       'queued: findOrientationViolation(…, 값, …)',
+      'queued: findModelFolderViolation(…, 값)',
+      'queued: .prompt',                                          // 프롬프트의 LoRA 태그 검사
+      'queued: findLoraFieldViolation(…, 값)',
+      'queued: findFieldValueViolation(…, 값)',
       'queued: LogicalExpression — queued || {}',                 // 로그 — 칸 이름만
       'queued: addImageGenerationJob(…, …, 값, …)',               // 입구
     ].sort());

@@ -12,7 +12,7 @@ const { loadWorkboard, refusalOf } = require('./workboardUse');
 const { ATTACHMENT_FIELD_TYPES } = require('../constants/mediaTypes');
 const { addImageGenerationJob } = require('./queueService');
 const { reverseUploadUrls } = require('../utils/signedUrl');
-const { getImageSizeValue, getModelValue } = require('../utils/customFieldHelpers');
+const { jobValuesOf } = require('./jobFieldValues');
 const { findSilentVideoViolation } = require('./videoAudioGuard');
 const { findOrientationViolation } = require('./imageOrientationGuard');
 const { findModelFolderViolation } = require('./modelFolderGuard');
@@ -57,6 +57,8 @@ async function submitGenerationRequest({ user, body }) {
     stylePreset,
     upscaleMethod,
     additionalParams,
+    aiModel: topLevelModel,
+    imageSize: topLevelSize,
     seed,
     randomSeed,
     tags
@@ -92,27 +94,17 @@ async function submitGenerationRequest({ user, body }) {
     throw new GenerationRequestError(400, RETIRED_REFERENCE_INPUT_GUIDE);
   }
 
-  // 모델 / 이미지 크기 추출 — customField 이름이 임의일 수 있어 schema-aware lookup.
-  // 작업판의 additionalInputFields 에서 type='baseModel' 인 필드 (없으면 well-known name fallback) 의
-  // name 으로 inputData (top-level 또는 additionalParams) 에서 값 조회.
-  const ap = additionalParams || {};
-  const lookupInput = { ...body, additionalParams: ap };
-  // 칸 값이 먼저, 비었으면 top-level aiModel·imageSize (#1174) — 실행(queueService)·폴더 검사와 같은 값을 기록한다
-  const aiModel = getModelValue(wb, lookupInput);
-  const imageSize = getImageSizeValue(wb, lookupInput);   // 빠지면 판 기본값 — 실행과 같은 값을 기록한다 (#1221)
-
-  // 작업으로 만들 입력 (#1422) — 여기서 한 번 만든다. 아래의 첨부 검사들(필수 · 소유 · 무음 영상 · 방향)과 대기열에 넣는 자리가
-  // **이 값 하나**를 읽는다. 요청 본문을 따로 읽는 검사를 두면 검사한 값과 실행되는 값이 어긋난다 (본문 최상위의 임의 칸은 여기에 실리지 않는다).
+  // 작업으로 만들 입력 (#1422 · #1435) — 여기서 한 번 만든다. 본문에서 옮겨 싣는 것은 이 목록의 칸이 전부다 (본문 최상위의 다른 칸은
+  // 실리지 않는다). 아래의 검사들(필수 첨부 · 소유 · 무음 영상 · 방향 · 모델 폴더 · LoRA · 칸 값)과 대기열에 넣는 자리가 **이 값 하나**를 읽는다 —
+  // 요청 본문을 따로 읽는 검사를 두면 검사한 값과 실행되는 값이 어긋난다.
   // 첨부 주소는 서명을 떼고 /uploads 경로로 저장한다 (#966) — 응답에서 다시 서명하므로 만료가 남지 않는다
-  const queued = reverseUploadUrls({
+  const ap = additionalParams || {};
+  const received = reverseUploadUrls({
     prompt: prompt.trim(),
-    // 안 보냈으면 판의 기본 부정 프롬프트 (#1262) — 실행(queueService)과 같은 값을 기록해 계속하기가 그대로 이어받는다.
     // 빈 문자열은 "없음" 으로 보낸 것이라 그대로 둔다
-    negativePrompt: (negativePrompt === undefined || negativePrompt === null)
-      ? (wb.defaultNegativePrompt || undefined)
-      : negativePrompt.trim(),
-    aiModel,
-    imageSize,
+    negativePrompt: (negativePrompt === undefined || negativePrompt === null) ? undefined : negativePrompt.trim(),
+    aiModel: topLevelModel,
+    imageSize: topLevelSize,
     referenceImageMethod,
     stylePreset,
     upscaleMethod,
@@ -121,6 +113,13 @@ async function submitGenerationRequest({ user, body }) {
     randomSeed,
     tags: Array.isArray(tags) ? tags : []
   });
+  // 칸마다 값 하나 (#1435) — 모델 · 크기 · 부정 프롬프트는 실행기가 쓸 그 값을 기록한다: 모델은 칸 값이 먼저이고 비었으면 `aiModel` (#1174),
+  // 크기는 빠지면 판 기본값 (#1221), 부정 프롬프트는 안 보냈으면 판의 기본 부정 프롬프트 (#1262 — 계속하기가 그대로 이어받는다).
+  // 워커는 저장된 이 입력을 같은 함수로 읽는다
+  const sent = jobValuesOf(wb, received);
+  const aiModel = sent.modelSent;
+  const imageSize = sent.imageSize;
+  const queued = { ...received, aiModel, imageSize, negativePrompt: sent.negativePrompt };
 
   // required 이미지/비디오/오디오 필드 검증 (#758, #772) — 프론트 rules 를 우회하는 API/MCP 경로 커버.
   // (일반 필드의 required 는 프론트 CustomFieldControl 이 강제 — 여기서는 첨부형만 본다)
@@ -175,18 +174,18 @@ async function submitGenerationRequest({ user, body }) {
   }
 
   // 판의 모델 폴더 밖이면 막는다 (#1086) — API·MCP 는 모델 선택 목록을 거치지 않는다
-  const folderViolation = findModelFolderViolation(wb, lookupInput);
+  const folderViolation = findModelFolderViolation(wb, queued);
   if (folderViolation) {
     throw new GenerationRequestError(400, folderViolation);
   }
   // 판의 LoRA 폴더 밖 LoRA 태그(#1099)와 LoRA 선택 칸 값(#1157)도 막는다
-  const loraViolation = await findLoraFolderViolation(wb, prompt) || findLoraFieldViolation(wb, lookupInput);
+  const loraViolation = await findLoraFolderViolation(wb, queued.prompt) || findLoraFieldViolation(wb, queued);
   if (loraViolation) {
     throw new GenerationRequestError(400, loraViolation);
   }
 
   // 선택지 밖 값 · 범위 밖 숫자를 막는다 (#1163) — API·MCP·채팅 도구는 화면의 선택 칸을 거치지 않는다
-  const valueViolation = findFieldValueViolation(wb, lookupInput);
+  const valueViolation = findFieldValueViolation(wb, queued);
   if (valueViolation) {
     throw new GenerationRequestError(400, valueViolation);
   }
