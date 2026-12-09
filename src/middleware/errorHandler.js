@@ -9,6 +9,15 @@ const BODY_ERROR_TYPE = /^(entity|parameters|querystring|charset|encoding|reques
 const isBodyParseError = (err) => !!err && typeof err === 'object'
   && ('body' in err || (typeof err.type === 'string' && BODY_ERROR_TYPE.test(err.type)));
 
+/**
+ * 응답의 상태 코드 (#1429) — 우리 코드가 오류에 적어 둔 400~599 의 정수만 쓴다. 그 밖의 값은 500 이다.
+ * 외부 서버를 부르다 난 오류(axios)의 `status` 는 그 서버가 답한 코드다 — 우리 응답의 코드로 쓰지 않는다
+ */
+const responseStatusOf = (err) => {
+  if (!err || typeof err !== 'object' || err.isAxiosError) return 500;
+  return Number.isInteger(err.status) && err.status >= 400 && err.status <= 599 ? err.status : 500;
+};
+
 const errorHandler = (err, req, res, next) => {
   // 본문을 읽다 난 오류는 **오류 객체를 통째로 찍지 않는다** (#1402). body-parser 가 요청 원문을 err.body 에 붙이고,
   // 문구(err.message)에도 원문의 조각이 들어간다 — 로그인 · 재설정 요청이면 비밀번호와 토큰이 로그에 남는다.
@@ -37,7 +46,10 @@ const errorHandler = (err, req, res, next) => {
   }
 
   if (err.name === 'ValidationError') {
-    const errors = Object.values(err.errors).map(error => error.message);
+    // 항목별 오류가 실려 있지 않은 것도 같은 이름으로 온다 — 실려 있는 문구만 싣는다 (#1429)
+    const errors = err.errors && typeof err.errors === 'object'
+      ? Object.values(err.errors).map((item) => item?.message).filter((text) => typeof text === 'string')
+      : [];
     return res.status(400).json({
       message: 'Validation Error',
       errors
@@ -45,9 +57,10 @@ const errorHandler = (err, req, res, next) => {
   }
 
   if (err.code === 11000) {
-    const field = Object.keys(err.keyValue)[0];
+    // 겹친 칸의 이름이 실려 있지 않을 수 있다 (#1429)
+    const field = err.keyValue && typeof err.keyValue === 'object' ? Object.keys(err.keyValue)[0] : undefined;
     return res.status(400).json({
-      message: `${field} already exists`
+      message: field ? `${field} already exists` : 'Already exists'
     });
   }
 
@@ -83,7 +96,7 @@ const errorHandler = (err, req, res, next) => {
 
   // 500(예상치 못한 오류)은 내부 메시지를 클라이언트에 노출하지 않는다 (#694).
   // err.status 가 명시된 4xx 는 의도된 사용자 메시지로 보고 그대로 전달.
-  const status = err.status || 500;
+  const status = responseStatusOf(err);
   const isDev = process.env.NODE_ENV === 'development';
   const message =
     status >= 500 && !isDev
