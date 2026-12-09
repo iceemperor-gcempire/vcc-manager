@@ -69,6 +69,12 @@ describe('submitGenerationRequest — 검증 실패는 상태 코드가 실린 �
     ['식별자 꼴이 아닌 값', { workboardId: 'x', prompt: 'p' }, () => {}, 404, /Workboard not found/],
     ['접근 권한 없음', { workboardId: WB, prompt: 'p' }, () => { mockHasAccess = false; }, 403, /접근할 권한/],
     ['프롬프트 없음', { workboardId: WB }, () => {}, 400, /Missing required fields/],
+    // #1460 — 프롬프트 · 부정 프롬프트는 글이다. 목록 · 객체 · 수로 온 값은 받지 않는다
+    ['프롬프트가 목록', { workboardId: WB, prompt: ['1', 0] }, () => {}, 400, /^프롬프트는 글이어야 합니다\.$/],
+    ['프롬프트가 객체', { workboardId: WB, prompt: { text: 'p' } }, () => {}, 400, /^프롬프트는 글이어야 합니다\.$/],
+    ['프롬프트가 수', { workboardId: WB, prompt: 7 }, () => {}, 400, /^프롬프트는 글이어야 합니다\.$/],
+    ['부정 프롬프트가 목록', { workboardId: WB, prompt: 'p', negativePrompt: ['1', 0] }, () => {}, 400, /^부정 프롬프트는 글이어야 합니다\.$/],
+    ['부정 프롬프트가 객체', { workboardId: WB, prompt: 'p', negativePrompt: { a: 1 } }, () => {}, 400, /^부정 프롬프트는 글이어야 합니다\.$/],
     ['텍스트 작업판', { workboardId: WB, prompt: 'p' }, () => finds(board({ outputFormat: 'text' })), 400, /generate-prompt/],
     ['필수 첨부 누락', { workboardId: WB, prompt: 'p' },
       () => finds(board({ additionalInputFields: [{ name: 'start', label: '시작 이미지', type: 'image', required: true }] })),

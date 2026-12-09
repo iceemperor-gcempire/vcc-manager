@@ -834,6 +834,22 @@ const generateRandomSeed = () => {
   return Math.floor(Math.random() * (Number.MAX_SAFE_INTEGER + 1));
 };
 
+/** 워크플로에 넣을 수 있는 값인가 — 글 · 유한한 수 · 참거짓 */
+const isWorkflowScalar = (value) => typeof value === 'string' || typeof value === 'boolean' || (typeof value === 'number' && Number.isFinite(value));
+
+/**
+ * 워크플로에 넣을 수 없는 형식의 값이 입력에 들어 있다 (#1460) — 작업을 실패로 끝낸다.
+ * 사유에는 어느 자리인지(자리표의 이름)만 적는다. 값은 적지 않는다
+ */
+class WorkflowValueShapeError extends Error {
+  constructor(placeholder) {
+    const name = String(placeholder).replace(/^\{\{##|##\}\}$/g, '');
+    super(`입력 값의 형식이 올바르지 않아 워크플로를 만들 수 없습니다: ${name}`);
+    this.name = 'WorkflowValueShapeError';
+    this.code = 'WORKFLOW_VALUE_SHAPE';
+  }
+}
+
 const injectInputsIntoWorkflow = async (workflowTemplate, inputData, workboard = null, uploadedImageMap = {}) => {
   console.log('🔄 Injecting inputs into workflow...');
   console.log(`📝 Input data received: keys=${val(Object.keys(inputData || {}).join(','))}`);
@@ -1000,6 +1016,12 @@ const injectInputsIntoWorkflow = async (workflowTemplate, inputData, workboard =
     });
   }
   
+  // 워크플로에 넣는 값은 글 · 수 · 참거짓뿐이다 (#1460). 자리표가 값 전체인 자리에는 값이 그대로 들어가므로,
+  // 목록이나 객체가 들어가면 ComfyUI 는 그것을 노드의 연결 · 구조로 읽는다. 그런 값이 든 작업은 워크플로를 만들지 않고 실패로 끝낸다
+  for (const [placeholder, { value }] of Object.entries(replacements)) {
+    if (!isWorkflowScalar(value)) throw new WorkflowValueShapeError(placeholder);
+  }
+
   // JSON 객체로 파싱 후 재귀적으로 치환
   try {
     const workflowObj = JSON.parse(workflowTemplate);
@@ -1090,7 +1112,8 @@ const fallbackStringReplacement = (workflowTemplate, replacements) => {
     const { value } = replacements[key];
     // JSON 문자열에서 안전하게 사용할 수 있도록 값을 이스케이핑
     const escapedValue = escapeForJsonString(value);
-    workflowString = workflowString.replace(new RegExp(key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'g'), escapedValue);
+    // 함수 꼴로 넣는다 — 넣는 글에 든 `$&` · `$'` 같은 글자가 치환 무늬로 읽히지 않게 (위의 객체 치환과 같다)
+    workflowString = workflowString.replace(new RegExp(key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'g'), () => String(escapedValue));
 
     if (value !== escapedValue) {
       console.log(`🔧 Auto-escaped backslashes in value: ${logFields({ key, length: String(value).length, escapedLength: escapedValue.length })}`);
