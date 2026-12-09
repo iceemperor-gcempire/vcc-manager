@@ -1291,7 +1291,9 @@ const saveGeneratedMedia = async (jobId, mediaItems, inputData, mediaType, workb
       
       console.log(`📝 Saving to database...`);
       await savedItem.save();
-      
+      // 문서를 저장했다 — 이 뒤로는 이 결과물의 파일을 지우지 않는다 (아래 catch 가 지우는 것은 문서 없는 파일뿐이다)
+      written.length = 0;
+
       savedItems.push(savedItem._id);
       console.log(`✅ Successfully saved ${val(mediaType)} ${val(savedItem._id)} to database`);
     } catch (error) {

@@ -127,6 +127,8 @@ describe('형식의 표 (utils/resultFormats)', () => {
       expect(resultExtension(missing, 'video')).toBe('mp4');
       expect(resultExtension(missing, 'audio')).toBe('flac');
       expect(resultExtension(missing, 'something-else')).toBe('png');
+      // 종류 자리에 객체의 내장 속성 이름이나 글이 아닌 값이 와도 표의 확장자다
+      for (const odd of ['constructor', '__proto__', 'toString', undefined, null, 7, {}, ['video']]) expect(resultExtension(missing, odd)).toBe('png');
     }
   });
 
@@ -191,6 +193,14 @@ describe('저장하는 파일의 이름 · 확장자', () => {
     expect(ids).toHaveLength(2);
     expect(filesUnder(root).sort()).toEqual(savedDocs.map((doc) => path.join('uploads', 'generated', doc.filename)).sort());
     expect(savedDocs.map((doc) => NAME.exec(doc.filename)[1])).toEqual(['png', 'gif']);
+  });
+
+  test('문서를 저장한 뒤에 난 예외는 그 결과물의 파일을 지우지 않는다', async () => {
+    // 문서를 저장한 바로 뒤의 줄(로그)에서 예외가 나게 한다
+    console.log.mockImplementation((line) => { if (String(line).includes('Successfully saved')) throw new Error('after save'); });
+    await save([item({ mimeType: 'image/png' })]);
+    expect(savedDocs).toHaveLength(1);
+    expect(filesUnder(root)).toEqual([path.join('uploads', 'generated', savedDocs[0].filename)]);
   });
 
   test('영상 문서를 저장하지 못하면 영상 파일과 그 썸네일 파일을 함께 지운다', async () => {

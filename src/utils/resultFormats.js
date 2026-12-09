@@ -51,7 +51,9 @@ function extensionOfMime(mimeType) {
  * @returns {string|null}
  */
 function resultExtension(mimeType, mediaType) {
-  if (mimeType === undefined || mimeType === null || mimeType === '') return DEFAULT_EXTENSION[mediaType] || DEFAULT_EXTENSION.image;
+  if (mimeType === undefined || mimeType === null || mimeType === '') {
+    return typeof mediaType === 'string' && Object.prototype.hasOwnProperty.call(DEFAULT_EXTENSION, mediaType) ? DEFAULT_EXTENSION[mediaType] : DEFAULT_EXTENSION.image;
+  }
   return extensionOfMime(mimeType);
 }
 
