@@ -24,6 +24,7 @@ const FIELDS = [
   { name: 'steps', label: '스텝', type: 'number', defaultValue: 4 },
   { name: 'mode', label: '모드', type: 'select', options: [{ key: 'a', value: 'a' }] },
   { name: 'fast', label: '빠르게', type: 'boolean' },
+  { name: 'count', label: '기본값 없는 수', type: 'number' },
 ];
 const board = { additionalInputFields: FIELDS };
 const GRAPH = {
@@ -32,6 +33,7 @@ const GRAPH = {
   3: { class_type: 'CLIPTextEncode', inputs: { text: '{{##negative_prompt##}}', clip: ['1', 1] } },
   4: { class_type: 'EmptyLatentImage', inputs: { width: '{{##width##}}', height: '{{##height##}}' } },
   5: { class_type: 'Sampler', inputs: { seed: '{{##seed##}}', steps: '{{##steps##}}', fast: '{{##fast##}}', style: '{{##style##}}', mode: '{{##mode##}}', note: 'style={{##style##}} mode={{##mode##}}' } },
+  6: { class_type: 'Count', inputs: { count: '{{##count##}}' } },
 };
 const template = JSON.stringify(GRAPH);
 const inject = (inputData, wb = board, text = template) => injectInputsIntoWorkflow(text, { userId: 'a1'.repeat(12), prompt: 'a cat', ...inputData }, wb, {});
@@ -57,6 +59,12 @@ describe('글 · 수 · 참거짓은 전과 같이 들어간다', () => {
     expect(shapeOf(workflowJson)).toEqual(BASE_SHAPE);
   });
 
+  test('기본값이 없는 수 칸은 보내지 않으면 0 이, 수가 아닌 글을 보내도 0 이 들어간다', async () => {
+    expect((await inject({})).workflowJson[6].inputs.count).toBe(0);
+    expect((await inject({ additionalParams: { count: 'abc' } })).workflowJson[6].inputs.count).toBe(0);
+    expect((await inject({ additionalParams: { count: '2.5' } })).workflowJson[6].inputs.count).toBe(2.5);
+  });
+
   test('모델을 {key, value} 로 보내면 그 값(글)이 들어간다', async () => {
     const { workflowJson } = await inject({ additionalParams: { base_model: { key: '표시 이름', value: 'models/y.safetensors' } } });
     expect(workflowJson[1].inputs.ckpt_name).toBe('models/y.safetensors');
@@ -73,8 +81,9 @@ describe('글 · 수 · 참거짓은 전과 같이 들어간다', () => {
     const tricky = '"}, "9": {"class_type": "X", "inputs": {}} {{##seed##}} \\\\ $& $\' $`';
     const { workflowJson } = await inject({ prompt: tricky, negativePrompt: tricky });
     expect(shapeOf(workflowJson)).toEqual(BASE_SHAPE);
-    expect(typeof workflowJson[2].inputs.text).toBe('string');
-    expect(workflowJson[3].inputs.text).toContain('"class_type": "X"');
+    // 자리표가 값 전체인 자리에는 보낸 글이 한 글자도 바뀌지 않고 들어간다
+    expect(workflowJson[2].inputs.text).toBe(tricky);
+    expect(workflowJson[3].inputs.text).toBe(tricky);
   });
 });
 
@@ -148,6 +157,8 @@ describe('글 치환 경로 — 판의 워크플로가 그대로는 JSON 으로 
     ['따옴표와 중괄호', 'x", "evil": {"a": 1}, "y": "'],
     ['역슬래시와 따옴표', 'C:\\\\models\\\\"x"'],
     ['줄바꿈 · 탭', 'line1\nline2\tend\r'],
+    ['그 밖의 제어 문자', 'a\bb\fc\u0000d\u001fe\u007f'],
+    ['줄 구분 문자(U+2028 · U+2029)', 'a\u2028b\u2029c'],
     ['자리표 글자', '{{##seed##}} {{##prompt##}}'],
   ])('프롬프트에 %s 가 있어도 그 글 그대로 들어가고 뼈대가 같다', async (_name, text) => {
     const { workflowJson } = await inject({ prompt: text, negativePrompt: text, seed: 5, additionalParams: { style: text } }, board, loose);

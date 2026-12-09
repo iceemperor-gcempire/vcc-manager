@@ -37,19 +37,8 @@ const { incrementTagCounts } = require('../utils/tagUsage');
 let imageGenerationQueue;
 let redisClient;
 
-// JSON 문자열에서 안전하게 사용할 수 있도록 값을 이스케이핑하는 함수
-const escapeForJsonString = (value) => {
-  if (typeof value === 'string') {
-    // JSON 문자열에서 안전하게 사용할 수 있도록 특수문자 이스케이핑
-    return value
-      .replace(/\\/g, '\\\\')  // 역슬래시
-      .replace(/"/g, '\\"')    // 큰따옴표
-      .replace(/\n/g, '\\n')   // 줄바꿈
-      .replace(/\r/g, '\\r')   // 캐리지 리턴
-      .replace(/\t/g, '\\t');  // 탭
-  }
-  return value;
-};
+// 글을 JSON 문자열의 따옴표 안에 넣을 수 있게 바꾼다 (#1460) — `JSON.stringify` 가 만든 글에서 양쪽 따옴표를 뗀 것이다
+const escapeForJsonString = (value) => (typeof value === 'string' ? JSON.stringify(value).slice(1, -1) : value);
 
 const initializeQueues = async () => {
   try {
