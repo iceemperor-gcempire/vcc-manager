@@ -190,10 +190,10 @@ router.get('/stats', requireAuth, async (req, res) => {
 router.delete('/account', requireAuth, requireNonApiKeyAuth, async (req, res) => {
   try {
     // 개인 콘텐츠 cascade 삭제 — 단일 헬퍼로 통합 (영상/대화/텍스트 등 누락 방지, #660)
-    await deleteUserAndContent(req.user._id);
+    const { filesNotDeleted } = await deleteUserAndContent(req.user._id);
 
     clearSessionCookie(res);
-    res.json({ message: 'Account deleted successfully' });
+    res.json({ message: 'Account deleted successfully', filesNotDeleted });
   } catch (error) {
     res.status(error.status || 500).json({ message: error.message });
   }

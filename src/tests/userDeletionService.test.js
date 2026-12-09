@@ -54,6 +54,28 @@ describe('#660 userDeletionService', () => {
     userSpy.mockRestore();
   });
 
+  test.each([
+    ['지우지 못한 파일이 없으면 0', { deleted: 3, absent: 1, failed: 0, byCollection: [] }, 0, false],
+    ['지우지 못한 파일이 있으면 그 수 — 삭제는 끝까지 하고 로그에 남긴다', { deleted: 3, absent: 1, failed: 2, byCollection: [] }, 2, true],
+    ['파일 정리가 수를 돌려주지 않으면 0', {}, 0, false],
+  ])('지우지 못해 남은 파일의 수를 돌려준다 (#1460) — %s', async (_name, files, expected, logged) => {
+    mediaFileCleanup.deleteMediaFilesFor.mockResolvedValueOnce(files);
+    const spies = svc.USER_CONTENT_MODELS.map((M) => jest.spyOn(M, 'deleteMany').mockResolvedValue({ deletedCount: 0 }));
+    const userSpy = jest.spyOn(User, 'findByIdAndDelete').mockResolvedValue({});
+    const errors = jest.spyOn(console, 'error').mockImplementation(() => {});
+
+    await expect(svc.deleteUserAndContent('uid-123')).resolves.toEqual({ filesNotDeleted: expected });
+
+    expect(userSpy).toHaveBeenCalledWith('uid-123');
+    for (const s of spies) expect(s).toHaveBeenCalledWith({ userId: 'uid-123' });
+    expect(errors.mock.calls.some(([line]) => String(line).includes('지우지 못했다'))).toBe(logged);
+    if (logged) expect(errors.mock.calls.map(([line]) => line).join('\n')).toContain(`미디어 파일 ${expected}개`);
+
+    spies.forEach((s) => s.mockRestore());
+    userSpy.mockRestore();
+    errors.mockRestore();
+  });
+
   // #806 — 예전에는 deleteMany 만 호출해 디스크 파일이 남았다. 계정을 지워도 그 사람이
   // 만든 이미지·영상·오디오가 남는 건 용량 문제이자 탈퇴 처리의 불완전함이다.
   test('디스크 파일을 문서보다 먼저 지운다', async () => {
@@ -183,7 +205,7 @@ describe('계정 삭제 전에 진행 중인 작업을 멈춘다 (#1316)', () =>
     cancelActiveJobsOf.mockImplementationOnce(async () => { order.push('cancel'); return { found: 0, cancelled: 0, failed: 0 }; })
       .mockRejectedValueOnce(new Error('db down'));
     jest.spyOn(console, 'error').mockImplementation(() => {});
-    await expect(svc.deleteUserAndContent('uid-1')).resolves.toBeUndefined();
+    await expect(svc.deleteUserAndContent('uid-1')).resolves.toEqual({ filesNotDeleted: 0 });
     console.error.mockRestore();
     expect(order).toContain('user');
     restore();

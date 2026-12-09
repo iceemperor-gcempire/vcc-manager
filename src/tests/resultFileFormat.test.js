@@ -257,6 +257,43 @@ describe('워커 — 결과물을 하나도 저장하지 못한 작업은 실패
     expect(stored.error.code).toBe('RESULT_NOT_SAVED');
   });
 
+  // 저장 전에 작업의 상태(취소 · 삭제 여부)를 읽는다 (#1460) — 생성이 끝난 뒤부터 그 읽기가 실패하게 한다
+  const runWithStateReads = async (failures) => {
+    const realFindById = ImageGenerationJob.findById.getMockImplementation();
+    let left = failures;
+    queueService.SERVICE_MAP['ComfyUI:image'] = async () => {
+      ImageGenerationJob.findById.mockImplementation((id) => {
+        if (left <= 0) return realFindById(id);
+        left -= 1;
+        return { select: () => ({ lean: async () => { throw new Error('db down'); } }) };
+      });
+      return { images: [item({ mimeType: 'image/png' })] };
+    };
+    const jobId = ImageGenerationJob.put({ userId: ME, spec: { serverId: SERVER_ID, outputFormat: 'image', additionalInputFields: [] } });
+    const job = { id: 'q', data: { jobId }, progress: jest.fn() };
+    const errors = jest.spyOn(console, 'error').mockImplementation(() => {});
+    const outcome = await queueService.processImageGeneration(job).then((result) => ({ result }), (error) => ({ error }));
+    ImageGenerationJob.findById.mockImplementation(realFindById);
+    if (outcome.error) await mockQueue.handlers.failed(job, outcome.error);
+    errors.mockRestore();
+    return { ...outcome, stored: ImageGenerationJob.storedRow(jobId) };
+  };
+
+  test('저장 전에 작업의 상태를 세 번 읽지 못하면 결과물을 저장하지 않고 실패로 끝난다 (#1460)', async () => {
+    const { error, stored } = await runWithStateReads(3);
+    expect(error?.name).toBe('JobStateUnreadableError');
+    expect(stored.status).toBe('failed');
+    expect(stored.error).toEqual({ message: '작업의 상태를 확인하지 못해 결과를 저장하지 않았습니다. 다시 시도해 주세요', code: 'JOB_STATE_UNREADABLE' });
+    expect(GeneratedImage.prototype.save).not.toHaveBeenCalled();
+    expect(filesUnder(root)).toEqual([]);
+  });
+
+  test('상태 읽기가 한 번 실패한 뒤 읽히면 결과물을 저장한다 (#1460)', async () => {
+    const { error, result } = await runWithStateReads(1);
+    expect(error).toBeUndefined();
+    expect(result.images).toHaveLength(1);
+  });
+
   test('하나라도 저장했으면 끝까지 간다', async () => {
     const { error, result } = await run([item({ mimeType: 'text/html', filename: 'x.html' }), item({ mimeType: 'image/png' })]);
     expect(error).toBeUndefined();

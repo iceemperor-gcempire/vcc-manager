@@ -11,7 +11,7 @@ const fileUpload = require('../utils/fileUpload');
 
 jest.mock('../utils/fileUpload', () => {
   const actual = jest.requireActual('../utils/fileUpload');
-  return { ...actual, deleteFile: jest.fn() };
+  return { ...actual, removeFile: jest.fn() };
 });
 
 const { deleteMediaFilesFor, MEDIA_FILE_MODEL_NAMES } = require('../services/mediaFileCleanup');
@@ -50,8 +50,8 @@ function stubFinds(docsByModel, sharersByModel = {}) {
 }
 
 beforeEach(() => {
-  fileUpload.deleteFile.mockReset();
-  fileUpload.deleteFile.mockResolvedValue(true);
+  fileUpload.removeFile.mockReset();
+  fileUpload.removeFile.mockResolvedValue('deleted');
   jest.spyOn(console, 'log').mockImplementation(() => {});
 });
 
@@ -75,7 +75,7 @@ describe('deleteMediaFilesFor (#806)', () => {
 
     const res = await deleteMediaFilesFor({ userId: 'u1' });
 
-    expect(fileUpload.deleteFile.mock.calls.map((c) => c[0]).sort()).toEqual([
+    expect(fileUpload.removeFile.mock.calls.map((c) => c[0]).sort()).toEqual([
       '/up/audios/s.flac',
       '/up/generated/a.png',
       '/up/reference/r.jpg',
@@ -101,7 +101,7 @@ describe('deleteMediaFilesFor (#806)', () => {
 
     await deleteMediaFilesFor({ userId: 'u1' }, { uploadRoot: '/up' });
 
-    const called = fileUpload.deleteFile.mock.calls.map((c) => c[0]);
+    const called = fileUpload.removeFile.mock.calls.map((c) => c[0]);
     expect(called).toContain('/up/videos/v.mp4');
     expect(called).toContain(require('path').join('/up', 'videos/v_thumb.jpg'));
     spies.forEach((s) => s.mockRestore());
@@ -123,12 +123,37 @@ describe('deleteMediaFilesFor (#806)', () => {
     const spies = stubFinds({
       GeneratedImage: [{ path: '/up/generated/gone.png' }, { path: '/up/generated/here.png' }],
     });
-    fileUpload.deleteFile.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+    fileUpload.removeFile.mockResolvedValueOnce('absent').mockResolvedValueOnce('deleted');
 
     const res = await deleteMediaFilesFor({ userId: 'u1' });
 
     expect(res.deleted).toBe(1);
     expect(res.absent).toBe(1);
+    spies.forEach((s) => s.mockRestore());
+  });
+
+  test('지우지 못한 파일은 이미 없던 파일과 따로 센다 (#1460)', async () => {
+    const spies = stubFinds({
+      GeneratedImage: [{ path: '/up/generated/gone.png' }, { path: '/up/generated/stuck.png' }, { path: '/up/generated/here.png' }],
+      UploadedVideo: [{ path: '/up/reference/v.mp4', thumbnailUrl: '/uploads/reference/v_thumb.jpg' }],
+    });
+    const outcome = { '/up/generated/gone.png': 'absent', '/up/generated/stuck.png': 'failed', '/up/generated/here.png': 'deleted', '/up/reference/v.mp4': 'deleted' };
+    fileUpload.removeFile.mockImplementation(async (filePath) => outcome[filePath] || 'failed');   // 썸네일은 지우지 못한다
+
+    const res = await deleteMediaFilesFor({ userId: 'u1' }, { uploadRoot: '/up' });
+
+    expect({ deleted: res.deleted, absent: res.absent, failed: res.failed }).toEqual({ deleted: 2, absent: 1, failed: 2 });
+    expect(res.byCollection.find((c) => c.collection === 'GeneratedImage')).toEqual({ collection: 'GeneratedImage', docs: 3, deleted: 1, absent: 1, failed: 1 });
+    expect(res.byCollection.find((c) => c.collection === 'UploadedVideo')).toEqual({ collection: 'UploadedVideo', docs: 1, deleted: 1, absent: 0, failed: 1 });
+    expect(console.log.mock.calls.map(([line]) => line).join('\n')).toContain('지우지 못함 2건');
+    spies.forEach((s) => s.mockRestore());
+  });
+
+  test('모두 지웠으면 지우지 못한 것은 0 이고, 로그에도 0 으로 적힌다', async () => {
+    const spies = stubFinds({ GeneratedImage: [{ path: '/up/generated/a.png' }] });
+    const res = await deleteMediaFilesFor({ userId: 'u1' });
+    expect(res.failed).toBe(0);
+    expect(console.log.mock.calls.map(([line]) => line).join('\n')).toContain('지우지 못함 0건');
     spies.forEach((s) => s.mockRestore());
   });
 
@@ -150,7 +175,7 @@ describe('다른 문서와 함께 쓰는 파일은 남긴다 (#1325)', () => {
       { GeneratedImage: [{ _id: 'other', path: '/u/shared.png' }] },
     );
     const result = await deleteMediaFilesFor({ userId: 'gone' });
-    expect(fileUpload.deleteFile.mock.calls.map(([p]) => p)).toEqual(['/u/own.png']);
+    expect(fileUpload.removeFile.mock.calls.map(([p]) => p)).toEqual(['/u/own.png']);
     expect(result).toMatchObject({ deleted: 1, kept: 1 });
   });
 
@@ -165,7 +190,7 @@ describe('다른 문서와 함께 쓰는 파일은 남긴다 (#1325)', () => {
   test('지우는 문서끼리만 같은 파일을 쓰면 파일을 지운다 — 한 번만', async () => {
     stubFinds({ UploadedImage: [{ _id: 'a', path: '/u/same.png' }, { _id: 'b', path: '/u/same.png' }] });
     const result = await deleteMediaFilesFor({ userId: 'gone' });
-    expect(fileUpload.deleteFile.mock.calls).toEqual([['/u/same.png']]);
+    expect(fileUpload.removeFile.mock.calls).toEqual([['/u/same.png']]);
     expect(result.kept).toBe(0);
   });
 
@@ -175,7 +200,7 @@ describe('다른 문서와 함께 쓰는 파일은 남긴다 (#1325)', () => {
       { GeneratedVideo: [{ _id: 'v', path: '/u/x.png' }] },
     );
     await deleteMediaFilesFor({ userId: 'gone' });
-    expect(fileUpload.deleteFile.mock.calls).toEqual([['/u/x.png']]);
+    expect(fileUpload.removeFile.mock.calls).toEqual([['/u/x.png']]);
   });
 
   test('영상: 남는 문서가 같은 본체와 썸네일을 쓰면 둘 다 남긴다', async () => {
@@ -185,7 +210,7 @@ describe('다른 문서와 함께 쓰는 파일은 남긴다 (#1325)', () => {
       { GeneratedVideo: [{ _id: 'other', ...shared }] },
     );
     await deleteMediaFilesFor({ userId: 'gone' }, { uploadRoot: '/u' });
-    expect(fileUpload.deleteFile).not.toHaveBeenCalled();
+    expect(fileUpload.removeFile).not.toHaveBeenCalled();
   });
 
   test('함께 쓰는 문서를 찾다가 실패하면 그 종류의 파일은 지우지 않고 던진다', async () => {
@@ -194,6 +219,50 @@ describe('다른 문서와 함께 쓰는 파일은 남긴다 (#1325)', () => {
       return { lean: () => Promise.resolve([{ _id: 'a', path: '/u/a.png' }]) };
     });
     await expect(deleteMediaFilesFor({ userId: 'gone' })).rejects.toThrow('db down');
-    expect(fileUpload.deleteFile).not.toHaveBeenCalled();
+    expect(fileUpload.removeFile).not.toHaveBeenCalled();
   });
 });
+
+describe('파일 하나 지우기의 결과는 셋이다 (#1460, utils/fileUpload 의 실제 함수)', () => {
+  const fs = require('fs');
+  const os = require('os');
+  const path = require('path');
+  const { removeFile, deleteFile } = jest.requireActual('../utils/fileUpload');
+  let dir;
+  beforeEach(() => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vcc-remove-file-'));
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+  });
+  afterEach(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  test('있는 파일은 지우고 deleted', async () => {
+    const file = path.join(dir, 'a.png');
+    fs.writeFileSync(file, 'x');
+    expect(await removeFile(file)).toBe('deleted');
+    expect(fs.existsSync(file)).toBe(false);
+  });
+
+  test.each([['없는 파일', () => path.join(dir, 'none.png')], ['빈 경로', () => ''], ['경로가 없다', () => undefined], ['null', () => null]])('%s 은 absent — 로그를 남기지 않는다', async (_name, make) => {
+    expect(await removeFile(make())).toBe('absent');
+    expect(console.error).not.toHaveBeenCalled();
+  });
+
+  test('지우지 못하면(폴더를 가리키는 경로) failed — 로그를 남기고 던지지 않는다', async () => {
+    const folder = path.join(dir, 'folder');
+    fs.mkdirSync(folder);
+    expect(await removeFile(folder)).toBe('failed');
+    expect(fs.existsSync(folder)).toBe(true);
+    expect(console.error).toHaveBeenCalled();
+  });
+
+  test('deleteFile 은 지웠을 때만 true 다', async () => {
+    const file = path.join(dir, 'b.png');
+    const folder = path.join(dir, 'folder2');
+    fs.writeFileSync(file, 'x');
+    fs.mkdirSync(folder);
+    expect(await deleteFile(file)).toBe(true);
+    expect(await deleteFile(file)).toBe(false);     // 이미 없다
+    expect(await deleteFile(folder)).toBe(false);   // 지우지 못했다
+  });
+});
+
