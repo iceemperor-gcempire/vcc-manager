@@ -1,4 +1,5 @@
 const mongoose = require('mongoose');
+const Group = require('./Group');
 const { isListedAdminEmail } = require('../utils/adminEmails');
 const { version: APP_VERSION } = require('../../package.json');
 const bcrypt = require('bcryptjs');
@@ -196,9 +197,16 @@ userSchema.pre('save', async function(next) {
 // 목록을 보고 켜는 곳은 여기 하나다 — 그 계정이 로그인 · 가입할 때 부른다. (서버에서 실행하는 테스트용 명령 grantTestAdmin 은 @example.com 계정에 따로 켜고,
 // 백업 복원은 백업에 적힌 값을 그대로 쓴 뒤 목록에 없는 표시를 끈다.) 목록에서 빠진 계정의 표시는 그 계정의 다음 로그인 때 여기서 꺼지고,
 // 서버를 올릴 때와 백업을 복원한 뒤에도 꺼진다 (#1454 — migrations/verifyExistingAdmins 의 demoteUnlistedAdmins).
-userSchema.methods.updateAdminStatus = function() {
+userSchema.methods.updateAdminStatus = async function() {
+  const wasAdmin = this.isAdmin === true;
   // 목록을 읽는 곳은 utils/adminEmails 하나다 (소문자로 맞춰 견준다)
   this.isAdmin = this.isEmailVerified === true && isListedAdminEmail(this.email);
+  // 관리자 표시가 꺼져 일반 사용자가 되는 계정은 기본 그룹에 넣는다 (#1460) — 가입한 일반 사용자가 기본 그룹에 들어가는 것과 같다.
+  // 서버를 올릴 때 꺼지는 계정도 같다 (migrations/verifyExistingAdmins 의 demoteUnlistedAdmins)
+  if (wasAdmin && !this.isAdmin) {
+    const defaultGroup = await Group.findDefault();
+    if (defaultGroup && !this.groupIds.some((id) => String(id) === String(defaultGroup._id))) this.groupIds.push(defaultGroup._id);
+  }
   // TEST_AUTO_ADMIN_DOMAIN 백도어 제거됨 (#379). dev 환경도 alpha 도메인으로 외부 노출되는 구조라
   // 도메인 기반 자동 admin 승격은 공격 표면이 됨. E2E 테스트는 후속 작업에서 별도 안전 경로로 재설계 필요.
   // 관리자는 자동으로 승인됨
