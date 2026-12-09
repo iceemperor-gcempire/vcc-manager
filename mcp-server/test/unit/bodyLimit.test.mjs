@@ -69,6 +69,12 @@ test('JSON 이 아닌 본문은 400 이고 JSON 으로 답한다 — 읽던 원�
   assert.doesNotMatch(res.text, /secret-marker-in-body|<html|node_modules/);
 });
 
+test('지원하지 않는 문자 인코딩의 본문은 본문 해석기가 정한 415 로 답한다 (JSON)', async () => {
+  const res = await post('{}', { 'content-type': 'application/json; charset=iso-8859-1' });
+  assert.equal(res.status, 415);
+  assert.deepEqual(res.json, { jsonrpc: '2.0', error: { code: -32000, message: 'Invalid request body' }, id: null });
+});
+
 test('본문 오류가 아닌 요청은 전과 같다 — 키 없는 요청은 401 JSON', async () => {
   const res = await post(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'test', version: '0' } } }));
   assert.equal(res.status, 401);

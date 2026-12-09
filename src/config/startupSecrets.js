@@ -6,8 +6,13 @@
  */
 const { encryptionKeyProblem } = require('../utils/secretCrypto');
 
-// 저장소의 예시 설정 파일에 적혀 있는 JWT 키 값 — 그대로 쓰면 누구나 아는 값이다
-const EXAMPLE_JWT_SECRETS = Object.freeze(['your_jwt_secret_key', 'CHANGE_THIS_TO_SECURE_32_CHAR_SECRET']);
+// 저장소의 예시 설정 파일과 문서에 적혀 있는 JWT 키 값 — 그대로 쓰면 누구나 아는 값이다
+const EXAMPLE_JWT_SECRETS = Object.freeze([
+  'your_jwt_secret_key',
+  'CHANGE_THIS_TO_SECURE_32_CHAR_SECRET',
+  'production_jwt_secret_min_32_chars',
+  'your-super-secret-jwt-key-here',
+]);
 const MIN_JWT_SECRET_LENGTH = 32;
 
 // 문제가 있을 때 함께 보여 주는 안내 (고치는 법)

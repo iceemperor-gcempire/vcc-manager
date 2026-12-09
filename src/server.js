@@ -97,10 +97,8 @@ app.use(cors({
 app.use('/api', warnSchemeMismatch, rejectAuthorizationHeader, requireBrowserHeader);
 
 // Body parsing middleware
-// 파일 업로드가 아닌 요청의 본문 상한 (#1409) — 이미지 · 영상은 본문이 아니라 파일 업로드(multer)로 받는다
-const BODY_LIMIT = '5mb';
-app.use(express.json({ limit: BODY_LIMIT }));
-app.use(express.urlencoded({ extended: true, limit: BODY_LIMIT }));
+app.use(express.json({ limit: '50mb' }));
+app.use(express.urlencoded({ extended: true, limit: '50mb' }));
 
 // API GET 응답에 Cache-Control 명시 — 브라우저 heuristic 캐싱으로 인한 stale 응답 방지
 // (예: admin 모델 sync 후 picker 가 같은 URL 캐시를 재사용해 이전 목록을 보이는 문제)

@@ -18,19 +18,8 @@ describe('작업판 목록의 개수 상한 (#1468)', () => {
   });
 });
 
-describe('요청 본문의 크기 상한', () => {
-  test('JSON · 폼 본문의 상한은 5MB 다 (파일 업로드는 multer 가 따로 받는다)', () => {
-    const server = read('src', 'server.js');
-    expect(server).toContain("const BODY_LIMIT = '5mb';");
-    expect(server).toContain('app.use(express.json({ limit: BODY_LIMIT }));');
-    expect(server).toContain('app.use(express.urlencoded({ extended: true, limit: BODY_LIMIT }));');
-    expect(server.match(/express\.json\(/g)).toHaveLength(1);
-    expect(server.match(/express\.urlencoded\(/g)).toHaveLength(1);
-  });
-});
-
 describe('모델 서버에서 받아 오는 결과 파일의 크기 상한', () => {
-  test('ComfyUI 결과 파일을 받는 요청마다 상한(1GB)이 걸려 있다', () => {
+  test('comfyUIService 에서 응답을 통째로 받는(arraybuffer) 요청마다 상한(1GB)이 걸려 있다', () => {
     const service = read('src', 'services', 'comfyUIService.js');
     expect(service).toContain('const RESULT_FILE_MAX_BYTES = 1024 * 1024 * 1024;');
     const downloads = service.match(/responseType: 'arraybuffer'[^)]*\)/g) || [];

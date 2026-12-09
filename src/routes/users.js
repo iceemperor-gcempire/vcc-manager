@@ -196,7 +196,9 @@ router.delete('/account', requireAuth, requireNonApiKeyAuth, async (req, res) =>
     clearSessionCookie(res);
     res.json({ message: 'Account deleted successfully', filesNotDeleted });
   } catch (error) {
-    res.status(error.status || 500).json({ message: error.message });
+    // 삭제할 수 없는 까닭(409 등)은 그 안내를 싣고, 그 밖의 오류는 일반 문구를 싣는다 (#1460)
+    const status = error.status || 500;
+    res.status(status).json({ message: status === 500 ? internalErrorMessage(error) : error.message });
   }
 });
 

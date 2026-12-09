@@ -109,23 +109,28 @@ async function rejectIfKeyRevoked(sessions, sessionId, session, res) {
 // 백엔드의 업로드 상한(30MB)이 base64 로 3분의 4 가 되는 크기에 여유를 둔 값이다
 export const BODY_LIMIT = '45mb';
 
-const jsonRpcError = (res, status, message) => {
-  if (res.headersSent) return;
+// 응답을 이미 내보내기 시작했으면 오류 응답을 쓸 수 없다 — 다 보내지 못한 응답이면 연결을 끊는다
+const jsonRpcError = (req, res, status, message) => {
+  if (res.headersSent) {
+    if (!res.writableEnded && req.socket) req.socket.destroy();
+    return;
+  }
   res.status(status).json({ jsonrpc: '2.0', error: { code: -32000, message }, id: null });
 };
 
-// 본문을 읽다 난 오류 — 너무 크면 413, 그 밖에는 400. 읽던 원문과 오류의 문구는 응답에 싣지 않는다
-function bodyErrorAsJson(err, _req, res, next) {
+// 본문을 읽다 난 오류 — 상태 코드는 본문 해석기가 정한 4xx 를 쓴다 (너무 크면 413, 지원하지 않는 인코딩이면 415, 그 밖에는 400).
+// 읽던 원문과 오류의 문구는 응답에 싣지 않는다
+function bodyErrorAsJson(err, req, res, next) {
   if (!err) return next();
-  if (err.type === 'entity.too.large') return jsonRpcError(res, 413, `Request body too large (limit ${BODY_LIMIT})`);
-  return jsonRpcError(res, 400, 'Invalid request body');
+  const status = Number.isInteger(err.status) && err.status >= 400 && err.status <= 499 ? err.status : 400;
+  return jsonRpcError(req, res, status, status === 413 ? `Request body too large (limit ${BODY_LIMIT})` : 'Invalid request body');
 }
 
 // 그 밖의 오류 — 상태 코드는 오류에 적힌 400~599 의 정수일 때만 쓰고, 문구는 일반 문구다
-function errorAsJson(err, _req, res, _next) {
+function errorAsJson(err, req, res, _next) {
   console.error(`MCP request failed: ${val(err?.name || 'Error')}`);
   const status = Number.isInteger(err?.status) && err.status >= 400 && err.status <= 599 ? err.status : 500;
-  jsonRpcError(res, status, status === 500 ? 'Internal server error' : 'Request failed');
+  jsonRpcError(req, res, status, status === 500 ? 'Internal server error' : 'Request failed');
 }
 
 /**

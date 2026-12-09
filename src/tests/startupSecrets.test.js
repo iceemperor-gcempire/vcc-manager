@@ -36,6 +36,19 @@ describe('JWT 키', () => {
     expect(EXAMPLE_JWT_SECRETS).toContain(exampleValue('.env.production.example'));
   });
 
+  test('문서에 `JWT_SECRET=값` 으로 적힌 예시는 모두 서버가 거절하는 값이다', () => {
+    const docs = ['README.md', ...fs.readdirSync(path.join(ROOT, 'docs')).filter((name) => name.endsWith('.md')).map((name) => path.join('docs', name))];
+    const examples = [];
+    for (const file of docs) {
+      for (const found of fs.readFileSync(path.join(ROOT, file), 'utf8').matchAll(/^JWT_SECRET=(.*)$/gm)) examples.push([file, found[1].trim()]);
+    }
+    expect(examples.length).toBeGreaterThanOrEqual(3);
+    for (const [file, value] of examples) {
+      if (value.startsWith('$(')) continue;   // 값을 만드는 명령을 적은 줄 (예: $(openssl rand …))
+      expect([file, jwtSecretProblem({ JWT_SECRET: value })]).not.toEqual([file, null]);
+    }
+  });
+
   test.each([
     ['충분히 긴 값', JWT, null],
     [`정확히 ${MIN_JWT_SECRET_LENGTH}자`, 'k'.repeat(MIN_JWT_SECRET_LENGTH), null],
@@ -43,6 +56,7 @@ describe('JWT 키', () => {
     ['빈 값', '', 'missing'],
     ['예시 값 (.env.example)', 'your_jwt_secret_key', 'example'],
     ['예시 값 (.env.production.example)', 'CHANGE_THIS_TO_SECURE_32_CHAR_SECRET', 'example'],
+    ['예시 값 (배포 문서, 34자)', 'production_jwt_secret_min_32_chars', 'example'],
     [`${MIN_JWT_SECRET_LENGTH - 1}자`, 'k'.repeat(MIN_JWT_SECRET_LENGTH - 1), 'short'],
   ])('%s → %p', (_name, secret, expected) => {
     expect(jwtSecretProblem({ JWT_SECRET: secret })).toBe(expected);

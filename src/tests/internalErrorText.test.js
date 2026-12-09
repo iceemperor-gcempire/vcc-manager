@@ -1,7 +1,8 @@
 /**
  * 일반 사용자가 받는 500 응답에는 잡은 오류의 문구를 싣지 않는다 (#1460)
  *
- * 라우트 파일을 읽어, 500 으로 답하는 줄에 잡은 오류의 문구(`error.message`)가 그대로 들어가는 곳이 없는지 본다.
+ * 라우트 파일을 읽어, 500 으로 답할 수 있는 줄(`status(500)` · `status(… || 500)`)에 잡은 오류의 문구(`error.message`)가
+ * 그대로 들어가는 곳이 없는지 본다. 500 일 때만 일반 문구로 바꾸는 줄(`status === 500 ? internalErrorMessage(…) : …`)은 지난다.
  * 관리자 전용 라우트(정의 줄에 `requireAdmin` 이 있는 것)는 보지 않는다 — 관리자는 서버 점검 · 백업의 실패 까닭을 본다.
  * `routes/chat.js` 는 보지 않는다 (채팅 탭 작업이 고친다).
  */
@@ -37,7 +38,11 @@ describe('라우트 파일 — 일반 사용자의 500 응답에 잡은 오류�
     lines.forEach((line, at) => {
       helperCalls += (line.match(/internalErrorMessage\(/g) || []).length;
       if (!MESSAGE.test(line) || LOG_LINE.test(line)) return;
-      if (nearestStatus(lines, at) !== '500') return;
+      const status = nearestStatus(lines, at);
+      // 500 으로 답할 수 있는 줄: 글자 그대로 500 이거나, 오류에 적힌 값이 없을 때 500 을 쓰는 식
+      if (status !== '500' && !/\|\| *500\b/.test(status || '') && status !== 'status') return;
+      if (status === 'status' && !/status === 500 \? internalErrorMessage\(/.test(line)) { offenders.push(`${name}:${at + 1}`); return; }
+      if (status === 'status') return;
       if (routeOf(lines, at).includes('requireAdmin')) return;
       offenders.push(`${name}:${at + 1}`);
     });
@@ -52,8 +57,8 @@ describe('라우트 파일 — 일반 사용자의 500 응답에 잡은 오류�
     expect(offenders).toEqual([]);
   });
 
-  test('500 응답의 문구는 공용 함수가 만든다', () => {
-    expect(helperCalls).toBeGreaterThanOrEqual(81);
+  test('라우트 파일들이 공용 함수를 82번 이상 부른다 (바꾼 곳의 수)', () => {
+    expect(helperCalls).toBeGreaterThanOrEqual(82);
   });
 });
 
