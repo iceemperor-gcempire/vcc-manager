@@ -161,7 +161,7 @@ describe('저장하는 파일의 이름 · 확장자', () => {
   });
 
   // 모델 서버가 알려 준 파일 이름 — 이름으로도 확장자로도 쓰이지 않는다
-  // 마지막 점 뒤에 경로 구분자가 든 이름도 넣는다 — 그 부분을 확장자로 쓰면 저장 폴더 밖(이 테스트의 폴더 바로 아래)에 쓰게 되는 이름이다
+  // 경로 구분자 · 여러 점 · 제어 문자가 든 이름을 넣는다 — 이름의 어느 부분도 저장 경로에 쓰이지 않는 것을 본다
   const HOSTILE_NAMES = ['x.html', 'x.svg', 'x.PNG.exe', 'a./../../escaped.sh', 'a.png/../../../escaped.png', 'x.a/../../../escaped', '..\\..\\escaped.png', '/etc/escaped.png', 'x.png\u0000.html', '.htaccess', 'x'];
 
   test.each(HOSTILE_NAMES)('형식을 모르는 결과물의 파일 이름이 %p → 저장하지 않는다. 어디에도 파일이 생기지 않는다', async (filename) => {
@@ -170,7 +170,7 @@ describe('저장하는 파일의 이름 · 확장자', () => {
     }
     expect(savedDocs).toEqual([]);
     expect(filesUnder(root)).toEqual([]);
-    // 저장 폴더 밖(이 테스트의 폴더와 그 위)에 그 이름의 파일이 생기지 않았다 — 임시 폴더는 다른 테스트와 함께 쓰므로 이름으로 본다
+    // 이 테스트의 폴더와 그 위에 그 이름의 파일이 없다 — 임시 폴더는 다른 테스트와 함께 쓰므로 이름으로 본다
     for (const base of [root, path.dirname(root)]) {
       for (const escaped of ['escaped.sh', 'escaped.png', 'escaped']) expect(fs.existsSync(path.join(base, escaped))).toBe(false);
     }
