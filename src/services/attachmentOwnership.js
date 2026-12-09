@@ -313,6 +313,28 @@ class AttachmentRefusedError extends Error {
   }
 }
 
+/**
+ * 입력에 적힌 첨부를 읽지 못해 작업을 실패로 끝낸다 (#1427) — 워커가 파일을 읽는 자리에서 던진다.
+ * 읽지 못한 까닭(문서가 없다 · 허용된 소유자의 것이 아니다 · 파일이 없다 · 읽다가 실패했다)은 문구에 싣지 않는다 — 서버 로그에만 남는다.
+ * 문구에 적는 것은 어느 입력 항목인지(판의 칸 이름)뿐이다. 식별자는 적지 않는다
+ */
+class AttachmentUnreadableError extends Error {
+  constructor(label) {
+    super(`첨부한 파일을 읽지 못했습니다: ${label}. 파일이 지워졌거나 이 작업에서 쓸 수 없는 파일입니다. 다시 첨부해 주세요`);
+    this.name = 'AttachmentUnreadableError';
+    this.code = 'ATTACHMENT_UNREADABLE';
+  }
+}
+
+/** 읽은 첨부를 모델 서버에 올리지 못해 작업을 실패로 끝낸다 (#1427). 올리다 난 오류의 문구는 싣지 않는다 — 서버 로그에만 남는다 */
+class AttachmentUploadError extends Error {
+  constructor(label) {
+    super(`첨부한 파일을 모델 서버에 올리지 못했습니다: ${label}. 잠시 뒤 다시 시도해 주세요`);
+    this.name = 'AttachmentUploadError';
+    this.code = 'ATTACHMENT_UPLOAD_FAILED';
+  }
+}
+
 module.exports = {
   ANY_OWNER,
   attachmentIdOf,
@@ -331,4 +353,6 @@ module.exports = {
   releaseReferenceImages,
   describeUnusableAttachments,
   AttachmentRefusedError,
+  AttachmentUnreadableError,
+  AttachmentUploadError,
 };

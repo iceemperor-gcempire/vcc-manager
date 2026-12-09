@@ -22,7 +22,7 @@ const { jobValuesOf, plain, isBlank } = require('./jobFieldValues');
 const { resolveJobConnection, specServerId } = require('./jobConnection');
 const { writeRunSpec, storedInputOf, storedSpecOf } = require('./jobRun');
 const {
-  ANY_OWNER, attachmentIdsOf, loadAttachmentDoc, carriesRetiredReferenceInput, RetiredInputError,
+  ANY_OWNER, attachmentIdsOf, loadAttachmentDoc, carriesRetiredReferenceInput, RetiredInputError, AttachmentUnreadableError, AttachmentUploadError,
   findUnusableAttachments, findStoredAttachmentMismatch, resolveAttachmentOwners, AttachmentRefusedError,
 } = require('./attachmentOwnership');
 const { jsonErrorPlace } = require('../utils/outsideText');
@@ -638,38 +638,40 @@ const buildGeminiPrompt = (inputData, workboard) => {
   return segments.filter(Boolean).join('\n\n');
 };
 
-// 첨부 문서는 attachmentOwnership 의 loadAttachmentDoc 으로만 찾는다 (#1422) — 허용된 소유자의 미디어일 때만 문서가 나온다.
-// 값에서 id 를 꺼내는 것도 그쪽 함수로만 한다 — 여기서 따로 꺼내면 확인한 것과 읽는 것이 어긋난다
-const loadImageInput = async (imageId, owners) => {
-  if (!imageId) return null;
-
-  const imageDoc = await loadAttachmentDoc('image', imageId, owners);
-  if (!imageDoc?.path || !fs.existsSync(imageDoc.path)) {
-    return null;
+// 입력에 적힌 첨부 하나를 읽는다 — 워커가 첨부 파일을 읽는 곳은 이 함수 하나다 (#1427).
+// 읽어 내지 못하면 던진다: 첨부를 빼고 진행하지 않는다 (작업이 그 사유로 실패한다).
+// 문서는 attachmentOwnership 의 loadAttachmentDoc 으로만 찾는다 (#1422) — 허용된 소유자의 미디어일 때만 문서가 나온다.
+// 값에서 id 를 꺼내는 것도 그쪽 함수로만 한다 — 여기서 따로 꺼내면 확인한 것과 읽는 것이 어긋난다.
+// 읽지 못한 까닭은 로그에만 남긴다. 작업의 사유에는 어느 칸인지만 적힌다 (AttachmentUnreadableError)
+const readAttachment = async (type, id, owners, field) => {
+  const doc = await loadAttachmentDoc(type, id, owners);
+  let buffer = null;
+  let reason = null;
+  if (!doc) reason = '쓸 수 있는 문서가 없다';
+  else {
+    try {
+      buffer = await fs.promises.readFile(doc.path);
+    } catch (error) {
+      reason = `파일을 읽지 못했다 (${errorMessage(error)})`;   // 파일이 없다 · 경로가 없다 · 읽다가 실패했다
+    }
   }
-
-  const buffer = await fs.promises.readFile(imageDoc.path);
-  return {
-    buffer,
-    mimeType: imageDoc.mimeType,
-    filename: imageDoc.filename || path.basename(imageDoc.path)
-  };
+  if (reason) {
+    console.warn(`⚠️ 입력에 적힌 첨부를 읽지 못했다 — ${logFields({ field: field.name, type, reason })}`);
+    throw new AttachmentUnreadableError(field.label || field.name);
+  }
+  return { doc, buffer };
 };
 
+// 모델에 보낼 이미지는 작업판의 이미지 칸에서만 읽는다. 칸에 적힌 이미지는 모두 읽는다 — 하나라도 읽지 못하면 던진다
 const loadImageInputs = async (additionalInputFields, inputData, owners) => {
   const loadedImages = [];
-
-  // 모델에 보낼 이미지는 작업판의 이미지 칸에서만 읽는다
   const imageFields = (additionalInputFields || []).filter((field) => field.type === 'image');
   for (const field of imageFields) {
     for (const imageId of attachmentIdsOf(inputData, field)) {
-      const loaded = await loadImageInput(imageId, owners);
-      if (loaded) {
-        loadedImages.push(loaded);
-      }
+      const { doc, buffer } = await readAttachment('image', imageId, owners, field);
+      loadedImages.push({ buffer, mimeType: doc.mimeType, filename: doc.filename || path.basename(doc.path) });
     }
   }
-
   return loadedImages;
 };
 
@@ -701,6 +703,24 @@ const uploadBlankWhitePngToComfyUI = async (serverUrl, cache) => {
   const uploadResult = await comfyUIService.uploadImage(serverUrl, buffer, filename);
   cache.blankFilename = uploadResult.name;
   return uploadResult.name;
+};
+
+// 입력에 적힌 첨부 하나를 읽어 ComfyUI 에 올리고, 올라간 파일 이름을 돌려준다 (#1427) — 이미지 · 영상 · 오디오가 같은 길이다.
+// 읽지 못하면 readAttachment 가 던지고, 올리지 못하면 여기서 던진다. 올리다 난 오류의 문구는 로그에만 남긴다
+const UPLOAD_MIME_FALLBACK = { video: 'video/mp4', audio: 'audio/mpeg' };
+const uploadAttachmentToComfyUI = async (serverUrl, type, id, owners, field) => {
+  const { doc, buffer } = await readAttachment(type, id, owners, field);
+  const filename = `vcc_${field.name}_${Date.now()}_${path.basename(doc.path)}`;
+  try {
+    const uploaded = type === 'image'
+      ? await comfyUIService.uploadImage(serverUrl, buffer, filename)
+      : await comfyUIService.uploadImage(serverUrl, buffer, filename, doc.mimeType || UPLOAD_MIME_FALLBACK[type]);
+    console.log(`✅ Uploaded ${val(type)} for field "${val(field.name)}": ${val(uploaded.name)}`);
+    return uploaded.name;
+  } catch (error) {
+    console.error(`❌ 첨부를 모델 서버에 올리지 못했다 — ${logFields({ field: field.name, type })} ${errorMessage(error)}`);
+    throw new AttachmentUploadError(field.label || field.name);
+  }
 };
 
 // 이미지 타입 필드들을 ComfyUI에 업로드하고 파일명 맵 반환
@@ -741,37 +761,8 @@ const uploadImageFieldsToComfyUI = async (serverUrl, additionalInputFields, inpu
       continue;
     }
 
-    try {
-      console.log(`🔍 Looking up image for field "${val(fieldName)}": ${val(imageId)}`);
-
-      // 이미지 정보 조회 (업로드본 또는 생성물) — 허용된 소유자의 것일 때만 나온다
-      const imageDoc = await loadAttachmentDoc('image', imageId, owners);
-
-      if (!imageDoc) {
-        console.warn(`⚠️ Image not found for field "${val(fieldName)}": ${val(imageId)}`);
-        continue;
-      }
-
-      // 이미지 파일 읽기
-      const imagePath = imageDoc.path;
-      if (!fs.existsSync(imagePath)) {
-        console.warn(`⚠️ Image file not found: ${val(imagePath)}`);
-        continue;
-      }
-
-      const imageBuffer = await fs.promises.readFile(imagePath);
-      const filename = `vcc_${fieldName}_${Date.now()}_${path.basename(imagePath)}`;
-
-      // ComfyUI에 업로드
-      const uploadResult = await comfyUIService.uploadImage(serverUrl, imageBuffer, filename);
-
-      // 업로드된 파일명 저장
-      uploadedImageMap[fieldName] = uploadResult.name;
-      console.log(`✅ Uploaded image for field "${val(fieldName)}": ${val(uploadResult.name)}`);
-
-    } catch (error) {
-      console.error(`❌ Failed to upload image for field "${val(fieldName)}": ${errorMessage(error)}`);
-    }
+    // 칸에 이미지가 적혀 있다 — 읽어 올리지 못하면 던진다 (#1427)
+    uploadedImageMap[fieldName] = await uploadAttachmentToComfyUI(serverUrl, 'image', imageId, owners, field);
   }
 
   return uploadedImageMap;
@@ -793,28 +784,7 @@ const uploadVideoFieldsToComfyUI = async (serverUrl, additionalInputFields, inpu
       continue;
     }
 
-    try {
-      const videoDoc = await loadAttachmentDoc('video', videoId, owners);
-      if (!videoDoc?.path || !fs.existsSync(videoDoc.path)) {
-        console.warn(`⚠️ Video not found for field "${val(fieldName)}": ${val(videoId)}`);
-        continue;
-      }
-
-      const videoBuffer = await fs.promises.readFile(videoDoc.path);
-      const filename = `vcc_${fieldName}_${Date.now()}_${path.basename(videoDoc.path)}`;
-
-      const uploadResult = await comfyUIService.uploadImage(
-        serverUrl,
-        videoBuffer,
-        filename,
-        videoDoc.mimeType || 'video/mp4'
-      );
-
-      uploadedVideoMap[fieldName] = uploadResult.name;
-      console.log(`✅ Uploaded video for field "${val(fieldName)}": ${val(uploadResult.name)}`);
-    } catch (error) {
-      console.error(`❌ Failed to upload video for field "${val(fieldName)}": ${errorMessage(error)}`);
-    }
+    uploadedVideoMap[fieldName] = await uploadAttachmentToComfyUI(serverUrl, 'video', videoId, owners, field);
   }
 
   return uploadedVideoMap;
@@ -838,28 +808,7 @@ const uploadAudioFieldsToComfyUI = async (serverUrl, additionalInputFields, inpu
       continue;
     }
 
-    try {
-      const audioDoc = await loadAttachmentDoc('audio', audioId, owners);
-      if (!audioDoc?.path || !fs.existsSync(audioDoc.path)) {
-        console.warn(`⚠️ Audio not found for field "${val(fieldName)}": ${val(audioId)}`);
-        continue;
-      }
-
-      const audioBuffer = await fs.promises.readFile(audioDoc.path);
-      const filename = `vcc_${fieldName}_${Date.now()}_${path.basename(audioDoc.path)}`;
-
-      const uploadResult = await comfyUIService.uploadImage(
-        serverUrl,
-        audioBuffer,
-        filename,
-        audioDoc.mimeType || 'audio/mpeg'
-      );
-
-      uploadedAudioMap[fieldName] = uploadResult.name;
-      console.log(`✅ Uploaded audio for field "${val(fieldName)}": ${val(uploadResult.name)}`);
-    } catch (error) {
-      console.error(`❌ Failed to upload audio for field "${val(fieldName)}": ${errorMessage(error)}`);
-    }
+    uploadedAudioMap[fieldName] = await uploadAttachmentToComfyUI(serverUrl, 'audio', audioId, owners, field);
   }
 
   return uploadedAudioMap;

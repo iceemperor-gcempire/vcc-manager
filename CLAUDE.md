@@ -285,6 +285,7 @@ pnpm --dir frontend test     # 하위 프로젝트
 - 허용 소유자(`attachmentOwnerIds`)는 서버가 정해 넘긴다: 생성은 요청자 한 사람, 재시도는 누가 누르든 작업 주인 한 사람, 파이프라인은 실행자 + 프로젝트 주인, 작업 절차는 실행자.
 - **대기열 항목의 데이터는 작업의 식별자 하나다** (`src/services/jobRun.js`). 워커는 실행할 것을 대기열 항목이 아니라 작업 문서에서 읽는다: 입력(`inputData`)과, 넣을 때 적어 둔 판의 사본 — 워크플로 본문(`workflowData`)과 실행 명세(`runSpec`: 입력 칸 정의 · 출력 종류 · 서버의 식별자 · 허용 소유자를 적은 JSON 글).
 - **작업 입력 최상위의 참조 이미지(`inputData.referenceImages`)는 v5 에서 없앴다.** 받는 값은 셋이다 — 칸이 없다 · `null` · 빈 목록.
+- **워커가 첨부 파일을 읽는 자리는 `readAttachment` 하나다** (#1427). 입력에 적힌 첨부를 읽지 못하면 던지고 작업이 그 사유로 실패한다 — 첨부를 빼고 진행하지 않는다. 비어 있는 칸은 전과 같다.
 - 응답을 만들 때 **입력에 적힌 첨부 id 로 미디어 문서를 붙이지 않는다** (`populate('inputData.…')`).
 - 그 밖(조회는 하나 · 값은 하나 · 대기열 입구의 견줌 · 명세를 적고 읽는 자리 · 없앤 입력의 판정을 지나는 자리 · 옛 값이 저장된 작업과 화면의 처리)은 `docs/CODE_INVARIANTS.md` 9절에 있다. **이 구조에 닿는 코드를 고치기 전에 그 절을 읽는다.** 검사: `attachmentRefsGuard.test.js` · `queueAttachmentOwners.test.js` · `jobRun.test.js` · `attachmentReferenceCast.test.js` · `retiredReferenceInput.test.js`
 
