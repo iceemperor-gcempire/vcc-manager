@@ -2,8 +2,9 @@
 import json, secrets, os, sys
 d = os.environ['CANARY_WORK']
 def tag(n): return 'CNRY' + n + secrets.token_hex(12)
+# JWT 표식은 32자 이상이어야 한다 — 서버가 그보다 짧은 JWT 키로는 켜지지 않는다 (#1409)
 m = {
- 'JWT_SECRET': tag('JWT'), 'MONGO_ROOT_PASSWORD': tag('MDB'), 'REDIS_PASSWORD': tag('RDS'),
+ 'JWT_SECRET': tag('JWT') + secrets.token_hex(8), 'MONGO_ROOT_PASSWORD': tag('MDB'), 'REDIS_PASSWORD': tag('RDS'),
  'SMTP_PASSWORD': tag('SMTP'), 'GOOGLE_CLIENT_SECRET': tag('GOOG'),
  'BACKUP_ENCRYPTION_KEY': secrets.token_hex(32), 'CONFIG_ENCRYPTION_KEY': secrets.token_hex(32),
  'ADMIN_PASSWORD': tag('PwA') + 'a1!', 'USER_PASSWORD': tag('PwU') + 'a1!',
