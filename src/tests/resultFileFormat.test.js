@@ -276,12 +276,13 @@ describe('워커 — 결과물을 하나도 저장하지 못한 작업은 실패
     ImageGenerationJob.findById.mockImplementation(realFindById);
     if (outcome.error) await mockQueue.handlers.failed(job, outcome.error);
     errors.mockRestore();
-    return { ...outcome, stored: ImageGenerationJob.storedRow(jobId) };
+    return { ...outcome, stored: ImageGenerationJob.storedRow(jobId), failedReads: failures - left };
   };
 
   test('저장 전에 작업의 상태를 세 번 읽지 못하면 결과물을 저장하지 않고 실패로 끝난다 (#1460)', async () => {
-    const { error, stored } = await runWithStateReads(3);
+    const { error, stored, failedReads } = await runWithStateReads(5);
     expect(error?.name).toBe('JobStateUnreadableError');
+    expect(failedReads).toBe(3);   // 다섯 번까지 실패하게 해 뒀지만 세 번만 읽는다
     expect(stored.status).toBe('failed');
     expect(stored.error).toEqual({ message: '작업의 상태를 확인하지 못해 결과를 저장하지 않았습니다. 다시 시도해 주세요', code: 'JOB_STATE_UNREADABLE' });
     expect(GeneratedImage.prototype.save).not.toHaveBeenCalled();
@@ -289,9 +290,11 @@ describe('워커 — 결과물을 하나도 저장하지 못한 작업은 실패
   });
 
   test('상태 읽기가 한 번 실패한 뒤 읽히면 결과물을 저장한다 (#1460)', async () => {
-    const { error, result } = await runWithStateReads(1);
+    const { error, result, failedReads } = await runWithStateReads(1);
     expect(error).toBeUndefined();
+    expect(failedReads).toBe(1);
     expect(result.images).toHaveLength(1);
+    expect(filesUnder(root)).toHaveLength(1);
   });
 
   test('하나라도 저장했으면 끝까지 간다', async () => {

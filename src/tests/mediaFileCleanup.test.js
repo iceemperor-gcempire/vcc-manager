@@ -129,6 +129,7 @@ describe('deleteMediaFilesFor (#806)', () => {
 
     expect(res.deleted).toBe(1);
     expect(res.absent).toBe(1);
+    expect(res.failed).toBe(0);
     spies.forEach((s) => s.mockRestore());
   });
 
@@ -152,7 +153,7 @@ describe('deleteMediaFilesFor (#806)', () => {
   test('모두 지웠으면 지우지 못한 것은 0 이고, 로그에도 0 으로 적힌다', async () => {
     const spies = stubFinds({ GeneratedImage: [{ path: '/up/generated/a.png' }] });
     const res = await deleteMediaFilesFor({ userId: 'u1' });
-    expect(res.failed).toBe(0);
+    expect({ deleted: res.deleted, absent: res.absent, failed: res.failed }).toEqual({ deleted: 1, absent: 0, failed: 0 });
     expect(console.log.mock.calls.map(([line]) => line).join('\n')).toContain('지우지 못함 0건');
     spies.forEach((s) => s.mockRestore());
   });

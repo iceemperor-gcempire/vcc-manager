@@ -58,10 +58,15 @@ describe('jobStopReason', () => {
   test('세 번 모두 읽지 못하면 던진다 — 계속하라고 답하지 않는다', async () => {
     jest.useFakeTimers();
     ImageGenerationJob.findById.mockReturnValue(fails());
-    const outcome = jobStopReason('j1').then((value) => ({ value }), (error) => ({ error }));
-    await jest.advanceTimersByTimeAsync(READ_RETRY_WAIT_MS * READ_ATTEMPTS);
+    let settled = false;
+    const outcome = jobStopReason('j1').then((value) => ({ value }), (error) => ({ error })).finally(() => { settled = true; });
+    // 기다리는 것은 읽기 사이의 두 번뿐이다 — 마지막 실패 뒤에는 기다리지 않고 던진다
+    await jest.advanceTimersByTimeAsync(READ_RETRY_WAIT_MS * (READ_ATTEMPTS - 1));
+    expect(settled).toBe(true);
     const { value, error } = await outcome;
     expect(value).toBeUndefined();
+    // 읽지 못할 때마다 로그 한 줄
+    expect(console.error).toHaveBeenCalledTimes(READ_ATTEMPTS);
     expect(error).toBeInstanceOf(JobStateUnreadableError);
     expect(error).toMatchObject({ code: 'JOB_STATE_UNREADABLE', message: '작업의 상태를 확인하지 못해 결과를 저장하지 않았습니다. 다시 시도해 주세요' });
     expect(ImageGenerationJob.findById).toHaveBeenCalledTimes(3);

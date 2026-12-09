@@ -211,3 +211,20 @@ describe('계정 삭제 전에 진행 중인 작업을 멈춘다 (#1316)', () =>
     restore();
   });
 });
+
+describe('계정 삭제 라우트 둘이 지우지 못한 파일의 수를 응답에 싣는다 (#1460, 소스 검사)', () => {
+  const fs = require('fs');
+  const path = require('path');
+  const source = (name) => fs.readFileSync(path.join(__dirname, '..', 'routes', name), 'utf8');
+
+  test.each([
+    ['본인 탈퇴 (routes/users.js)', 'users.js', "const { filesNotDeleted } = await deleteUserAndContent(req.user._id);", "res.json({ message: 'Account deleted successfully', filesNotDeleted });"],
+    ['관리자의 사용자 삭제 (routes/admin.js)', 'admin.js', "const { filesNotDeleted } = await deleteUserAndContent(userId);", "res.json({ message: 'User deleted successfully', filesNotDeleted });"],
+  ])('%s', (_name, file, call, response) => {
+    const text = source(file);
+    expect(text.split(call)).toHaveLength(2);
+    expect(text.split(response)).toHaveLength(2);
+    expect(text.match(/deleteUserAndContent\(/g)).toHaveLength(1);
+  });
+});
+
