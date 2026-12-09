@@ -4,6 +4,9 @@
  * 읽을 파일은 **그 파일의 확장자에 해당하는 형식 하나로만** 읽고, 읽는 프로토콜은 파일 하나다.
  * 저장된 영상 · 오디오의 확장자는 서버가 표에서 골라 붙인다 (올린 파일: videoUpload · audioUpload 의 표, 결과물: resultFormats).
  * 아래 표에 없는 확장자의 파일은 읽지 않는다.
+ *
+ * 형식은 ffmpeg 가 내용으로 알아낸 것이 표의 형식과 같을 때만 읽는다 (`-format_whitelist`). 형식을 강제하는 `-f` 는 쓰지 않는다 —
+ * 내용이 그 형식이 아닌 파일도 읽힌다 (컨테이너에서 쟀다: 글 파일을 `-f flac` 으로 열면 스트림이 나온다).
  */
 const { execFile } = require('child_process');
 const path = require('path');
@@ -22,6 +25,10 @@ const READ_FORMAT_OF_EXTENSION = Object.freeze({
   ogg: 'ogg',
   opus: 'ogg',
   aac: 'aac',
+  // ComfyUI 의 움직이는 결과물 — 영상으로 저장된다 (comfyUIService 의 animated)
+  gif: 'gif',
+  apng: 'apng',
+  webp: 'webp_pipe',
 });
 
 /** 그 파일을 읽을 형식. 표에 없는 확장자면 null */
@@ -37,9 +44,10 @@ function inputArgs(filePath) {
   return ['-protocol_whitelist', 'file', '-format_whitelist', format, '-i', String(filePath)];
 }
 
+// 제한 시간이 지나면 바로 끝낸다 (SIGKILL) — 끝나지 않는 명령을 기다리며 요청이 멈추지 않는다
 const run = (tool, args, timeout) =>
   new Promise((resolve, reject) => {
-    execFile(tool, args, { timeout }, (error, stdout, stderr) => {
+    execFile(tool, args, { timeout, killSignal: 'SIGKILL' }, (error, stdout, stderr) => {
       if (error) {
         error.stderrTail = String(stderr || '').slice(-200);
         return reject(error);
@@ -74,4 +82,7 @@ async function convert(inputPath, outPath, { beforeInput = [], output = [], time
   await run('ffmpeg', ['-y', ...beforeInput, ...inputArgs(inputPath), ...output, String(outPath)], timeout);
 }
 
-module.exports = { READ_FORMAT_OF_EXTENSION, readFormatOf, inputArgs, probe, convert };
+/** 명령이 파일을 다 읽어 보지 못하고 끝났는가 — 실행하지 못했거나(명령이 없다) 제한 시간에 걸려 끝냈다. 파일의 내용 탓이 아니다 */
+const commandDidNotFinish = (error) => error?.code === 'ENOENT' || error?.killed === true;
+
+module.exports = { READ_FORMAT_OF_EXTENSION, readFormatOf, inputArgs, probe, convert, commandDidNotFinish };

@@ -3,7 +3,7 @@ const path = require('path');
 const fs = require('fs');
 const { v4: uuidv4 } = require('uuid');
 const { generateVideoThumbnail } = require('./videoThumbnail');
-const { probe, convert } = require('./ffmpegRun');
+const { probe, convert, commandDidNotFinish } = require('./ffmpegRun');
 const { errorMessage, val } = require('./logError');
 
 // 참조 비디오 업로드 (#753).
@@ -21,7 +21,7 @@ const VIDEO_EXT_BY_MIME = {
   'video/x-matroska': '.mkv'
 };
 // 이미지와 같은 상한을 쓴다 (#813) — MAX_FILE_SIZE 단일 설정
-const { MAX_FILE_SIZE: MAX_VIDEO_SIZE, UploadUnreadableError } = require('./fileUpload');
+const { MAX_FILE_SIZE: MAX_VIDEO_SIZE, UploadUnreadableError, uploadCheckUnavailable, deleteFile } = require('./fileUpload');
 
 // 이미지와 같은 reference/ 서브디렉토리 사용 — files.js allowlist·백업/무결성 스캔 재사용
 const REFERENCE_SUBDIR = 'reference';
@@ -115,6 +115,7 @@ const readUploadedVideo = async (filePath) => {
     read = await probe(filePath, VIDEO_ENTRIES);
   } catch (error) {
     console.warn(`⚠️ 올린 영상을 읽지 못했다: ${errorMessage(error)}`);
+    if (commandDidNotFinish(error)) throw uploadCheckUnavailable();
     throw new UploadUnreadableError('영상 파일의 내용을 읽지 못했습니다. 손상된 파일이거나, 내용이 파일의 형식과 다릅니다.');
   }
   if (!read.streams.some((s) => s.codec_type === 'video')) {
@@ -181,7 +182,7 @@ const processUploadedVideo = async (received) => {
       files.push(thumbPath);
     } catch (err) {
       // 썸네일은 없어도 된다 — 만들다 만 파일만 지우고 계속한다
-      await fs.promises.unlink(thumbPath).catch(() => {});
+      await deleteFile(thumbPath);
       console.warn(`⚠️ Video thumbnail generation failed: ${errorMessage(err)}`);
     }
 
@@ -199,7 +200,7 @@ const processUploadedVideo = async (received) => {
       files
     };
   } catch (error) {
-    for (const filePath of written) await fs.promises.unlink(filePath).catch(() => {});
+    for (const filePath of written) await deleteFile(filePath);
     throw error;
   }
 };

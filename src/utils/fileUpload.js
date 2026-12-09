@@ -13,13 +13,25 @@ const MAX_FILE_SIZE = parseInt(process.env.MAX_FILE_SIZE) || 30 * 1024 * 1024; /
 
 /** 올린 파일의 내용을 그 종류로 읽지 못했다 (#1460) — 400 으로 답하고, 파일도 문서도 남기지 않는다 */
 class UploadUnreadableError extends Error {
-  constructor(message) {
+  constructor(message, code = 'UPLOAD_UNREADABLE') {
     super(message);
     this.name = 'UploadUnreadableError';
     this.status = 400;
-    this.code = 'UPLOAD_UNREADABLE';
+    this.code = code;
   }
 }
+// 서버가 확인을 끝내지 못했다 (확인하는 명령이 제한 시간에 걸렸다 등) — 파일의 내용 탓이 아니다
+const uploadCheckUnavailable = () => new UploadUnreadableError('서버가 파일을 확인하지 못했습니다. 잠시 뒤 다시 올려 주세요.', 'UPLOAD_CHECK_UNAVAILABLE');
+
+// 올린 이미지로 받는 형식 — 파일 머리의 서명으로 본다 (#1460). 이 셋이 아닌 내용은 이미지 처리기에 넘기지 않는다
+const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+const uploadedImageKind = (buffer) => {
+  if (!Buffer.isBuffer(buffer)) return null;
+  if (buffer.length >= 3 && buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff) return 'jpeg';
+  if (buffer.length >= 8 && buffer.subarray(0, 8).equals(PNG_SIGNATURE)) return 'png';
+  if (buffer.length >= 12 && buffer.toString('latin1', 0, 4) === 'RIFF' && buffer.toString('latin1', 8, 12) === 'WEBP') return 'webp';
+  return null;
+};
 
 const storage = multer.memoryStorage();
 
@@ -42,6 +54,10 @@ const upload = multer({
 });
 
 const processAndSaveImage = async (buffer, originalName, userId, subfolder = 'reference') => {
+  if (!uploadedImageKind(buffer)) {
+    throw new UploadUnreadableError('이미지 파일의 내용을 읽지 못했습니다. JPEG·PNG·WebP 파일만 올릴 수 있습니다.');
+  }
+
   const uploadDir = path.join(process.env.UPLOAD_PATH || './uploads', subfolder);
   
   if (!fs.existsSync(uploadDir)) {
@@ -69,9 +85,15 @@ const processAndSaveImage = async (buffer, originalName, userId, subfolder = 're
     .png({ quality: 90 })
     .toBuffer();
   
-  await fs.promises.writeFile(filepath, outputBuffer);
-  
   const processedMetadata = await sharp(outputBuffer).metadata();
+
+  // 파일은 맨 끝에 쓴다 — 쓰다가 실패하면 쓰다 만 파일을 지우고 던진다
+  try {
+    await fs.promises.writeFile(filepath, outputBuffer);
+  } catch (error) {
+    await deleteFile(filepath);
+    throw error;
+  }
   
   return {
     filename,
@@ -176,6 +198,8 @@ const createThumbnail = async (inputPath, outputPath, size = 256) => {
 module.exports = {
   upload,
   UploadUnreadableError,
+  uploadCheckUnavailable,
+  uploadedImageKind,
   fileFilter: fileFilter,   // 테스트용 (#842)
   processAndSaveImage,
   deleteFile,

@@ -2,7 +2,7 @@ const multer = require('multer');
 const path = require('path');
 const fs = require('fs');
 const { v4: uuidv4 } = require('uuid');
-const { probe } = require('./ffmpegRun');
+const { probe, commandDidNotFinish } = require('./ffmpegRun');
 const { errorMessage } = require('./logError');
 
 // 참조 오디오 업로드 (#772) — videoUpload.js 와 같은 구조.
@@ -32,7 +32,7 @@ const AUDIO_EXT_BY_MIME = {
 };
 
 // 이미지·비디오와 같은 상한을 쓴다 (#813) — MAX_FILE_SIZE 단일 설정
-const { MAX_FILE_SIZE: MAX_AUDIO_SIZE, UploadUnreadableError } = require('./fileUpload');
+const { MAX_FILE_SIZE: MAX_AUDIO_SIZE, UploadUnreadableError, uploadCheckUnavailable, deleteFile } = require('./fileUpload');
 
 // 이미지·비디오와 같은 reference/ 서브디렉토리 — files.js allowlist·백업/무결성 스캔 재사용
 const REFERENCE_SUBDIR = 'reference';
@@ -118,6 +118,7 @@ const processUploadedAudio = async (file) => {
       read = await readAudio(file.path);
     } catch (error) {
       console.warn(`⚠️ 올린 오디오를 읽지 못했다: ${errorMessage(error)}`);
+      if (commandDidNotFinish(error)) throw uploadCheckUnavailable();
       throw new UploadUnreadableError('오디오 파일의 내용을 읽지 못했습니다. 손상된 파일이거나, 내용이 파일의 형식과 다릅니다.');
     }
     if (read.streams.length === 0) {
@@ -137,7 +138,7 @@ const processUploadedAudio = async (file) => {
       files: [file.path]
     };
   } catch (error) {
-    await fs.promises.unlink(file.path).catch(() => {});
+    await deleteFile(file.path);
     throw error;
   }
 };
