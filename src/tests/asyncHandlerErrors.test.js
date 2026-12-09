@@ -3,7 +3,7 @@
 // 이 파일이 지키는 것:
 //   1. 장치(`src/utils/asyncHandlerErrors.js`)를 건 Express 앱에서, 처리기가 돌려준 promise 의 거부는 오류 처리기의 응답이 된다
 //   2. `src/server.js` 는 첫 문장에서 그 장치를 건다
-//   3. 응답을 내보내기 시작한 뒤의 오류는 기록 한 줄로 남고, 다 보내지 못한 응답의 연결은 끊긴다
+//   3. 응답을 내보내기 시작한 뒤의 오류는 기록 한 번으로 남고, 다 보내지 못한 응답의 연결은 끊긴다
 //   4. 이 장치는 Express 4 의 내부 파일에 기댄다 — Express 의 큰 버전이 4 다
 const fs = require('fs');
 const path = require('path');
@@ -93,6 +93,39 @@ describe('처리기가 돌려준 promise 의 거부는 오류 처리기의 응�
     expect(deep.status).toBe(500);
   });
 
+  test('async 가 아닌 함수가 돌려준 promise 의 거부', async () => {
+    const app = appWith((a) => {
+      a.use((req, res, next) => (req.path === '/mw' ? Promise.reject(new Error('미들웨어가 돌려준 promise')) : next()));
+      a.get('/x', () => new Promise((resolve, reject) => { setImmediate(() => reject(new Error('처리기가 돌려준 promise'))); }));
+    });
+    for (const path of ['/mw', '/x']) {
+      const res = await request(app).get(path).timeout(DEADLINE);
+      expect(res.status).toBe(500);
+      expect(res.body).toEqual(INTERNAL);
+    }
+  });
+
+  test('promise 가 아니어도 then 이 있는 값의 거부', async () => {
+    const app = appWith((a) => a.get('/x', () => ({ then(resolve, reject) { reject(new Error('then 이 있는 값')); } })));
+    const res = await request(app).get('/x').timeout(DEADLINE);
+    expect(res.status).toBe(500);
+    expect(res.body).toEqual(INTERNAL);
+  });
+
+  test('next() 를 부른 뒤에 거부한 미들웨어: 뒤의 처리기가 보낸 응답은 그대로이고, 그 오류는 기록 한 번으로 남는다', async () => {
+    let late;
+    const app = appWith((a) => {
+      a.use((req, res, next) => { next(); late = new Promise((resolve) => setImmediate(resolve)); return late.then(() => { throw new Error('넘긴 뒤'); }); });
+      a.get('/x', (req, res) => res.json({ ok: true }));
+    });
+    const res = await request(app).get('/x').timeout(DEADLINE);
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ ok: true });
+    await late; await tick(); await tick();
+    expect(logged).toHaveLength(1);
+    expect(logged[0][0]).toMatch(/^Error: Error: 넘긴 뒤/);
+  });
+
   test('상태가 적힌 오류는 그 상태와 문구로 답한다', async () => {
     const app = appWith((a) => a.get('/x', async () => { throw Object.assign(new Error('이미 있다'), { status: 409 }); }));
     const res = await request(app).get('/x').timeout(DEADLINE);
@@ -130,7 +163,7 @@ describe('처리기가 돌려준 promise 의 거부는 오류 처리기의 응�
     expect(logged).toEqual([]);
   });
 
-  test('오류마다 기록은 한 줄이다', async () => {
+  test('오류마다 기록은 한 번이다 (console.error 한 번, 글 하나)', async () => {
     const app = appWith((a) => a.get('/x', async () => { throw new Error('한 번'); }));
     await request(app).get('/x').timeout(DEADLINE);
     expect(logged).toHaveLength(1);
@@ -154,7 +187,7 @@ describe('응답을 내보내기 시작한 뒤의 오류', () => {
     return app;
   }
 
-  test('응답을 다 보낸 뒤의 오류: 받은 응답은 그대로이고 기록은 한 줄이다', async () => {
+  test('응답을 다 보낸 뒤의 오류: 받은 응답은 그대로이고 기록은 한 번이다', async () => {
     const app = productionApp((a) => a.get('/x', async (req, res) => { res.json({ ok: true }); await tick(); throw new Error('보낸 뒤'); }));
     const res = await request(app).get('/x').timeout(DEADLINE);
     expect(res.status).toBe(200);
@@ -174,7 +207,7 @@ describe('응답을 내보내기 시작한 뒤의 오류', () => {
     expect(logged).toHaveLength(1);
   });
 
-  test('보내던 중의 오류: 연결이 끊기고(응답이 끝나지 않은 채 닫힌다) 기록은 한 줄이다', async () => {
+  test('보내던 중의 오류: 연결이 끊기고(응답이 끝나지 않은 채 닫힌다) 기록은 한 번이다', async () => {
     const app = productionApp((a) => a.get('/x', async (req, res) => {
       res.writeHead(200, { 'Content-Type': 'text/plain' });
       res.write('앞부분');

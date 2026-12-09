@@ -221,6 +221,22 @@ describe('GET /api/files/* - 파일 서빙 라우트', () => {
       expect(res.status).toBe(403);
       expect(res.body).toEqual({ success: false, message: 'Invalid signature' });
     });
+
+    // 만료 시각 칸의 형식
+    const WRONG_EXPIRES = [
+      ['객체로 읽히는 값', `expires[a]=1`],
+      ['같은 이름으로 두 번 보낸 값', `expires=${FAR}&expires=${FAR}`],
+      ['글 하나가 든 목록으로 읽히는 값', `expires[]=${FAR}`],
+      ['숫자가 아닌 글', 'expires=abc'],
+      ['지수로 적은 글', 'expires=1e12'],
+    ];
+    const expiresCases = ADDRESSES.flatMap(([where, address]) => WRONG_EXPIRES.map(([shape, query]) => [where, shape, address, query]));
+
+    test.each(expiresCases)('%s — 만료 시각이 %s: 403', async (_where, _shape, address, query) => {
+      const res = await request(app).get(`${address}?${query}&sig=${'a'.repeat(64)}`).timeout({ deadline: 2000 });
+      expect(res.status).toBe(403);
+      expect(res.body).toEqual({ success: false, message: 'Invalid signature' });
+    });
   });
 
   // ── SVG 보안 헤더 (#1132) ──
