@@ -67,6 +67,12 @@ async function submitGenerationRequest({ user, body }) {
   if (!workboardId) {
     throw new GenerationRequestError(400, 'Missing required fields: workboardId, prompt');
   }
+  // 프롬프트 · 부정 프롬프트는 글이다 (#1460) — 목록 · 객체 · 수로 온 값은 받지 않는다 (비워 보낸 것은 아래에서 따로 본다)
+  for (const [label, value] of [['프롬프트', rawPrompt], ['부정 프롬프트', negativePrompt]]) {
+    if (value !== undefined && value !== null && typeof value !== 'string') {
+      throw new GenerationRequestError(400, `${label}는 글이어야 합니다.`);
+    }
+  }
 
   // 실행할 수 있는 판인가 (#198 · #1431) — 있는가 · 접근 그룹 · 판의 활성 · 서버의 활성. 아래 검사들은 판정을 통과한 판만 읽는다.
   // 이 뒤로 판의 식별자는 요청이 보낸 값(workboardId)이 아니라 판정이 돌려준 문서의 것(wb._id)을 쓴다
