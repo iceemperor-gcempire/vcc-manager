@@ -10,10 +10,13 @@ const { generateSignedUrl } = require('../utils/signedUrl');
  * supertest로 HTTP 요청을 검증합니다.
  */
 
+// 서버(src/server.js)와 같은 순서로 건다: 비동기 처리기의 실패를 넘기는 장치 → 라우트 → 오류 처리기
 function createApp() {
+  require('../utils/asyncHandlerErrors').install();
   const app = express();
   const filesRoutes = require('../routes/files');
   app.use('/api/files', filesRoutes);
+  app.use(require('../middleware/errorHandler'));
   return app;
 }
 
@@ -191,6 +194,48 @@ describe('GET /api/files/* - 파일 서빙 라우트', () => {
       // 서명은 유효하지만 파일이 없으므로 404
       expect(res.status).toBe(404);
       expect(res.body.message).toBe('File not found');
+    });
+  });
+
+  // ── 받은 서명의 형식 (#1429) ──
+  // 서명 칸은 요청이 적어 보낸 값이다. 어떤 형식으로 와도 두 주소(미디어 · 백업) 모두 거절(403)로 답한다
+
+  describe('받은 서명의 형식', () => {
+    const FAR = String(Math.floor(Date.now() / 1000) + 3600);
+    const ADDRESSES = [
+      ['미디어 주소', '/api/files/generated/test.png'],
+      ['백업 주소', '/api/files/backup/0123456789abcdef01234567'],
+    ];
+    const WRONG_SHAPES = [
+      ['64자인데 16진수가 아닌 글', `sig=${'z'.repeat(64)}`],
+      ['같은 이름으로 64번 보낸 값', Array(64).fill('sig=a').join('&')],
+      ['같은 이름으로 두 번 보낸 값', `sig=${'a'.repeat(64)}&sig=${'a'.repeat(64)}`],
+      ['글 하나가 든 목록으로 읽히는 값', `sig[]=${'a'.repeat(64)}`],
+      ['length 칸을 가진 객체로 읽히는 값', 'sig[length]=64'],
+      ['형식이 맞고 값이 다른 서명', `sig=${'a'.repeat(64)}`],
+    ];
+    const cases = ADDRESSES.flatMap(([where, address]) => WRONG_SHAPES.map(([shape, query]) => [where, shape, address, query]));
+
+    test.each(cases)('%s — %s: 403', async (_where, _shape, address, query) => {
+      const res = await request(app).get(`${address}?expires=${FAR}&${query}`).timeout({ deadline: 2000 });
+      expect(res.status).toBe(403);
+      expect(res.body).toEqual({ success: false, message: 'Invalid signature' });
+    });
+
+    // 만료 시각 칸의 형식
+    const WRONG_EXPIRES = [
+      ['객체로 읽히는 값', `expires[a]=1`],
+      ['같은 이름으로 두 번 보낸 값', `expires=${FAR}&expires=${FAR}`],
+      ['글 하나가 든 목록으로 읽히는 값', `expires[]=${FAR}`],
+      ['숫자가 아닌 글', 'expires=abc'],
+      ['지수로 적은 글', 'expires=1e12'],
+    ];
+    const expiresCases = ADDRESSES.flatMap(([where, address]) => WRONG_EXPIRES.map(([shape, query]) => [where, shape, address, query]));
+
+    test.each(expiresCases)('%s — 만료 시각이 %s: 403', async (_where, _shape, address, query) => {
+      const res = await request(app).get(`${address}?${query}&sig=${'a'.repeat(64)}`).timeout({ deadline: 2000 });
+      expect(res.status).toBe(403);
+      expect(res.body).toEqual({ success: false, message: 'Invalid signature' });
     });
   });
 
