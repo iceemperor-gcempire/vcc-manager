@@ -28,6 +28,7 @@ const {
 const { jsonErrorPlace } = require('../utils/outsideText');
 const { describeConnectionTarget, parseRedisUrl } = require('../utils/connectionTarget');
 const { errorMessage, logError, logFields, val } = require('../utils/logError');
+const { resultExtension } = require('../utils/resultFormats');
 const { usableTagIdsForUserId } = require('./tagAccess');
 const { loadWorkboardForQueue, loadWorkboardForOwner, describeBlock } = require('./workboardUse');
 const { RecheckBlockedError } = require('./recheckOnUse');
@@ -579,6 +580,9 @@ const processImageGeneration = async (job) => {
       console.log(`✅ Saved ${val(savedAudios.length)} audios successfully`);
     }
     
+    // 결과물을 하나도 저장하지 못했으면 끝난 것으로 적지 않는다 (#1460) — 결과물 없는 "완료"가 되지 않게
+    if (savedImages.length + savedVideos.length + savedAudios.length === 0) throw new ResultNotSavedError();
+
     job.progress(100);
 
     // handler 가 추가 제공한 정보 (usage / costEstimate 등) 보존 (#364)
@@ -1104,34 +1108,14 @@ const fallbackStringReplacement = (workflowTemplate, replacements) => {
   }
 };
 
-const getExtensionFromMimeType = (mimeType) => {
-  const mimeToExt = {
-    'image/png': 'png',
-    'image/jpeg': 'jpg',
-    'image/webp': 'webp',
-    'image/gif': 'gif',
-    'image/svg+xml': 'svg', // GPT Image 2.6 SVG 출력 (#1132)
-    'image/bmp': 'bmp',
-    'image/tiff': 'tiff',
-    'image/apng': 'apng',
-    'video/mp4': 'mp4',
-    'video/webm': 'webm',
-    'video/quicktime': 'mov',
-    'video/x-msvideo': 'avi',
-    'video/x-matroska': 'mkv',
-    // 오디오 (#805) — SaveAudioAdvanced 는 flac / mp3 / opus 를 낸다
-    'audio/flac': 'flac',
-    'audio/wav': 'wav',
-    'audio/mpeg': 'mp3',
-    'audio/ogg': 'ogg',
-    'audio/opus': 'opus',
-    'audio/mp4': 'm4a',
-    'audio/aac': 'aac'
-  };
-  // 모르는 MIME 은 null 을 돌려준다 — 호출부가 원본 파일명 확장자로 넘어갈 수 있도록.
-  // 예전에는 'bin' 을 돌려줬는데, truthy 라서 호출부의 `||` 폴백이 죽어 있었다 (#805 에서 발견).
-  return mimeToExt[mimeType] || null;
-};
+/** 생성은 끝났는데 결과물을 하나도 저장하지 못했다 (#1460) — 작업을 실패로 끝낸다. 까닭은 결과물마다 로그에 남는다 */
+class ResultNotSavedError extends Error {
+  constructor() {
+    super('생성은 끝났지만 결과물을 저장하지 못했습니다. 다시 시도해 주세요');
+    this.name = 'ResultNotSavedError';
+    this.code = 'RESULT_NOT_SAVED';
+  }
+}
 
 const saveGeneratedMedia = async (jobId, mediaItems, inputData, mediaType, workboard = null) => {
   const typeLabel = { video: 'videos', audio: 'audios' }[mediaType] || 'images';
@@ -1176,8 +1160,13 @@ const saveGeneratedMedia = async (jobId, mediaItems, inputData, mediaType, workb
         continue;
       }
       
-      const ext = getExtensionFromMimeType(itemData.mimeType) || itemData.filename?.split('.').pop()
-        || ({ video: 'mp4', audio: 'flac' }[mediaType] || 'png');
+      // 저장하는 파일의 확장자는 정해 둔 표에서만 고른다 (#1460 — utils/resultFormats). 모델 서버가 알려 준 파일 이름은 쓰지 않는다.
+      // 표에 없는 형식의 결과물은 저장하지 않는다
+      const ext = resultExtension(itemData.mimeType, mediaType);
+      if (!ext) {
+        console.warn(`⚠️ 형식을 알 수 없는 결과물은 저장하지 않는다 — ${logFields({ mediaType, index: i + 1, mimeType: itemData.mimeType })}`);
+        continue;
+      }
       // 작업을 여러 개 함께 처리하므로 시각 · 순번만으로는 이름이 겹칠 수 있다. 겹치면 두 결과가 한 파일을
       // 나눠 갖고, 하나를 지울 때 다른 하나의 파일도 사라진다 — 무작위 조각을 붙인다 (#1314)
       const filename = `generated_${Date.now()}_${i}_${crypto.randomBytes(4).toString('hex')}.${ext}`;
