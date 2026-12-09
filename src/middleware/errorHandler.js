@@ -13,16 +13,28 @@ const errorHandler = (err, req, res, next) => {
   // 본문을 읽다 난 오류는 **오류 객체를 통째로 찍지 않는다** (#1402). body-parser 가 요청 원문을 err.body 에 붙이고,
   // 문구(err.message)에도 원문의 조각이 들어간다 — 로그인 · 재설정 요청이면 비밀번호와 토큰이 로그에 남는다.
   // 어떤 종류의 오류인지만 남기고, 응답에도 원문이 든 문구를 돌려주지 않는다
-  if (isBodyParseError(err)) {
-    const status = Number.isInteger(err.status) && err.status >= 400 && err.status < 500 ? err.status : 400;
+  const bodyError = isBodyParseError(err);
+  const bodyStatus = bodyError && Number.isInteger(err.status) && err.status >= 400 && err.status < 500 ? err.status : 400;
+  if (bodyError) {
     const kind = typeof err.type === 'string' && /^[\w.]{1,60}$/.test(err.type) ? err.type : '종류 모름';
-    console.error(`Error: 요청 본문을 읽지 못했다 (${val(kind)}, HTTP ${val(status)}) ${val(req.method)} ${val(safeUrl(String(req.originalUrl || req.url || '')))}`);
-    return res.status(status).json({
-      message: status === 413 ? '요청 본문이 너무 큽니다.' : '요청 본문의 형식이 올바르지 않습니다.'
-    });
+    console.error(`Error: 요청 본문을 읽지 못했다 (${val(kind)}, HTTP ${val(bodyStatus)}) ${val(req.method)} ${val(safeUrl(String(req.originalUrl || req.url || '')))}`);
+  } else {
+    logError(`Error:`, err);
   }
 
-  logError(`Error:`, err);
+  // 응답을 이미 내보내기 시작했으면 오류 응답을 쓸 수 없다 (#1429). 위에서 기록은 남겼다.
+  // 다 보내지 못한 응답이면 연결을 끊는다 — 받는 쪽이 끝나지 않는 응답을 기다리지 않게 한다.
+  // Express 의 기본 처리기로 넘기지 않는다: 그 처리기는 오류의 스택을 그대로 찍는다
+  if (res.headersSent) {
+    if (!res.writableEnded && req.socket) req.socket.destroy();
+    return undefined;
+  }
+
+  if (bodyError) {
+    return res.status(bodyStatus).json({
+      message: bodyStatus === 413 ? '요청 본문이 너무 큽니다.' : '요청 본문의 형식이 올바르지 않습니다.'
+    });
+  }
 
   if (err.name === 'ValidationError') {
     const errors = Object.values(err.errors).map(error => error.message);

@@ -21,6 +21,20 @@ function createSignature(filePath, expires) {
     .digest('hex');
 }
 
+// 받은 서명의 형식: 16진수 64자 (HMAC-SHA256 을 16진수로 적은 글)
+const SIGNATURE_SHAPE = /^[0-9a-f]{64}$/i;
+
+/**
+ * 받은 서명이 기대한 서명과 같은가.
+ * 받은 값은 요청이 적어 보낸 것이라 글이 아닐 수도(목록 · 객체), 16진수가 아닐 수도 있다.
+ * **형식을 먼저 보고**, 형식이 맞는 값만 바이트로 바꿔 견준다 — `crypto.timingSafeEqual` 은 두 값의 길이가 다르면 예외를 던진다.
+ * 미디어 주소와 백업 주소의 확인이 둘 다 이 함수 하나로 견준다
+ */
+function sameSignature(expected, given) {
+  if (typeof given !== 'string' || !SIGNATURE_SHAPE.test(given)) return false;
+  return crypto.timingSafeEqual(Buffer.from(expected, 'hex'), Buffer.from(given, 'hex'));
+}
+
 /**
  * Convert an /uploads/... path to a signed /api/files/... URL.
  *
@@ -52,16 +66,7 @@ function verifySignature(filePath, expires, signature) {
   if (now > Number(expires)) {
     return { valid: false, expired: true };
   }
-  const expected = createSignature(filePath, expires);
-  // Reject if signature length doesn't match (timingSafeEqual requires same length)
-  if (expected.length !== signature.length) {
-    return { valid: false, expired: false };
-  }
-  const valid = crypto.timingSafeEqual(
-    Buffer.from(expected, 'hex'),
-    Buffer.from(signature, 'hex')
-  );
-  return { valid, expired: false };
+  return { valid: sameSignature(createSignature(filePath, expires), signature), expired: false };
 }
 
 // 백업 ZIP 은 같은 /api/files 아래지만 서명 키가 다르다 (createBackupSignature) — 되돌리기 대상에서 뺀다.
@@ -152,15 +157,7 @@ function verifyBackupSignature(backupId, expires, signature) {
   if (now > Number(expires)) {
     return { valid: false, expired: true };
   }
-  const expected = createBackupSignature(backupId, expires);
-  if (expected.length !== signature.length) {
-    return { valid: false, expired: false };
-  }
-  const valid = crypto.timingSafeEqual(
-    Buffer.from(expected, 'hex'),
-    Buffer.from(signature, 'hex')
-  );
-  return { valid, expired: false };
+  return { valid: sameSignature(createBackupSignature(backupId, expires), signature), expired: false };
 }
 
 module.exports = {

@@ -1,3 +1,5 @@
+// 비동기 처리기 · 미들웨어의 실패를 오류 처리기로 넘기는 장치 (#1429) — 라우트를 읽기 전에 건다
+require('./utils/asyncHandlerErrors').install();
 const express = require('express');
 const cors = require('cors');
 const helmet = require('helmet');
