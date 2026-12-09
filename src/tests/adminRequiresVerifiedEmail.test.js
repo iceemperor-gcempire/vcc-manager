@@ -142,6 +142,19 @@ describe('updateAdminStatus', () => {
       expect(idsOf(user)).toEqual([String(DEFAULT_GROUP)]);
     });
 
+    test.each([
+      ['빈 원소 하나', () => [null], () => [String(DEFAULT_GROUP)]],
+      ['빈 원소와 다른 그룹', () => [null, OTHER_GROUP], () => [String(OTHER_GROUP), String(DEFAULT_GROUP)]],
+      ['빈 원소와 기본 그룹', () => [DEFAULT_GROUP, null], () => [String(DEFAULT_GROUP)]],
+    ])('그룹 목록에 빈 원소가 든 계정(%s)은 빈 원소를 빼고 기본 그룹을 더해 저장한다', async (_name, groups, expected) => {
+      findDefault.mockResolvedValue({ _id: DEFAULT_GROUP });
+      const user = stored({ groupIds: groups() });
+      await user.updateAdminStatus();
+      expect(user.isAdmin).toBe(false);
+      expect(idsOf(user)).toEqual(expected());
+      expect(user.save).toHaveBeenCalledTimes(1);
+    });
+
     test('기본 그룹을 찾다가 실패하면 문서는 읽은 그대로이고 저장하지 않는다', async () => {
       const user = stored({ groupIds: [OTHER_GROUP] });
       findDefault.mockRejectedValue(new Error('db down'));

@@ -206,9 +206,15 @@ userSchema.methods.updateAdminStatus = async function() {
   const defaultGroup = this.isAdmin === true && !isAdminNow ? await Group.findDefault() : null;
   this.isAdmin = isAdminNow;
   if (defaultGroup) {
-    // 목록에 더하는 쓰기($addToSet)로 나간다 — 같은 계정의 두 요청이 겹쳐도 한 번만 들어간다
-    if (Array.isArray(this.groupIds)) this.groupIds.addToSet(defaultGroup._id);
-    else this.groupIds = [defaultGroup._id];
+    const stored = Array.isArray(this.groupIds) ? [...this.groupIds] : [];
+    const kept = stored.filter((id) => id !== null && id !== undefined);
+    if (Array.isArray(this.groupIds) && kept.length === stored.length) {
+      // 목록에 더하는 쓰기($addToSet)로 나간다 — 같은 계정의 두 요청이 겹쳐도 한 번만 들어간다
+      this.groupIds.addToSet(defaultGroup._id);
+    } else {
+      // 저장된 목록이 목록이 아니거나 빈 원소가 든 문서 — 빈 원소를 빼고 기본 그룹을 더해 목록을 통째로 다시 쓴다
+      this.groupIds = kept.some((id) => String(id) === String(defaultGroup._id)) ? kept : [...kept, defaultGroup._id];
+    }
   }
   // TEST_AUTO_ADMIN_DOMAIN 백도어 제거됨 (#379). dev 환경도 alpha 도메인으로 외부 노출되는 구조라
   // 도메인 기반 자동 admin 승격은 공격 표면이 됨. E2E 테스트는 후속 작업에서 별도 안전 경로로 재설계 필요.
