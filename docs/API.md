@@ -400,7 +400,9 @@ SSE 이벤트 (`event:` + JSON `data:`):
 
 | Method | Endpoint | Description | Auth |
 |:---:|---|---|:---:|
-| `POST` | `/images/upload` | 레퍼런스 이미지 업로드 (multipart) | Yes |
+| `POST` | `/images/upload` | 레퍼런스 이미지 업로드 (multipart, 파일 항목 `image`). JPEG · PNG · WebP 를 받아 PNG 로 저장한다 — 저장하는 파일의 확장자는 `png` 다. 내용이 그 셋 가운데 하나가 아니면 `400` 이다 (#1460) | Yes |
+| `POST` | `/images/upload-video` | 참조 영상 업로드 (multipart, 파일 항목 `video`). MP4 · WebM · MOV · MKV 를 받는다 (MKV 는 MP4 로 재포장해 저장한다). 받은 파일을 그 형식의 영상으로 읽지 못하면 `400` 이고 저장하지 않는다 (#1460). 서버가 확인을 끝내지 못했을 때도 `400` 이고 문구가 다르다 ("서버가 파일을 확인하지 못했습니다…") | Yes |
+| `POST` | `/images/upload-audio` | 참조 오디오 업로드 (multipart, 파일 항목 `audio`). MP3 · WAV · FLAC · OGG · M4A · AAC 를 받는다. 받은 파일을 그 형식의 오디오로 읽지 못하면 `400` 이고 저장하지 않는다 (#1460) | Yes |
 | `GET` | `/images/uploaded` | 업로드 이미지 목록 | Yes |
 | `GET` | `/images/uploaded/:id` | 업로드 이미지 상세 — 내가 올린 이미지 한 건이다 (다른 사람의 이미지는 `403`). 참조 기록의 `referencedBy[].jobId` 는 작업의 id 다 | Yes |
 | `PUT` | `/images/uploaded/:id` | 업로드 이미지 수정 (태그 등) | Yes |

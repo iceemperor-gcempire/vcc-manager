@@ -270,6 +270,7 @@ pnpm --dir frontend test     # 하위 프로젝트
 - `/uploads/*` 직접 접근 차단. 미디어는 `/api/files/*` 라우트의 HMAC-SHA256 서명 + 만료시간 검증 후 서빙
 - 서브디렉토리 allowlist (`/generated/`, `/reference/`, `/videos/`, `/audios/`) 적용. null byte / `..` 차단
 - **저장하는 결과 파일의 확장자는 `src/utils/resultFormats.js` 의 표에서만 고른다** (#1460). 모델 서버가 알려 준 파일 이름은 이름으로도 확장자로도 쓰지 않고, 표에 없는 형식의 결과물은 저장하지 않는다. 파일 주소는 표의 확장자가 아닌 파일을 내려받기로 답한다. 검사: `resultFileFormat.test.js`
+- **ffmpeg · ffprobe 는 `src/utils/ffmpegRun.js` 의 함수로만 부른다** (#1460) — 읽을 파일을 그 확장자의 형식 하나로 연다. 올린 파일의 확장자도 서버의 표에서 고르고, 올린 영상 · 오디오는 읽어서 확인한 뒤에 저장한다. 검사: `uploadFormatCheck.test.js`
 - **서명 주소는 그 글을 가진 사람이 로그인 없이 파일을 받는 값이다.** 서명은 `src/utils/mediaAddress.js` 의 함수가, **응답 본문을 만드는 동안, 미디어 문서(올린 · 만든 이미지 · 영상 · 오디오의 여섯 모델)의 `url` · `thumbnailUrl` 에 적힌 저장 경로(`/uploads/…`)에** 붙인다.
 - **미디어를 lean 으로 읽어 응답에 실으면 주소에 서명이 붙지 않는다** (스키마의 변환을 지나지 않는다) — 문서로 읽거나, 싣는 줄에서 `signedMediaAt` 에 그 자리를 적는다
 - **다른 문서에 미디어를 걸어 둘 때는 id 를 적는다** (프로젝트의 표지 · 저장한 프롬프트의 대표 이미지 — `src/services/mediaById.js`).

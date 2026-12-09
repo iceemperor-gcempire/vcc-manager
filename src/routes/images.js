@@ -331,8 +331,10 @@ router.post('/upload', requireAuth, upload.single('image'), async (req, res) => 
 });
 
 // 참조 비디오 업로드 (#753) — diskStorage 라 파일은 이미 최종 경로에 있음.
-// ffprobe 메타데이터 + 첫 프레임 썸네일 후 UploadedVideo 문서 생성.
+// 받은 파일을 영상으로 읽어 확인하고 (#1460), 메타데이터 + 첫 프레임 썸네일 후 UploadedVideo 문서 생성.
 router.post('/upload-video', requireAuth, videoUpload.single('video'), async (req, res) => {
+  // 디스크에 있는 파일 — 문서를 만들기 전에 실패하면 지운다. 처리기가 만든 파일은 처리기가 실패할 때 스스로 지운다
+  let onDisk = req.file?.path ? [req.file.path] : [];
   try {
     if (!req.file) {
       return res.status(400).json({ message: 'No video file provided' });
@@ -341,15 +343,17 @@ router.post('/upload-video', requireAuth, videoUpload.single('video'), async (re
     const { tags } = req.body;
     // 달 수 있는 태그만 단다 (#1428) — 파일을 처리하기 전에 푼다
     const parsedTags = await usableTagIds(req.user, formTagList(tags), 'video upload');
-    const result = await processUploadedVideo(req.file);
+    const { data, files } = await processUploadedVideo(req.file);
+    onDisk = files;
 
     const uploadedVideo = new UploadedVideo({
-      ...result,
+      ...data,
       userId: req.user._id,
       tags: parsedTags
     });
 
     await uploadedVideo.save();
+    onDisk = [];   // 문서가 생겼다 — 이제 파일은 그 문서의 것이다
 
     if (parsedTags.length > 0) {
       await incrementTagCounts(parsedTags);
@@ -360,9 +364,7 @@ router.post('/upload-video', requireAuth, videoUpload.single('video'), async (re
       video: uploadedVideo
     });
   } catch (error) {
-    if (req.file?.path) {
-      await deleteFile(req.file.path);
-    }
+    for (const filePath of onDisk) await deleteFile(filePath);
     res.status(400).json({ message: error.message });
   }
 });
@@ -413,6 +415,8 @@ router.delete('/uploaded-videos/:id', requireAuth, async (req, res) => {
 
 // 참조 오디오 업로드 (#772) — 비디오와 동일 구조. 썸네일 생성 단계만 없다.
 router.post('/upload-audio', requireAuth, audioUpload.single('audio'), async (req, res) => {
+  // 디스크에 있는 파일 — 문서를 만들기 전에 실패하면 지운다
+  let onDisk = req.file?.path ? [req.file.path] : [];
   try {
     if (!req.file) {
       return res.status(400).json({ message: 'No audio file provided' });
@@ -421,15 +425,17 @@ router.post('/upload-audio', requireAuth, audioUpload.single('audio'), async (re
     const { tags } = req.body;
     // 달 수 있는 태그만 단다 (#1428) — 파일을 처리하기 전에 푼다
     const parsedTags = await usableTagIds(req.user, formTagList(tags), 'audio upload');
-    const result = await processUploadedAudio(req.file);
+    const { data, files } = await processUploadedAudio(req.file);
+    onDisk = files;
 
     const uploadedAudio = new UploadedAudio({
-      ...result,
+      ...data,
       userId: req.user._id,
       tags: parsedTags
     });
 
     await uploadedAudio.save();
+    onDisk = [];   // 문서가 생겼다 — 이제 파일은 그 문서의 것이다
 
     if (parsedTags.length > 0) {
       await incrementTagCounts(parsedTags);
@@ -440,9 +446,7 @@ router.post('/upload-audio', requireAuth, audioUpload.single('audio'), async (re
       audio: uploadedAudio
     });
   } catch (error) {
-    if (req.file?.path) {
-      await deleteFile(req.file.path);
-    }
+    for (const filePath of onDisk) await deleteFile(filePath);
     res.status(400).json({ message: error.message });
   }
 });
