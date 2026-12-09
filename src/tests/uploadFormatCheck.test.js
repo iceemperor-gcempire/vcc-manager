@@ -195,7 +195,7 @@ describe('서버가 붙이는 영상 · 오디오 확장자마다 읽는 형식�
     expect(readFormatOf(`/x/a.${ext}`)).toEqual(expect.any(String));
   });
 
-  test('ComfyUI 결과물을 움직이는 것으로 읽는 확장자가 위의 셋이다', () => {
+  test('comfyUIService 의 소스에 움직이는 결과물의 확장자 목록이 위의 셋으로 적혀 있다', () => {
     const source = fs.readFileSync(path.join(__dirname, '..', 'services', 'comfyUIService.js'), 'utf8');
     expect(source).toContain("const animatedExts = ['gif', 'webp', 'apng'];");
   });
@@ -468,7 +468,7 @@ describe('저장하는 파일의 이름 — 확장자는 표에서 고르고, �
     }
   });
 
-  test.each([['application/octet-stream'], [''], [undefined], ['constructor'], ['__proto__'], ['toString']])('영상: 표에 없는 형식 %p 로 온 파일(이름으로 통과한 MKV)은 .mkv 다', async (mimetype) => {
+  test.each([['application/octet-stream'], [''], [undefined], ['constructor'], ['__proto__'], ['toString']])('영상: 이름을 짓는 함수는 표에 없는 형식 %p 에 .mkv 를 붙인다 (거르는 일은 앞의 필터가 한다)', async (mimetype) => {
     for (const originalname of ['a.mkv', 'a.MKV', 'x.html.mkv']) {
       const { error, name } = await nameFrom(videoUpload, { mimetype, originalname });
       expect(error).toBeNull();
@@ -536,9 +536,12 @@ describe('올린 이미지 — 파일 머리의 서명이 JPEG · PNG · WebP �
     expect(filesLeft()).toEqual([]);
   });
 
-  test('서명은 맞지만 이미지로 읽히지 않는 내용은 이미지 처리기의 오류로 끝난다 — 파일을 남기지 않는다', async () => {
+  test('서명은 맞지만 이미지로 읽히지 않는 내용은 서명 확인을 지나 그 뒤에서 던진다 — 파일을 남기지 않는다', async () => {
     const broken = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.from('이미지가 아닌 내용')]);
-    await expect(processAndSaveImage(broken, 'a.png', 'user-id')).rejects.toThrow();
+    expect(uploadedImageKind(broken)).toBe('png');
+    const failure = await processAndSaveImage(broken, 'a.png', 'user-id').catch((error) => error);
+    expect(failure).toBeInstanceOf(Error);
+    expect(failure).not.toBeInstanceOf(UploadUnreadableError);
     expect(filesLeft()).toEqual([]);
   });
 
