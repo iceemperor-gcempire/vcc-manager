@@ -32,9 +32,14 @@ const MIME_TO_EXTENSION = Object.freeze({
 // 형식이 적혀 있지 않은 결과물에 쓰는 확장자 — 종류마다 하나
 const DEFAULT_EXTENSION = Object.freeze({ image: 'png', video: 'mp4', audio: 'flac' });
 
-/** 형식(MIME) → 확장자. 표에 없는 형식은 null (글이 아닌 값 · 객체의 내장 속성 이름도 null) */
+/**
+ * 형식(MIME) → 확장자. 표에 없는 형식은 null (글이 아닌 값 · 객체의 내장 속성 이름도 null).
+ * 형식 글은 같은 뜻의 다른 표기를 함께 읽는다: 대소문자를 가리지 않고, 뒤에 붙은 매개변수(`; charset=…`)와 앞뒤 공백을 뗀다
+ */
 function extensionOfMime(mimeType) {
-  return typeof mimeType === 'string' && Object.prototype.hasOwnProperty.call(MIME_TO_EXTENSION, mimeType) ? MIME_TO_EXTENSION[mimeType] : null;
+  if (typeof mimeType !== 'string') return null;
+  const name = mimeType.split(';')[0].trim().toLowerCase();
+  return Object.prototype.hasOwnProperty.call(MIME_TO_EXTENSION, name) ? MIME_TO_EXTENSION[name] : null;
 }
 
 /**

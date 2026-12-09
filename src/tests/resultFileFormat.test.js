@@ -4,8 +4,10 @@
  * 이 파일이 지키는 것:
  *   1. 저장하는 결과 파일의 확장자는 정해 둔 표(utils/resultFormats)에서만 나온다. 모델 서버가 알려 준 파일 이름은 이름으로도 확장자로도 쓰이지 않는다
  *   2. 표에 없는 형식의 결과물은 저장하지 않는다. 결과물을 하나도 저장하지 못한 작업은 실패로 끝난다
- *   3. 저장은 정해 둔 폴더 안에만 한다
+ *   3. 저장은 정해 둔 폴더 안에만 한다. 문서를 저장하지 못한 결과물의 파일은 남기지 않는다
+ *   4. 파일 주소는 정해 둔 확장자의 파일만 그 자리에서 열게 답하고, 그 밖의 파일은 내려받기로 답한다 (실제 파일로 본다)
  */
+process.env.JWT_SECRET = process.env.JWT_SECRET || 'test-secret-for-jest';
 const mockQueue = {
   handlers: {},
   added: [],
@@ -93,8 +95,25 @@ describe('형식의 표 (utils/resultFormats)', () => {
     for (const ext of [...Object.values(MIME_TO_EXTENSION), ...Object.values(DEFAULT_EXTENSION)]) expect(ext).toMatch(/^[a-z0-9]{2,5}$/);
   });
 
+  test('표 전체 — 형식마다 저장하는 확장자', () => {
+    expect(MIME_TO_EXTENSION).toEqual({
+      'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp', 'image/gif': 'gif', 'image/svg+xml': 'svg', 'image/bmp': 'bmp', 'image/tiff': 'tiff', 'image/apng': 'apng',
+      'video/mp4': 'mp4', 'video/webm': 'webm', 'video/quicktime': 'mov', 'video/x-msvideo': 'avi', 'video/x-matroska': 'mkv',
+      'audio/flac': 'flac', 'audio/wav': 'wav', 'audio/mpeg': 'mp3', 'audio/ogg': 'ogg', 'audio/opus': 'opus', 'audio/mp4': 'm4a', 'audio/aac': 'aac',
+    });
+    expect(DEFAULT_EXTENSION).toEqual({ image: 'png', video: 'mp4', audio: 'flac' });
+  });
+
   test.each([
-    ['표에 없는 형식', 'text/html'], ['형식을 모른다는 표시', 'application/octet-stream'], ['표의 형식에 글자가 더 붙은 글', 'image/png; charset=utf-8'], ['대문자로 적은 형식', 'IMAGE/PNG'],
+    ['대문자로 적은 형식', 'IMAGE/PNG', 'png'], ['매개변수가 붙은 형식', 'image/png; charset=utf-8', 'png'], ['앞뒤에 공백이 있는 형식', '  video/mp4  ', 'mp4'],
+    ['대문자 · 매개변수 · 공백이 함께', ' Audio/MPEG ;codecs=mp3', 'mp3'],
+  ])('같은 형식의 다른 표기(%s)는 같은 확장자다', (_name, mimeType, ext) => {
+    expect(extensionOfMime(mimeType)).toBe(ext);
+  });
+
+  test.each([
+    ['표에 없는 형식', 'text/html'], ['형식을 모른다는 표시', 'application/octet-stream'], ['표의 형식 앞에 글자가 붙은 글', 'x-image/png'], ['매개변수 자리에만 표의 형식이 있는 글', 'text/html; image/png'],
+    ['표에 없는 이미지 형식', 'image/avif'],
     ['객체의 내장 속성 이름', '__proto__'], ['객체의 내장 속성 이름 2', 'constructor'], ['객체의 내장 속성 이름 3', 'toString'], ['hasOwnProperty', 'hasOwnProperty'],
     ['수', 7], ['목록', ['image/png']], ['객체', { toString: () => 'image/png' }], ['참', true],
   ])('%s → 표에서 찾지 못한다 (null)', (_name, mimeType) => {
@@ -114,9 +133,12 @@ describe('형식의 표 (utils/resultFormats)', () => {
   test('ComfyUI 결과물에 붙이는 형식(comfyUIService 의 표)은 모두 이 표에 있다 — 아는 확장자의 결과물이 저장에서 빠지지 않는다', () => {
     const source = fs.readFileSync(path.join(__dirname, '../services/comfyUIService.js'), 'utf8');
     const table = source.split('const getMimeType = (filename) => {')[1].split('return mimeTypes[ext]')[0];
-    const mimes = [...table.matchAll(/'[a-z0-9]+': '([a-z]+\/[a-z0-9.+-]+)'/g)].map((match) => match[1]);
-    expect(mimes.length).toBeGreaterThanOrEqual(20);
-    expect(mimes.filter((mime) => extensionOfMime(mime) === null)).toEqual([]);
+    const rows = [...table.matchAll(/'([a-z0-9]+)': '([a-z]+\/[a-z0-9.+-]+)'/g)].map((match) => [match[1], match[2]]);
+    expect(rows.length).toBeGreaterThanOrEqual(21);
+    expect(rows.filter(([, mime]) => extensionOfMime(mime) === null)).toEqual([]);
+    // 그 표의 확장자(파일 이름의 것)는 브라우저가 그 자리에서 여는 확장자이거나, 저장할 때 같은 형식의 다른 확장자로 바뀐다 (tif → tiff)
+    expect(rows.filter(([ext, mime]) => !opensInline(`x.${ext}`) && extensionOfMime(mime) === ext).map(([ext]) => ext)).toEqual([]);
+    expect(Object.fromEntries(rows).tif).toBe('image/tiff');
   });
 
   test('브라우저가 그 자리에서 여는 확장자는 표의 확장자와 jpeg 다', () => {
@@ -160,6 +182,24 @@ describe('저장하는 파일의 이름 · 확장자', () => {
     const files = filesUnder(root).filter((file) => !file.endsWith('.mp4.jpg'));
     expect(files.sort()).toEqual([path.join('uploads', 'generated', savedDocs[0].filename), path.join('uploads', 'videos', savedDocs[1].filename)].sort());
     for (const doc of savedDocs) expect(path.basename(doc.path)).toBe(doc.filename);
+  });
+
+  test('문서를 저장하지 못한 결과물의 파일은 남기지 않는다 — 저장한 결과물의 파일은 남는다', async () => {
+    let call = 0;
+    GeneratedImage.prototype.save.mockImplementation(async function save() { call += 1; if (call === 2) throw new Error('db down'); savedDocs.push(this); return this; });
+    const ids = await save([item({ mimeType: 'image/png' }), item({ mimeType: 'image/webp' }), item({ mimeType: 'image/gif' })]);
+    expect(ids).toHaveLength(2);
+    expect(filesUnder(root).sort()).toEqual(savedDocs.map((doc) => path.join('uploads', 'generated', doc.filename)).sort());
+    expect(savedDocs.map((doc) => NAME.exec(doc.filename)[1])).toEqual(['png', 'gif']);
+  });
+
+  test('영상 문서를 저장하지 못하면 영상 파일과 그 썸네일 파일을 함께 지운다', async () => {
+    const { generateVideoThumbnail } = require('../utils/videoThumbnail');
+    generateVideoThumbnail.mockImplementation(async (_video, thumbPath) => { fs.writeFileSync(thumbPath, 'thumb'); });
+    GeneratedVideo.prototype.save.mockRejectedValue(new Error('db down'));
+    expect(await save([item({ mimeType: 'video/mp4' })], 'video')).toEqual([]);
+    expect(filesUnder(root)).toEqual([]);
+    generateVideoThumbnail.mockImplementation(async () => {});
   });
 
   test('아는 형식과 모르는 형식이 섞여 오면 아는 것만 저장한다', async () => {
@@ -211,5 +251,64 @@ describe('워커 — 결과물을 하나도 저장하지 못한 작업은 실패
     const { error, result } = await run([item({ mimeType: 'text/html', filename: 'x.html' }), item({ mimeType: 'image/png' })]);
     expect(error).toBeUndefined();
     expect(result.images).toHaveLength(1);
+  });
+
+  test.each([
+    ['영상', 'videos', 'video/mp4'], ['오디오', 'audios', 'audio/flac'],
+  ])('%s만 저장한 작업도 끝까지 간다', async (_name, key, mimeType) => {
+    queueService.SERVICE_MAP['ComfyUI:image'] = async () => ({ [key]: [item({ mimeType })] });
+    const jobId = ImageGenerationJob.put({ userId: ME, spec: { serverId: SERVER_ID, outputFormat: 'image', additionalInputFields: [] } });
+    const result = await queueService.processImageGeneration({ id: 'q', data: { jobId }, progress: jest.fn() });
+    expect(result[key]).toHaveLength(1);
+    expect(result.images).toEqual([]);
+  });
+});
+
+// 파일 주소 — 실제 파일을 놓고, 서명한 주소로 받아 본다
+describe('파일 주소 — 실제 파일의 응답', () => {
+  const express = require('express');
+  const request = require('supertest');
+  const { generateSignedUrl } = require('../utils/signedUrl');
+  let app;
+  beforeAll(() => {
+    // routes/files 는 불러올 때 저장 폴더를 읽는다 — 이 테스트의 폴더를 정한 뒤에 불러온다
+    app = express();
+    app.use('/api/files', require('../routes/files'));
+  });
+  const fetchFile = async (name, body) => {
+    fs.mkdirSync(path.join(dir, 'generated'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'generated', name), body);
+    const signed = new URL(generateSignedUrl(`/uploads/generated/${name}`), 'http://localhost');
+    return request(app).get(signed.pathname).query(Object.fromEntries(signed.searchParams)).buffer(true).parse((res, done) => {
+      const chunks = []; res.on('data', (chunk) => chunks.push(chunk)); res.on('end', () => done(null, Buffer.concat(chunks)));
+    });
+  };
+
+  test.each([
+    ['png', 'a.png', /^image\/png/], ['jpeg', 'a.jpeg', /^image\/jpeg/], ['mp4', 'a.mp4', /^video\/mp4/], ['flac', 'a.flac', /^audio\/(x-)?flac/],
+  ])('정해 둔 확장자(%s)의 파일은 그대로 내준다 — 내려받기 헤더가 없다', async (_ext, name, type) => {
+    const res = await fetchFile(name, 'media-bytes');
+    expect(res.status).toBe(200);
+    expect(res.body.toString()).toBe('media-bytes');
+    expect(res.headers['content-type']).toMatch(type);
+    expect(res.headers['content-disposition']).toBeUndefined();
+  });
+
+  test.each([
+    ['html', 'a.html'], ['js', 'a.js'], ['확장자 없음', 'noextension'], ['이미지 확장자 뒤에 다른 확장자', 'a.png.html'],
+  ])('정해 둔 확장자가 아닌 파일(%s)은 내용은 그대로 주되 내려받기 · 샌드박스로 답한다', async (_name, name) => {
+    const res = await fetchFile(name, '<script>1</script>');
+    expect(res.status).toBe(200);
+    expect(res.body.toString()).toBe('<script>1</script>');
+    expect(res.headers['content-disposition']).toBe(`attachment; filename="${name}"`);
+    expect(res.headers['content-security-policy']).toBe("default-src 'none'; sandbox");
+    expect(res.headers['x-content-type-options']).toBe('nosniff');
+  });
+
+  test('svg 는 그 자리에서 열되 샌드박스로 묶는다 (#1132)', async () => {
+    const res = await fetchFile('a.svg', '<svg xmlns="http://www.w3.org/2000/svg"/>');
+    expect(res.status).toBe(200);
+    expect(res.headers['content-disposition']).toBeUndefined();
+    expect(res.headers['content-security-policy']).toBe("default-src 'none'; style-src 'unsafe-inline'; sandbox");
   });
 });

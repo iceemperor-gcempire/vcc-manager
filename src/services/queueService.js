@@ -1144,6 +1144,8 @@ const saveGeneratedMedia = async (jobId, mediaItems, inputData, mediaType, workb
   }
   
   for (let i = 0; i < mediaItems.length; i++) {
+    // 이 결과물을 저장하며 디스크에 만든 파일 — 문서를 저장하지 못하면 지운다 (#1460 — 문서 없는 파일이 남지 않게)
+    const written = [];
     try {
       const itemData = mediaItems[i];
       console.log(`🔍 Processing ${val(mediaType)} ${val(i+1)}: ${logFields({
@@ -1178,6 +1180,7 @@ const saveGeneratedMedia = async (jobId, mediaItems, inputData, mediaType, workb
       const filePath = path.join(targetDir, filename);
       
       console.log(`💾 Saving ${val(mediaType)} ${val(i+1)}/${val(mediaItems.length)} to ${val(filePath)}`);
+      written.push(filePath);
       await fs.promises.writeFile(filePath, itemData.buffer);
       console.log(`✅ Successfully wrote file to disk: ${val(filePath)}`);
       
@@ -1239,6 +1242,7 @@ const saveGeneratedMedia = async (jobId, mediaItems, inputData, mediaType, workb
         try {
           const { generateVideoThumbnail, thumbnailPathFor } = require('../utils/videoThumbnail');
           const thumbPath = thumbnailPathFor(filePath);
+          written.push(thumbPath);
           await generateVideoThumbnail(filePath, thumbPath);
           thumbnailUrl = `/uploads/${subDir}/${path.basename(thumbPath)}`;
           console.log(`🖼️ 동영상 썸네일 생성: ${val(thumbnailUrl)}`);
@@ -1292,6 +1296,11 @@ const saveGeneratedMedia = async (jobId, mediaItems, inputData, mediaType, workb
       console.log(`✅ Successfully saved ${val(mediaType)} ${val(savedItem._id)} to database`);
     } catch (error) {
       logError(`Error saving ${val(mediaType)} ${val(i+1)}:`, error);
+      for (const file of written) {
+        await fs.promises.unlink(file).catch((unlinkError) => {
+          if (unlinkError.code !== 'ENOENT') console.warn(`저장하지 못한 결과물의 파일을 지우지 못했다: ${errorMessage(unlinkError)}`);
+        });
+      }
     }
   }
   
