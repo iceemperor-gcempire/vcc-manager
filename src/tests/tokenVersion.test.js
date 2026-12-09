@@ -7,6 +7,7 @@
  */
 jest.mock('../models/User', () => ({ findById: jest.fn(), revokeAllSessions: jest.fn(), countDocuments: jest.fn(), updateMany: jest.fn() }));
 jest.mock('../models/ApiKey', () => ({}));
+jest.mock('../models/Group', () => ({ findDefault: async () => null }));   // 기본 그룹이 없는 설치 — 관리자 표시를 끄는 쓰기는 표시만 바꾼다
 jest.mock('../models/RevokedToken', () => ({ exists: jest.fn(), updateOne: jest.fn() }));
 
 const jwt = require('jsonwebtoken');

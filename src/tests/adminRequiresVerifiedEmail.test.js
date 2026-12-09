@@ -3,15 +3,21 @@
  *
  * ADMIN_EMAILS 에 적힌 주소와 같다는 것만으로는 관리자가 되지 않는다. 가입은 누구나 아무 주소로나 할 수 있다.
  */
+const mongoose = require('mongoose');
 const User = require('../models/User');
+const Group = require('../models/Group');
 const verifyExistingAdmins = require('../migrations/verifyExistingAdmins');
 
 const ADMIN = 'owner@example.com';
+const DEFAULT_GROUP = new mongoose.Types.ObjectId();
 let previous;
+let findDefault;
 beforeEach(() => {
   previous = process.env.ADMIN_EMAILS;
   process.env.ADMIN_EMAILS = `${ADMIN}, second@example.com`;
   jest.spyOn(console, 'log').mockImplementation(() => {});
+  // 기본 그룹의 조회 — 테스트가 따로 정하지 않으면 기본 그룹이 없는 설치다
+  findDefault = jest.spyOn(Group, 'findDefault').mockResolvedValue(null);
 });
 afterEach(() => {
   if (previous === undefined) delete process.env.ADMIN_EMAILS; else process.env.ADMIN_EMAILS = previous;
@@ -62,6 +68,121 @@ describe('updateAdminStatus', () => {
     process.env.ADMIN_EMAILS = 'second@example.com';
     await user.updateAdminStatus();
     expect(user.isAdmin).toBe(false);
+  });
+
+  // 관리자 표시가 꺼져 일반 사용자가 되는 계정은 기본 그룹에 들어간다 (#1460) — 가입한 일반 사용자와 같다
+  describe('관리자 표시가 꺼질 때의 기본 그룹', () => {
+    const OTHER_GROUP = new mongoose.Types.ObjectId();
+    const idsOf = (user) => user.groupIds.map(String);
+    /** 관리자였다가 목록에서 빠진 계정 */
+    const demotedUser = async (groupIds = []) => {
+      const user = userOf({ email: ADMIN, isEmailVerified: true, groupIds });
+      await user.updateAdminStatus();
+      expect(user.isAdmin).toBe(true);
+      process.env.ADMIN_EMAILS = 'second@example.com';
+      user.save.mockClear(); findDefault.mockClear();
+      return user;
+    };
+
+    test('꺼지는 그 저장에서 기본 그룹에 들어간다 — 저장은 한 번이고, 저장할 때 이미 들어가 있다', async () => {
+      findDefault.mockResolvedValue({ _id: DEFAULT_GROUP });
+      const user = await demotedUser();
+      let atSave;
+      user.save.mockImplementation(async () => { atSave = { isAdmin: user.isAdmin, groups: idsOf(user) }; return user; });
+      await user.updateAdminStatus();
+      expect(user.save).toHaveBeenCalledTimes(1);
+      expect(atSave).toEqual({ isAdmin: false, groups: [String(DEFAULT_GROUP)] });
+    });
+
+    test('가지고 있던 다른 그룹은 그대로이고 기본 그룹이 더해진다', async () => {
+      findDefault.mockResolvedValue({ _id: DEFAULT_GROUP });
+      const user = await demotedUser([OTHER_GROUP]);
+      await user.updateAdminStatus();
+      expect(idsOf(user)).toEqual([String(OTHER_GROUP), String(DEFAULT_GROUP)]);
+    });
+
+    test('이미 기본 그룹에 있으면 한 번 더 넣지 않는다', async () => {
+      findDefault.mockResolvedValue({ _id: DEFAULT_GROUP });
+      const user = await demotedUser([OTHER_GROUP, DEFAULT_GROUP]);
+      await user.updateAdminStatus();
+      expect(idsOf(user)).toEqual([String(OTHER_GROUP), String(DEFAULT_GROUP)]);
+    });
+
+    test('기본 그룹이 없는 설치에서는 그룹이 그대로다', async () => {
+      const user = await demotedUser([OTHER_GROUP]);
+      await user.updateAdminStatus();
+      expect(user.isAdmin).toBe(false);
+      expect(idsOf(user)).toEqual([String(OTHER_GROUP)]);
+    });
+
+    // DB 에서 읽은 문서(새 문서가 아닌 것)로 본다 — 저장이 어떤 쓰기로 나가는지
+    const stored = (fields) => {
+      const user = User.hydrate({ _id: new mongoose.Types.ObjectId(), email: ADMIN, nickname: 'n', authProvider: 'local', isAdmin: true, isEmailVerified: true, ...fields });
+      user.save = jest.fn(async () => user);
+      process.env.ADMIN_EMAILS = 'second@example.com';
+      return user;
+    };
+
+    test('기본 그룹은 "목록에 더하는 쓰기"($addToSet)로 나간다 — 같은 계정의 두 요청이 겹쳐도 한 번만 들어간다', async () => {
+      findDefault.mockResolvedValue({ _id: DEFAULT_GROUP });
+      const user = stored({ groupIds: [OTHER_GROUP] });
+      await user.updateAdminStatus();
+      const changes = user.getChanges();
+      expect(changes.$set.isAdmin).toBe(false);
+      expect(changes.$addToSet).toEqual({ groupIds: { $each: [DEFAULT_GROUP] } });
+      expect(changes.$push).toBeUndefined();
+      expect(changes.$set.groupIds).toBeUndefined();   // 목록을 통째로 다시 쓰지 않는다
+    });
+
+    test('그룹 목록이 null 로 저장된 계정은 [기본 그룹]으로 저장한다', async () => {
+      findDefault.mockResolvedValue({ _id: DEFAULT_GROUP });
+      const user = stored({ groupIds: null });
+      await user.updateAdminStatus();
+      expect(user.isAdmin).toBe(false);
+      expect(idsOf(user)).toEqual([String(DEFAULT_GROUP)]);
+    });
+
+    test.each([
+      ['빈 원소 하나', () => [null], () => [String(DEFAULT_GROUP)]],
+      ['빈 원소와 다른 그룹', () => [null, OTHER_GROUP], () => [String(OTHER_GROUP), String(DEFAULT_GROUP)]],
+      ['빈 원소와 기본 그룹', () => [DEFAULT_GROUP, null], () => [String(DEFAULT_GROUP)]],
+    ])('그룹 목록에 빈 원소가 든 계정(%s)은 빈 원소를 빼고 기본 그룹을 더해 저장한다', async (_name, groups, expected) => {
+      findDefault.mockResolvedValue({ _id: DEFAULT_GROUP });
+      const user = stored({ groupIds: groups() });
+      await user.updateAdminStatus();
+      expect(user.isAdmin).toBe(false);
+      expect(idsOf(user)).toEqual(expected());
+      expect(user.save).toHaveBeenCalledTimes(1);
+    });
+
+    test('기본 그룹을 찾다가 실패하면 문서는 읽은 그대로이고 저장하지 않는다', async () => {
+      const user = stored({ groupIds: [OTHER_GROUP] });
+      findDefault.mockRejectedValue(new Error('db down'));
+      await expect(user.updateAdminStatus()).rejects.toThrow('db down');
+      expect(user.isAdmin).toBe(true);
+      expect(idsOf(user)).toEqual([String(OTHER_GROUP)]);
+      expect(user.save).not.toHaveBeenCalled();
+    });
+
+    test('관리자가 아니던 계정은 판정을 다시 해도 그룹이 그대로다 — 기본 그룹에서 뺀 일반 사용자가 로그인으로 되돌아오지 않는다', async () => {
+      findDefault.mockResolvedValue({ _id: DEFAULT_GROUP });
+      const user = userOf({ email: 'someone@example.com', isEmailVerified: true, groupIds: [] });
+      await user.updateAdminStatus();
+      await user.updateAdminStatus();
+      expect(user.isAdmin).toBe(false);
+      expect(idsOf(user)).toEqual([]);
+      expect(findDefault).not.toHaveBeenCalled();
+    });
+
+    test('관리자로 남는 계정 · 관리자가 되는 계정의 그룹은 그대로다', async () => {
+      findDefault.mockResolvedValue({ _id: DEFAULT_GROUP });
+      const user = userOf({ email: ADMIN, isEmailVerified: true, groupIds: [] });
+      await user.updateAdminStatus();   // 관리자가 된다
+      await user.updateAdminStatus();   // 관리자로 남는다
+      expect(user.isAdmin).toBe(true);
+      expect(idsOf(user)).toEqual([]);
+      expect(findDefault).not.toHaveBeenCalled();
+    });
   });
 
   test.each([[''], [' , ,'], [undefined]])('목록이 비어 있으면(%p) 누구도 관리자가 아니다 — 주소가 빈 계정도', async (list) => {
@@ -189,6 +310,27 @@ describe('demoteUnlistedAdmins — 지정 목록에 없는 계정의 관리자 �
     const update = jest.spyOn(User, 'updateMany');
     await expect(demoteUnlistedAdmins()).resolves.toEqual({ listed: 2, admins: 1, unlisted: 0, demoted: 0 });
     expect(seen.filter).toEqual({ isAdmin: true });     // 관리자 표시가 켜진 계정만 읽는다
+    expect(update).not.toHaveBeenCalled();
+  });
+
+  // 표시가 꺼진 계정은 기본 그룹에 들어간다 (#1460) — 표시를 끄는 그 쓰기에서 넣는다
+  test('기본 그룹이 있으면 끄는 그 쓰기에서 기본 그룹에 넣는다 — 쓰는 것은 한 번이다', async () => {
+    findDefault.mockResolvedValue({ _id: DEFAULT_GROUP });
+    adminsAre([{ _id: 'listed', email: ADMIN }, { _id: 'removed', email: 'left@example.com' }]);
+    const update = jest.spyOn(User, 'updateMany').mockResolvedValue({ modifiedCount: 1 });
+    await expect(demoteUnlistedAdmins()).resolves.toEqual({ listed: 2, admins: 2, unlisted: 1, demoted: 1 });
+    expect(update.mock.calls).toEqual([[
+      { _id: { $in: ['removed'] }, isAdmin: true, email: { $nin: ['owner@example.com', 'second@example.com'] } },
+      { $set: { isAdmin: false }, $addToSet: { groupIds: DEFAULT_GROUP } },
+    ]]);
+  });
+
+  test('끌 계정이 없으면 기본 그룹을 찾지 않는다', async () => {
+    findDefault.mockResolvedValue({ _id: DEFAULT_GROUP });
+    adminsAre([{ _id: 'listed', email: ADMIN }]);
+    const update = jest.spyOn(User, 'updateMany');
+    await demoteUnlistedAdmins();
+    expect(findDefault).not.toHaveBeenCalled();
     expect(update).not.toHaveBeenCalled();
   });
 
