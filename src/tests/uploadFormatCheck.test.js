@@ -380,7 +380,7 @@ describe('저장하는 파일의 이름 — 확장자는 표에서 고르고, �
     }
   });
 
-  test.each([['application/octet-stream'], [''], [undefined]])('영상: 형식이 %p 로 온 파일(이름으로 통과한 MKV)은 .mkv 다', async (mimetype) => {
+  test.each([['application/octet-stream'], [''], [undefined], ['constructor'], ['__proto__'], ['toString']])('영상: 표에 없는 형식 %p 로 온 파일(이름으로 통과한 MKV)은 .mkv 다', async (mimetype) => {
     for (const originalname of ['a.mkv', 'a.MKV', 'x.html.mkv']) {
       const { error, name } = await nameFrom(videoUpload, { mimetype, originalname });
       expect(error).toBeNull();
