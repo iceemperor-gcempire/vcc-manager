@@ -183,8 +183,9 @@ graph TB
 ## 주요 환경 변수
 
 ```bash
-# 보안 (필수)
-JWT_SECRET=your-super-secret-jwt-key-here
+# 보안 (필수) — 32자 이상. 비어 있거나 예시 값 그대로면 서버가 켜지지 않는다.
+# 만드는 법: openssl rand -hex 32   또는   node scripts/env-doctor.js --fix --generate-secrets
+JWT_SECRET=
 
 # 데이터베이스
 MONGODB_URI=mongodb://admin:password@mongodb:27017/vcc-manager?authSource=admin
@@ -196,7 +197,7 @@ MAX_FILE_SIZE=10485760  # 10MB
 
 # 백업 / 암호화
 BACKUP_PATH=./backups
-BACKUP_ENCRYPTION_KEY=        # openssl rand -hex 32 (백업 암호화)
+BACKUP_ENCRYPTION_KEY=        # 필수 — 64자리 hex (openssl rand -hex 32). 외부 서비스의 API 키와 백업을 암호화한다. 없으면 서버가 켜지지 않는다
 CONFIG_ENCRYPTION_KEY=        # 선택 — provider 키 at-rest 암호화. 미설정 시 BACKUP_ENCRYPTION_KEY 재사용
 
 # SMTP (비밀번호 재설정용, 선택)
