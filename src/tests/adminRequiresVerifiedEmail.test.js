@@ -84,16 +84,24 @@ describe('updateAdminStatus', () => {
       return user;
     };
 
-    test('꺼지는 그 저장에서 기본 그룹에 들어간다 — 저장은 한 번이다', async () => {
+    test('꺼지는 그 저장에서 기본 그룹에 들어간다 — 저장은 한 번이고, 저장할 때 이미 들어가 있다', async () => {
       findDefault.mockResolvedValue({ _id: DEFAULT_GROUP });
       const user = await demotedUser();
+      let atSave;
+      user.save.mockImplementation(async () => { atSave = { isAdmin: user.isAdmin, groups: idsOf(user) }; return user; });
       await user.updateAdminStatus();
-      expect(user.isAdmin).toBe(false);
-      expect(idsOf(user)).toEqual([String(DEFAULT_GROUP)]);
       expect(user.save).toHaveBeenCalledTimes(1);
+      expect(atSave).toEqual({ isAdmin: false, groups: [String(DEFAULT_GROUP)] });
     });
 
-    test('가지고 있던 다른 그룹은 그대로이고, 이미 기본 그룹에 있으면 한 번 더 넣지 않는다', async () => {
+    test('가지고 있던 다른 그룹은 그대로이고 기본 그룹이 더해진다', async () => {
+      findDefault.mockResolvedValue({ _id: DEFAULT_GROUP });
+      const user = await demotedUser([OTHER_GROUP]);
+      await user.updateAdminStatus();
+      expect(idsOf(user)).toEqual([String(OTHER_GROUP), String(DEFAULT_GROUP)]);
+    });
+
+    test('이미 기본 그룹에 있으면 한 번 더 넣지 않는다', async () => {
       findDefault.mockResolvedValue({ _id: DEFAULT_GROUP });
       const user = await demotedUser([OTHER_GROUP, DEFAULT_GROUP]);
       await user.updateAdminStatus();
@@ -105,6 +113,42 @@ describe('updateAdminStatus', () => {
       await user.updateAdminStatus();
       expect(user.isAdmin).toBe(false);
       expect(idsOf(user)).toEqual([String(OTHER_GROUP)]);
+    });
+
+    // DB 에서 읽은 문서(새 문서가 아닌 것)로 본다 — 저장이 어떤 쓰기로 나가는지
+    const stored = (fields) => {
+      const user = User.hydrate({ _id: new mongoose.Types.ObjectId(), email: ADMIN, nickname: 'n', authProvider: 'local', isAdmin: true, isEmailVerified: true, ...fields });
+      user.save = jest.fn(async () => user);
+      process.env.ADMIN_EMAILS = 'second@example.com';
+      return user;
+    };
+
+    test('기본 그룹은 "목록에 더하는 쓰기"($addToSet)로 나간다 — 같은 계정의 두 요청이 겹쳐도 한 번만 들어간다', async () => {
+      findDefault.mockResolvedValue({ _id: DEFAULT_GROUP });
+      const user = stored({ groupIds: [OTHER_GROUP] });
+      await user.updateAdminStatus();
+      const changes = user.getChanges();
+      expect(changes.$set.isAdmin).toBe(false);
+      expect(changes.$addToSet).toEqual({ groupIds: { $each: [DEFAULT_GROUP] } });
+      expect(changes.$push).toBeUndefined();
+      expect(changes.$set.groupIds).toBeUndefined();   // 목록을 통째로 다시 쓰지 않는다
+    });
+
+    test('그룹 목록이 null 로 저장된 계정은 [기본 그룹]으로 저장한다', async () => {
+      findDefault.mockResolvedValue({ _id: DEFAULT_GROUP });
+      const user = stored({ groupIds: null });
+      await user.updateAdminStatus();
+      expect(user.isAdmin).toBe(false);
+      expect(idsOf(user)).toEqual([String(DEFAULT_GROUP)]);
+    });
+
+    test('기본 그룹을 찾다가 실패하면 문서는 읽은 그대로이고 저장하지 않는다', async () => {
+      const user = stored({ groupIds: [OTHER_GROUP] });
+      findDefault.mockRejectedValue(new Error('db down'));
+      await expect(user.updateAdminStatus()).rejects.toThrow('db down');
+      expect(user.isAdmin).toBe(true);
+      expect(idsOf(user)).toEqual([String(OTHER_GROUP)]);
+      expect(user.save).not.toHaveBeenCalled();
     });
 
     test('관리자가 아니던 계정은 판정을 다시 해도 그룹이 그대로다 — 기본 그룹에서 뺀 일반 사용자가 로그인으로 되돌아오지 않는다', async () => {

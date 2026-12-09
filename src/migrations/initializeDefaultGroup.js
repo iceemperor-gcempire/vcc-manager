@@ -13,6 +13,11 @@ const { logError, val } = require('../utils/logError');
 //
 // 일반 사용자가 기본 그룹에 들어가는 때는 셋이다: 여기(서버가 기본 그룹을 만들 때), 가입할 때(routes/auth.js · config/passport.js),
 // 관리자 표시가 꺼질 때(models/User 의 updateAdminStatus · migrations/verifyExistingAdmins 의 demoteUnlistedAdmins — 표시를 끄는 그 쓰기에서 넣는다).
+//
+// 따로 하나: **그룹 목록(`groupIds`)이 아예 없는 일반 사용자 문서**는 시작할 때마다 `[기본 그룹]` 으로 맞춘다.
+// 그룹이 생기기 전의 문서다 (옛 백업에서 복원한 계정 등). 관리자가 뺀 사용자의 문서에는 목록이 있다(빈 목록이거나 다른 그룹) — 여기에 닿지 않는다.
+// 작업판의 같은 규칙은 assignDefaultGroupToWorkboards 에 있다 (접근 그룹 칸이 없는 작업판만 채운다)
+const NO_GROUP_LIST = { isAdmin: { $ne: true }, $expr: { $in: [{ $type: '$groupIds' }, ['missing', 'null']] } };
 async function initializeDefaultGroup() {
   try {
     let defaultGroup = await Group.findDefault();
@@ -28,9 +33,13 @@ async function initializeDefaultGroup() {
       console.log(`[Migration] 기본 그룹 생성 (id: ${val(defaultGroup._id)})`);
     }
 
+    // 그룹 목록이 없는 옛 문서를 먼저 맞춘다 — 아래의 채우기($addToSet)는 목록이 null 인 문서에서 실패한다
+    const legacy = await User.updateMany(NO_GROUP_LIST, { $set: { groupIds: [defaultGroup._id] } });
+    if (legacy.modifiedCount > 0) console.log(`[Migration] 그룹 목록이 없던 일반 사용자 문서를 기본 그룹으로 맞춤: ${val(legacy.modifiedCount)}명`);
+
     if (defaultGroup.membersSeeded !== false) {
       console.log(`[Migration] 기본 그룹 이미 존재 (id: ${val(defaultGroup._id)}) — 구성원은 그대로 둔다`);
-      return { created: false, joined: 0 };
+      return { created: false, joined: 0, legacy: legacy.modifiedCount };
     }
 
     const result = await User.updateMany(
@@ -39,10 +48,10 @@ async function initializeDefaultGroup() {
     );
     await Group.updateOne({ _id: defaultGroup._id, membersSeeded: false }, { $set: { membersSeeded: true } });
     console.log(`[Migration] 기본 그룹에 그때 있던 일반 사용자를 넣음: ${val(result.modifiedCount)}명`);
-    return { created: true, joined: result.modifiedCount };
+    return { created: true, joined: result.modifiedCount, legacy: legacy.modifiedCount };
   } catch (error) {
     logError(`[Migration] 기본 그룹 초기화 오류:`, error);
-    return { created: false, joined: 0, failed: true };
+    return { created: false, joined: 0, legacy: 0, failed: true };
   }
 }
 
