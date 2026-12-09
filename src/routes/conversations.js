@@ -1,4 +1,5 @@
 const express = require('express');
+const { internalErrorMessage } = require('../utils/internalError');
 const { requireAuth, requireAdmin } = require('../middleware/auth');
 const ConversationJob = require('../models/ConversationJob');
 const { excludeSequenceStepJobs } = require('../utils/historyFilters');
@@ -43,7 +44,7 @@ router.get('/my', requireAuth, async (req, res) => {
     });
   } catch (error) {
     logError(`Conversation list error:`, error);
-    res.status(500).json({ message: error.message });
+    res.status(500).json({ message: internalErrorMessage(error) });
   }
 });
 
@@ -91,7 +92,7 @@ router.get('/:id', requireAuth, async (req, res) => {
     res.json({ success: true, data: await attachBoards(req.user, item, 'label', ['workboardId']) });
   } catch (error) {
     logError(`Conversation get error:`, error);
-    res.status(500).json({ message: error.message });
+    res.status(500).json({ message: internalErrorMessage(error) });
   }
 });
 
@@ -103,7 +104,7 @@ router.delete('/:id', requireAuth, async (req, res) => {
     res.json({ success: true });
   } catch (error) {
     logError(`Conversation delete error:`, error);
-    res.status(500).json({ message: error.message });
+    res.status(500).json({ message: internalErrorMessage(error) });
   }
 });
 

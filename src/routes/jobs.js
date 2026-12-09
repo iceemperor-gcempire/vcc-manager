@@ -1,4 +1,5 @@
 const express = require('express');
+const { internalErrorMessage } = require('../utils/internalError');
 const { requireAuth, userHasProjectAccess } = require('../middleware/auth');
 const { loadWorkboard, loadWorkboardForOwner, refusalOf } = require('../services/workboardUse');
 const { attachBoards } = require('../services/attachedBoards');
@@ -134,7 +135,7 @@ router.get('/my', requireAuth, async (req, res) => {
       }
     });
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    res.status(500).json({ message: internalErrorMessage(error) });
   }
 });
 
@@ -158,7 +159,7 @@ router.get('/:id', requireAuth, async (req, res) => {
     
     res.json({ job: await attachBoards(req.user, job, 'label', ['workboardId']) });
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    res.status(500).json({ message: internalErrorMessage(error) });
   }
 });
 
@@ -191,7 +192,7 @@ router.delete('/:id', requireAuth, async (req, res) => {
     res.json({ message, deletedImagesCount, deletedVideosCount, deletedAudiosCount });
   } catch (error) {
     logError(`Job deletion error:`, error);
-    res.status(500).json({ message: error.message });
+    res.status(500).json({ message: internalErrorMessage(error) });
   }
 });
 
@@ -238,7 +239,7 @@ router.post('/bulk-delete', requireAuth, async (req, res) => {
     res.json({ message: `${totals.deleted}개 삭제${totals.skipped ? `, ${totals.skipped}개 건너뜀` : ''}`, ...totals, results });
   } catch (error) {
     logError(`Bulk job deletion error:`, error);
-    res.status(500).json({ message: error.message });
+    res.status(500).json({ message: internalErrorMessage(error) });
   }
 });
 
@@ -361,7 +362,7 @@ router.patch('/:id/memo', requireAuth, async (req, res) => {
     await historyService.refresh('ImageGenerationJob', job._id);
     res.json({ job: { _id: job._id, memo } });
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    res.status(500).json({ message: internalErrorMessage(error) });
   }
 });
 
@@ -370,7 +371,7 @@ router.get('/queue/stats', requireAuth, async (req, res) => {
     const stats = await getQueueStats();
     res.json({ stats });
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    res.status(500).json({ message: internalErrorMessage(error) });
   }
 });
 
@@ -409,7 +410,7 @@ router.post('/:id/cancel', requireAuth, async (req, res) => {
 
     res.json({ message: 'Job cancelled successfully', queueRemoved: removed, httpAborted: aborted });
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    res.status(500).json({ message: internalErrorMessage(error) });
   }
 });
 

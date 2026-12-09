@@ -479,3 +479,18 @@ describe('영상 · 오디오 업로드가 실패할 때 — 응답을 돌려주
   });
 });
 
+describe('목록을 읽다 서버 안에서 오류가 나면 — 500 이고, 오류의 문구 대신 일반 문구가 실린다 (#1460)', () => {
+  test.each([
+    ['올린 영상 목록', UploadedVideo, '/api/images/uploaded-videos'],
+    ['올린 오디오 목록', UploadedAudio, '/api/images/uploaded-audios'],
+  ])('%s', async (_name, Model, url) => {
+    const boom = () => { throw new Error('Cast to ObjectId failed for value "x" (type string) at path "_id" for model "Internal"'); };
+    Model.find = jest.fn(boom);
+    Model.countDocuments = jest.fn(boom);
+    const res = await request(app).get(url);
+    expect(res.status).toBe(500);
+    expect(res.body).toEqual({ message: 'Internal Server Error' });
+    expect(JSON.stringify(res.body)).not.toContain('Cast to ObjectId');
+  });
+});
+

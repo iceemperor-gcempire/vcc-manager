@@ -1,4 +1,5 @@
 const express = require('express');
+const { internalErrorMessage } = require('../utils/internalError');
 const { requireAuth } = require('../middleware/auth');
 const Tag = require('../models/Tag');
 const GeneratedImage = require('../models/GeneratedImage');
@@ -37,7 +38,7 @@ router.get('/worldview', requireAuth, async (req, res) => {
     res.json({ tag });
   } catch (error) {
     logError(`Worldview tag fetch error:`, error);
-    res.status(500).json({ message: error.message });
+    res.status(500).json({ message: internalErrorMessage(error) });
   }
 });
 
@@ -49,7 +50,7 @@ router.get('/system-prompt', requireAuth, async (req, res) => {
     res.json({ tag });
   } catch (error) {
     logError(`System prompt tag fetch error:`, error);
-    res.status(500).json({ message: error.message });
+    res.status(500).json({ message: internalErrorMessage(error) });
   }
 });
 
@@ -62,7 +63,7 @@ router.get('/by-name/:name', requireAuth, async (req, res) => {
     res.json({ tag });
   } catch (error) {
     logError(`Tag by-name fetch error:`, error);
-    res.status(500).json({ message: error.message });
+    res.status(500).json({ message: internalErrorMessage(error) });
   }
 });
 
@@ -81,7 +82,7 @@ router.get('/', requireAuth, async (req, res) => {
     
     res.json({ tags });
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    res.status(500).json({ message: internalErrorMessage(error) });
   }
 });
 
@@ -183,7 +184,7 @@ router.delete('/:id', requireAuth, async (req, res) => {
     
     res.json({ message: 'Tag deleted and removed from all items' });
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    res.status(500).json({ message: internalErrorMessage(error) });
   }
 });
 
@@ -225,7 +226,7 @@ router.get('/search', requireAuth, async (req, res) => {
       }
     });
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    res.status(500).json({ message: internalErrorMessage(error) });
   }
 });
 
@@ -239,7 +240,7 @@ router.get('/my', requireAuth, async (req, res) => {
     
     res.json({ tags, totalTags });
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    res.status(500).json({ message: internalErrorMessage(error) });
   }
 });
 

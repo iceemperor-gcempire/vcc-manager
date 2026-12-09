@@ -296,7 +296,7 @@ base64 인코딩된 이미지를 VCC 서버에 업로드. 반환된 `imageId`를
 
 | 파라미터 | 타입 | 필수 | 설명 |
 |---------|------|------|------|
-| `data` | string | **필수** | base64 인코딩된 이미지 데이터 (data URI prefix 제외) |
+| `data` | string | **필수** | base64 인코딩된 이미지 데이터 (data URI prefix 제외). 내용은 PNG · JPEG · WebP 여야 한다 — 다른 형식의 내용은 서버가 거절한다. 원본 크기는 서버의 업로드 상한(기본 30MB)까지다 (HTTP 모드의 요청 본문 상한은 45MB) |
 | `filename` | string | - | 파일명 (기본: upload.png) |
 | `mimeType` | `"image/png"` \| `"image/jpeg"` \| `"image/webp"` | - | MIME 타입 (기본: image/png) |
 

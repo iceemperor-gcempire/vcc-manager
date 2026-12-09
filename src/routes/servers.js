@@ -1,4 +1,5 @@
 const express = require('express');
+const { internalErrorMessage } = require('../utils/internalError');
 const { errorMessage, logError, val } = require('../utils/logError');
 const router = express.Router();
 const Server = require('../models/Server');
@@ -519,7 +520,7 @@ router.get('/:id/models', requireAuth, async (req, res) => {
     res.status(500).json({
       success: false,
       message: '모델 목록을 불러오는데 실패했습니다.',
-      error: error.message
+      error: internalErrorMessage(error)
     });
   }
 });
@@ -593,7 +594,7 @@ router.get('/:id/loras', requireAuth, async (req, res) => {
     res.status(500).json({
       success: false,
       message: 'LoRA 목록을 불러오는데 실패했습니다.',
-      error: error.message
+      error: internalErrorMessage(error)
     });
   }
 });
@@ -670,7 +671,7 @@ router.get('/:id/models/status', requireAuth, async (req, res) => {
     res.status(500).json({
       success: false,
       message: '동기화 상태를 조회하는데 실패했습니다.',
-      error: error.message
+      error: internalErrorMessage(error)
     });
   }
 });
@@ -773,7 +774,7 @@ router.get('/:id/loras/status', requireAuth, async (req, res) => {
     res.status(500).json({
       success: false,
       message: '동기화 상태를 조회하는데 실패했습니다.',
-      error: error.message
+      error: internalErrorMessage(error)
     });
   }
 });

@@ -1,4 +1,7 @@
 const axios = require('axios');
+
+// 모델 서버에서 받아 오는 결과 파일 하나의 크기 상한 (#1409) — 파일을 메모리에 통째로 받으므로 끝없이 받지 않는다
+const RESULT_FILE_MAX_BYTES = 1024 * 1024 * 1024; // 1GB
 require('../utils/outboundGuard');
 const WebSocket = require('ws');
 const { v4: uuidv4 } = require('uuid');
@@ -194,7 +197,7 @@ const processHistoryResult = async (serverUrl, history) => {
           
           const mediaUrl = `${serverUrl}/view?filename=${imageInfo.filename}&subfolder=${imageInfo.subfolder || ''}&type=${imageInfo.type || 'output'}`;
           
-          const mediaResponse = await axios.get(mediaUrl, { responseType: 'arraybuffer' });
+          const mediaResponse = await axios.get(mediaUrl, { responseType: 'arraybuffer', maxContentLength: RESULT_FILE_MAX_BYTES });
           const mediaType = getMediaTypeFromFilename(imageInfo.filename);
           const mimeType = getMimeType(imageInfo.filename);
           
@@ -225,7 +228,7 @@ const processHistoryResult = async (serverUrl, history) => {
           
           const mediaUrl = `${serverUrl}/view?filename=${gifInfo.filename}&subfolder=${gifInfo.subfolder || ''}&type=${gifInfo.type || 'output'}`;
           
-          const mediaResponse = await axios.get(mediaUrl, { responseType: 'arraybuffer' });
+          const mediaResponse = await axios.get(mediaUrl, { responseType: 'arraybuffer', maxContentLength: RESULT_FILE_MAX_BYTES });
           const mediaType = getMediaTypeFromFilename(gifInfo.filename);
           const mimeType = getMimeType(gifInfo.filename);
           
@@ -255,7 +258,7 @@ const processHistoryResult = async (serverUrl, history) => {
 
         for (const audioInfo of nodeOutput.audio) {
           const mediaUrl = `${serverUrl}/view?filename=${encodeURIComponent(audioInfo.filename)}&subfolder=${encodeURIComponent(audioInfo.subfolder || '')}&type=${audioInfo.type || 'output'}`;
-          const mediaResponse = await axios.get(mediaUrl, { responseType: 'arraybuffer' });
+          const mediaResponse = await axios.get(mediaUrl, { responseType: 'arraybuffer', maxContentLength: RESULT_FILE_MAX_BYTES });
           const mimeType = getMimeType(audioInfo.filename);
 
           console.log(`✅ Downloaded audio: ${val(audioInfo.filename)}, size: ${val(mediaResponse.data.byteLength)} bytes, mime: ${val(mimeType)}`);

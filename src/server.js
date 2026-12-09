@@ -10,6 +10,7 @@ const passport = require('passport');
 const dotenv = require('dotenv');
 
 const connectDB = require('./config/database');
+const { startupSecretProblems, STARTUP_SECRET_HELP } = require('./config/startupSecrets');
 const authRoutes = require('./routes/auth');
 const userRoutes = require('./routes/users');
 const workboardRoutes = require('./routes/workboards');
@@ -96,8 +97,10 @@ app.use(cors({
 app.use('/api', warnSchemeMismatch, rejectAuthorizationHeader, requireBrowserHeader);
 
 // Body parsing middleware
-app.use(express.json({ limit: '50mb' }));
-app.use(express.urlencoded({ extended: true, limit: '50mb' }));
+// 파일 업로드가 아닌 요청의 본문 상한 (#1409) — 이미지 · 영상은 본문이 아니라 파일 업로드(multer)로 받는다
+const BODY_LIMIT = '5mb';
+app.use(express.json({ limit: BODY_LIMIT }));
+app.use(express.urlencoded({ extended: true, limit: BODY_LIMIT }));
 
 // API GET 응답에 Cache-Control 명시 — 브라우저 heuristic 캐싱으로 인한 stale 응답 방지
 // (예: admin 모델 sync 후 picker 가 같은 URL 캐시를 재사용해 이전 목록을 보이는 문제)
@@ -233,7 +236,15 @@ process.on('unhandledRejection', (reason, promise) => {
 const startServer = async () => {
   try {
     console.log('Starting VCC Manager Backend...');
-    
+
+    // 비밀 값이 없거나 예시 값 그대로면 켜지 않는다 (#1409) — DB 에 붙기 전에 본다
+    const secretProblems = startupSecretProblems();
+    if (secretProblems.length > 0) {
+      for (const problem of secretProblems) console.error(`❌ 서버를 시작하지 않습니다: ${val(problem)}`);
+      for (const line of STARTUP_SECRET_HELP) console.error(`   ${val(line)}`);
+      process.exit(1);
+    }
+
     // Connect to MongoDB first
     console.log('Connecting to MongoDB...');
     await connectDB();

@@ -1,4 +1,5 @@
 const express = require('express');
+const { internalErrorMessage } = require('../utils/internalError');
 const mongoose = require('mongoose');
 const jwt = require('jsonwebtoken');
 const { generateJWT, sessionIdOf, requireAuth, requireNonApiKeyAuth } = require('../middleware/auth');
@@ -143,7 +144,7 @@ router.put('/password', requireAuth, async (req, res) => {
     }
     res.json({ message: '비밀번호가 변경되었습니다', session });
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    res.status(500).json({ message: internalErrorMessage(error) });
   }
 });
 
@@ -183,7 +184,7 @@ router.get('/stats', requireAuth, async (req, res) => {
     
     res.json(stats);
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    res.status(500).json({ message: internalErrorMessage(error) });
   }
 });
 
