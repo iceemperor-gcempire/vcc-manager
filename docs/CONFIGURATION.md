@@ -48,10 +48,10 @@ cp .env.production.example .env.production
 
 | 변수 | 설명 |
 |---|---|
-| `JWT_SECRET` | JWT 서명 키 (프로덕션은 32자 이상). 미설정 시 부팅 실패 (v1.4.10 fail-fast) |
+| `JWT_SECRET` | JWT 서명 키. **32자 이상.** 없거나, 예시 설정 파일의 값 그대로이거나, 32자보다 짧으면 서버가 켜지지 않는다 (v5~) |
 | `JWT_EXPIRES_IN` | 토큰 만료 (예: `7d`) |
 | `ADMIN_EMAILS` | 관리자로 지정할 이메일 (쉼표 구분). **메일 소유가 확인된 계정**에만 권한이 붙는다 — [첫 관리자 만들기](INSTALLATION.md#첫-관리자-만들기). 목록에 없는 계정의 관리자 권한은 서버를 올릴 때 꺼진다 (비어 있으면 모두) — [관리자 목록을 고친 뒤](INSTALLATION.md#관리자-목록을-고친-뒤) |
-| `BACKUP_ENCRYPTION_KEY` | 백업 ZIP 의 API 키 등 민감정보 암호화 키. **64자리 hex** (`openssl rand -hex 32`). 분실 시 백업의 암호화 항목 복구 불가 |
+| `BACKUP_ENCRYPTION_KEY` | 백업 ZIP 의 API 키 등 민감정보 암호화 키. **64자리 hex** (`openssl rand -hex 32`). 분실 시 백업의 암호화 항목 복구 불가. **필수 (v5~)** — 이 값(`CONFIG_ENCRYPTION_KEY` 를 따로 쓰면 그 값)이 없거나 형식이 틀리면 서버가 켜지지 않는다. DB 에 암호화하지 않은 채 저장돼 있던 API 키는 서버를 켤 때 암호화된다 |
 
 > Signed URL HMAC 키는 `JWT_SECRET` 을 재사용하므로 별도 설정 불필요.
 

@@ -1,4 +1,5 @@
 const express = require('express');
+const { internalErrorMessage } = require('../utils/internalError');
 const { logError, val } = require('../utils/logError');
 const { requireAuth, requireAdmin,
   buildProjectAccessFilter, buildProjectManageFilter, buildProjectListFilter } = require('../middleware/auth');
@@ -286,7 +287,7 @@ router.post('/:id/workboards/:workboardId', requireAuth, async (req, res) => {
     res.json({ success: true, data: { workboardIds: project.workboardIds } });
   } catch (error) {
     logError(`Add workboard to project error:`, error);
-    res.status(500).json({ success: false, message: error.message });
+    res.status(500).json({ success: false, message: internalErrorMessage(error) });
   }
 });
 
@@ -301,7 +302,7 @@ router.delete('/:id/workboards/:workboardId', requireAuth, async (req, res) => {
     res.json({ success: true, data: { workboardIds: project.workboardIds } });
   } catch (error) {
     logError(`Remove workboard from project error:`, error);
-    res.status(500).json({ success: false, message: error.message });
+    res.status(500).json({ success: false, message: internalErrorMessage(error) });
   }
 });
 
@@ -321,7 +322,7 @@ router.get('/:id/workboards', requireAuth, async (req, res) => {
     res.json({ success: true, data: { workboards: boardCard(visible) } });
   } catch (error) {
     logError(`Project workboards fetch error:`, error);
-    res.status(500).json({ success: false, message: error.message });
+    res.status(500).json({ success: false, message: internalErrorMessage(error) });
   }
 });
 
@@ -599,7 +600,7 @@ router.get('/:id/conversations', requireAuth, async (req, res) => {
     });
   } catch (error) {
     logError(`Get project conversations error:`, error);
-    res.status(500).json({ success: false, message: error.message });
+    res.status(500).json({ success: false, message: internalErrorMessage(error) });
   }
 });
 

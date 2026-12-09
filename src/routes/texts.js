@@ -1,4 +1,5 @@
 const express = require('express');
+const { internalErrorMessage } = require('../utils/internalError');
 const { requireAuth, requireAdmin, userHasProjectAccess } = require('../middleware/auth');
 const UploadedText = require('../models/UploadedText');
 const Project = require('../models/Project');
@@ -91,7 +92,7 @@ router.get('/uploaded', requireAuth, async (req, res) => {
     });
   } catch (error) {
     logError(`UploadedText list error:`, error);
-    res.status(500).json({ message: error.message });
+    res.status(500).json({ message: internalErrorMessage(error) });
   }
 });
 
@@ -107,7 +108,7 @@ router.get('/uploaded/:id', requireAuth, async (req, res) => {
     res.json({ success: true, data: item });
   } catch (error) {
     logError(`UploadedText get error:`, error);
-    res.status(500).json({ message: error.message });
+    res.status(500).json({ message: internalErrorMessage(error) });
   }
 });
 
@@ -131,7 +132,7 @@ router.post('/uploaded', requireAuth, async (req, res) => {
   } catch (error) {
     if (error instanceof TagShapeError) return res.status(400).json({ message: error.message });
     logError(`UploadedText create error:`, error);
-    res.status(500).json({ message: error.message });
+    res.status(500).json({ message: internalErrorMessage(error) });
   }
 });
 
@@ -159,7 +160,7 @@ router.patch('/uploaded/:id', requireAuth, async (req, res) => {
   } catch (error) {
     if (error instanceof TagShapeError) return res.status(400).json({ message: error.message });
     logError(`UploadedText update error:`, error);
-    res.status(500).json({ message: error.message });
+    res.status(500).json({ message: internalErrorMessage(error) });
   }
 });
 
@@ -182,7 +183,7 @@ router.delete('/uploaded/:id', requireAuth, async (req, res) => {
     res.json({ success: true });
   } catch (error) {
     logError(`UploadedText delete error:`, error);
-    res.status(500).json({ message: error.message });
+    res.status(500).json({ message: internalErrorMessage(error) });
   }
 });
 
@@ -215,7 +216,7 @@ router.get('/generated', requireAuth, async (req, res) => {
     });
   } catch (error) {
     logError(`GeneratedText list error:`, error);
-    res.status(500).json({ message: error.message });
+    res.status(500).json({ message: internalErrorMessage(error) });
   }
 });
 
@@ -231,7 +232,7 @@ router.get('/generated/:id', requireAuth, async (req, res) => {
     res.json({ success: true, data: await attachBoards(req.user, item, 'label', ['workboardId']) });
   } catch (error) {
     logError(`GeneratedText get error:`, error);
-    res.status(500).json({ message: error.message });
+    res.status(500).json({ message: internalErrorMessage(error) });
   }
 });
 
@@ -296,7 +297,7 @@ router.post('/generated', requireAuth, async (req, res) => {
   } catch (error) {
     if (error instanceof TagShapeError) return res.status(400).json({ message: error.message });
     logError(`GeneratedText create error:`, error);
-    res.status(500).json({ message: error.message });
+    res.status(500).json({ message: internalErrorMessage(error) });
   }
 });
 
@@ -316,7 +317,7 @@ router.patch('/generated/:id', requireAuth, async (req, res) => {
   } catch (error) {
     if (error instanceof TagShapeError) return res.status(400).json({ message: error.message });
     logError(`GeneratedText update error:`, error);
-    res.status(500).json({ message: error.message });
+    res.status(500).json({ message: internalErrorMessage(error) });
   }
 });
 
@@ -331,7 +332,7 @@ router.delete('/generated/:id', requireAuth, async (req, res) => {
     res.json({ success: true });
   } catch (error) {
     logError(`GeneratedText delete error:`, error);
-    res.status(500).json({ message: error.message });
+    res.status(500).json({ message: internalErrorMessage(error) });
   }
 });
 

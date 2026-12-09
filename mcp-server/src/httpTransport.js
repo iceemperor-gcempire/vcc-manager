@@ -1,5 +1,5 @@
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
-import { createMcpExpressApp } from '@modelcontextprotocol/sdk/server/express.js';
+import express from 'express';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { isInitializeRequest } from '@modelcontextprotocol/sdk/types.js';
 import { createServer } from './server.js';
@@ -105,12 +105,43 @@ async function rejectIfKeyRevoked(sessions, sessionId, session, res) {
   return true;
 }
 
+// 요청 본문의 상한 (#1470). upload_image 는 이미지를 base64 로 본문에 실어 받는다 —
+// 백엔드의 업로드 상한(30MB)이 base64 로 3분의 4 가 되는 크기에 여유를 둔 값이다
+export const BODY_LIMIT = '45mb';
+
+// 응답을 이미 내보내기 시작했으면 오류 응답을 쓸 수 없다 — 다 보내지 못한 응답이면 연결을 끊는다
+const jsonRpcError = (req, res, status, message) => {
+  if (res.headersSent) {
+    if (!res.writableEnded && req.socket) req.socket.destroy();
+    return;
+  }
+  res.status(status).json({ jsonrpc: '2.0', error: { code: -32000, message }, id: null });
+};
+
+// 본문을 읽다 난 오류 — 상태 코드는 본문 해석기가 정한 4xx 를 쓴다 (너무 크면 413, 지원하지 않는 인코딩이면 415, 그 밖에는 400).
+// 읽던 원문과 오류의 문구는 응답에 싣지 않는다
+function bodyErrorAsJson(err, req, res, next) {
+  if (!err) return next();
+  const status = Number.isInteger(err.status) && err.status >= 400 && err.status <= 499 ? err.status : 400;
+  return jsonRpcError(req, res, status, status === 413 ? `Request body too large (limit ${BODY_LIMIT})` : 'Invalid request body');
+}
+
+// 그 밖의 오류 — 상태 코드는 오류에 적힌 400~599 의 정수일 때만 쓰고, 문구는 일반 문구다
+function errorAsJson(err, req, res, _next) {
+  console.error(`MCP request failed: ${val(err?.name || 'Error')}`);
+  const status = Number.isInteger(err?.status) && err.status >= 400 && err.status <= 599 ? err.status : 500;
+  jsonRpcError(req, res, status, status === 500 ? 'Internal server error' : 'Request failed');
+}
+
 /**
  * HTTP 앱과 세션 저장소를 만든다 (리슨은 하지 않는다 — 테스트에서 그대로 쓴다).
  * @param {{ checkKey?: (apiKey: string) => Promise<'ok'|'invalid'|'unknown'> }} [deps]
  */
 export function createHttpApp({ checkKey = checkApiKey } = {}) {
-  const app = createMcpExpressApp({ host: '0.0.0.0' });
+  // SDK 의 기본 앱(createMcpExpressApp)을 쓰지 않는다 — 그 앱은 본문 상한이 100KB 로 고정이다 (#1470)
+  const app = express();
+  app.use(express.json({ limit: BODY_LIMIT }));
+  app.use(bodyErrorAsJson);
 
   // ── Session management ───────────────────────────────────────────────
   /** @type {Map<string, { transport: StreamableHTTPServerTransport, server: import('@modelcontextprotocol/sdk/server/mcp.js').McpServer, state: { authFailed: boolean } }>} */
@@ -221,6 +252,9 @@ export function createHttpApp({ checkKey = checkApiKey } = {}) {
       activeSessions: sessions.size,
     });
   });
+
+  // 처리하다 난 오류는 JSON 으로 답한다 — Express 의 기본 오류 페이지를 내보내지 않는다 (#1470)
+  app.use(errorAsJson);
 
   return { app, sessions };
 }

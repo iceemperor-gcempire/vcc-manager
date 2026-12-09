@@ -102,7 +102,8 @@ npm start
 
 | 변수명 | 설명 | 예시 |
 |--------|------|------|
-| `JWT_SECRET` | JWT 암호화 키 (32자 이상) | `your-super-secret-jwt-key-here` |
+| `JWT_SECRET` | JWT 서명 키. 32자 이상 — 없거나 예시 값 그대로면 서버가 켜지지 않는다 | `openssl rand -hex 32` 로 만든 값 |
+| `BACKUP_ENCRYPTION_KEY` | 암호화 키. 64자리 hex — 없으면 서버가 켜지지 않는다 | `openssl rand -hex 32` 로 만든 값 |
 | `MONGODB_URI` | MongoDB 연결 URI | `mongodb://localhost:27017/vcc-manager` |
 | `REDIS_URL` | Redis 연결 URL | `redis://localhost:6379` |
 

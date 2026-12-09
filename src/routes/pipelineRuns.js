@@ -1,4 +1,5 @@
 const express = require('express');
+const { internalErrorMessage } = require('../utils/internalError');
 const { requireAuth, userHasProjectAccess } = require('../middleware/auth');
 const { loadProjectForRead, loadProjectForManage } = require('../middleware/projectAccess');
 const Pipeline = require('../models/Pipeline');
@@ -51,7 +52,7 @@ router.get('/', requireAuth, async (req, res) => {
     });
   } catch (error) {
     logError(`List pipeline runs error:`, error);
-    res.status(500).json({ success: false, message: error.message });
+    res.status(500).json({ success: false, message: internalErrorMessage(error) });
   }
 });
 
@@ -81,7 +82,7 @@ router.get('/:runId', requireAuth, async (req, res) => {
     });
   } catch (error) {
     logError(`Get pipeline run error:`, error);
-    res.status(500).json({ success: false, message: error.message });
+    res.status(500).json({ success: false, message: internalErrorMessage(error) });
   }
 });
 
@@ -128,7 +129,7 @@ router.post('/', requireAuth, async (req, res) => {
     res.status(201).json({ success: true, data: { run } });
   } catch (error) {
     logError(`Create pipeline run error:`, error);
-    res.status(500).json({ success: false, message: error.message });
+    res.status(500).json({ success: false, message: internalErrorMessage(error) });
   }
 });
 
@@ -173,7 +174,7 @@ router.post('/:runId/retry', requireAuth, async (req, res) => {
     res.json({ success: true, data: { run } });
   } catch (error) {
     logError(`Retry pipeline run error:`, error);
-    res.status(500).json({ success: false, message: error.message });
+    res.status(500).json({ success: false, message: internalErrorMessage(error) });
   }
 });
 
@@ -187,7 +188,7 @@ router.delete('/:runId', requireAuth, async (req, res) => {
     res.json({ success: true });
   } catch (error) {
     logError(`Delete pipeline run error:`, error);
-    res.status(500).json({ success: false, message: error.message });
+    res.status(500).json({ success: false, message: internalErrorMessage(error) });
   }
 });
 

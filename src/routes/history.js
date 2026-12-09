@@ -1,4 +1,5 @@
 const express = require('express');
+const { internalErrorMessage } = require('../utils/internalError');
 const { requireAuth } = require('../middleware/auth');
 const { listHistory, countHistory, parseListQuery, HistoryQueryError } = require('../services/historyList');
 const { bulkDelete, parseBulkDelete, HistoryDeleteError } = require('../services/historyDeletion');
@@ -15,7 +16,7 @@ const router = express.Router();
 const fail = (res, error, label) => {
   if (error instanceof HistoryQueryError || error instanceof HistoryDeleteError) return res.status(400).json({ success: false, message: error.message });
   logError(`${val(label)}:`, error);
-  return res.status(500).json({ success: false, message: error.message });
+  return res.status(500).json({ success: false, message: internalErrorMessage(error) });
 };
 
 // GET / — 한 쪽. type(image|video|audio|text|pipeline) · q(검색어) · before(앞 응답의 nextBefore) · limit(1~100, 기본 20)

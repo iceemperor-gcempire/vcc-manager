@@ -1,4 +1,5 @@
 const express = require('express');
+const { internalErrorMessage } = require('../utils/internalError');
 const path = require('path');
 const { requireAuth } = require('../middleware/auth');
 const { upload, processAndSaveImage, deleteFile, validateImageDimensions } = require('../utils/fileUpload');
@@ -167,7 +168,7 @@ router.post('/bulk-delete', requireAuth, async (req, res) => {
     });
   } catch (error) {
     logError(`Bulk delete error:`, error);
-    res.status(500).json({ message: error.message });
+    res.status(500).json({ message: internalErrorMessage(error) });
   }
 });
 
@@ -217,7 +218,7 @@ router.post('/bulk-delete-by-filter/preview', requireAuth, async (req, res) => {
     res.json({ success: true, data: { count: target.docs.length, digest: digestOfIds(target.docs) } });
   } catch (error) {
     logError(`Bulk delete preview error:`, error);
-    res.status(500).json({ message: error.message });
+    res.status(500).json({ message: internalErrorMessage(error) });
   }
 });
 
@@ -267,7 +268,7 @@ router.post('/bulk-delete-by-filter', requireAuth, async (req, res) => {
     });
   } catch (error) {
     logError(`Bulk delete by filter error:`, error);
-    res.status(500).json({ message: error.message });
+    res.status(500).json({ message: internalErrorMessage(error) });
   }
 });
 
@@ -382,7 +383,7 @@ router.get('/uploaded-videos', requireAuth, async (req, res) => {
 
     res.json({ videos: items, pagination });
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    res.status(500).json({ message: internalErrorMessage(error) });
   }
 });
 
@@ -409,7 +410,7 @@ router.delete('/uploaded-videos/:id', requireAuth, async (req, res) => {
 
     res.json({ message: 'Video deleted successfully' });
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    res.status(500).json({ message: internalErrorMessage(error) });
   }
 });
 
@@ -464,7 +465,7 @@ router.get('/uploaded-audios', requireAuth, async (req, res) => {
 
     res.json({ audios: items, pagination });
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    res.status(500).json({ message: internalErrorMessage(error) });
   }
 });
 
@@ -484,7 +485,7 @@ router.delete('/uploaded-audios/:id', requireAuth, async (req, res) => {
 
     res.json({ message: 'Audio deleted successfully' });
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    res.status(500).json({ message: internalErrorMessage(error) });
   }
 });
 
@@ -515,7 +516,7 @@ router.get('/uploaded', requireAuth, async (req, res) => {
 
     res.json({ images: items, pagination });
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    res.status(500).json({ message: internalErrorMessage(error) });
   }
 });
 
@@ -531,7 +532,7 @@ router.get('/generated', requireAuth, async (req, res) => {
 
     res.json({ images: items, pagination });
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    res.status(500).json({ message: internalErrorMessage(error) });
   }
 });
 
@@ -550,7 +551,7 @@ router.get('/uploaded/:id', requireAuth, async (req, res) => {
     
     res.json({ image });
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    res.status(500).json({ message: internalErrorMessage(error) });
   }
 });
 
@@ -569,7 +570,7 @@ router.get('/generated/:id', requireAuth, async (req, res) => {
     
     res.json({ image });
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    res.status(500).json({ message: internalErrorMessage(error) });
   }
 });
 
@@ -676,7 +677,7 @@ router.delete('/uploaded/:id', requireAuth, async (req, res) => {
 
     res.json({ message: 'Image deleted successfully' });
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    res.status(500).json({ message: internalErrorMessage(error) });
   }
 });
 
@@ -719,7 +720,7 @@ router.delete('/generated/:id', requireAuth, async (req, res) => {
       keptJobs
     });
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    res.status(500).json({ message: internalErrorMessage(error) });
   }
 });
 
@@ -756,7 +757,7 @@ router.get('/stats', requireAuth, async (req, res) => {
       generated: generatedStats[0] || { count: 0, totalSize: 0, publicCount: 0, totalDownloads: 0 }
     });
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    res.status(500).json({ message: internalErrorMessage(error) });
   }
 });
 
@@ -776,7 +777,7 @@ router.post('/generated/:id/download', async (req, res) => {
     
     res.download(image.path, image.originalName);
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    res.status(500).json({ message: internalErrorMessage(error) });
   }
 });
 
@@ -792,7 +793,7 @@ router.get('/videos', requireAuth, async (req, res) => {
 
     res.json({ videos: items, pagination });
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    res.status(500).json({ message: internalErrorMessage(error) });
   }
 });
 
@@ -812,7 +813,7 @@ router.get('/videos/:id', requireAuth, async (req, res) => {
     
     res.json({ video });
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    res.status(500).json({ message: internalErrorMessage(error) });
   }
 });
 
@@ -892,7 +893,7 @@ router.delete('/videos/:id', requireAuth, async (req, res) => {
       keptJobs
     });
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    res.status(500).json({ message: internalErrorMessage(error) });
   }
 });
 
@@ -912,7 +913,7 @@ router.post('/videos/:id/download', async (req, res) => {
     
     res.download(video.path, video.originalName);
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    res.status(500).json({ message: internalErrorMessage(error) });
   }
 });
 
@@ -929,7 +930,7 @@ router.get('/audios', requireAuth, async (req, res) => {
 
     res.json({ audios: items, pagination });
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    res.status(500).json({ message: internalErrorMessage(error) });
   }
 });
 
@@ -949,7 +950,7 @@ router.get('/audios/:id', requireAuth, async (req, res) => {
     
     res.json({ audio });
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    res.status(500).json({ message: internalErrorMessage(error) });
   }
 });
 
@@ -1029,7 +1030,7 @@ router.delete('/audios/:id', requireAuth, async (req, res) => {
       keptJobs
     });
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    res.status(500).json({ message: internalErrorMessage(error) });
   }
 });
 
@@ -1049,7 +1050,7 @@ router.post('/audios/:id/download', async (req, res) => {
     
     res.download(audio.path, audio.originalName);
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    res.status(500).json({ message: internalErrorMessage(error) });
   }
 });
 

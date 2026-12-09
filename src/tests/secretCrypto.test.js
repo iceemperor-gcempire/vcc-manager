@@ -43,15 +43,48 @@ describe('#594 secretCrypto (키 설정됨)', () => {
   });
 });
 
-describe('#594 secretCrypto (키 없음 — graceful degrade)', () => {
+describe('secretCrypto (키 없음 — 암호화하지 않은 값을 돌려주지 않는다, #1409)', () => {
   const origC = process.env.CONFIG_ENCRYPTION_KEY;
   const origB = process.env.BACKUP_ENCRYPTION_KEY;
-  beforeAll(() => { delete process.env.CONFIG_ENCRYPTION_KEY; delete process.env.BACKUP_ENCRYPTION_KEY; });
-  afterAll(() => { process.env.CONFIG_ENCRYPTION_KEY = origC; process.env.BACKUP_ENCRYPTION_KEY = origB; });
+  const restore = (name, value) => { if (value === undefined) delete process.env[name]; else process.env[name] = value; };
+  afterEach(() => { restore('CONFIG_ENCRYPTION_KEY', origC); restore('BACKUP_ENCRYPTION_KEY', origB); });
 
-  test('키 없으면 평문 그대로 (기존 동작 유지)', () => {
-    expect(encryptSecret('plain')).toBe('plain');
-    expect(isEncrypted(encryptSecret('plain'))).toBe(false);
+  test.each([
+    ['둘 다 없다', undefined, undefined],
+    ['빈 값이다', '', ''],
+    ['64자리 hex 가 아니다', 'CHANGE_THIS_TO_64_HEX_CHARS_KEY', undefined],
+    ['길이가 모자란다', 'ab'.repeat(31), undefined],
+    ['hex 가 아닌 글자가 섞였다', `${'a'.repeat(63)}z`, undefined],
+  ])('키가 %s → 암호화는 던지고, 평문을 돌려주지 않는다', (_name, config, backup) => {
+    restore('CONFIG_ENCRYPTION_KEY', config);
+    restore('BACKUP_ENCRYPTION_KEY', backup);
+    const { EncryptionKeyMissingError } = require('../utils/secretCrypto');
+    let returned;
+    expect(() => { returned = encryptSecret('sk-plain'); }).toThrow(EncryptionKeyMissingError);
+    expect(returned).toBeUndefined();
+    try { encryptSecret('sk-plain'); } catch (error) {
+      expect(error.code).toBe('ENCRYPTION_KEY_MISSING');
+      expect(error.message).not.toContain('sk-plain');
+    }
+  });
+
+  test('키가 없어도 빈 값 · 이미 암호화된 값은 그대로 돌려준다 (암호화할 것이 없다)', () => {
+    process.env.CONFIG_ENCRYPTION_KEY = KEY;
+    const already = encryptSecret('x');
+    delete process.env.CONFIG_ENCRYPTION_KEY; delete process.env.BACKUP_ENCRYPTION_KEY;
+    expect(encryptSecret('')).toBe('');
+    expect(encryptSecret(null)).toBeNull();
+    expect(encryptSecret(already)).toBe(already);
+  });
+
+  test('키가 없으면 암호화된 값은 읽지 못한다 (null) — 평문으로 저장된 옛 값은 그대로 읽는다', () => {
+    process.env.CONFIG_ENCRYPTION_KEY = KEY;
+    const already = encryptSecret('x');
+    delete process.env.CONFIG_ENCRYPTION_KEY; delete process.env.BACKUP_ENCRYPTION_KEY;
+    jest.spyOn(console, 'warn').mockImplementation(() => {});
+    expect(decryptSecret(already)).toBeNull();
+    expect(decryptSecret('legacy-plain')).toBe('legacy-plain');
+    jest.restoreAllMocks();
   });
 });
 

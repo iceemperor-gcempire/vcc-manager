@@ -1,4 +1,5 @@
 const express = require('express');
+const { internalErrorMessage } = require('../utils/internalError');
 const mongoose = require('mongoose');
 const { requireAuth, requireAdmin } = require('../middleware/auth');
 const { getOmitConditionedFieldNames, getSupportedBuiltinInputs } = require('../utils/workflowDirectives');
@@ -17,6 +18,9 @@ const { validateBody, workboardCreateSchema, workboardUpdateSchema } = require('
 const { errorMessage, logError, logFields, val } = require('../utils/logError');
 const { jsonErrorPlace, outsideText } = require('../utils/outsideText');
 const router = express.Router();
+
+// 작업판 목록을 한 번에 줄 수 있는 수 (#1468)
+const WORKBOARD_LIST_MAX = 1000;
 
 const { WORKBOARD_EXPORT_VERSION: EXPORT_VERSION, APP_VERSION, buildWorkboardExportEntry } = require('../utils/workboardExport');
 const { diffWorkboard, UPDATABLE_FIELDS } = require('../utils/workboardDiff');
@@ -53,7 +57,8 @@ router.get('/', requireAuth, async (req, res) => {
     const parsedPage = Number.parseInt(req.query.page, 10);
     const parsedLimit = Number.parseInt(req.query.limit, 10);
     const page = Number.isFinite(parsedPage) && parsedPage > 0 ? parsedPage : 1;
-    const limit = Number.isFinite(parsedLimit) && parsedLimit > 0 ? Math.min(parsedLimit, 50) : 10;
+    // 목록 화면은 작업판을 한 번에 받는다 (limit 500) — 상한이 그보다 작으면 뒤의 작업판이 화면에 나오지 않는다 (#1468)
+    const limit = Number.isFinite(parsedLimit) && parsedLimit > 0 ? Math.min(parsedLimit, WORKBOARD_LIST_MAX) : 10;
     const skip = (page - 1) * limit;
 
     // 누구에게 어떤 판을 싣는가(접근 그룹 · 활성)는 판정 파일이 정한다 (#198 · #1431)
@@ -112,7 +117,7 @@ router.get('/', requireAuth, async (req, res) => {
       }
     });
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    res.status(500).json({ message: internalErrorMessage(error) });
   }
 });
 
@@ -654,7 +659,7 @@ router.get('/:id', requireAuth, async (req, res) => {
 
     res.json({ workboard: shownTo(req.user, payload, boardDetail) });
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    res.status(500).json({ message: internalErrorMessage(error) });
   }
 });
 
@@ -1199,7 +1204,7 @@ router.get('/:id/lora-models', requireAuth, async (req, res) => {
     });
   } catch (error) {
     logError(`Failed to fetch LoRA models:`, error);
-    res.status(500).json({ message: error.message });
+    res.status(500).json({ message: internalErrorMessage(error) });
   }
 });
 

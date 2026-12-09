@@ -1,4 +1,5 @@
 const express = require('express');
+const { internalErrorMessage } = require('../utils/internalError');
 const mongoose = require('mongoose');
 const jwt = require('jsonwebtoken');
 const { generateJWT, sessionIdOf, requireAuth, requireNonApiKeyAuth } = require('../middleware/auth');
@@ -143,7 +144,7 @@ router.put('/password', requireAuth, async (req, res) => {
     }
     res.json({ message: '비밀번호가 변경되었습니다', session });
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    res.status(500).json({ message: internalErrorMessage(error) });
   }
 });
 
@@ -183,7 +184,7 @@ router.get('/stats', requireAuth, async (req, res) => {
     
     res.json(stats);
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    res.status(500).json({ message: internalErrorMessage(error) });
   }
 });
 
@@ -195,7 +196,9 @@ router.delete('/account', requireAuth, requireNonApiKeyAuth, async (req, res) =>
     clearSessionCookie(res);
     res.json({ message: 'Account deleted successfully', filesNotDeleted });
   } catch (error) {
-    res.status(error.status || 500).json({ message: error.message });
+    // 삭제할 수 없는 까닭(409 등)은 그 안내를 싣고, 그 밖의 오류는 일반 문구를 싣는다 (#1460)
+    const status = error.status || 500;
+    res.status(status).json({ message: status === 500 ? internalErrorMessage(error) : error.message });
   }
 });
 

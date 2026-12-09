@@ -10,6 +10,7 @@ const passport = require('passport');
 const dotenv = require('dotenv');
 
 const connectDB = require('./config/database');
+const { startupSecretProblems, STARTUP_SECRET_HELP } = require('./config/startupSecrets');
 const authRoutes = require('./routes/auth');
 const userRoutes = require('./routes/users');
 const workboardRoutes = require('./routes/workboards');
@@ -233,7 +234,15 @@ process.on('unhandledRejection', (reason, promise) => {
 const startServer = async () => {
   try {
     console.log('Starting VCC Manager Backend...');
-    
+
+    // 비밀 값이 없거나 예시 값 그대로면 켜지 않는다 (#1409) — DB 에 붙기 전에 본다
+    const secretProblems = startupSecretProblems();
+    if (secretProblems.length > 0) {
+      for (const problem of secretProblems) console.error(`❌ 서버를 시작하지 않습니다: ${val(problem)}`);
+      for (const line of STARTUP_SECRET_HELP) console.error(`   ${val(line)}`);
+      process.exit(1);
+    }
+
     // Connect to MongoDB first
     console.log('Connecting to MongoDB...');
     await connectDB();

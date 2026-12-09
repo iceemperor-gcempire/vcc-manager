@@ -1,4 +1,5 @@
 const express = require('express');
+const { internalErrorMessage } = require('../utils/internalError');
 const { requireAuth } = require('../middleware/auth');
 const { loadProjectForRead, loadProjectForManage } = require('../middleware/projectAccess');
 const Pipeline = require('../models/Pipeline');
@@ -103,7 +104,7 @@ router.get('/', requireAuth, async (req, res) => {
     res.json({ success: true, data: { pipelines: await attachBoards(req.user, pipelines, 'step', ['steps.workboardId', 'steps.promptEnhance.workboardId']) } });
   } catch (error) {
     logError(`List pipelines error:`, error);
-    res.status(500).json({ success: false, message: error.message });
+    res.status(500).json({ success: false, message: internalErrorMessage(error) });
   }
 });
 
@@ -118,7 +119,7 @@ router.get('/:id', requireAuth, async (req, res) => {
     res.json({ success: true, data: { pipeline: await attachBoards(req.user, pipeline, 'stepForm', ['steps.workboardId', 'steps.promptEnhance.workboardId']) } });
   } catch (error) {
     logError(`Get pipeline error:`, error);
-    res.status(500).json({ success: false, message: error.message });
+    res.status(500).json({ success: false, message: internalErrorMessage(error) });
   }
 });
 
@@ -147,7 +148,7 @@ router.post('/', requireAuth, async (req, res) => {
     res.status(201).json({ success: true, data: { pipeline } });
   } catch (error) {
     logError(`Create pipeline error:`, error);
-    res.status(500).json({ success: false, message: error.message });
+    res.status(500).json({ success: false, message: internalErrorMessage(error) });
   }
 });
 
@@ -172,7 +173,7 @@ router.patch('/:id', requireAuth, async (req, res) => {
     res.json({ success: true, data: { pipeline } });
   } catch (error) {
     logError(`Update pipeline error:`, error);
-    res.status(500).json({ success: false, message: error.message });
+    res.status(500).json({ success: false, message: internalErrorMessage(error) });
   }
 });
 
@@ -185,7 +186,7 @@ router.delete('/:id', requireAuth, async (req, res) => {
     res.json({ success: true });
   } catch (error) {
     logError(`Delete pipeline error:`, error);
-    res.status(500).json({ success: false, message: error.message });
+    res.status(500).json({ success: false, message: internalErrorMessage(error) });
   }
 });
 
