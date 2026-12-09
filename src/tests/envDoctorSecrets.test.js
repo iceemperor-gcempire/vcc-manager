@@ -138,4 +138,47 @@ describe('직접 넣은 값은 바꾸지 않는다', () => {
     expect(text).toContain('# JWT_SECRET=your_jwt_secret_key');
     expect(text).toContain('# BACKUP_ENCRYPTION_KEY=\n');
   });
+
+  test('같은 키가 두 번 적혀 있으면 마지막 줄만 바꾼다 — 앞줄에 적힌 값은 그대로 남는다', () => {
+    const target = copyOf('.env.example');
+    const realKey = 'ef'.repeat(32);
+    // 앞줄에 직접 넣은 값, 그 뒤에 빈 줄이 한 번 더 — 실제로 쓰이는 것은 마지막(빈) 줄이다
+    fs.writeFileSync(target, `BACKUP_ENCRYPTION_KEY=${realKey}\n${fs.readFileSync(target, 'utf8')}`);
+    const result = run('.env.example', target, '--fix', '--generate-secrets');
+    expect(result.status).toBe(0);
+    const lines = fs.readFileSync(target, 'utf8').split('\n').filter((line) => line.startsWith('BACKUP_ENCRYPTION_KEY='));
+    expect(lines).toHaveLength(2);
+    expect(lines[0]).toBe(`BACKUP_ENCRYPTION_KEY=${realKey}`);
+    expect(lines[1].split('=')[1]).toMatch(HEX64);
+    expect(lines[1]).not.toBe(lines[0]);
+  });
+
+  test('마지막 줄에 직접 넣은 값이 있으면, 앞줄이 비어 있어도 아무것도 바꾸지 않는다', () => {
+    const target = withValues({ JWT_SECRET: 'my-own-long-secret-value-0123456789abcdef' });
+    const realKey = 'ef'.repeat(32);
+    fs.appendFileSync(target, `\nBACKUP_ENCRYPTION_KEY=${realKey}\n`);
+    const before = fs.readFileSync(target, 'utf8');
+    const result = run('.env.example', target, '--fix', '--generate-secrets');
+    expect(result.status).toBe(0);
+    expect(fs.readFileSync(target, 'utf8')).toBe(before);
+  });
+
+  test('줄 끝이 CRLF 인 파일은 바꾼 줄도 CRLF 로 끝난다', () => {
+    const target = copyOf('.env.example');
+    fs.writeFileSync(target, fs.readFileSync(target, 'utf8').replace(/\n/g, '\r\n'));
+    run('.env.example', target, '--fix', '--generate-secrets');
+    const text = fs.readFileSync(target, 'utf8');
+    expect(text.split('\n').filter((line) => line && !line.endsWith('\r'))).toEqual([]);
+    expect(startupSecretProblems(envOf(target))).toEqual([]);
+  });
+
+  test('기준 파일에 실제 값이 들어 있어도 시크릿 키의 값은 화면에 내지 않는다', () => {
+    const example = path.join(dir, 'real.env');
+    fs.writeFileSync(example, 'JWT_SECRET=REAL-SECRET-IN-EXAMPLE-0123456789abcdef\nBACKUP_ENCRYPTION_KEY=\nPORT=3000\n');
+    const target = path.join(dir, '.env');
+    fs.writeFileSync(target, 'JWT_SECRET=\nBACKUP_ENCRYPTION_KEY=\nPORT=\n');
+    const result = spawnSync(process.execPath, [SCRIPT, '--example', example, '--file', target], { encoding: 'utf8', timeout: 30000 });
+    expect(result.stdout).not.toContain('REAL-SECRET-IN-EXAMPLE');
+    expect(result.stdout).toContain('3000');   // 시크릿이 아닌 키의 예시 값은 전과 같이 보여 준다
+  });
 });

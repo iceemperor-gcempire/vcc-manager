@@ -106,7 +106,8 @@ function main() {
   }
   if (emptyRequired.length) {
     console.log(paint(C.yellow, `🟡 비어 있는데 기본값이 있던 키 (${emptyRequired.length}) — 확인 필요`));
-    emptyRequired.forEach((e) => console.log(`   ${e.key}  ${paint(C.dim, `(예시값: ${e.exampleValue})`)}`));
+    // 시크릿 키의 예시 값은 화면에 내지 않는다 — 기준 파일로 실제 설정 파일을 준 경우에 값이 찍히지 않게
+    emptyRequired.forEach((e) => console.log(`   ${e.key}${SECRET_RE.test(e.key) ? '' : `  ${paint(C.dim, `(예시값: ${e.exampleValue})`)}`}`));
   }
   if (unknown.length) {
     console.log(paint(C.dim, `⚪ 기준에 없는 키 (${unknown.length}) — 오타/구 변수일 수 있음 (삭제 안 함)`));
@@ -155,17 +156,24 @@ function main() {
     console.log(paint(C.dim, `\n백업: ${path.basename(targetPath)}.bak`));
   }
 
-  // 이미 있는 줄의 값을 바꾼다 — 그 키의 줄(주석이 아닌 것)만, 다른 줄은 그대로
+  // 이미 있는 줄의 값을 바꾼다 — 그 키를 정하는 마지막 줄(주석이 아닌 것) 하나만. 같은 키의 앞줄 · 다른 줄 · 줄 끝 문자는 그대로 둔다.
+  // 같은 키가 두 번 적혀 있으면 실제로 쓰이는 것은 마지막 줄이다 (위에서 판정한 값도 그 줄의 값이다)
   if (regenerate.length) {
-    const rewritten = targetContent.split('\n').map((line) => {
+    const fileLines = targetContent.split('\n');
+    const keyOfLine = (line) => {
       const t = line.trim();
-      if (!t || t.startsWith('#')) return line;
+      if (!t || t.startsWith('#')) return '';
       const eq = t.indexOf('=');
-      const key = eq < 0 ? '' : t.slice(0, eq).trim();
-      if (!regenerate.includes(key)) return line;
-      return `${key}=${crypto.randomBytes(32).toString('hex')}`;
-    }).join('\n');
-    fs.writeFileSync(targetPath, rewritten);
+      return eq < 0 ? '' : t.slice(0, eq).trim();
+    };
+    for (const key of regenerate) {
+      let last = -1;
+      fileLines.forEach((line, index) => { if (keyOfLine(line) === key) last = index; });
+      if (last < 0) continue;
+      const ending = fileLines[last].endsWith('\r') ? '\r' : '';
+      fileLines[last] = `${key}=${crypto.randomBytes(32).toString('hex')}${ending}`;
+    }
+    fs.writeFileSync(targetPath, fileLines.join('\n'));
     console.log(paint(C.green, `✅ 새로 만든 값 ${regenerate.length}개: ${regenerate.join(', ')}`));
     console.log(paint(C.cyan, '   BACKUP_ENCRYPTION_KEY 는 따로 보관하세요 — 잃어버리면 암호화된 API 키와 백업을 되살릴 수 없습니다.'));
   }
