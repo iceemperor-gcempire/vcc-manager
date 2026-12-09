@@ -139,8 +139,11 @@ describe('워커는 허용된 소유자의 미디어만 읽는다', () => {
     expect(lookups).toBe(1);
     const body = worker.split('const readAttachment = async (type, id, owners, field) => {')[1].split('\n};\n')[0];
     // 조회에는 받은 허용 소유자를 그대로 넘긴다
-    expect(body).toMatch(/const doc = await loadAttachmentDoc\(type, id, owners\);/);
-    expect(body).toMatch(/buffer = await fs\.promises\.readFile\(doc\.path\);/);
+    expect(body).toMatch(/doc = await loadAttachmentDoc\(type, id, owners\);/);
+    expect(body).toMatch(/else buffer = await fs\.promises\.readFile\(doc\.path\);/);
+    // 찾는 것과 읽는 것이 한 try 안에 있다 — 어느 쪽의 오류든 글이 사유로 나가지 않는다
+    expect(body.match(/\btry \{/g)).toHaveLength(1);
+    expect(body.indexOf('try {')).toBeLessThan(body.indexOf('await loadAttachmentDoc('));
     expect(body).toMatch(/throw new AttachmentUnreadableError\(field\.label \|\| field\.name\);/);
     expect(body.match(/\breturn\b/g)).toHaveLength(1);   // 돌려주는 곳은 끝의 하나 — 읽지 못한 채 돌려주는 길이 없다
   });

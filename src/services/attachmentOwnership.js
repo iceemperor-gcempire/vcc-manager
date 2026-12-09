@@ -71,12 +71,18 @@ function idText(value) {
   return String(value);
 }
 
+// 서버가 처리기에 넘기는 입력의 최상위에 덧붙이는 이름 — 작업 주인의 식별자다 (services/jobRun 의 storedInputOf).
+// 요청이 보낸 값이 아니므로, 같은 이름의 첨부 칸이 있어도 최상위의 그 값은 첨부로 읽지 않는다 (#1427):
+// 읽으면 비워 둔 칸이 워커에서만 "첨부가 적힌 칸"이 된다
+const SERVER_ADDED_INPUT_KEYS = Object.freeze(['userId']);
+
 /**
- * 입력에서 그 칸의 값들 — additionalParams 가 먼저, 비었으면 최상위. 하나만 와도 배열로 돌려준다.
+ * 입력에서 그 칸의 값들 — additionalParams 가 먼저, 비었으면 최상위 (서버가 덧붙이는 이름은 최상위에서 읽지 않는다). 하나만 와도 배열로 돌려준다.
  * 확인 · 사전 검사 · 워커가 모두 이 순서로 읽는다.
  */
 function attachmentEntriesOf(inputData, fieldName) {
-  const raw = inputData?.additionalParams?.[fieldName] || inputData?.[fieldName];
+  const top = SERVER_ADDED_INPUT_KEYS.includes(fieldName) ? undefined : inputData?.[fieldName];
+  const raw = inputData?.additionalParams?.[fieldName] || top;
   if (Array.isArray(raw)) return raw;
   return raw ? [raw] : [];
 }
@@ -337,6 +343,7 @@ class AttachmentUploadError extends Error {
 
 module.exports = {
   ANY_OWNER,
+  SERVER_ADDED_INPUT_KEYS,
   attachmentIdOf,
   attachmentEntriesOf,
   attachmentIdsOf,

@@ -644,16 +644,16 @@ const buildGeminiPrompt = (inputData, workboard) => {
 // 값에서 id 를 꺼내는 것도 그쪽 함수로만 한다 — 여기서 따로 꺼내면 확인한 것과 읽는 것이 어긋난다.
 // 읽지 못한 까닭은 로그에만 남긴다. 작업의 사유에는 어느 칸인지만 적힌다 (AttachmentUnreadableError)
 const readAttachment = async (type, id, owners, field) => {
-  const doc = await loadAttachmentDoc(type, id, owners);
+  let doc = null;
   let buffer = null;
   let reason = null;
-  if (!doc) reason = '쓸 수 있는 문서가 없다';
-  else {
-    try {
-      buffer = await fs.promises.readFile(doc.path);
-    } catch (error) {
-      reason = `파일을 읽지 못했다 (${errorMessage(error)})`;   // 파일이 없다 · 경로가 없다 · 읽다가 실패했다
-    }
+  try {
+    doc = await loadAttachmentDoc(type, id, owners);
+    if (!doc) reason = '쓸 수 있는 문서가 없다';
+    else buffer = await fs.promises.readFile(doc.path);
+  } catch (error) {
+    // 문서를 찾다가 실패했다 · 파일이 없다 · 경로가 없다 · 읽다가 실패했다 — 오류의 글은 로그에만 남는다
+    reason = `${doc ? '파일을 읽지 못했다' : '문서를 찾지 못했다'} (${errorMessage(error)})`;
   }
   if (reason) {
     console.warn(`⚠️ 입력에 적힌 첨부를 읽지 못했다 — ${logFields({ field: field.name, type, reason })}`);
