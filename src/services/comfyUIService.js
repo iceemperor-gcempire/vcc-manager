@@ -85,7 +85,7 @@ function summarizeComfyError(data, workflow) {
 
 const getMediaTypeFromFilename = (filename) => {
   const ext = filename.toLowerCase().split('.').pop();
-  const imageExts = ['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp', 'tiff'];
+  const imageExts = ['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp', 'tiff', 'tif'];
   const videoExts = ['mp4', 'webm', 'mov', 'avi', 'mkv'];
   const animatedExts = ['gif', 'webp', 'apng'];
   const audioExts = ['flac', 'wav', 'mp3', 'ogg', 'opus', 'm4a', 'aac'];   // #805
@@ -107,6 +107,7 @@ const getMimeType = (filename) => {
     'gif': 'image/gif',
     'bmp': 'image/bmp',
     'tiff': 'image/tiff',
+    'tif': 'image/tiff',
     'apng': 'image/apng',
     'mp4': 'video/mp4',
     'webm': 'video/webm',

@@ -239,6 +239,44 @@ describe('GET /api/files/* - 파일 서빙 라우트', () => {
     });
   });
 
+  // ── 이미지 · 영상 · 오디오가 아닌 파일 (#1460) ──
+  // 정해 둔 확장자가 아닌 파일은 브라우저가 문서로 열지 않게 내려받기로 답한다. 헤더는 파일을 찾기 전에 붙는다 — 서명만으로 확인한다
+
+  describe('정해 둔 확장자가 아닌 파일은 내려받기로 답한다', () => {
+    const headersOf = async (uploadPath) => {
+      const { path: urlPath, expires, sig } = parseSignedUrl(generateSignedUrl(uploadPath));
+      const res = await request(app).get(urlPath).query({ expires, sig });
+      expect(res.status).toBe(404);   // 서명은 맞고 파일이 없다
+      return res.headers;
+    };
+
+    test.each([
+      ['html', '/uploads/generated/generated_1_0_ab12cd34.html'],
+      ['htm', '/uploads/generated/x.htm'],
+      ['xhtml', '/uploads/reference/x.xhtml'],
+      ['js', '/uploads/generated/x.js'],
+      ['xml', '/uploads/videos/x.xml'],
+      ['pdf', '/uploads/audios/x.pdf'],
+      ['확장자 없음', '/uploads/generated/noextension'],
+      ['이미지 확장자 뒤에 다른 확장자', '/uploads/generated/x.png.html'],
+    ])('%s: 내려받기 · 샌드박스 · 형식을 추측하지 않게', async (_name, uploadPath) => {
+      const headers = await headersOf(uploadPath);
+      expect(headers['content-disposition']).toMatch(/^attachment; filename="/);
+      expect(headers['content-security-policy']).toBe("default-src 'none'; sandbox");
+      expect(headers['x-content-type-options']).toBe('nosniff');
+    });
+
+    test.each([
+      ['png', '/uploads/generated/x.png'], ['jpg', '/uploads/reference/x.jpg'], ['jpeg', '/uploads/reference/x.jpeg'], ['대문자 확장자', '/uploads/generated/x.PNG'],
+      ['webp', '/uploads/generated/x.webp'], ['gif', '/uploads/generated/x.gif'], ['mp4', '/uploads/videos/x.mp4'], ['webm', '/uploads/videos/x.webm'],
+      ['mov', '/uploads/videos/x.mov'], ['flac', '/uploads/audios/x.flac'], ['mp3', '/uploads/audios/x.mp3'], ['wav', '/uploads/audios/x.wav'],
+    ])('%s: 내려받기 헤더를 붙이지 않는다', async (_name, uploadPath) => {
+      const headers = await headersOf(uploadPath);
+      expect(headers['content-disposition']).toBeUndefined();
+      expect(headers['content-security-policy']).toBeUndefined();
+    });
+  });
+
   // ── SVG 보안 헤더 (#1132) ──
   // 헤더는 파일을 찾기 전에 붙는다 — 테스트용 파일 없이 서명만으로 확인한다
 
