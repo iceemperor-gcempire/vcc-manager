@@ -23,8 +23,8 @@ function createSignature(filePath, expires) {
 
 // 받은 서명의 형식: 16진수 64자 (HMAC-SHA256 을 16진수로 적은 글)
 const SIGNATURE_SHAPE = /^[0-9a-f]{64}$/i;
-// 받은 만료 시각의 형식: 숫자만으로 된 글 (초 단위 시각)
-const EXPIRES_SHAPE = /^[0-9]{1,15}$/;
+// 받은 만료 시각의 형식: 숫자만으로 된 글 (초 단위 시각 — 발급하는 쪽이 정수를 글로 적은 것)
+const EXPIRES_SHAPE = /^[0-9]+$/;
 
 /** 받은 만료 시각이 읽을 수 있는 값인가 — 숫자만으로 된 글이거나 0 이상의 정수다. 그 밖의 값(목록 · 객체 등)은 수로도 글로도 바꾸지 않는다 */
 function readableExpires(expires) {

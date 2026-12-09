@@ -142,7 +142,6 @@ describe('signedUrl - 받은 서명의 형식', () => {
     ['소수로 적은 글', '1.5'],
     ['지수로 적은 글', '1e12'],
     ['앞에 공백이 붙은 글', ` ${FAR}`],
-    ['16자리 숫자 글', '9'.repeat(16)],
     ['없음', undefined],
     ['null', null],
     ['NaN', NaN],
@@ -158,6 +157,16 @@ describe('signedUrl - 받은 서명의 형식', () => {
     const backup = partsOf(generateBackupSignedUrl(BACKUP_ID));
     expect(verifySignature('/generated/test.png', [media.expires], media.sig)).toEqual({ valid: false, expired: false });
     expect(verifyBackupSignature(BACKUP_ID, [backup.expires], backup.sig)).toEqual({ valid: false, expired: false });
+  });
+
+  test('발급하는 쪽이 만든 만료 시각은 아주 먼 값(16자리)이어도 읽는다', () => {
+    const FAR_AWAY = 1e15;   // 초 — 발급 함수에 넘기는 유효 기간
+    const media = partsOf(generateSignedUrl('/uploads/generated/test.png', FAR_AWAY));
+    expect(media.expires).toMatch(/^[0-9]{16}$/);
+    expect(verifySignature('/generated/test.png', media.expires, media.sig)).toEqual({ valid: true, expired: false });
+    const backup = partsOf(generateBackupSignedUrl(BACKUP_ID, FAR_AWAY));
+    expect(backup.expires).toMatch(/^[0-9]{16}$/);
+    expect(verifyBackupSignature(BACKUP_ID, backup.expires, backup.sig)).toEqual({ valid: true, expired: false });
   });
 
   test('만료 시각은 글로도 정수로도 읽는다', () => {
