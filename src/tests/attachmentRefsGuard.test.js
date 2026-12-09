@@ -131,13 +131,29 @@ describe('워커는 허용된 소유자의 미디어만 읽는다', () => {
     expect(worker).not.toMatch(/mediaModels/);
   });
 
-  test('파일을 읽는 자리 수 = 읽기 직전 조회 수 — 새로 읽는 자리가 생기면 소유 확인을 함께 넣는다', () => {
+  // #1427 — 워커가 첨부 파일을 읽는 자리는 readAttachment 하나다. 그 자리가 읽기 직전에 허용 소유자의 범위로 찾고, 읽지 못하면 던진다
+  test('첨부 파일을 읽는 자리는 하나다 — 그 안에서 허용 소유자의 범위로 찾고, 읽지 못하면 던진다', () => {
     const reads = (worker.match(/fs\.promises\.readFile\(|fs\.readFileSync\(|fs\.createReadStream\(/g) || []).length;
     const lookups = (worker.match(/await loadAttachmentDoc\(/g) || []).length;
-    expect(reads).toBe(4);
-    expect(lookups).toBe(4);
-    // 조회에는 늘 허용 소유자를 넘긴다
-    expect(worker.match(/await loadAttachmentDoc\('(image|video|audio)', \w+, owners\)/g)).toHaveLength(4);
+    expect(reads).toBe(1);
+    expect(lookups).toBe(1);
+    const body = worker.split('const readAttachment = async (type, id, owners, field) => {')[1].split('\n};\n')[0];
+    // 조회에는 받은 허용 소유자를 그대로 넘긴다
+    expect(body).toMatch(/doc = await loadAttachmentDoc\(type, id, owners\);/);
+    expect(body).toMatch(/else buffer = await fs\.promises\.readFile\(doc\.path\);/);
+    // 찾는 것과 읽는 것이 한 try 안에 있다 — 어느 쪽의 오류든 글이 사유로 나가지 않는다
+    expect(body.match(/\btry \{/g)).toHaveLength(1);
+    expect(body.indexOf('try {')).toBeLessThan(body.indexOf('await loadAttachmentDoc('));
+    expect(body).toMatch(/throw new AttachmentUnreadableError\(field\.label \|\| field\.name\);/);
+    expect(body.match(/\breturn\b/g)).toHaveLength(1);   // 돌려주는 곳은 끝의 하나 — 읽지 못한 채 돌려주는 길이 없다
+  });
+
+  test('읽는 자리를 부르는 곳은 둘이다 — 모델 서버로 보내는 이미지, ComfyUI 로 올리는 곳(이미지 · 영상 · 오디오가 그 한 곳을 지난다)', () => {
+    expect(worker.match(/await readAttachment\(/g)).toHaveLength(2);
+    expect(worker).toMatch(/const \{ doc, buffer \} = await readAttachment\('image', imageId, owners, field\);/);
+    expect(worker).toMatch(/const \{ doc, buffer \} = await readAttachment\(type, id, owners, field\);/);
+    expect(worker.match(/await uploadAttachmentToComfyUI\(serverUrl, '(image|video|audio)', \w+, owners, field\)/g)).toHaveLength(3);
+    expect(worker.match(/\buploadAttachmentToComfyUI\(/g)).toHaveLength(3);   // 정의는 `= async (` 꼴이라 세지 않는다
   });
 
   // 넣을 때 정한 범위는 작업 문서의 실행 명세에 적혀 있다 (#1422, services/jobRun) — 대기열 항목의 데이터에는 작업의 식별자만 있다

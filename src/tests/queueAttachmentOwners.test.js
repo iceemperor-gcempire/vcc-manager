@@ -6,6 +6,7 @@
  *   허용 소유자를 작업 문서의 실행 명세에 적는다. 대기열 항목에는 작업의 식별자만 싣는다
  * - 실행할 때: 워커는 작업 문서에서 입력과 허용 소유자를 읽고, 파일을 읽기 직전에 그 범위로 다시 찾는다.
  *   확인을 거치지 않은 입력이 작업 문서에 있어도 그 범위 밖의 파일을 읽지 않는다
+ * - 입력에 적힌 첨부를 읽지 못하면 (#1427): 그 첨부를 빼고 돌리지 않는다 — 읽는 자리가 던지고, 작업은 그 사유로 실패한다
  *
  * 작업 모델도 jest.mock 으로 바꿔 끼운다 — 실제 스키마에 저장소만 흉내 낸 것이다 (setup/storedJobs): 입구가 만든 문서가 저장 형식을 지나
  * 워커에게 간다.
@@ -62,7 +63,7 @@ const comfyUIService = require('../services/comfyUIService');
 const mongoose = require('mongoose');
 const mediaModels = require('../models/mediaModels');
 const {
-  ANY_OWNER, AttachmentRefusedError, RetiredInputError, RETIRED_REFERENCE_INPUT_GUIDE, collectAttachmentRefs,
+  ANY_OWNER, SERVER_ADDED_INPUT_KEYS, AttachmentRefusedError, AttachmentUnreadableError, AttachmentUploadError, RetiredInputError, RETIRED_REFERENCE_INPUT_GUIDE, collectAttachmentRefs,
 } = require('../services/attachmentOwnership');
 const { storedInputOf } = require('../services/jobRun');
 const { handlerArgsOf } = require('./setup/storedJobs');
@@ -141,17 +142,29 @@ const END_FIELD = { name: 'end_image', label: '끝 이미지', type: 'image' };
 // 읽히는 그대로 — 칸 · 종류 · id 를 읽는 순서대로. 줄이거나 다시 세우지 않는다 (같은 것이 두 번 읽히면 두 번 나온다)
 const readsOf = (fields, input) => collectAttachmentRefs({ additionalInputFields: fields }, input).map((ref) => [ref.field, ref.type, ref.id.toLowerCase()].join(':'));
 // 실제로 읽는 쪽에 넣어 본다 — 모델 서버로 가는 이미지 입력(이미지 칸 전부)과 ComfyUI 로 올리는 칸별 파일
+/** 입력에 적힌 첨부를 읽지 못했을 때 작업에 남는 사유 (#1427) — 어느 칸인지만 적힌다 */
+const UNREADABLE = (label) => `첨부한 파일을 읽지 못했습니다: ${label}. 파일이 지워졌거나 이 작업에서 쓸 수 없는 파일입니다. 다시 첨부해 주세요`;
+// 읽는 쪽 넷을 하나씩 돌린다. 입력에 적힌 첨부를 읽지 못해 멈춘 쪽(#1427)은 `refused` 에 적는다 — 그 밖의 오류는 그대로 던진다.
+// 멈추기 전에 올린 파일도 `uploadedBodies` 에 남는다 (ComfyUI 로 올린 것은 모의 함수의 호출 기록에서 읽는다)
 const consumedFrom = async (fields, input, owners) => {
   const { loadImageInputs, uploadImageFieldsToComfyUI, uploadVideoFieldsToComfyUI, uploadAudioFieldsToComfyUI } = queueService.attachmentReaders;
-  const modelImages = (await loadImageInputs(fields, input, owners)).map((image) => image.buffer.toString());
+  const refused = [];
+  const run = async (reader, read, nothing) => {
+    try { return await read(); } catch (error) {
+      if (!(error instanceof AttachmentUnreadableError)) throw error;
+      refused.push(reader);
+      return nothing;
+    }
+  };
+  const modelImages = (await run('model', () => loadImageInputs(fields, input, owners), [])).map((image) => image.buffer.toString());
   comfyUIService.uploadImage.mockClear();
   const uploadedFields = {
-    image: Object.keys(await uploadImageFieldsToComfyUI('http://comfy.example.com', fields, input, owners)),
-    video: Object.keys(await uploadVideoFieldsToComfyUI('http://comfy.example.com', fields, input, owners)),
-    audio: Object.keys(await uploadAudioFieldsToComfyUI('http://comfy.example.com', fields, input, owners)),
+    image: Object.keys(await run('image', () => uploadImageFieldsToComfyUI('http://comfy.example.com', fields, input, owners), {})),
+    video: Object.keys(await run('video', () => uploadVideoFieldsToComfyUI('http://comfy.example.com', fields, input, owners), {})),
+    audio: Object.keys(await run('audio', () => uploadAudioFieldsToComfyUI('http://comfy.example.com', fields, input, owners), {})),
   };
   const uploadedBodies = comfyUIService.uploadImage.mock.calls.map((call) => call[1].toString());
-  return { modelImages, uploadedFields, uploadedBodies };
+  return { modelImages, uploadedFields, uploadedBodies, refused };
 };
 // 워커가 받는 값 — 방금 대기열에 넣은 항목으로 워커를 실제로 돌려, 처리기가 받은 값을 본다 (입력 · 허용 소유자 · 판의 사본).
 // 워커는 그 값을 작업 문서에서 읽는다. 한 작업은 한 번만 시작되므로 본 값을 작업마다 적어 둔다
@@ -341,6 +354,7 @@ describe('넣을 때 — 스키마로 바꿔 본 값에서 읽히는 첨부가 �
       modelImages: ['my-image-letters', 'my-image'],
       uploadedFields: { image: ['start_image', 'end_image'], video: ['ref_video'], audio: ['ref_audio'] },
       uploadedBodies: ['my-image-letters', 'my-image', 'my-video', 'my-audio'],
+      refused: [],
     });
   });
 
@@ -512,9 +526,10 @@ describe('값이 어느 길을 지나든 — 허용 소유자 밖의 미디어�
     ['JSON 에서 비는 값이 가리고 있는 최상위 값 — 없어진 입력의 자리, 같은 이름의 이미지 칸이 있는 판', [...FIELDS, REF_FIELD],
       (ids) => ({ prompt: 'p', referenceImages: [{ imageId: ids.image }], additionalParams: { referenceImages: Infinity } }),
       ['refused']],
+    // 서버가 덧붙이는 최상위의 그 값은 첨부로 읽지 않는다 (#1427) — 이 꼴에서는 어느 값에서도 읽히는 첨부가 없다
     ['서버가 덧붙이는 칸과 이름이 같은 첨부 칸', [...FIELDS, { name: 'userId', label: '칸 하나', type: 'image' }],
       () => ({ prompt: 'p' }),
-      ['accepted', 'accepted']],
+      ['accepted', 'accepted'], 'never-read'],
     ['작업 문서의 속성과 이름이 같은 첨부 칸', [...FIELDS, { name: '_doc', label: '칸 둘', type: 'image' }, { name: '$__parent', label: '칸 셋', type: 'image' }],
       () => ({ prompt: 'p' }),
       ['accepted', 'refused']],
@@ -555,7 +570,12 @@ describe('값이 어느 길을 지나든 — 허용 소유자 밖의 미디어�
   test.each(SHAPES)('%s — 남의 미디어는 어느 값에서 읽혀도 나가지 않는다', async (name, fields, make, doors) => {
     putDoc(ME, SOMEONE, 'under-user-id');
     // 확인을 거치지 않고 작업 문서에 들어가 있다고 치고, 값마다 읽는 쪽에 넣는다
-    for (const form of formsOf(make(THEIRS), SOMEONE)) expect(await sentFrom(fields, form)).toEqual([]);
+    for (const form of formsOf(make(THEIRS), SOMEONE)) {
+      const got = await consumedFrom(fields, form, [ME]);
+      expect([...got.modelImages, ...got.uploadedBodies].filter((body) => FIXTURES.includes(body))).toEqual([]);
+      // 그 값에서 읽히는 첨부가 있으면 읽는 쪽이 멈춘다 (#1427) — 남의 것을 빼고 나머지로 진행하지 않는다
+      expect(got.refused.length > 0).toBe(readsOf(fields, form).length > 0);
+    }
 
     // 대기열에 넣는 자리를 실제로 지난다 — 받지 않거나, 받았다면 워커가 받는 값 · 다시 읽어 온 값에서도 나가지 않는다
     const seen = [await outcomeOf(enqueue(make(THEIRS), undefined, fields))];
@@ -582,11 +602,14 @@ describe('값이 어느 길을 지나든 — 허용 소유자 밖의 미디어�
   });
 
   // 위 검사가 "아무것도 읽히지 않아서" 통과하는 것이 아님을 본다 — 같은 꼴에 내 미디어를 넣으면 읽혀 나가는 값이 있다
-  test.each(SHAPES)('%s — 같은 꼴에 내 미디어를 넣으면 읽혀 나가는 값이 있다', async (name, fields, make) => {
+  // 줄마다 원소 수가 다르다 — 인자를 이름으로 받지 않는다 (받는 인자가 줄의 원소보다 많으면 jest 가 끝내는 함수를 넘긴다)
+  test.each(SHAPES)('%s — 같은 꼴에 내 미디어를 넣으면 읽혀 나가는 값이 있다 (읽히는 첨부가 없는 꼴은 아무것도 나가지 않는다)', async (...shape) => {
+    const [, fields, make, , kind] = shape;
     putDoc(ME, ME, 'under-user-id');
     const sent = [];
     for (const form of formsOf(make(MINE), ME)) sent.push(...await sentFrom(fields, form));
-    expect(sent.length).toBeGreaterThan(0);
+    if (kind === 'never-read') expect(sent).toEqual([]);
+    else expect(sent.length).toBeGreaterThan(0);
     expect(sent.filter((body) => body.startsWith('their') || body === 'owner-image')).toEqual([]);
   });
 
@@ -613,8 +636,17 @@ describe('실행할 때 — 워커는 작업 문서에 적힌 입력과 허용 �
     await expect(queueService.processImageGeneration({ id: 'q', data, progress: jest.fn() })).rejects.toBe(STOP);
     return comfyUIService.uploadImage.mock.calls.map((call) => call[1].toString()).filter((body) => FIXTURES.includes(body));
   };
+  /** 워커가 입력에 적힌 첨부를 읽지 못해 멈춘 경우 — 던진 오류와, 그때까지 ComfyUI 로 올라간 파일 */
+  const stoppedBy = async (data) => {
+    comfyUIService.submitWorkflow.mockReset().mockRejectedValue(STOP);
+    const error = await queueService.processImageGeneration({ id: 'q', data, progress: jest.fn() }).then(() => null, (thrown) => thrown);
+    expect(error).toBeInstanceOf(AttachmentUnreadableError);
+    expect(comfyUIService.submitWorkflow).not.toHaveBeenCalled();
+    return { error, bodies: comfyUIService.uploadImage.mock.calls.map((call) => call[1].toString()).filter((body) => FIXTURES.includes(body)) };
+  };
   const SPEC = { serverId: SERVER_ID, outputFormat: 'video', additionalInputFields: FIELDS };
   const MIXED = { prompt: 'p', additionalParams: { start_image: THEIRS.image, ref_video: { videoId: THEIRS.video }, ref_audio: MINE.audio } };
+  const ALL_MINE = { prompt: 'p', additionalParams: { start_image: MINE.image, ref_video: { videoId: MINE.video }, ref_audio: MINE.audio } };
 
   test('넣은 작업의 첨부를, 넣을 때 정한 범위로 읽어 보낸다', async () => {
     await enqueue({ prompt: 'p', additionalParams: { start_image: OWNERS_IMAGE, ref_video: MINE.video } }, { attachmentOwnerIds: [ME, PROJECT_OWNER] });
@@ -633,17 +665,35 @@ describe('실행할 때 — 워커는 작업 문서에 적힌 입력과 허용 �
     expect(await uploadedBy(carried)).toEqual(['my-image']);
   });
 
-  test('작업 문서에 남의 미디어가 적혀 있어도(확인을 거치지 않았다고 치고) 읽지 않는다 — 명세의 범위가 작업 주인이면', async () => {
+  test('작업 문서에 남의 미디어가 적혀 있어도(확인을 거치지 않았다고 치고) 읽지 않는다 — 명세의 범위가 작업 주인이면. 그 첨부를 뺀 채 돌리지도 않는다', async () => {
     const jobId = ImageGenerationJob.put({ userId: ME, inputData: MIXED, spec: { ...SPEC, attachmentOwnerIds: [ME] } });
-    expect(await uploadedBy({ jobId })).toEqual(['my-audio']);
+    const { error, bodies } = await stoppedBy({ jobId });
+    expect(error.message).toBe(UNREADABLE('시작 이미지'));
+    expect(bodies).toEqual([]);
+  });
+
+  // 읽는 순서는 이미지 → 영상 → 오디오다. 뒤쪽 칸의 남의 미디어에서도 멈추고, 그 앞에 읽은 내 것만 올라가 있다
+  test.each([
+    ['영상', { start_image: MINE.image, ref_video: { videoId: THEIRS.video }, ref_audio: MINE.audio }, '참조 영상', ['my-image']],
+    ['오디오', { start_image: MINE.image, ref_video: { videoId: MINE.video }, ref_audio: THEIRS.audio }, '참조 오디오', ['my-image', 'my-video']],
+  ])('남의 미디어가 %s 칸에만 있어도 그 칸에서 멈춘다 — 남의 내용은 나가지 않는다', async (_name, additionalParams, label, sentBefore) => {
+    const jobId = ImageGenerationJob.put({ userId: ME, inputData: { prompt: 'p', additionalParams }, spec: { ...SPEC, attachmentOwnerIds: [ME] } });
+    const { error, bodies } = await stoppedBy({ jobId });
+    expect(error.message).toBe(UNREADABLE(label));
+    expect(bodies).toEqual(sentBefore);
   });
 
   // 명세에 범위가 없거나 읽을 수 없는 꼴이면 작업 주인 한 사람이다 — 가리지 않는 범위로 넓어지지 않는다
   test.each([
     ['없다', undefined], ['null', null], ['빈 목록', []], ['id 꼴이 아닌 글의 목록', ['everyone']], ['다른 글', 'everyone'], ['객체', { $ne: null }], ['true', true],
   ])('명세의 허용 소유자가 %s → 작업 주인의 미디어만 읽는다', async (_name, attachmentOwnerIds) => {
-    const jobId = ImageGenerationJob.put({ userId: ME, inputData: MIXED, spec: { ...SPEC, attachmentOwnerIds } });
-    expect(await uploadedBy({ jobId })).toEqual(['my-audio']);
+    // 작업 주인의 것은 읽는다
+    const mine = ImageGenerationJob.put({ userId: ME, inputData: ALL_MINE, spec: { ...SPEC, attachmentOwnerIds } });
+    expect(await uploadedBy({ jobId: mine })).toEqual(['my-image', 'my-video', 'my-audio']);
+    // 남의 것이 섞인 입력은 그것을 읽지 못해 멈춘다 — 남의 내용은 나가지 않는다
+    comfyUIService.uploadImage.mockClear();
+    const mixed = ImageGenerationJob.put({ userId: ME, inputData: MIXED, spec: { ...SPEC, attachmentOwnerIds } });
+    expect((await stoppedBy({ jobId: mixed })).bodies).toEqual([]);
   });
 
   test("명세의 범위가 가리지 않음('any')이면 누구의 미디어든 읽는다 — 관리자가 넣은 작업", async () => {
@@ -658,7 +708,10 @@ describe('실행할 때 — 워커는 작업 문서에 적힌 입력과 허용 �
       inputData: { prompt: 'p', userId: SOMEONE, attachmentOwnerIds: ANY_OWNER, additionalParams: { ...MIXED.additionalParams, userId: SOMEONE, attachmentOwnerIds: ANY_OWNER } },
       spec: { ...SPEC, attachmentOwnerIds: undefined },
     });
-    expect(await uploadedBy({ jobId })).toEqual(['my-audio']);
+    // 입력에 적힌 값이 쓰였다면 남의 이미지가 읽혀 나갔을 것이다 — 작업 주인의 범위로 읽어, 남의 이미지에서 멈춘다
+    const { error, bodies } = await stoppedBy({ jobId });
+    expect(error.message).toBe(UNREADABLE('시작 이미지'));
+    expect(bodies).toEqual([]);
   });
 });
 
@@ -685,26 +738,23 @@ describe('실행할 때 — 파일을 읽기 직전에 허용 소유자 범위�
     ['영상 칸 배열', uploadVideoFieldsToComfyUI, { ref_video: [{ imageId: THEIRS.video }] }],
     ['오디오 칸 { imageId }', uploadAudioFieldsToComfyUI, { ref_audio: { imageId: THEIRS.audio } }],
     ['오디오 칸 { audioId }', uploadAudioFieldsToComfyUI, { ref_audio: { audioId: THEIRS.audio } }],
-  ])('남의 미디어 — %s: 읽지 않고, 밖으로 보내지 않는다', async (name, upload, additionalParams) => {
-    const map = await upload('http://comfy.example.com', FIELDS, { additionalParams }, [ME]);
-    expect(map).toEqual({});
+  ])('남의 미디어 — %s: 읽지 않고, 밖으로 보내지 않는다 (읽는 자리가 멈춘다)', async (name, upload, additionalParams) => {
+    await expect(upload('http://comfy.example.com', FIELDS, { additionalParams }, [ME])).rejects.toBeInstanceOf(AttachmentUnreadableError);
     expect(comfyUIService.uploadImage).not.toHaveBeenCalled();
   });
 
-  test('남의 이미지 — 읽지 않는다 (보낸 것 가운데 남의 내용이 없다)', async () => {
+  test('남의 이미지 — 읽지 않는다 (읽는 자리가 멈추고, 보낸 것이 없다)', async () => {
     for (const value of [{ imageId: THEIRS.image }, THEIRS.image, [{ imageId: THEIRS.image }], { _id: THEIRS.image }]) {
       comfyUIService.uploadImage.mockClear();
-      const map = await uploadImageFieldsToComfyUI('http://comfy.example.com', FIELDS, { additionalParams: { start_image: value } }, [ME]);
-      expect(map).toEqual({});
-      expect(sentBodies()).not.toContain('their-image');
+      await expect(uploadImageFieldsToComfyUI('http://comfy.example.com', FIELDS, { additionalParams: { start_image: value } }, [ME])).rejects.toBeInstanceOf(AttachmentUnreadableError);
+      expect(sentBodies()).toEqual([]);
     }
   });
 
   test('모델 서버로 보내는 이미지 입력(loadImageInputs)도 같다 — 판의 이미지 칸', async () => {
     const mine = await loadImageInputs(FIELDS, { additionalParams: { start_image: [MINE.image, { imageId: MINE_LETTERS }] } }, [ME]);
     expect(mine.map((image) => image.buffer.toString())).toEqual(['my-image', 'my-image-letters']);
-    const theirs = await loadImageInputs(FIELDS, { additionalParams: { start_image: [{ imageId: THEIRS.image }, THEIRS.image] } }, [ME]);
-    expect(theirs).toEqual([]);
+    await expect(loadImageInputs(FIELDS, { additionalParams: { start_image: [{ imageId: THEIRS.image }, THEIRS.image] } }, [ME])).rejects.toBeInstanceOf(AttachmentUnreadableError);
   });
 
   // 없어진 입력(작업 입력 최상위의 참조 이미지)은 모델에 보낼 이미지로 읽지 않는다 — 그 값이 든 작업은 이 자리까지 오지 않는다 (입구 · 워커가 멈춘다)
@@ -719,7 +769,7 @@ describe('실행할 때 — 파일을 읽기 직전에 허용 소유자 범위�
     expect(Object.keys(await uploadImageFieldsToComfyUI('http://comfy.example.com', FIELDS, input, [ME, PROJECT_OWNER]))).toEqual(['start_image']);
     expect(sentBodies()).toEqual(['owner-image']);
     comfyUIService.uploadImage.mockClear();
-    expect(await uploadImageFieldsToComfyUI('http://comfy.example.com', FIELDS, input, [ME])).toEqual({});
+    await expect(uploadImageFieldsToComfyUI('http://comfy.example.com', FIELDS, input, [ME])).rejects.toBeInstanceOf(AttachmentUnreadableError);
     expect(comfyUIService.uploadImage).not.toHaveBeenCalled();
   });
 
@@ -732,10 +782,197 @@ describe('실행할 때 — 파일을 읽기 직전에 허용 소유자 범위�
   test('허용 소유자를 받지 못하면 아무것도 읽지 않는다', async () => {
     const input = { additionalParams: { start_image: MINE.image, ref_video: MINE.video, ref_audio: MINE.audio } };
     for (const owners of [undefined, null, [], 'everyone']) {
-      expect(await uploadVideoFieldsToComfyUI('http://comfy.example.com', FIELDS, input, owners)).toEqual({});
-      expect(await uploadAudioFieldsToComfyUI('http://comfy.example.com', FIELDS, input, owners)).toEqual({});
-      expect(await uploadImageFieldsToComfyUI('http://comfy.example.com', FIELDS, input, owners)).toEqual({});
+      await expect(uploadVideoFieldsToComfyUI('http://comfy.example.com', FIELDS, input, owners)).rejects.toBeInstanceOf(AttachmentUnreadableError);
+      await expect(uploadAudioFieldsToComfyUI('http://comfy.example.com', FIELDS, input, owners)).rejects.toBeInstanceOf(AttachmentUnreadableError);
+      await expect(uploadImageFieldsToComfyUI('http://comfy.example.com', FIELDS, input, owners)).rejects.toBeInstanceOf(AttachmentUnreadableError);
+      await expect(loadImageInputs(FIELDS, input, owners)).rejects.toBeInstanceOf(AttachmentUnreadableError);
     }
     expect(comfyUIService.uploadImage).not.toHaveBeenCalled();
+  });
+});
+
+// #1427 — 입력에 적힌 첨부를 읽지 못하면 그 첨부를 빼고 진행하지 않는다. 읽는 자리가 던지고, 작업은 그 사유로 실패한다.
+// 칸이 비어 있는 것(첨부를 적지 않았다)은 다른 일이다 — 전과 같이 돈다
+describe('입력에 적힌 첨부를 읽지 못하면 작업을 실패로 끝낸다 (#1427)', () => {
+  const { loadImageInputs, uploadImageFieldsToComfyUI, uploadVideoFieldsToComfyUI, uploadAudioFieldsToComfyUI } = queueService.attachmentReaders;
+  const URL = 'http://comfy.example.com';
+  const GONE = id(9);   // 어느 저장소에도 없는 id
+  // [읽는 자리, 부르는 법, 그 칸의 이름표, 그 칸에 값을 넣는 법]
+  const READERS = [
+    ['모델 서버로 보내는 이미지', (input, owners) => loadImageInputs(FIELDS, input, owners), '시작 이미지', (value) => ({ start_image: value }), 'image'],
+    ['ComfyUI 로 올리는 이미지', (input, owners) => uploadImageFieldsToComfyUI(URL, FIELDS, input, owners), '시작 이미지', (value) => ({ start_image: value }), 'image'],
+    ['ComfyUI 로 올리는 영상', (input, owners) => uploadVideoFieldsToComfyUI(URL, FIELDS, input, owners), '참조 영상', (value) => ({ ref_video: value }), 'video'],
+    ['ComfyUI 로 올리는 오디오', (input, owners) => uploadAudioFieldsToComfyUI(URL, FIELDS, input, owners), '참조 오디오', (value) => ({ ref_audio: value }), 'audio'],
+  ];
+  /** 저장소의 문서를 잠시 바꾼다 — 끝나면 되돌린다 */
+  const withDoc = async (key, change, run) => {
+    const kept = mediaModels.__docs[key];
+    if (change === null) delete mediaModels.__docs[key]; else mediaModels.__docs[key] = { ...kept, ...change };
+    try { return await run(); } finally { mediaModels.__docs[key] = kept; }
+  };
+  const KEY = { image: `up-image:${MINE.image}`, video: `up-video:${MINE.video}`, audio: `gen-audio:${MINE.audio}` };
+
+  describe.each(READERS)('%s', (_reader, read, label, at, type) => {
+    const mine = () => ({ additionalParams: at(MINE[type]) });
+
+    test('읽을 수 있는 첨부는 읽는다', async () => {
+      await expect(read(mine(), [ME])).resolves.toBeDefined();
+    });
+
+    test.each([
+      ['어디에도 없는 id', () => read({ additionalParams: at(GONE) }, [ME])],
+      ['남의 것', () => read({ additionalParams: at(THEIRS[type]) }, [ME])],
+      ['id 의 형식이 아닌 글', () => read({ additionalParams: at('not-an-id') }, ANY_OWNER)],
+      ['넣은 뒤에 지워진 문서', () => withDoc(KEY[type], null, () => read(mine(), [ME]))],
+      ['문서는 있고 파일이 없다', () => withDoc(KEY[type], { path: path.join(os.tmpdir(), `vcc-none-${process.pid}.bin`) }, () => read(mine(), [ME]))],
+      ['문서에 파일 경로가 없다', () => withDoc(KEY[type], { path: undefined }, () => read(mine(), [ME]))],
+      ['파일 경로가 폴더다 (읽다가 실패한다)', () => withDoc(KEY[type], { path: os.tmpdir() }, () => read(mine(), [ME]))],
+    ])('%s → 멈춘다. 사유에는 칸 이름만 적힌다', async (_case, run) => {
+      jest.spyOn(console, 'warn').mockImplementation(() => {});
+      const error = await run().then(() => null, (thrown) => thrown);
+      expect(error).toBeInstanceOf(AttachmentUnreadableError);
+      expect(error.message).toBe(UNREADABLE(label));
+      expect(error.code).toBe('ATTACHMENT_UNREADABLE');
+      expect(error.message).not.toMatch(/[a-f0-9]{24}|not-an-id|vcc-none|tmp/);
+      expect(comfyUIService.uploadImage).not.toHaveBeenCalled();
+    });
+  });
+
+  test('칸이 비어 있으면 멈추지 않는다 — 이미지 칸은 흰 이미지로 채우고, 영상 · 오디오 칸은 올리지 않는다', async () => {
+    jest.spyOn(console, 'warn').mockImplementation(() => {});
+    for (const input of [{ prompt: 'p' }, { additionalParams: {} }, { additionalParams: { start_image: [], ref_video: null, ref_audio: '' } }]) {
+      comfyUIService.uploadImage.mockClear();
+      await expect(loadImageInputs(FIELDS, input, [ME])).resolves.toEqual([]);
+      const images = await uploadImageFieldsToComfyUI(URL, FIELDS, input, [ME]);
+      expect(Object.keys(images)).toEqual(['start_image']);
+      expect(images.start_image).toMatch(/^comfy-vcc_blank_white_/);
+      await expect(uploadVideoFieldsToComfyUI(URL, FIELDS, input, [ME])).resolves.toEqual({});
+      await expect(uploadAudioFieldsToComfyUI(URL, FIELDS, input, [ME])).resolves.toEqual({});
+    }
+  });
+
+  test('멈추는 것은 워커가 실제로 읽는 첨부다 — ComfyUI 칸은 첫 첨부만(세 종류 모두), 모델 서버로 보내는 이미지는 칸의 전부', async () => {
+    jest.spyOn(console, 'warn').mockImplementation(() => {});
+    const input = { additionalParams: {
+      start_image: [{ imageId: MINE.image }, { imageId: GONE }], ref_video: [{ videoId: MINE.video }, { videoId: GONE }], ref_audio: [{ audioId: MINE.audio }, { audioId: GONE }],
+    } };
+    expect(Object.keys(await uploadImageFieldsToComfyUI(URL, FIELDS, input, [ME]))).toEqual(['start_image']);
+    expect(Object.keys(await uploadVideoFieldsToComfyUI(URL, FIELDS, input, [ME]))).toEqual(['ref_video']);
+    expect(Object.keys(await uploadAudioFieldsToComfyUI(URL, FIELDS, input, [ME]))).toEqual(['ref_audio']);
+    expect(comfyUIService.uploadImage.mock.calls.map((call) => call[1].toString())).toEqual(['my-image', 'my-video', 'my-audio']);
+    await expect(loadImageInputs(FIELDS, input, [ME])).rejects.toBeInstanceOf(AttachmentUnreadableError);
+    // 첫 첨부를 읽지 못하면 둘째가 읽을 수 있는 것이어도 멈춘다
+    const firstGone = { additionalParams: { ref_video: [{ videoId: GONE }, { videoId: MINE.video }], ref_audio: [{ audioId: GONE }, { audioId: MINE.audio }] } };
+    await expect(uploadVideoFieldsToComfyUI(URL, FIELDS, firstGone, [ME])).rejects.toBeInstanceOf(AttachmentUnreadableError);
+    await expect(uploadAudioFieldsToComfyUI(URL, FIELDS, firstGone, [ME])).rejects.toBeInstanceOf(AttachmentUnreadableError);
+  });
+
+  test('조건부로 생략하는 빈 이미지 칸은 흰 이미지로 채우지 않는다 (#786) — 멈추지도 않는다', async () => {
+    const images = await uploadImageFieldsToComfyUI(URL, FIELDS, { prompt: 'p' }, [ME], new Set(['start_image']));
+    expect(images).toEqual({});
+    expect(comfyUIService.uploadImage).not.toHaveBeenCalled();
+  });
+
+  test('문서를 찾다가 난 오류도 같은 사유로 끝난다 — 오류의 글은 사유에 실리지 않는다', async () => {
+    jest.spyOn(console, 'warn').mockImplementation(() => {});
+    for (const [, read, label, at, type] of READERS) {
+      mediaModels.UPLOADED_MEDIA_MODELS_BY_TYPE[type].findOne.mockRejectedValueOnce(new Error('connect ECONNREFUSED mongodb://db.example.com:27017/vcc'));
+      const error = await read({ additionalParams: at(MINE[type]) }, [ME]).then(() => null, (thrown) => thrown);
+      expect(error).toBeInstanceOf(AttachmentUnreadableError);
+      expect(error.message).toBe(UNREADABLE(label));
+    }
+    // 사유는 로그에 남는다 — 어느 칸의 어떤 종류인지와 까닭
+    expect(console.warn.mock.calls.map(([line]) => line).join('\n')).toMatch(/입력에 적힌 첨부를 읽지 못했다 — .*field=start_image.*문서를 찾지 못했다/);
+  });
+
+  // 서버가 처리기에 넘기는 입력의 최상위에 덧붙이는 이름(작업 주인) — 같은 이름의 첨부 칸이 있어도 그 값은 첨부가 아니다
+  describe('서버가 덧붙이는 이름과 같은 이름의 첨부 칸', () => {
+    const USER_FIELD = { name: 'userId', label: '칸 하나', type: 'image' };
+    const fields = [...FIELDS, USER_FIELD];
+
+    test('서버가 처리기에 넘기는 입력에 덧붙이는 이름은 적어 둔 그것뿐이다', () => {
+      const doc = new ImageGenerationJob({ userId: ME, workboardId: BOARD_ID, inputData: {} });
+      expect(Object.keys(storedInputOf(doc)).filter((key) => !(key in JSON.parse(JSON.stringify(doc.toObject().inputData))))).toEqual([...SERVER_ADDED_INPUT_KEYS]);
+      expect([...SERVER_ADDED_INPUT_KEYS]).toEqual(['userId']);
+    });
+
+    test('최상위의 그 값은 첨부로 읽지 않는다 — 칸에 넣어 보낸 값(additionalParams)은 읽는다', () => {
+      expect(readsOf(fields, { prompt: 'p', userId: MINE.image })).toEqual([]);
+      expect(readsOf(fields, { prompt: 'p', userId: MINE.image, additionalParams: { userId: null } })).toEqual([]);
+      expect(readsOf(fields, { prompt: 'p', userId: ME, additionalParams: { userId: { imageId: MINE.image } } })).toEqual([`userId:image:${MINE.image}`]);
+      // 다른 이름의 칸은 전과 같이 최상위에서도 읽는다
+      expect(readsOf(fields, { prompt: 'p', start_image: MINE.image })).toEqual([`start_image:image:${MINE.image}`]);
+    });
+
+    test('그 칸을 비워 둔 작업은 워커에서도 첨부가 없는 작업이다 — 멈추지 않고 모델 서버까지 간다', async () => {
+      const STOP = new Error('보내기 직전까지만 본다');
+      for (const input of [{ prompt: 'p' }, { prompt: 'p', additionalParams: { userId: null } }, { prompt: 'p', additionalParams: { userId: '' } }]) {
+        mockQueue.added.length = 0;
+        await enqueue(input, undefined, fields);
+        const data = JSON.parse(JSON.stringify(mockQueue.added[0].data));
+        comfyUIService.submitWorkflow.mockReset().mockRejectedValue(STOP);
+        await expect(queueService.processImageGeneration({ id: 'q', data, progress: jest.fn() })).rejects.toBe(STOP);
+      }
+    });
+  });
+
+  test('읽은 첨부를 올리지 못하면 멈춘다 — 사유에는 칸 이름만 적히고 올리다 난 오류의 글은 싣지 않는다', async () => {
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+    comfyUIService.uploadImage.mockRejectedValue(new Error('connect ECONNREFUSED http://comfy.example.com/upload'));
+    for (const [, read, label, at, type] of READERS.slice(1)) {
+      const error = await read({ additionalParams: at(MINE[type]) }, [ME]).then(() => null, (thrown) => thrown);
+      expect(error).toBeInstanceOf(AttachmentUploadError);
+      expect(error.message).toBe(`첨부한 파일을 모델 서버에 올리지 못했습니다: ${label}. 잠시 뒤 다시 시도해 주세요`);
+      expect(error.code).toBe('ATTACHMENT_UPLOAD_FAILED');
+    }
+  });
+
+  // 워커를 끝까지 돌린다 — 대기열에 넣을 때는 쓸 수 있던 첨부가, 꺼낼 때는 읽히지 않는 경우
+  describe('대기열에 들어간 뒤에 첨부가 달라진 작업', () => {
+    const run = async (data) => {
+      comfyUIService.submitWorkflow.mockReset();
+      const job = { id: 'q', data, progress: jest.fn() };
+      const error = await queueService.processImageGeneration(job).then(() => null, (thrown) => thrown);
+      if (error) await mockQueue.handlers.failed(job, error);   // Bull 이 실패한 작업에 부르는 처리기 — 작업 문서에 사유를 적는다
+      return { error, stored: ImageGenerationJob.storedRow(data.jobId) };
+    };
+    beforeEach(() => { jest.spyOn(console, 'warn').mockImplementation(() => {}); jest.spyOn(console, 'error').mockImplementation(() => {}); });
+
+    test.each([
+      ['첨부가 지워졌다', { key: KEY.image, change: null }, '시작 이미지', { start_image: MINE.image }],
+      ['첨부의 파일이 없어졌다', { key: KEY.video, change: { path: path.join(os.tmpdir(), `vcc-none-${process.pid}.bin`) } }, '참조 영상', { ref_video: MINE.video }],
+      ['첨부의 주인이 바뀌었다 (허용 범위 밖이 됐다)', { key: KEY.audio, change: { userId: SOMEONE } }, '참조 오디오', { ref_audio: MINE.audio }],
+    ])('%s → 모델 서버에 보내지 않고, 작업 문서에 실패와 사유가 적힌다', async (_case, { key, change }, label, additionalParams) => {
+      await enqueue({ prompt: 'p', additionalParams });
+      const data = JSON.parse(JSON.stringify(mockQueue.added[0].data));
+      const { error, stored } = await withDoc(key, change, () => run(data));
+      expect(error).toBeInstanceOf(AttachmentUnreadableError);
+      expect(comfyUIService.submitWorkflow).not.toHaveBeenCalled();
+      expect(stored.status).toBe('failed');
+      expect(stored.error).toEqual({ message: UNREADABLE(label), code: 'ATTACHMENT_UNREADABLE' });
+    });
+
+    test('읽은 첨부를 올리지 못한 작업 → 작업 문서에 실패와 그 사유가 적힌다 (올리다 난 오류의 글은 싣지 않는다)', async () => {
+      await enqueue({ prompt: 'p', additionalParams: { ref_video: MINE.video } });
+      const data = JSON.parse(JSON.stringify(mockQueue.added[0].data));
+      comfyUIService.uploadImage.mockImplementation(async (url, buffer, filename) => {
+        if (filename.includes('ref_video')) throw new Error('connect ECONNREFUSED http://comfy.example.com/upload/image');
+        return { name: `comfy-${filename}` };
+      });
+      const { error, stored } = await run(data);
+      expect(error).toBeInstanceOf(AttachmentUploadError);
+      expect(comfyUIService.submitWorkflow).not.toHaveBeenCalled();
+      expect(stored.status).toBe('failed');
+      expect(stored.error).toEqual({ message: '첨부한 파일을 모델 서버에 올리지 못했습니다: 참조 영상. 잠시 뒤 다시 시도해 주세요', code: 'ATTACHMENT_UPLOAD_FAILED' });
+    });
+
+    test('첨부가 그대로면 모델 서버까지 간다', async () => {
+      const STOP = new Error('보내기 직전까지만 본다');
+      await enqueue({ prompt: 'p', additionalParams: { start_image: MINE.image, ref_video: MINE.video, ref_audio: MINE.audio } });
+      comfyUIService.submitWorkflow.mockReset().mockRejectedValue(STOP);
+      const data = JSON.parse(JSON.stringify(mockQueue.added[0].data));
+      await expect(queueService.processImageGeneration({ id: 'q', data, progress: jest.fn() })).rejects.toBe(STOP);
+      expect(comfyUIService.submitWorkflow).toHaveBeenCalledTimes(1);
+    });
   });
 });

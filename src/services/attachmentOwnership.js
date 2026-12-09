@@ -71,12 +71,18 @@ function idText(value) {
   return String(value);
 }
 
+// 서버가 처리기에 넘기는 입력의 최상위에 덧붙이는 이름 — 작업 주인의 식별자다 (services/jobRun 의 storedInputOf).
+// 요청이 보낸 값이 아니므로, 같은 이름의 첨부 칸이 있어도 최상위의 그 값은 첨부로 읽지 않는다 (#1427):
+// 읽으면 비워 둔 칸이 워커에서만 "첨부가 적힌 칸"이 된다
+const SERVER_ADDED_INPUT_KEYS = Object.freeze(['userId']);
+
 /**
- * 입력에서 그 칸의 값들 — additionalParams 가 먼저, 비었으면 최상위. 하나만 와도 배열로 돌려준다.
+ * 입력에서 그 칸의 값들 — additionalParams 가 먼저, 비었으면 최상위 (서버가 덧붙이는 이름은 최상위에서 읽지 않는다). 하나만 와도 배열로 돌려준다.
  * 확인 · 사전 검사 · 워커가 모두 이 순서로 읽는다.
  */
 function attachmentEntriesOf(inputData, fieldName) {
-  const raw = inputData?.additionalParams?.[fieldName] || inputData?.[fieldName];
+  const top = SERVER_ADDED_INPUT_KEYS.includes(fieldName) ? undefined : inputData?.[fieldName];
+  const raw = inputData?.additionalParams?.[fieldName] || top;
   if (Array.isArray(raw)) return raw;
   return raw ? [raw] : [];
 }
@@ -313,8 +319,31 @@ class AttachmentRefusedError extends Error {
   }
 }
 
+/**
+ * 입력에 적힌 첨부를 읽지 못해 작업을 실패로 끝낸다 (#1427) — 워커가 파일을 읽는 자리에서 던진다.
+ * 읽지 못한 까닭(문서가 없다 · 허용된 소유자의 것이 아니다 · 파일이 없다 · 읽다가 실패했다)은 문구에 싣지 않는다 — 서버 로그에만 남는다.
+ * 문구에 적는 것은 어느 입력 항목인지(판의 칸 이름)뿐이다. 식별자는 적지 않는다
+ */
+class AttachmentUnreadableError extends Error {
+  constructor(label) {
+    super(`첨부한 파일을 읽지 못했습니다: ${label}. 파일이 지워졌거나 이 작업에서 쓸 수 없는 파일입니다. 다시 첨부해 주세요`);
+    this.name = 'AttachmentUnreadableError';
+    this.code = 'ATTACHMENT_UNREADABLE';
+  }
+}
+
+/** 읽은 첨부를 모델 서버에 올리지 못해 작업을 실패로 끝낸다 (#1427). 올리다 난 오류의 문구는 싣지 않는다 — 서버 로그에만 남는다 */
+class AttachmentUploadError extends Error {
+  constructor(label) {
+    super(`첨부한 파일을 모델 서버에 올리지 못했습니다: ${label}. 잠시 뒤 다시 시도해 주세요`);
+    this.name = 'AttachmentUploadError';
+    this.code = 'ATTACHMENT_UPLOAD_FAILED';
+  }
+}
+
 module.exports = {
   ANY_OWNER,
+  SERVER_ADDED_INPUT_KEYS,
   attachmentIdOf,
   attachmentEntriesOf,
   attachmentIdsOf,
@@ -331,4 +360,6 @@ module.exports = {
   releaseReferenceImages,
   describeUnusableAttachments,
   AttachmentRefusedError,
+  AttachmentUnreadableError,
+  AttachmentUploadError,
 };
