@@ -133,9 +133,9 @@ router.delete('/users/:id', requireAdmin, requireNonApiKeyAuth, async (req, res)
     }
     
     // 개인 콘텐츠 cascade 삭제 — 단일 헬퍼로 통합 (영상/대화/텍스트 등 누락 방지, #660)
-    await deleteUserAndContent(userId);
+    const { filesNotDeleted } = await deleteUserAndContent(userId);
 
-    res.json({ message: 'User deleted successfully' });
+    res.json({ message: 'User deleted successfully', filesNotDeleted });
   } catch (error) {
     res.status(error.status || 500).json({ message: error.message });
   }

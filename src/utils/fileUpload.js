@@ -111,18 +111,24 @@ const processAndSaveImage = async (buffer, originalName, userId, subfolder = 're
   };
 };
 
-const deleteFile = async (filepath) => {
+/**
+ * 파일 하나를 지운다 (#1460). 결과는 셋이다: 'deleted' — 지웠다, 'absent' — 이미 없었다, 'failed' — 지우지 못했다 (로그에 남긴다).
+ * 던지지 않는다
+ */
+const removeFile = async (filepath) => {
+  if (!filepath) return 'absent';
   try {
-    if (fs.existsSync(filepath)) {
-      await fs.promises.unlink(filepath);
-      return true;
-    }
-    return false;
+    await fs.promises.unlink(filepath);
+    return 'deleted';
   } catch (error) {
+    if (error?.code === 'ENOENT') return 'absent';
     logError(`Error deleting file:`, error);
-    return false;
+    return 'failed';
   }
 };
+
+/** 파일 하나를 지운다. 지웠으면 true — 이미 없었거나 지우지 못했으면 false (둘을 가려야 하는 자리는 removeFile 을 쓴다) */
+const deleteFile = async (filepath) => (await removeFile(filepath)) === 'deleted';
 
 /**
  * DB 의 `/uploads/...` URL 을 디스크 경로로 변환. uploads 밖(비정상)은 null.
@@ -203,6 +209,7 @@ module.exports = {
   fileFilter: fileFilter,   // 테스트용 (#842)
   processAndSaveImage,
   deleteFile,
+  removeFile,
   getImageInfo,
   validateImageDimensions,
   createThumbnail,

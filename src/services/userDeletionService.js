@@ -57,6 +57,8 @@ const USER_CONTENT_MODELS = [
  * 파일을 먼저 지우는 이유는 문서가 사라지면 경로를 알 수 없어 영구 고아가 되기 때문이다 (#806).
  * 예전에는 `deleteMany` 만 호출해 문서만 지웠고, 계정을 삭제해도 그 사람이 만든
  * 이미지·영상·오디오가 디스크에 그대로 남았다 — 용량 누적이자 탈퇴 처리의 불완전함이었다.
+ *
+ * @returns {Promise<{ filesNotDeleted: number }>} 지우지 못해 디스크에 남은 미디어 파일의 수
  */
 async function deleteUserAndContent(userId) {
   // 공용(서버 범위) 프로젝트 소유자는 지울 수 없다 (#924) — 파이프라인·문서가 그 계정 소유라
@@ -72,7 +74,12 @@ async function deleteUserAndContent(userId) {
   // 유료 API 는 과금된다 — 결과는 저장 직전에야 버려진다. 취소가 실패한 것이 있어도 삭제는 계속한다
   // (워커의 저장 전 확인이 지워진 작업의 결과를 버린다)
   await cancelActiveJobsOf(userId);
-  await deleteMediaFilesFor({ userId });
+  // 지우지 못한 파일이 있어도 삭제는 계속한다 (mediaFileCleanup 의 순서 설명) — 그 수를 로그와 돌려주는 값에 남긴다 (#1460)
+  const files = await deleteMediaFilesFor({ userId });
+  const filesNotDeleted = files?.failed || 0;
+  if (filesNotDeleted > 0) {
+    console.error(`⚠️ 계정 삭제 (사용자 ${val(userId)}): 미디어 파일 ${val(filesNotDeleted)}개를 지우지 못했다 — 문서를 지우면 디스크에 문서 없이 남는다`);
+  }
   // 히스토리 줄은 원본을 다 지운 뒤에 지운다 (#1348). 함께 지우면, 원본 삭제가 하나라도 실패해 계정이 남을 때
   // 살아 있는 원본의 줄만 사라진다
   await Promise.all(USER_CONTENT_MODELS.filter((Model) => Model !== HistoryEntry).map((Model) => Model.deleteMany({ userId })));
@@ -94,6 +101,7 @@ async function deleteUserAndContent(userId) {
   } catch (error) {
     console.error(`⚠️ 계정 삭제 뒤 남은 작업 정리 실패 (사용자 ${val(userId)}): ${errorMessage(error)}`);
   }
+  return { filesNotDeleted };
 }
 
 module.exports = { deleteUserAndContent, USER_CONTENT_MODELS };
