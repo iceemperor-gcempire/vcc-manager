@@ -11,6 +11,16 @@ const ALLOWED_IMAGE_TYPES = ['image/jpeg', 'image/jpg', 'image/png', 'image/webp
 // 참조 비디오는 모델 스펙상 짧다 (MiniMax H3 는 15초가 한계) — 100MB 를 열어둘 이유가 없다.
 const MAX_FILE_SIZE = parseInt(process.env.MAX_FILE_SIZE) || 30 * 1024 * 1024; // 30MB
 
+/** 올린 파일의 내용을 그 종류로 읽지 못했다 (#1460) — 400 으로 답하고, 파일도 문서도 남기지 않는다 */
+class UploadUnreadableError extends Error {
+  constructor(message) {
+    super(message);
+    this.name = 'UploadUnreadableError';
+    this.status = 400;
+    this.code = 'UPLOAD_UNREADABLE';
+  }
+}
+
 const storage = multer.memoryStorage();
 
 const fileFilter = (req, file, cb) => {
@@ -38,8 +48,8 @@ const processAndSaveImage = async (buffer, originalName, userId, subfolder = 're
     fs.mkdirSync(uploadDir, { recursive: true });
   }
   
-  const fileExtension = path.extname(originalName).toLowerCase() || '.png';
-  const filename = `${uuidv4()}${fileExtension}`;
+  // 저장하는 내용은 PNG 다 — 확장자도 PNG 로 붙인다. 요청이 보낸 파일 이름은 저장하는 이름에 쓰지 않는다 (#1460)
+  const filename = `${uuidv4()}.png`;
   const filepath = path.join(uploadDir, filename);
   
   const image = sharp(buffer);
@@ -165,6 +175,7 @@ const createThumbnail = async (inputPath, outputPath, size = 256) => {
 
 module.exports = {
   upload,
+  UploadUnreadableError,
   fileFilter: fileFilter,   // 테스트용 (#842)
   processAndSaveImage,
   deleteFile,

@@ -144,8 +144,9 @@ beforeEach(() => {
   mockCurrentUser = { _id: oid('a1'), isAdmin: false, groupIds: [new mongoose.Types.ObjectId(GROUP_MINE)] };
   mockFile = fileOf('up.bin');
   processAndSaveImage.mockImplementation(async () => ({ ...processed('img.png'), filepath: '/tmp/upload/img.png' }));
-  processUploadedVideo.mockImplementation(async (file) => processed(file.filename));
-  processUploadedAudio.mockImplementation(async (file) => processed(file.filename));
+  // 처리기는 문서에 넣을 값과 디스크에 남긴 파일의 경로를 돌려준다 (#1460). 영상은 썸네일까지 둘이다
+  processUploadedVideo.mockImplementation(async (file) => ({ data: processed(file.filename), files: [`/tmp/upload/${file.filename}`, '/tmp/upload/thumb.jpg'] }));
+  processUploadedAudio.mockImplementation(async (file) => ({ data: processed(file.filename), files: [`/tmp/upload/${file.filename}`] }));
   Tag.docs = [
     { _id: T.mine, userId: ME, name: 'mine', usageCount: 0 },
     { _id: T.mineToo, userId: ME, name: 'mine-too', usageCount: 0 },
@@ -434,3 +435,47 @@ describe('이미지 업로드가 실패할 때 — 응답을 돌려주고, 만�
     expect(deleteFile).not.toHaveBeenCalled();
   });
 });
+
+describe('영상 · 오디오 업로드가 실패할 때 — 응답을 돌려주고, 문서가 없는 파일만 지운다 (#1460)', () => {
+  const DISK = [
+    ['영상', UploadedVideo, '/api/images/upload-video', processUploadedVideo, ['/tmp/upload/up.bin', '/tmp/upload/thumb.jpg']],
+    ['오디오', UploadedAudio, '/api/images/upload-audio', processUploadedAudio, ['/tmp/upload/up.bin']],
+  ];
+  const upload = (url, tags = '') => request(app).post(url).send({ tags });
+
+  test.each(DISK)('%s: 처리기가 파일을 읽지 못하면 처리기의 사유로 400 — 받은 파일을 지우고 문서는 만들지 않는다', async (_name, Model, url, processor) => {
+    processor.mockRejectedValue(Object.assign(new Error('내용을 읽지 못했습니다'), { status: 400 }));
+    const res = await upload(url);
+    expect(res.status).toBe(400);
+    expect(res.body.message).toBe('내용을 읽지 못했습니다');
+    expect(deleteFile.mock.calls).toEqual([[mockFile.path]]);
+    expect(stored(Model)).toEqual([]);
+  });
+
+  test.each(DISK)('%s: 파일을 처리한 뒤 문서를 만들지 못하면 처리기가 남긴 파일을 모두 지운다', async (_name, Model, url, _processor, files) => {
+    Model.prototype.save.mockRejectedValue(new Error('저장 실패'));
+    const res = await upload(url, T.mine);
+    expect(res.status).toBe(400);
+    expect(deleteFile.mock.calls).toEqual(files.map((file) => [file]));
+    expect(stored(Model)).toEqual([]);
+    expect(counts()).toEqual({});
+  });
+
+  test.each(DISK)('%s: 문서를 만든 뒤에 실패하면 파일은 남긴다 — 문서가 가리키는 파일이다', async (_name, Model, url) => {
+    Tag.updateMany.mockRejectedValueOnce(new Error('횟수 갱신 실패'));
+    const res = await upload(url, T.mine);
+    expect(res.status).toBe(400);
+    expect(stored(Model)).toHaveLength(1);
+    expect(deleteFile).not.toHaveBeenCalled();
+  });
+
+  test.each(DISK)('%s: 문서에는 처리기가 준 값만 들어간다 — 파일 경로의 목록은 문서에 넣지 않는다', async (_name, Model, url) => {
+    const res = await upload(url);
+    expect(res.status).toBe(201);
+    const [doc] = stored(Model);
+    expect(doc.filename).toBe('up.bin');
+    expect(doc.files).toBeUndefined();
+    expect(doc.data).toBeUndefined();
+  });
+});
+
