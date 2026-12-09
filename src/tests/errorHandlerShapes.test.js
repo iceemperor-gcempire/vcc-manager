@@ -48,6 +48,34 @@ describe('칸이 빠진 오류 객체를 받아도 던지지 않는다', () => {
   });
 });
 
+describe('오류 값이 없거나, 문구가 글이 아니어도 던지지 않는다', () => {
+  test.each([['null', null], ['undefined', undefined]])('오류 값이 %s 이면 500 과 일반 문구다', (_name, value) => {
+    expect(respond(value)).toEqual({ status: 500, body: { message: 'Internal Server Error' } });
+  });
+
+  test.each([
+    ['큰 정수(BigInt)', 1n], ['객체', { secret: 'x' }], ['수', 7], ['빈 글', ''], ['없다', undefined], ['함수', () => 'x'],
+  ])('오류에 400 이 적혀 있는데 문구가 %s 이면 400 과 일반 문구다 — 응답은 JSON 으로 적을 수 있다', (_name, message) => {
+    const { status, body } = respond({ status: 400, message });
+    expect(status).toBe(400);
+    expect(body).toEqual({ message: 'Internal Server Error' });
+    expect(() => JSON.stringify(body)).not.toThrow();
+  });
+
+  test('개발 모드에서 문구 · 스택이 글이 아니어도 응답을 JSON 으로 적을 수 있다', () => {
+    const { status, body } = respond({ message: 1n, stack: 2n }, 'development');
+    expect(status).toBe(500);
+    expect(body).toEqual({ message: 'Internal Server Error' });
+    expect(() => JSON.stringify(body)).not.toThrow();
+  });
+
+  test('업로드 오류(MulterError)의 문구가 글이 아니어도 같다', () => {
+    const { status, body } = respond({ name: 'MulterError', code: 'LIMIT_UNEXPECTED_FILE', message: 1n });
+    expect(status).toBe(400);
+    expect(() => JSON.stringify(body)).not.toThrow();
+  });
+});
+
 describe('응답의 상태 코드', () => {
   test.each([
     [400, 400, '요청이 잘못됐습니다'], [404, 404, '찾을 수 없습니다'], [409, 409, '이미 있습니다'], [413, 413, '너무 큽니다'], [429, 429, '잠시 뒤에'],

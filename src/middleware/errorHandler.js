@@ -18,7 +18,13 @@ const responseStatusOf = (err) => {
   return Number.isInteger(err.status) && err.status >= 400 && err.status <= 599 ? err.status : 500;
 };
 
-const errorHandler = (err, req, res, next) => {
+// 응답에 싣는 문구는 글이어야 한다 — 오류의 문구가 글이 아니면 일반 문구를 쓴다
+const GENERIC_MESSAGE = 'Internal Server Error';
+const textOf = (value) => (typeof value === 'string' && value ? value : GENERIC_MESSAGE);
+
+const errorHandler = (given, req, res, next) => {
+  // 오류 값 없이 불려도 오류 응답으로 끝낸다 (#1429)
+  const err = given === null || given === undefined ? new Error('오류 값 없이 오류 처리기가 불렸다') : given;
   // 본문을 읽다 난 오류는 **오류 객체를 통째로 찍지 않는다** (#1402). body-parser 가 요청 원문을 err.body 에 붙이고,
   // 문구(err.message)에도 원문의 조각이 들어간다 — 로그인 · 재설정 요청이면 비밀번호와 토큰이 로그에 남는다.
   // 어떤 종류의 오류인지만 남기고, 응답에도 원문이 든 문구를 돌려주지 않는다
@@ -79,7 +85,7 @@ const errorHandler = (err, req, res, next) => {
         message: `파일이 너무 큽니다. 업로드 상한은 ${limitMb}MB 입니다.`
       });
     }
-    return res.status(400).json({ message: `업로드 오류: ${err.message}` });
+    return res.status(400).json({ message: `업로드 오류: ${textOf(err.message)}` });
   }
 
   if (err.name === 'JsonWebTokenError') {
@@ -98,14 +104,11 @@ const errorHandler = (err, req, res, next) => {
   // err.status 가 명시된 4xx 는 의도된 사용자 메시지로 보고 그대로 전달.
   const status = responseStatusOf(err);
   const isDev = process.env.NODE_ENV === 'development';
-  const message =
-    status >= 500 && !isDev
-      ? 'Internal Server Error'
-      : err.message || 'Internal Server Error';
+  const message = status >= 500 && !isDev ? GENERIC_MESSAGE : textOf(err.message);
 
   res.status(status).json({
     message,
-    ...(isDev && { stack: err.stack })
+    ...(isDev && typeof err.stack === 'string' && { stack: err.stack })
   });
 };
 
