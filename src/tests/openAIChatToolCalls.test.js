@@ -241,6 +241,17 @@ describe('completeStream — 스트림 방어 (#1340)', () => {
     expect((await run()).toolCalls).toHaveLength(1);
   });
 
+  // #1412 — 받던 중의 전송 오류 문구는 밖에서 온 글이다. 그대로 올리지 않고, 이 호출이 보낸 키는 가린다
+  test('응답을 받다가 전송 오류가 나면 문구를 감싸 올린다 — 보낸 키가 문구에 있어도 가린다', async () => {
+    const KEY = 'sk-sent-key-123456';
+    const withKey = () => openAIChatService.completeStream('http://llm', KEY, [{ role: 'user', content: 'hi' }], { model: 'm', tools: TOOLS }, () => {});
+    emitLater((st) => { st.emit('data', Buffer.from(raw({ choices: [{ delta: { content: '네' } }] }))); st.emit('error', new Error(`socket hang up while sending Bearer ${KEY}`)); });
+    const error = await withKey().catch((e) => e);
+    expect(error.message).toContain('OpenAI: 응답을 받다가 끊겼습니다');
+    expect(error.message).toContain('socket hang up');
+    expect(error.message).not.toContain(KEY);
+  });
+
   test('끝 표시도 정상 종료도 없이 연결만 닫히면 받다 만 응답이다 — 도구 호출을 돌려주지 않고 실패한다 (#769)', async () => {
     const calls = { tool_calls: [{ index: 0, id: 'a', function: { name: 'generate', arguments: '{}' } }] };
     emitLater((st) => { st.emit('data', Buffer.from(raw({ choices: [{ delta: calls }] }))); st.emit('close'); });

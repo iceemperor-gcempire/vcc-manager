@@ -13,7 +13,11 @@ jest.mock('../middleware/auth', () => ({
   requireAuth: (req, res, next) => { req.user = mockCurrentUser; next(); },
   userHasWorkboardAccess: () => true,
   userHasProjectAccess: () => true,
+  // 재시도는 작업 주인을 지금 읽어 판정한다 (#1452) — 계정 상태를 묻는 함수는 실물을 쓴다
+  accountCanAct: jest.requireActual('../middleware/auth').accountCanAct,
 }));
+// 재시도의 판정이 읽는 작업 주인 (#1452). 연결 없는 실제 모델로 읽으면 기한까지 기다린다
+jest.mock('../models/User', () => ({ findById: jest.fn() }));
 jest.mock('../services/queueService', () => ({
   addImageGenerationJob: jest.fn(async () => ({ _id: 'job-new', status: 'pending', progress: 0, createdAt: new Date() })),
   getQueueStats: jest.fn(),
@@ -34,12 +38,13 @@ jest.mock('../models/mediaModels', () => {
 });
 
 const Workboard = require('../models/Workboard');
+const User = require('../models/User');
 const ImageGenerationJob = require('../models/ImageGenerationJob');
 const { addImageGenerationJob } = require('../services/queueService');
 
 // 길이를 한 가지로 줄인 영상 판 (#1303 과 같은 모양)
 const wb = {
-  _id: 'wb-1',
+  _id: 'b1b1b1b1b1b1b1b1b1b1b1b1',
   isActive: true,
   outputFormat: 'video',
   additionalInputFields: [
@@ -49,7 +54,19 @@ const wb = {
     { name: 'cfg', label: 'CFG', type: 'number', defaultValue: 1, validation: { min: 1, max: 5 } },
   ],
 };
-const wbQuery = (doc) => ({ lean: async () => doc, then: (resolve, reject) => Promise.resolve(doc).then(resolve, reject) });
+// 실행 판정은 서버를 붙여 읽는다 (#1431) — 판에 서버 문서가 없으면(식별자만 있거나 적지 않았으면) 켜진 서버를 붙여 준다
+const withServer = (doc) => (doc && typeof doc.serverId !== 'object'
+  ? { ...doc, serverId: { _id: doc.serverId || 'srv-1', isActive: true } }
+  : doc);
+const wbQuery = (doc) => ({
+  populate: async () => withServer(doc),
+  lean: async () => doc,
+  then: (resolve, reject) => Promise.resolve(doc).then(resolve, reject),
+});
+// 재시도의 판정이 지금 읽는 작업 주인 (#1452) — 켜져 있고 승인된 계정이다. 접근 그룹은 위의 접근 대역이 늘 통과시킨다
+const ownerQuery = (id) => ({
+  select: async () => ({ _id: id, isAdmin: false, groupIds: [], isActive: true, approvalStatus: 'approved' }),
+});
 
 let app;
 let logSpy;
@@ -63,10 +80,11 @@ beforeEach(() => {
   logSpy = jest.spyOn(console, 'log').mockImplementation(() => {});
   mockCurrentUser = { _id: 'user-1', isAdmin: false };
   Workboard.findById.mockImplementation(() => wbQuery(wb));
+  User.findById.mockImplementation(ownerQuery);
 });
 afterEach(() => logSpy.mockRestore());
 
-const generate = (body) => request(app).post('/api/jobs/generate').send({ workboardId: 'wb-1', prompt: '고양이', ...body });
+const generate = (body) => request(app).post('/api/jobs/generate').send({ workboardId: 'b1b1b1b1b1b1b1b1b1b1b1b1', prompt: '고양이', ...body });
 const model = { base_model: 'video/model.safetensors' };
 
 describe('POST /api/jobs/generate — 칸 값 (#1163)', () => {
@@ -112,7 +130,7 @@ describe('POST /api/jobs/:id/retry — 칸 값 (#1163)', () => {
   const failedJob = (inputData) => ({
     _id: 'job-1',
     userId: 'user-1',
-    workboardId: 'wb-1',
+    workboardId: 'b1b1b1b1b1b1b1b1b1b1b1b1',
     status: 'failed',
     inputData,
     canRetry: () => true,

@@ -88,6 +88,8 @@ function App() {
                 <Route path="/login" element={<Login />} />
                 <Route path="/signup" element={<Signup />} />
                 <Route path="/forgot-password" element={<ForgotPassword />} />
+                {/* 토큰은 주소의 조각(#token=…)으로 온다 (#1402). 토큰이 경로에 든 옛 링크는 받지 않고 다시 요청하라고 안내한다 */}
+                <Route path="/reset-password" element={<ResetPassword />} />
                 <Route path="/reset-password/:token" element={<ResetPassword />} />
                 <Route path="/auth/callback" element={<AuthCallback />} />
                 <Route

@@ -1,4 +1,5 @@
 const express = require('express');
+const { internalErrorMessage } = require('../utils/internalError');
 const path = require('path');
 const { requireAuth } = require('../middleware/auth');
 const { upload, processAndSaveImage, deleteFile, validateImageDimensions } = require('../utils/fileUpload');
@@ -11,10 +12,12 @@ const GeneratedImage = require('../models/GeneratedImage');
 const GeneratedVideo = require('../models/GeneratedVideo');
 const GeneratedAudio = require('../models/GeneratedAudio');
 const ImageGenerationJob = require('../models/ImageGenerationJob');
-const Tag = require('../models/Tag');
 const { readQueryFlag, misplacedFlag } = require('../utils/booleanFlag');
 const { deleteFinishedJobRecords } = require('../services/jobDeletionService');
-const { decrementTagCounts } = require('../utils/tagUsage');
+const { incrementTagCounts, applyTagCountChange, decrementTagCounts } = require('../utils/tagUsage');
+const { usableTagIds, resolveTagChange } = require('../services/tagAccess');
+const { logError, val } = require('../utils/logError');
+const { readLookup, attachableMedia, shownMedia, MediaLookupError } = require('../services/mediaById');
 const {
   buildMediaListFilter, parseTagIds, isObjectIdString, digestOfIds, validateListCondition, MEDIA_TYPES,
 } = require('../utils/mediaSearchFilter');
@@ -50,7 +53,7 @@ async function deleteMediaDocs(type, docs) {
     : [];
   const sharedPaths = new Set(sharers.map(d => d.path));
   await decrementTagCounts(docs);
-  if (sharedPaths.size) console.warn(`⚠️ 일괄 삭제: 다른 문서가 함께 쓰는 파일 ${sharedPaths.size}개는 남깁니다 (${type})`);
+  if (sharedPaths.size) console.warn(`⚠️ 일괄 삭제: 다른 문서가 함께 쓰는 파일 ${val(sharedPaths.size)}개는 남깁니다 (${val(type)})`);
   await Promise.allSettled(paths.filter(p => !sharedPaths.has(p)).map(p => deleteFile(p)));
   const ids = docs.map(d => d._id);
   await MEDIA_MODELS[type].deleteMany({ _id: { $in: ids } });
@@ -164,8 +167,8 @@ router.post('/bulk-delete', requireAuth, async (req, res) => {
       data: { deleted: deleted.length, failed: failed.length, errors, keptJobs }
     });
   } catch (error) {
-    console.error('Bulk delete error:', error);
-    res.status(500).json({ message: error.message });
+    logError(`Bulk delete error:`, error);
+    res.status(500).json({ message: internalErrorMessage(error) });
   }
 });
 
@@ -214,8 +217,8 @@ router.post('/bulk-delete-by-filter/preview', requireAuth, async (req, res) => {
     }
     res.json({ success: true, data: { count: target.docs.length, digest: digestOfIds(target.docs) } });
   } catch (error) {
-    console.error('Bulk delete preview error:', error);
-    res.status(500).json({ message: error.message });
+    logError(`Bulk delete preview error:`, error);
+    res.status(500).json({ message: internalErrorMessage(error) });
   }
 });
 
@@ -264,24 +267,33 @@ router.post('/bulk-delete-by-filter', requireAuth, async (req, res) => {
       data: { deleted: deleted.length, failed: failed.length, errors, keptJobs }
     });
   } catch (error) {
-    console.error('Bulk delete by filter error:', error);
-    res.status(500).json({ message: error.message });
+    logError(`Bulk delete by filter error:`, error);
+    res.status(500).json({ message: internalErrorMessage(error) });
   }
 });
 
+// 폼으로 온 태그 — 쉼표로 이은 글이면 자른다. 그 밖의 값(같은 이름의 칸을 여러 번 보내 목록이 된 것 등)은 그대로 넘긴다:
+// 꼴을 보는 규칙은 푸는 곳(tagAccess)에만 둔다
+const formTagList = (value) => (typeof value === 'string' ? value.split(',').map((tag) => tag.trim()).filter((tag) => tag) : value);
+
 router.post('/upload', requireAuth, upload.single('image'), async (req, res) => {
+  // 디스크에 쓴 파일 — 문서를 만들기 전에 실패하면 지운다. 이미지는 메모리로 받으므로 그 전에는 지울 파일이 없다
+  let savedPath = null;
   try {
     if (!req.file) {
       return res.status(400).json({ message: 'No image file provided' });
     }
     
     const { tags } = req.body;
+    // 달 수 있는 태그만 단다 (#1428) — 파일을 처리하기 전에 푼다
+    const parsedTags = await usableTagIds(req.user, formTagList(tags), 'image upload');
     
     const result = await processAndSaveImage(
       req.file.buffer,
       req.file.originalname,
       req.user._id
     );
+    savedPath = result.filepath;
     
     const validation = validateImageDimensions(result.metadata);
     if (!validation.valid) {
@@ -289,8 +301,6 @@ router.post('/upload', requireAuth, upload.single('image'), async (req, res) => 
       return res.status(400).json({ message: validation.error });
     }
     
-    const parsedTags = tags ? tags.split(',').map(tag => tag.trim()).filter(tag => tag) : [];
-
     const uploadedImage = new UploadedImage({
       filename: result.filename,
       originalName: req.file.originalname,
@@ -304,13 +314,11 @@ router.post('/upload', requireAuth, upload.single('image'), async (req, res) => 
     });
 
     await uploadedImage.save();
+    savedPath = null;   // 문서가 생겼다 — 이제 파일은 그 문서의 것이다
 
     // 태그 사용 카운트 증가
     if (parsedTags.length > 0) {
-      await Tag.updateMany(
-        { _id: { $in: parsedTags } },
-        { $inc: { usageCount: 1 } }
-      );
+      await incrementTagCounts(parsedTags);
     }
     
     res.status(201).json({
@@ -318,40 +326,38 @@ router.post('/upload', requireAuth, upload.single('image'), async (req, res) => 
       image: uploadedImage
     });
   } catch (error) {
-    if (req.file) {
-      const tempPath = path.join(process.env.UPLOAD_PATH || './uploads', 'reference', req.file.filename);
-      await deleteFile(tempPath);
-    }
-    
+    if (savedPath) await deleteFile(savedPath);
     res.status(400).json({ message: error.message });
   }
 });
 
 // 참조 비디오 업로드 (#753) — diskStorage 라 파일은 이미 최종 경로에 있음.
-// ffprobe 메타데이터 + 첫 프레임 썸네일 후 UploadedVideo 문서 생성.
+// 받은 파일을 영상으로 읽어 확인하고 (#1460), 메타데이터 + 첫 프레임 썸네일 후 UploadedVideo 문서 생성.
 router.post('/upload-video', requireAuth, videoUpload.single('video'), async (req, res) => {
+  // 디스크에 있는 파일 — 문서를 만들기 전에 실패하면 지운다. 처리기가 만든 파일은 처리기가 실패할 때 스스로 지운다
+  let onDisk = req.file?.path ? [req.file.path] : [];
   try {
     if (!req.file) {
       return res.status(400).json({ message: 'No video file provided' });
     }
 
     const { tags } = req.body;
-    const result = await processUploadedVideo(req.file);
-    const parsedTags = tags ? tags.split(',').map(tag => tag.trim()).filter(tag => tag) : [];
+    // 달 수 있는 태그만 단다 (#1428) — 파일을 처리하기 전에 푼다
+    const parsedTags = await usableTagIds(req.user, formTagList(tags), 'video upload');
+    const { data, files } = await processUploadedVideo(req.file);
+    onDisk = files;
 
     const uploadedVideo = new UploadedVideo({
-      ...result,
+      ...data,
       userId: req.user._id,
       tags: parsedTags
     });
 
     await uploadedVideo.save();
+    onDisk = [];   // 문서가 생겼다 — 이제 파일은 그 문서의 것이다
 
     if (parsedTags.length > 0) {
-      await Tag.updateMany(
-        { _id: { $in: parsedTags } },
-        { $inc: { usageCount: 1 } }
-      );
+      await incrementTagCounts(parsedTags);
     }
 
     res.status(201).json({
@@ -359,9 +365,7 @@ router.post('/upload-video', requireAuth, videoUpload.single('video'), async (re
       video: uploadedVideo
     });
   } catch (error) {
-    if (req.file?.path) {
-      await deleteFile(req.file.path);
-    }
+    for (const filePath of onDisk) await deleteFile(filePath);
     res.status(400).json({ message: error.message });
   }
 });
@@ -379,7 +383,7 @@ router.get('/uploaded-videos', requireAuth, async (req, res) => {
 
     res.json({ videos: items, pagination });
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    res.status(500).json({ message: internalErrorMessage(error) });
   }
 });
 
@@ -406,34 +410,36 @@ router.delete('/uploaded-videos/:id', requireAuth, async (req, res) => {
 
     res.json({ message: 'Video deleted successfully' });
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    res.status(500).json({ message: internalErrorMessage(error) });
   }
 });
 
 // 참조 오디오 업로드 (#772) — 비디오와 동일 구조. 썸네일 생성 단계만 없다.
 router.post('/upload-audio', requireAuth, audioUpload.single('audio'), async (req, res) => {
+  // 디스크에 있는 파일 — 문서를 만들기 전에 실패하면 지운다
+  let onDisk = req.file?.path ? [req.file.path] : [];
   try {
     if (!req.file) {
       return res.status(400).json({ message: 'No audio file provided' });
     }
 
     const { tags } = req.body;
-    const result = await processUploadedAudio(req.file);
-    const parsedTags = tags ? tags.split(',').map(tag => tag.trim()).filter(tag => tag) : [];
+    // 달 수 있는 태그만 단다 (#1428) — 파일을 처리하기 전에 푼다
+    const parsedTags = await usableTagIds(req.user, formTagList(tags), 'audio upload');
+    const { data, files } = await processUploadedAudio(req.file);
+    onDisk = files;
 
     const uploadedAudio = new UploadedAudio({
-      ...result,
+      ...data,
       userId: req.user._id,
       tags: parsedTags
     });
 
     await uploadedAudio.save();
+    onDisk = [];   // 문서가 생겼다 — 이제 파일은 그 문서의 것이다
 
     if (parsedTags.length > 0) {
-      await Tag.updateMany(
-        { _id: { $in: parsedTags } },
-        { $inc: { usageCount: 1 } }
-      );
+      await incrementTagCounts(parsedTags);
     }
 
     res.status(201).json({
@@ -441,9 +447,7 @@ router.post('/upload-audio', requireAuth, audioUpload.single('audio'), async (re
       audio: uploadedAudio
     });
   } catch (error) {
-    if (req.file?.path) {
-      await deleteFile(req.file.path);
-    }
+    for (const filePath of onDisk) await deleteFile(filePath);
     res.status(400).json({ message: error.message });
   }
 });
@@ -461,7 +465,7 @@ router.get('/uploaded-audios', requireAuth, async (req, res) => {
 
     res.json({ audios: items, pagination });
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    res.status(500).json({ message: internalErrorMessage(error) });
   }
 });
 
@@ -481,7 +485,22 @@ router.delete('/uploaded-audios/:id', requireAuth, async (req, res) => {
 
     res.json({ message: 'Audio deleted successfully' });
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    res.status(500).json({ message: internalErrorMessage(error) });
+  }
+});
+
+// GET /attachments — 첨부로 쓸 수 있는 미디어를 id 로 다시 읽는다 (#1419).
+// 화면이 저장된 입력을 폼에 되살리거나 대화의 첨부를 그릴 때 쓴다. 범위와 싣는 칸은 services/mediaById 에 있다:
+// 요청한 사람이 작업에 첨부할 수 있는 미디어, 이름으로 적힌 칸. 풀린 것만 청한 순서로 싣는다
+router.get('/attachments', requireAuth, async (req, res) => {
+  try {
+    const asked = readLookup(req.query);
+    const found = await attachableMedia(req.user, asked);
+    res.json({ success: true, data: { type: asked.type, items: shownMedia(found) } });
+  } catch (error) {
+    if (error instanceof MediaLookupError) return res.status(400).json({ success: false, message: error.message });
+    logError(`Attachment lookup error:`, error);
+    res.status(500).json({ success: false, message: '첨부 미디어를 불러오지 못했습니다' });
   }
 });
 
@@ -497,7 +516,7 @@ router.get('/uploaded', requireAuth, async (req, res) => {
 
     res.json({ images: items, pagination });
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    res.status(500).json({ message: internalErrorMessage(error) });
   }
 });
 
@@ -513,15 +532,15 @@ router.get('/generated', requireAuth, async (req, res) => {
 
     res.json({ images: items, pagination });
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    res.status(500).json({ message: internalErrorMessage(error) });
   }
 });
 
 router.get('/uploaded/:id', requireAuth, async (req, res) => {
   try {
-    const image = await UploadedImage.findById(req.params.id)
-      .populate('referencedBy.jobId', 'createdAt status inputData.prompt');
-    
+    // "이 작업이 참조함" 기록(referencedBy)은 저장된 id 그대로 싣는다 — 그 작업의 문서를 붙여 읽지 않는다 (#1419)
+    const image = await UploadedImage.findById(req.params.id);
+
     if (!image) {
       return res.status(404).json({ message: 'Image not found' });
     }
@@ -532,7 +551,7 @@ router.get('/uploaded/:id', requireAuth, async (req, res) => {
     
     res.json({ image });
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    res.status(500).json({ message: internalErrorMessage(error) });
   }
 });
 
@@ -551,7 +570,7 @@ router.get('/generated/:id', requireAuth, async (req, res) => {
     
     res.json({ image });
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    res.status(500).json({ message: internalErrorMessage(error) });
   }
 });
 
@@ -570,26 +589,10 @@ router.put('/uploaded/:id', requireAuth, async (req, res) => {
     }
     
     if (tags !== undefined) {
-      const newTags = Array.isArray(tags) ? tags : [];
-      const oldTags = image.tags.map(t => t.toString());
-      
-      const addedTags = newTags.filter(t => !oldTags.includes(t));
-      const removedTags = oldTags.filter(t => !newTags.includes(t));
-      
-      if (addedTags.length > 0) {
-        await Tag.updateMany(
-          { _id: { $in: addedTags } },
-          { $inc: { usageCount: 1 } }
-        );
-      }
-      if (removedTags.length > 0) {
-        await Tag.updateMany(
-          { _id: { $in: removedTags } },
-          { $inc: { usageCount: -1 } }
-        );
-      }
-      
-      image.tags = newTags;
+      // 새로 다는 태그만 확인하고, 풀려 나온 값만 문서에 쓴다 (#1428)
+      const change = await resolveTagChange(req.user, image.tags, tags, 'uploaded image tags');
+      await applyTagCountChange(change);
+      image.tags = change.next;
     }
     
     await image.save();
@@ -619,26 +622,10 @@ router.put('/generated/:id', requireAuth, async (req, res) => {
     }
     
     if (tags !== undefined) {
-      const newTags = Array.isArray(tags) ? tags : [];
-      const oldTags = image.tags.map(t => t.toString());
-      
-      const addedTags = newTags.filter(t => !oldTags.includes(t));
-      const removedTags = oldTags.filter(t => !newTags.includes(t));
-      
-      if (addedTags.length > 0) {
-        await Tag.updateMany(
-          { _id: { $in: addedTags } },
-          { $inc: { usageCount: 1 } }
-        );
-      }
-      if (removedTags.length > 0) {
-        await Tag.updateMany(
-          { _id: { $in: removedTags } },
-          { $inc: { usageCount: -1 } }
-        );
-      }
-      
-      image.tags = newTags;
+      // 새로 다는 태그만 확인하고, 풀려 나온 값만 문서에 쓴다 (#1428)
+      const change = await resolveTagChange(req.user, image.tags, tags, 'generated image tags');
+      await applyTagCountChange(change);
+      image.tags = change.next;
     }
     
     if (isPublic !== undefined) {
@@ -683,19 +670,14 @@ router.delete('/uploaded/:id', requireAuth, async (req, res) => {
     }
     
     // 태그 사용 카운트 감소
-    if (image.tags && image.tags.length > 0) {
-      await Tag.updateMany(
-        { _id: { $in: image.tags } },
-        { $inc: { usageCount: -1 } }
-      );
-    }
+    await applyTagCountChange({ removed: image.tags || [] });
 
     await deleteFile(image.path);
     await UploadedImage.findByIdAndDelete(req.params.id);
 
     res.json({ message: 'Image deleted successfully' });
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    res.status(500).json({ message: internalErrorMessage(error) });
   }
 });
 
@@ -719,12 +701,7 @@ router.delete('/generated/:id', requireAuth, async (req, res) => {
     }
     
     // 태그 사용 카운트 감소
-    if (image.tags && image.tags.length > 0) {
-      await Tag.updateMany(
-        { _id: { $in: image.tags } },
-        { $inc: { usageCount: -1 } }
-      );
-    }
+    await applyTagCountChange({ removed: image.tags || [] });
 
     await deleteFile(image.path);
 
@@ -743,7 +720,7 @@ router.delete('/generated/:id', requireAuth, async (req, res) => {
       keptJobs
     });
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    res.status(500).json({ message: internalErrorMessage(error) });
   }
 });
 
@@ -780,7 +757,7 @@ router.get('/stats', requireAuth, async (req, res) => {
       generated: generatedStats[0] || { count: 0, totalSize: 0, publicCount: 0, totalDownloads: 0 }
     });
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    res.status(500).json({ message: internalErrorMessage(error) });
   }
 });
 
@@ -800,7 +777,7 @@ router.post('/generated/:id/download', async (req, res) => {
     
     res.download(image.path, image.originalName);
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    res.status(500).json({ message: internalErrorMessage(error) });
   }
 });
 
@@ -816,7 +793,7 @@ router.get('/videos', requireAuth, async (req, res) => {
 
     res.json({ videos: items, pagination });
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    res.status(500).json({ message: internalErrorMessage(error) });
   }
 });
 
@@ -836,7 +813,7 @@ router.get('/videos/:id', requireAuth, async (req, res) => {
     
     res.json({ video });
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    res.status(500).json({ message: internalErrorMessage(error) });
   }
 });
 
@@ -855,26 +832,10 @@ router.put('/videos/:id', requireAuth, async (req, res) => {
     }
     
     if (tags !== undefined) {
-      const newTags = Array.isArray(tags) ? tags : [];
-      const oldTags = video.tags.map(t => t.toString());
-      
-      const addedTags = newTags.filter(t => !oldTags.includes(t));
-      const removedTags = oldTags.filter(t => !newTags.includes(t));
-      
-      if (addedTags.length > 0) {
-        await Tag.updateMany(
-          { _id: { $in: addedTags } },
-          { $inc: { usageCount: 1 } }
-        );
-      }
-      if (removedTags.length > 0) {
-        await Tag.updateMany(
-          { _id: { $in: removedTags } },
-          { $inc: { usageCount: -1 } }
-        );
-      }
-      
-      video.tags = newTags;
+      // 새로 다는 태그만 확인하고, 풀려 나온 값만 문서에 쓴다 (#1428)
+      const change = await resolveTagChange(req.user, video.tags, tags, 'video tags');
+      await applyTagCountChange(change);
+      video.tags = change.next;
     }
     
     if (isPublic !== undefined) {
@@ -913,12 +874,7 @@ router.delete('/videos/:id', requireAuth, async (req, res) => {
     }
 
     // 태그 사용 카운트 감소
-    if (video.tags && video.tags.length > 0) {
-      await Tag.updateMany(
-        { _id: { $in: video.tags } },
-        { $inc: { usageCount: -1 } }
-      );
-    }
+    await applyTagCountChange({ removed: video.tags || [] });
 
     await deleteFile(video.path);
     
@@ -937,7 +893,7 @@ router.delete('/videos/:id', requireAuth, async (req, res) => {
       keptJobs
     });
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    res.status(500).json({ message: internalErrorMessage(error) });
   }
 });
 
@@ -957,7 +913,7 @@ router.post('/videos/:id/download', async (req, res) => {
     
     res.download(video.path, video.originalName);
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    res.status(500).json({ message: internalErrorMessage(error) });
   }
 });
 
@@ -974,7 +930,7 @@ router.get('/audios', requireAuth, async (req, res) => {
 
     res.json({ audios: items, pagination });
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    res.status(500).json({ message: internalErrorMessage(error) });
   }
 });
 
@@ -994,7 +950,7 @@ router.get('/audios/:id', requireAuth, async (req, res) => {
     
     res.json({ audio });
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    res.status(500).json({ message: internalErrorMessage(error) });
   }
 });
 
@@ -1013,26 +969,10 @@ router.put('/audios/:id', requireAuth, async (req, res) => {
     }
     
     if (tags !== undefined) {
-      const newTags = Array.isArray(tags) ? tags : [];
-      const oldTags = audio.tags.map(t => t.toString());
-      
-      const addedTags = newTags.filter(t => !oldTags.includes(t));
-      const removedTags = oldTags.filter(t => !newTags.includes(t));
-      
-      if (addedTags.length > 0) {
-        await Tag.updateMany(
-          { _id: { $in: addedTags } },
-          { $inc: { usageCount: 1 } }
-        );
-      }
-      if (removedTags.length > 0) {
-        await Tag.updateMany(
-          { _id: { $in: removedTags } },
-          { $inc: { usageCount: -1 } }
-        );
-      }
-      
-      audio.tags = newTags;
+      // 새로 다는 태그만 확인하고, 풀려 나온 값만 문서에 쓴다 (#1428)
+      const change = await resolveTagChange(req.user, audio.tags, tags, 'audio tags');
+      await applyTagCountChange(change);
+      audio.tags = change.next;
     }
     
     if (isPublic !== undefined) {
@@ -1071,12 +1011,7 @@ router.delete('/audios/:id', requireAuth, async (req, res) => {
     }
 
     // 태그 사용 카운트 감소
-    if (audio.tags && audio.tags.length > 0) {
-      await Tag.updateMany(
-        { _id: { $in: audio.tags } },
-        { $inc: { usageCount: -1 } }
-      );
-    }
+    await applyTagCountChange({ removed: audio.tags || [] });
 
     await deleteFile(audio.path);
     
@@ -1095,7 +1030,7 @@ router.delete('/audios/:id', requireAuth, async (req, res) => {
       keptJobs
     });
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    res.status(500).json({ message: internalErrorMessage(error) });
   }
 });
 
@@ -1115,7 +1050,7 @@ router.post('/audios/:id/download', async (req, res) => {
     
     res.download(audio.path, audio.originalName);
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    res.status(500).json({ message: internalErrorMessage(error) });
   }
 });
 

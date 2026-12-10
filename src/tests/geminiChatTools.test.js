@@ -204,7 +204,7 @@ describe('completeStream — 요청', () => {
     await expect(run(USER)).rejects.toThrow('Gemini: API key not valid');
     // 서버가 오류 문구에 키를 되돌려 주면 가린다
     reject('{"error":{"message":"API key secret-key is not valid"}}');
-    await expect(run(USER)).rejects.toThrow('Gemini: API key [키 가림] is not valid');
+    await expect(run(USER)).rejects.toThrow('Gemini: API key <가림> is not valid');
     reject('<html>502</html>');
     await expect(run(USER)).rejects.toThrow('Request failed with status code 400');
   });
@@ -355,14 +355,14 @@ describe('completeStream — 끝나지 못한 응답', () => {
 
   test('서버가 준 막힘 사유 · 종료 사유에 키가 있어도 가린다', async () => {
     axios.post.mockResolvedValue(sse({ promptFeedback: { blockReason: 'blocked for secret-key' } }));
-    await expect(run(USER)).rejects.toThrow('(blocked for [키 가림])');
+    await expect(run(USER)).rejects.toThrow('(blocked for <가림>)');
     axios.post.mockResolvedValue(sse({ candidates: [{ finishReason: 'odd secret-key' }] }));
-    await expect(run(USER)).rejects.toThrow('사유: odd [키 가림]');
+    await expect(run(USER)).rejects.toThrow('사유: odd <가림>');
   });
 
   test('스트림 안의 오류 문구에 키가 있으면 가린다', async () => {
     axios.post.mockResolvedValue(sse({ error: { message: 'bad key secret-key' } }));
-    await expect(run(USER)).rejects.toThrow('Gemini: bad key [키 가림]');
+    await expect(run(USER)).rejects.toThrow('Gemini: bad key <가림>');
   });
 
   test('정상 종료인데 비어 있으면 빈 응답을 돌려준다 — 판단은 호출자 몫', async () => {

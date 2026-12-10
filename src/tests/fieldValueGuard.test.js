@@ -53,9 +53,36 @@ describe('선택 칸', () => {
     expect(check({ steps: { foo: 1 } })).toContain('스텝');
   });
 
-  test('칸 값이 없으면 같은 이름의 top-level 값을 본다', () => {
-    expect(check({}, { steps: '12' })).toContain('스텝 = 12');
-    expect(check({ steps: '2' }, { steps: '12' })).toBeNull(); // 칸 값이 먼저다
+  test('두 겹으로 싼 값은 빈 값으로 읽지 않는다 — 실행기는 한 겹만 벗겨 글로 바꿔 넣는다 (#1435)', () => {
+    expect(check({ steps: { value: { value: '' } } })).toContain('지원하지 않는 값입니다: 스텝');
+    expect(check({ steps: { value: { value: '4' } } })).toContain('지원하지 않는 값입니다: 스텝');
+    expect(check({ cfg: { value: { value: '' } } })).toContain('지원하지 않는 값입니다: CFG');
+    expect(check({ steps: { key: 'k', value: '' } })).toBeNull();   // 한 겹으로 싼 빈 값은 빈 값이다
+  });
+
+  test('실행기도 한 겹만 벗긴다 — 두 겹으로 싼 값은 워크플로에 값으로 들어가지 않는다', async () => {
+    const { injectInputsIntoWorkflow } = require('../services/queueService');
+    const log = jest.spyOn(console, 'log').mockImplementation(() => {});
+    const tpl = JSON.stringify({ 1: { inputs: { steps: '{{##steps##}}' } } });
+    const ran = async (steps) => (await injectInputsIntoWorkflow(tpl, { additionalParams: { steps } }, wb)).workflowJson[1].inputs.steps;
+    expect(await ran({ key: '4', value: '4' })).toBe('4');
+    expect(await ran({ value: { value: '4' } })).not.toBe('4');
+    log.mockRestore();
+  });
+
+  test('입력 최상위에 칸 이름으로 적힌 값은 읽지 않는다 — 실행기도 읽지 않는다 (#1435)', () => {
+    expect(check({}, { steps: '12' })).toBeNull();               // 칸을 보내지 않은 것이다 — 판 기본값 '2' 로 돈다
+    expect(check({ steps: '2' }, { steps: '12' })).toBeNull();
+    expect(check({ steps: '12' }, { steps: '2' })).toContain('스텝 = 12'); // 보는 것은 칸 값이다
+  });
+
+  // 크기 칸의 이름이 옛 표기(imageSize)인 판 — 최상위 imageSize 가 가로 · 세로를 정하므로 그 칸의 선택지 검사를 지난다 (#1435)
+  test('크기 칸의 이름이 imageSize 인 판도 top-level imageSize 를 그 칸의 값으로 검사한다', () => {
+    const old = { additionalInputFields: [{ name: 'imageSize', label: '크기', type: 'select', defaultValue: '512x512', options: [{ key: 'a', value: '512x512' }] }] };
+    expect(findFieldValueViolation(old, { imageSize: '768x768', additionalParams: {} })).toContain('크기 = 768x768');
+    expect(findFieldValueViolation(old, { imageSize: '512x512', additionalParams: {} })).toBeNull();
+    expect(findFieldValueViolation(old, { additionalParams: { imageSize: '768x768' } })).toContain('크기 = 768x768');
+    expect(findFieldValueViolation(old, { additionalParams: {} })).toBeNull();
   });
 
   test('크기 칸은 top-level imageSize 도 본다 (#1174)', () => {
@@ -113,9 +140,16 @@ describe('판 기본값 · 옛 이름', () => {
   test('실행기가 읽는 옛 이름(outputFormat)으로 보낸 값도 본다 (#943)', () => {
     const ok = { length: '124' };
     expect(findFieldValueViolation(edited, { additionalParams: { ...ok, outputFormat: 'png' } })).toContain('출력 형식 = png');
-    expect(findFieldValueViolation(edited, { outputFormat: 'png', additionalParams: ok })).toContain('출력 형식 = png');
     expect(findFieldValueViolation(edited, { additionalParams: { ...ok, output_format: 'gif', outputFormat: 'png' } })).toBeNull(); // 칸 값이 먼저다
     expect(findFieldValueViolation(edited, { additionalParams: { ...ok, outputFormat: 'gif' } })).toBeNull();
+  });
+
+  test('옛 이름은 칸 값이 없을 때만 읽는다 — 칸에 빈 값을 보냈으면 옛 이름의 값은 실행에도 쓰이지 않는다 (#1435)', () => {
+    const ok = { length: '124' };
+    expect(findFieldValueViolation(edited, { additionalParams: { ...ok, output_format: '', outputFormat: 'png' } })).toBeNull();
+    expect(findFieldValueViolation(edited, { additionalParams: { ...ok, output_format: null, outputFormat: 'png' } })).toBeNull();
+    // 입력 최상위의 옛 이름은 읽지 않는다 (저장되지 않는 칸이라 실행기에 닿은 적이 없다)
+    expect(findFieldValueViolation(edited, { outputFormat: 'png', additionalParams: ok })).toBeNull();
   });
 });
 

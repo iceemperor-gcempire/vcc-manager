@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   toChatRows, applyChatEvent, emptyLiveTurn, toolLabel, mergeJobs, isJobActive, jobResults, isSessionBusy,
+  isPartnerGone,
 } from './chatView';
 import { parseSseFrame, takeSseFrames } from '../services/streamChat';
 
@@ -58,6 +59,20 @@ describe('toChatRows — 저장된 대화를 화면 줄로', () => {
   });
 });
 
+describe('isPartnerGone — 대화 상대 작업판을 쓸 수 없게 된 대화 (#1444)', () => {
+  it('이름과 함께 붙어 온 판의 대화만 이어갈 수 있다 — 식별자만 온 판 · 지워진 판은 읽기만 된다', () => {
+    expect(isPartnerGone({ workboardId: { _id: 'w', name: '채팅 판', outputFormat: 'text' } })).toBe(false);
+    expect(isPartnerGone({ workboardId: { _id: 'w' } })).toBe(true);
+    expect(isPartnerGone({ workboardId: null })).toBe(true);
+    expect(isPartnerGone({})).toBe(true);
+  });
+
+  it('대화를 아직 읽지 못했으면 읽기 전용으로 치지 않는다 (새 대화 · 불러오는 중)', () => {
+    expect(isPartnerGone(null)).toBe(false);
+    expect(isPartnerGone(undefined)).toBe(false);
+  });
+});
+
 describe('applyChatEvent — 스트림 이벤트를 진행 중인 턴에', () => {
   const run = (events) => events.reduce((t, [e, d]) => applyChatEvent(t, e, d), emptyLiveTurn());
 
@@ -88,6 +103,11 @@ describe('applyChatEvent — 스트림 이벤트를 진행 중인 턴에', () =>
     const job = { jobId: 'j1', status: 'pending', workboard: { id: 'w', name: '이미지 판', output: 'image' } };
     const turn = run([['job', job], ['job', job]]);
     expect(turn.jobs).toEqual([{ _id: 'j1', status: 'pending', workboardId: { _id: 'w', name: '이미지 판', outputFormat: 'image' } }]);
+  });
+
+  it('작업판 없이 온 job 이벤트(끊긴 턴이 등록해 둔 작업)는 작업판을 null 로 둔다 — 이름 없는 객체로 두지 않는다 (#1444)', () => {
+    const turn = run([['job', { jobId: 'j2', status: 'processing', workboard: null }]]);
+    expect(turn.jobs).toEqual([{ _id: 'j2', status: 'processing', workboardId: null }]);
   });
 
   it('라운드마다 같은 호출 id 를 다시 쓰는 서버 — 결과는 가장 최근의 진행 중 호출에 붙는다', () => {

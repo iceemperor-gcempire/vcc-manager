@@ -59,7 +59,8 @@ const ServerModelCache = require('../models/ServerModelCache');
 
 const BACKUP_COLLECTIONS = [
   // 참조 대상 (사용자 / 그룹 / 태그 / 서버)
-  { name: 'User', model: User, sensitiveFields: ['googleId'] },
+  // sessionEpoch(복원 세대)는 백업하지 않는다 — 복원할 때마다 새 값을 적는다 (#1413)
+  { name: 'User', model: User, sensitiveFields: ['googleId', 'sessionEpoch'] },
   { name: 'Group', model: Group },
   // Workboard.promptGuideIds 의 참조 대상 — Workboard 보다 앞에 둔다 (#766)
   { name: 'PromptGuide', model: PromptGuide },

@@ -10,6 +10,8 @@
 // 도구 쪽 실패는 전부 throw 하지 않고 도구 결과로 모델에게 돌려준다. 모델이 인자를 고쳐 다시
 // 부를 수 있고, 대화가 중간에 끊기지 않는다. 모델 호출 자체의 실패(`callModel` throw)만 밖으로 나간다.
 
+const { val } = require('../utils/logError');
+
 const DEFAULT_MAX_ROUNDS = 8;
 // 도구 결과 하나의 글자 수 상한 — 목록형 도구가 컨텍스트를 다 채우지 못하게 한다
 const DEFAULT_MAX_RESULT_CHARS = 20_000;
@@ -136,7 +138,7 @@ async function runToolLoop({
     const calls = asked.slice(0, maxCallsPerRound).map((c) => (
       typeof c.arguments === 'string' && c.arguments.length > maxArgumentChars ? { ...c, arguments: '{}', oversized: c.arguments.length } : c
     ));
-    if (asked.length > calls.length) log(`[llmToolLoop] 한 응답의 도구 호출 ${asked.length}개 중 ${calls.length}개만 받는다 (상한 ${maxCallsPerRound})`);
+    if (asked.length > calls.length) log(`[llmToolLoop] 한 응답의 도구 호출 ${val(asked.length)}개 중 ${val(calls.length)}개만 받는다 (상한 ${val(maxCallsPerRound)})`);
 
     const assistant = { role: 'assistant', content: reply?.content || '' };
     if (calls.length > 0) assistant.toolCalls = calls.map(({ oversized, ...c }) => c);
@@ -145,7 +147,7 @@ async function runToolLoop({
 
     if (calls.length === 0) {
       // 0건이어도 남긴다 — "도구를 안 불렀다"와 "루프가 안 돌았다"가 로그에서 갈려야 한다
-      log(`[llmToolLoop] done rounds=${rounds} toolCalls=${toolCallCount} ok=${outcomes.ok} unknownTool=${outcomes.unknown_tool} badArguments=${outcomes.bad_arguments} handlerError=${outcomes.handler_error} limitReached=${limitReached}`);
+      log(`[llmToolLoop] done rounds=${val(rounds)} toolCalls=${val(toolCallCount)} ok=${val(outcomes.ok)} unknownTool=${val(outcomes.unknown_tool)} badArguments=${val(outcomes.bad_arguments)} handlerError=${val(outcomes.handler_error)} limitReached=${val(limitReached)}`);
       return { content: assistant.content, newMessages, usage, usages, rounds, toolCalls: toolCallCount, limitReached };
     }
 
@@ -157,7 +159,7 @@ async function runToolLoop({
         ? { outcome: 'bad_arguments', content: errorResult(`도구 인자가 너무 깁니다 (${call.oversized}자, 상한 ${maxArgumentChars}자).`) }
         : await runToolCall(call, handlers, maxResultChars, describeError);
       outcomes[result.outcome] += 1;
-      log(`[llmToolLoop] round=${rounds} tool=${call.name} outcome=${result.outcome} resultChars=${result.content.length}${result.truncated ? ' truncated=true' : ''}`);
+      log(`[llmToolLoop] round=${val(rounds)} tool=${val(call.name)} outcome=${val(result.outcome)} resultChars=${val(result.content.length)}${val(result.truncated ? ' truncated=true' : '')}`);
       const toolMessage = { role: 'tool', toolCallId: call.id, name: call.name, content: result.content };
       working.push(toolMessage);
       newMessages.push(toolMessage);
@@ -170,7 +172,7 @@ async function runToolLoop({
 
     if (rounds >= maxRounds) {
       limitReached = true;
-      log(`[llmToolLoop] 라운드 상한 도달 maxRounds=${maxRounds} — 도구 없이 마무리 호출`);
+      log(`[llmToolLoop] 라운드 상한 도달 maxRounds=${val(maxRounds)} — 도구 없이 마무리 호출`);
     }
   }
   } catch (e) {

@@ -9,6 +9,7 @@ const { findModelFolderViolation } = require('./modelFolderGuard');
 const { buildWorkboardModelFilters } = require('../utils/workboardModelFilters');
 const { getFieldByRole } = require('../utils/customFieldHelpers');
 const { FIELD_ROLES } = require('../constants/fieldRoles');
+const { val } = require('../utils/logError');
 
 const MAX_MODEL_NAME_CHARS = 300;
 /** 목록 조회 한 번에 읽는 수 — 이름으로 좁힌 뒤의 수라 넉넉하다. 넘으면 다음 쪽을 읽는다 */
@@ -52,10 +53,12 @@ async function resolveChatModel(workboard, requested, defaultModel, { log = cons
   if (requested === defaultModel) return { model: defaultModel };
   if (!hasModelPicker(workboard)) return { error: '이 작업판은 모델을 고를 수 없습니다. 기본 모델로 대화합니다.' };
 
-  const violation = findModelFolderViolation(workboard, { base_model: requested });
+  // 생성 작업의 입력 꼴로 넘긴다 — 모델 칸의 값은 최상위 aiModel 에서 읽힌다 (services/jobFieldValues). 다른 이름으로 넘기면
+  // 그 값은 읽히지 않고 판의 기본 모델이 검사된다
+  const violation = findModelFolderViolation(workboard, { aiModel: requested });
   if (violation) return { error: violation };
   const listed = await isListedModel(workboard, workboard.serverId, requested);
-  log(`[chat] model choice workboard=${workboard._id} listed=${listed}`);
+  log(`[chat] model choice workboard=${val(workboard._id)} listed=${val(listed)}`);
   if (!listed) return { error: '이 작업판에서 고를 수 없는 모델입니다. 모델 선택 목록에서 다시 골라 주세요.' };
   return { model: requested };
 }

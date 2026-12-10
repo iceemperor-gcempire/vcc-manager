@@ -29,9 +29,8 @@ VCC Manager는 ComfyUI 워크플로우 기반 이미지/비디오 생성 관리 
 1. **UI 에 영향 있는 변경이 들어간 마이너 이상 릴리스는 UI 풀 테스트 필수** — 알파에서 iOS 시뮬레이터 레이아웃 검사(`e2e/ios-sim/README.md`)를 390·440px 두 폭으로, 로그인 뒤 화면과 `--public` 둘 다 돌리고 결과 요약을 `dev` → `main` PR 에 붙인다. 데스크톱 e2e 는 모바일 깨짐을 못 잡는다 (#1053·#1054)
 2. **오픈소스 라이선스 고지 갱신** (#1063) — `pnpm run licenses:update` 로 `docs/THIRD_PARTY_LICENSES.md` 를 다시 만들어 commit. 허용형 목록 밖 라이선스가 새로 들어왔으면 실패하니, 조건을 확인해 `scripts/third-party-license-review.json` 에 판단을 남기고 다시 돌린다. 알파를 `--no-cache` 로 빌드한 뒤 웹 `/third-party-licenses.txt` 와 백엔드·MCP 컨테이너의 `/app/THIRD_PARTY_LICENSES.txt` 가 비어 있지 않은지 확인하고, 구성별 패키지 수·검토 항목을 `dev` → `main` PR 에 붙인다
    - 고지 원문은 빌드할 때 만들어진다 (세 Dockerfile). 저장소의 목록 문서는 사람이 읽는 사본이다
-   - **고지는 빌드 도구가 알아서 만들어 주는 것에 기대지 않고 이 단계에서 확인한다.** 예전에는 고지 작성이 절차에 없었고 CRA 가 설정 없이 만들던 `*.js.LICENSE.txt` 에 기대고 있었다. 그래서 #526 Vite 전환 때 빠졌는데 넉 달 동안 아무도 몰랐다 (#1063)
+   - **고지는 빌드 도구가 알아서 만들어 주는 것에 기대지 않고 이 단계에서 확인한다.**
 3. **MCP 통합 테스트** (#1178) — 알파 MCP 에 **MCP 용 키(`vccm_`)** 로 `pnpm --dir mcp-server test:integration` 을 `MCP_TEST_RUN_GENERATE=1` 까지 돌리고 결과(통과 수, 고른 판, 기본값·목록 없는 판)를 `dev` → `main` PR 에 붙인다. 실행법은 `mcp-server/README.md` "통합 테스트". 만든 시험 작업은 알파 정리 목록에 넣는다
-   - MCP `generate` 가 배포 판에서 첫 호출에 막혀 있었는데 (#1088), 이 테스트가 작업판·생성 도구를 부르지 않았고 릴리스 절차에도 없어서 몇 달 동안 아무도 몰랐다
 4. 업데이트 로그 작성 (`docs/updatelogs/v{major}.md`) 및 commit.
 5. `dev` → `main` PR 생성 및 머지
 6. `main` 브랜치에서 버전 태그 생성
@@ -135,15 +134,13 @@ docker-compose logs -f backend
 | **QA** | 알파 (dev 반영 후, 릴리스 전) | **웹 UI·문서에 적힌 경로 그대로.** `docs/TEST_CHECKLIST.md`, e2e. 문서대로 안 되면 문서나 구현의 결함 → 이슈 | 문서대로 발급한 계정·키 |
 | **실사용·리그레션** | 알파(dev 직결)·프로덕션(main) | 각 세션의 **상시 MCP 연결**과 작업판 동기화. 알파 반영 직후·프로덕션 배포 직후에 확인 | `secrets.env` 상시 키 + headersHelper (매뉴얼에 있는 구성만) |
 
-- **MCP 도구(`mcp-server/src/tools/*`)를 고친 PR 은 머지 전에 알파에서 실호출로 확인하고 결과를 PR 본문에 적는다** (#1178). 그 브랜치로 일회용 MCP 컨테이너를 띄워 알파 백엔드에 붙이고 통합 테스트를 돌린다. 단위 테스트만으로는 부족하다 — #1088 은 단위 테스트가 다 통과한 상태에서 알파 실호출로 남은 결함이 드러났다
+- **MCP 도구(`mcp-server/src/tools/*`)를 고친 PR 은 머지 전에 알파에서 실호출로 확인하고 결과를 PR 본문에 적는다** (#1178). 그 브랜치로 일회용 MCP 컨테이너를 띄워 알파 백엔드에 붙이고 통합 테스트를 돌린다.
 - **MCP 도구는 실사용 경로다.** 개발 테스트에 쓰지 않는다. user 스코프는 프로덕션을 가리키고, 이 저장소 세션은
   local 스코프로 알파 MCP 에 붙어 있다 — 쓰기 전에 어느 인스턴스인지 확인한다
 - **실사용 키를 바꾸면 MCP 를 재연결하고 실제 호출로 확인한다.** MCP 서버는 세션을 연 키를 세션 내내 쓰고,
   폐기되면 도구 응답 안에 401 을 담아 돌려줘서 클라이언트 자동 재시도가 걸리지 않는다
 - **프로덕션에 테스트 데이터를 만들지 않는다.** 프로덕션은 배포 후 리그레션 확인(읽기·정상 사용)만
 - **프로덕션의 배포와 작업판 갱신은 프로덕션 세션 전담이다** (#1234). 이 저장소의 개발 세션은 릴리스(dev→main·태그·Release)까지 하고, union-chat 으로 "vX.Y.Z 배포하고 작업판 갱신해 달라"고 요청한다. 관리자 키가 이 머신에 있어도 프로덕션에 sync `--apply`·판 import 를 직접 하지 않는다. 조회와 dry-run 확인은 된다. 절차는 공용 위키 `wiki/infra/vcc-manager-prod-deploy` 와 `vcc-workboard-sync` 스킬
-- 2026-10-03 에 셋 다 어겼다: MCP 로 개발 테스트를 해 프로덕션에 이미지 2장, 알파 키 교체 후 재연결 안 해 MCP 401,
-  거꾸로 개발 테스트(가입 제한)에 "우회 금지"를 적용해 멈춤
 
 ### 패키지 매니저는 pnpm 전용
 
@@ -166,55 +163,11 @@ pnpm --dir frontend test     # 하위 프로젝트
 - **npm 으로 패키지를 추가하면 실패한다** — pnpm 프로젝트에서 `npm install` 은
   `Cannot read properties of null` 로 죽는다. 에러 메시지가 원인을 안 알려주니 주의
 
-### 프론트엔드 단위 테스트 (vitest, #808)
-
-그동안 프론트엔드에 테스트 러너가 없어 UI 로직을 가드할 방법이 없었다 (`sanitizeHtml.test.js` 는
-실행되지 않는 고아 파일이었다). 작업 히스토리 이원화 정리(#794)처럼 회귀 위험이 큰 리팩터의
-전제 조건이라 연결했다.
-
-```bash
-pnpm run test:frontend     # 프론트만
-pnpm run test:all          # 백엔드(jest) + 프론트(vitest)
-pnpm --dir frontend test:watch
-```
-
-- 설정은 `frontend/vite.config.js` 의 `test` 블록 — 빌드와 같은 esbuild loader 를 쓰므로
-  `.js` 안의 JSX 도 그대로 처리된다
-- `frontend/src/setupTests.js` 에서 jest-dom matcher 등록 + 테스트 간 DOM cleanup
-- **프론트엔드는 pnpm 프로젝트다** (`pnpm-lock.yaml`). npm 으로 패키지를 추가하면 실패한다
-
-**무엇을 테스트하나** — 렌더링 스냅샷이 아니라 **계약과 판정 로직**을 고정한다.
-`utils/continueJob` 처럼 여러 화면이 공유하는 순수 모듈이 우선순위다. 실제로 그 계약이
-두 번 깨졌다 (#762 → #792).
-
-### E2E 테스트 (Playwright, #359)
-critical user journey 자동 회귀 검증. `e2e/` 디렉토리 + `playwright.config.js` 참고.
-
-```bash
-# 첫 실행 — Playwright 브라우저 다운로드
-pnpm exec playwright install chromium
-
-# 전체 실행에는 .env 에 E2E_ADMIN_SECRET 설정 필요 (#381) — 미설정 시
-# 승인/admin 필요한 테스트는 skip 됨. 알파 등 외부 노출 환경에는 절대 설정 금지.
-# (playwright.config 가 .env 에서 자동 로드, 백엔드는 docker-compose 가 주입)
-
-# 헤드리스 실행 (docker-compose 가 떠 있어야 함)
-pnpm run test:e2e
-
-# UI 모드 / 헤드 모드
-pnpm run test:e2e:ui
-pnpm run test:e2e:headed
-```
-
-**유지보수 정책** — UI 변경 시 함께 갱신:
+### 테스트 실행 — 프론트엔드 단위 테스트 · E2E · iOS 시뮬레이터
+- 실행법 · 설정 · 무엇을 테스트하나 · 유지보수 정책은 `docs/TESTING.md` 에 있다. 명령: `pnpm run test:frontend` (프론트만) · `pnpm run test:all` (백엔드 + 프론트) · `pnpm run test:e2e` · `pnpm run test:ios-sim`
 - 셀렉터 / 네비게이션 흐름 / 라벨 텍스트 등이 바뀌면 관련 e2e spec 도 동시 수정. 별도 후속 작업으로 미루지 말 것.
-- 핵심 user journey 추가 (예: 신규 페이지, 새 인증 흐름) 시 smoke 1개 이상 추가 권장.
-- PR 머지 전 로컬에서 `pnpm run test:e2e` 통과 확인.
 - 테스트가 깨졌을 때 \"테스트가 잘못됨\" 으로 무조건 spec 만 고치지 말 것 — UI 실제 동작 검증 후 spec / 실 동작 어느 쪽이 맞는지 결정.
-
-### iOS 시뮬레이터 레이아웃 검사 (#1057)
-실제 iOS Safari(WebKit)에서 `App.js` 의 모든 화면을 열어 가로 넘침·제목 줄 수를 재고 스크린샷을 남긴다 (`pnpm run test:ios-sim`). 절차·판정·종료 코드는 `e2e/ios-sim/README.md`.
-- **로그인 방식이 곧 페이즈다.** 시뮬레이터에서 직접 로그인하면 QA, 개발용 쿠키(`e2e/ios-sim/dev-login-cookie.js`, localhost 전용)를 심으면 개발 중 테스트다
+- 가입 요청으로 관리자를 만드는 길은 없다 — 그런 분기를 다시 넣지 않는다.
 - `App.js` 에 `:param` 화면을 추가하면 `layout-check.js` 의 `PARAM_SAMPLES` 에 견본 규칙도 넣는다 — 안 넣으면 "측정 못 함"(종료 코드 2)으로 드러난다
 
 ### 환경 변수 파일
@@ -237,7 +190,7 @@ pnpm run test:e2e:headed
 - **운영 주소를 저장소와 GitHub 에 적지 않는다** (#1312). 이 저장소는 공개다. 코드·문서·테스트·커밋 메시지·이슈·PR·댓글·릴리스 노트에 우리 알파·프로덕션의 도메인 이름, IP 주소, 호스트 이름, 머신 이름, 로컬 경로를 쓰지 않는다. 어디서 시험했는지는 "알파", "프로덕션", `localhost:3136` 으로 충분하다. 예시 주소가 필요하면 `example.com` 을 쓴다.
 - **테스트·예시에 쓰는 모델 이름은 아래 순서로 고르고, 사용자 승인을 받은 뒤에 넣는다** (#1312).
   1. 그 테스트가 다루는 작업판 종류의 **기본 모델**을 먼저 쓴다 — Anima 판이면 Anima 기본 모델, Krea2 판이면 Krea2 기본 모델. 기본 모델은 `workboards/comfyui/` 판 파일의 베이스 모델 기본값이다
-  2. 그런 기본 모델이 없으면, 남은 모델 중 **이름에 성인 요소가 없는 것**을 고른다. 서버 모델 목록이나 커뮤니티 사이트에서 눈에 띄는 이름을 그대로 가져오지 않는다 — 성인용 모델 이름이 테스트 파일에 들어간 적이 있다
+  2. 그런 기본 모델이 없으면, 남은 모델 중 **이름에 성인 요소가 없는 것**을 고른다. 서버 모델 목록이나 커뮤니티 사이트에서 눈에 띄는 이름을 그대로 가져오지 않는다
   3. 어느 쪽이든 **쓰려는 이름 목록을 사용자에게 보여 주고 승인받은 뒤** 커밋한다. 2번 판단은 틀릴 수 있어서 자동 검사로 대신하지 못한다
 - .env.example 이 변경되었다면 프로덕션 환경인 .env.production.example 도 같이 고려할 것.
 - 환경 변수가 추가/변경/삭제되면 아래 파일들도 함께 반영할 것:
@@ -248,52 +201,16 @@ pnpm run test:e2e:headed
 
 ---
 
-## 주요 디렉토리 구조
-
-```
-/
-├── src/                    # 백엔드 소스
-│   ├── server.js           # Express 엔트리포인트
-│   ├── config/             # DB / passport 등 부트스트랩 설정
-│   ├── models/             # MongoDB 모델
-│   ├── routes/             # API 라우트
-│   ├── services/           # 비즈니스 로직 (provider 별 service 포함)
-│   ├── middleware/         # Express 미들웨어
-│   ├── migrations/         # MongoDB 일회성 마이그레이션 스크립트
-│   ├── tests/              # Jest 단위 테스트
-│   └── utils/              # 유틸리티 (signedUrl 등)
-├── frontend/src/           # 프론트엔드 소스
-│   ├── components/         # React 컴포넌트
-│   │   ├── common/         # 공통 컴포넌트
-│   │   └── admin/          # 관리자 컴포넌트
-│   ├── pages/              # 페이지 컴포넌트
-│   │   └── admin/          # 관리자 전용 페이지
-│   ├── contexts/           # React Context (AuthContext 등)
-│   ├── templates/          # 작업판 템플릿 JSON + capability matrix
-│   ├── services/           # API 서비스
-│   ├── config/             # 프론트엔드 설정 (버전 등)
-│   └── utils/              # 유틸리티
-├── mcp-server/             # MCP 서버
-│   └── src/
-│       ├── server.js       # McpServer 팩토리
-│       ├── httpTransport.js # Streamable HTTP 진입점
-│       ├── tools/          # MCP 도구 정의 (workboards, jobs, media)
-│       └── utils/          # API 클라이언트
-├── claude/
-│   └── skills/             # Claude Code skill 파일
-│       └── vcc-manager/    # /vcc-manager 슬래시 커맨드
-├── docs/                   # 프로젝트 문서
-└── uploads/                # 업로드 파일 저장소
-```
-
----
-
 ## 코딩 컨벤션
 
 ### 백엔드 (Node.js)
 - Express 라우터 패턴 사용
 - 에러는 `errorHandler` 미들웨어로 전달
+- **`async` 처리기 · 미들웨어가 던진 값은 `errorHandler` 의 응답이 된다** (#1429). `src/server.js` 가 첫 문장에서 거는 `src/utils/asyncHandlerErrors.js` 가 넘긴다 — 라우트 파일에서 처리기를 감싸지 않는다. 검사: `asyncHandlerErrors.test.js`
 - 모든 API 응답은 `{ success, data/error, message }` 형식
+- **일반 사용자가 받는 500 응답의 문구는 `internalErrorMessage(error)` 로 만든다** (#1460, `src/utils/internalError.js`) — 잡은 오류의 문구(`error.message`)를 500 응답에 싣지 않는다. 관리자 전용 라우트는 그대로 싣는다. 검사: `internalErrorText.test.js`
+- **서버는 켤 때 암호화 키와 JWT 키를 본다** (#1409, `src/config/startupSecrets.js`) — 없거나 예시 값 그대로면 켜지지 않는다. `encryptSecret` 은 키가 없으면 던진다. 검사: `startupSecrets.test.js`
+- **로그 글에 끼워 넣는 값은 정해 둔 함수를 거친다** (#1410). `console.*` 에는 글 하나만 넘기고, 템플릿의 `${…}` 자리는 전부 `src/utils/logError.js` 의 함수 호출이다: 값 하나는 `val(값)`, 오류 한 줄은 `errorMessage(err)`, 값 여럿은 `logFields({ 이름: 값 })`, 이름 목록은 `logKeys(객체)`. 오류와 호출 위치까지 남길 때는 `logError(글, err)` / `logWarn`. 오류 객체 · 요청 본문 · 외부 응답을 직접 넘기거나 `JSON.stringify` 로 글로 바꾸지 않는다. 규칙은 `scripts/log-call-rule.js`, `logCallShape.test.js` 가 소스를 읽어 막는다 — 어긋난 줄을 알려 주니 그 줄만 고친다. MCP 서버의 `mcp-server/src/utils/logError.js` 는 생성된 사본이다 (백엔드 파일을 고친 뒤 `node scripts/sync-log-error-mirror.js`). 오류 문구에 밖에서 온 글을 넣지 않는 것은 이 규칙이 막지 못한다 — 오류를 만드는 자리에서 지킨다
 
 ### 프론트엔드 (React)
 - 함수형 컴포넌트 + Hooks 사용
@@ -303,33 +220,10 @@ pnpm run test:e2e:headed
 
 ### UI 스타일 규칙 (#543, #554 — 디자인 v2)
 - **색·간격·폰트는 반드시 theme 토큰 경유** (`frontend/src/theme.js`). **새 hex 리터럴 추가 금지** — 필요한 색이 토큰에 없으면 theme/공용 모듈에 토큰을 추가한 뒤 사용. (예외: `templates/capabilities.js` 의 서버 브랜드 컬러)
-- 공용 모듈 사용 (사본 생성 금지): 모노스페이스 `import { MONO } from '../theme'`, 브랜드 그라데이션 `utils/brandGradients`, 상대시각 `utils/relativeTime`, 확인 다이얼로그 `components/common/ConfirmDialog` (`window.confirm` 금지)
 - spacing 단위는 4px (`theme.spacing(1)` = 4px) — 디자인 mockup 의 px 값은 **px/4 로 환산** (8px 관성 주의)
-- **폰트 규칙의 범위** (#730): 본문 텍스트는 `variant` 또는 타입 스케일 값(24/18/15/14/13.5/12.5/11.5/11)만 쓴다. **아이콘 크기 지정용 `fontSize` 는 예외** — MUI 는 SVG 아이콘 크기를 `fontSize` 로 주므로 타이포와 무관하다. `rem` 문자열은 쓰지 않는다 (v2 는 px 기준)
 - **텍스트는 라이트·다크 양쪽에서 WCAG AA 충족** (본문 4.5:1). 토큰을 바꾸면 **두 모드 모두** 측정할 것 (#727)
-- 틴트(`.light`) 위에 의미색 글씨를 얹을 때는 `toneText(theme, key)` 사용 — 라이트는 `.dark`, 다크는 `.main`
 - **디자인 결정이 기준 문서와 달라지면**, 그 PR 에서 `docs/design-v2/TOKENS.md` (토큰) 또는 `docs/design-v2/FEATURE-INVENTORY.md` (기능 범위) 를 함께 갱신할 것 (코드↔문서 동기화 유지의 핵심)
-
-**디자인 기준 문서**
-- `docs/design-v2/TOKENS.md` — 토큰 스펙 (구현 단일 소스는 `frontend/src/theme.js`, 어긋나면 코드가 정답)
-- `docs/design-v2/FEATURE-INVENTORY.md` — 실제 존재하는 기능 목록. **여기 없는 기능은 디자인하지 않는다**
-- `frontend/src/components/common/` — 공용 컴포넌트 라이브러리
-- ⚠️ `docs/design/design_handoff_vcc_manager/` (v1 핸드오프) 는 **2026-06-12 폐기** (#554) — 앱에 없는 기능이 다수 포함되어 기준 자격 상실. 이력 보존용이며 **새 작업의 기준으로 쓰지 말 것**
-
-### 공통 컴포넌트 활용 (`frontend/src/components/common/`)
-- `ImageSelectDialog`: 이미지 선택 다이얼로그
-- `ImageViewerDialog`: 이미지 뷰어
-- `VideoViewerDialog`: 비디오 뷰어
-- `Pagination`: 페이지네이션
-- `TagInput`: 태그 입력
-- `WorkboardSelectDialog`: 작업판 선택 다이얼로그 (히스토리 → 다른 작업판 이어가기)
-- `JobHistoryPanel`: 작업 히스토리 공용 패널
-- `MediaGrid`: 이미지/비디오 그리드 뷰
-- `ProjectEditDialog`: 프로젝트 편집 다이얼로그
-- `ProjectTagChip`: 프로젝트 전용 태그 칩
-- `PromptDataFormDialog`: 프롬프트 데이터 입력 폼
-- `PromptDataPanel`: 프롬프트 데이터 표시 패널
-- `UpdateLogDialog`: 업데이트 로그 뷰어 (대시보드)
+- 그 밖(공용 모듈 · 폰트 규칙의 범위 · 틴트 위의 글씨 · 디자인 기준 문서 · 공용 컴포넌트 목록)은 `docs/design-v2/UI_RULES.md` 에 있다. **화면을 고치기 전에 읽는다.**
 
 ---
 
@@ -363,23 +257,75 @@ pnpm run test:e2e:headed
 
 ### 6. 인증 정책 (JWT + API Key)
 - 백엔드 인증은 JWT 전용. 세션 미들웨어 (`express-session`, `passport.session`) 는 v1.4.10 에서 제거
-- 외부 프로그램은 백엔드 REST 에 **`X-API-Key` 헤더로만** API 키를 보낸다 (사용자 프로필 > 보안 설정에서 발급, 사용자당 최대 10개). `Authorization: Bearer` 는 JWT 용이라 API 키를 넣으면 401 이다. `Bearer <api_key>` 는 **MCP 서버**가 클라이언트에게서 키를 받는 규약이다
+- 외부 프로그램은 백엔드 REST 에 **`X-API-Key` 헤더로만** API 키를 보낸다 (사용자 프로필 > 보안 설정에서 발급, 사용자당 최대 10개). 백엔드는 `Authorization` 헤더를 받지 않는다 (401). `Bearer <api_key>` 는 **MCP 서버**가 클라이언트에게서 키를 받는 규약이다
 - **어떤 키로도 안 되는 작업**은 `requireNonApiKeyAuth` 로 로그인 세션에서만 되게 한다 (#994, #1061): 키 관리, 계정 삭제, 사용자 삭제, 백업 복원·반출(서명 URL·다운로드)·삭제, 무결성 정리. 키를 재발급해도 되돌릴 수 없거나 API 로 제공할 이유가 없는 일이다
 - **관리자 계정의 범용 키로는 구성물 삭제와 백업 실행이 된다** (#1061) — 일반 사용자 키는 `requireAdmin`, MCP 키는 허용 목록이 막는다. 키 종류를 따로 두지 않는다 (사용자 결정 10-17: 관리자가 같은 성격의 키를 또 발급하는 건 어색하다)
 - 새 파괴적 라우트를 만들면 둘 중 어디에 속하는지 정해 `src/tests/apiKeyDestructiveGuard.test.js` 의 `LOGIN_ONLY` 또는 `ADMIN_KEY_OPEN` 에 넣는다
 - 반대로 **구성 작업(서버 등록·수정, 작업판 등 수정, 동기화)은 키로 연다** (#1017) — AI 가 이 저장소를 읽고 서버·작업판을 스스로 등록하는 게 기본 목적이다. 절차는 `docs/AGENT_WORKBOARD_SETUP.md`. 구성용 라우트를 새로 만들면 같은 테스트의 `MUST_STAY_OPEN` 에 넣는다
 - API 키에는 용도가 있다 (#995): `api`(범용, `vcc_`) / `mcp`(MCP 전용, `vccm_`). MCP 키는 `src/constants/apiKeyScopes.js` 의 허용 목록만 통과 (`enforceApiKeyScope`, 전역 인증 직후). **MCP 도구가 새 백엔드 경로를 쓰면 허용 목록에도 넣는다** — `apiKeyScope.test.js` 가 도구 소스와 목록을 양방향으로 대조해 어긋나면 실패한다. 화면 문구는 `frontend/src/utils/apiKeyScope.js`(용도 값은 같은 테스트가 대조)
-- OAuth 콜백은 토큰을 URL fragment (`#token=`) 로 전달. 서버 로그 / Referer 노출 차단 목적
+- **브라우저 로그인은 서버가 심는 쿠키로 한다** (#1417) — 로그인 토큰을 응답 본문 · 주소로 내보내지 않고, 백엔드는 `Authorization` 헤더를 받지 않는다. 화면의 스크립트는 토큰을 읽지도 싣지도 않고, 로그인 여부는 `GET /api/auth/me` 로 안다. 키 없이 온 요청은(읽기 · 쓰기 모두) 화면이 붙이는 `X-VCC-Request: 1` 헤더가 있어야 받고, 쿠키로 온 쓰기 요청은 화면이 아는 로그인의 번호 `X-VCC-Session` 이 지금 쿠키의 로그인과 같아야 받는다(다르면 409). **화면에서 `fetch` 를 직접 쓸 때는 `services/api.js` 의 `browserHeaders()` 를 싣는다** — 안 실으면 403 · 409 다. 상태를 바꾸는 일을 GET 으로 만들지 않는다. 요청 판정은 `src/middleware/apiAuth.js`, 쿠키는 `src/middleware/sessionCookie.js` · `src/utils/browserCookie.js`, 검사는 `src/tests/sessionCookie.test.js`
+- Google 로그인의 시작 · 돌아옴 묶음은 `src/middleware/oauthState.js` 한 곳 (#1415). 돌아온 응답이 바로 로그인 쿠키를 심는다
+- **관리자 지정 목록(`ADMIN_EMAILS`)을 읽는 곳은 `src/utils/adminEmails.js` 하나다** (#1413 · #1454). 관리자 표시는 계정 문서에 적혀 있고 인증이 요청마다 그 문서를 읽는다. 목록을 보고 켜는 곳은 그 계정의 로그인 · 가입(`User.updateAdminStatus` — 목록에 있고 메일이 확인된 계정)이고 (테스트용 명령 `grantTestAdmin` 은 따로 켜고, 백업 복원은 백업에 적힌 값을 그대로 쓴다), 목록에 없는 계정의 표시는 서버를 올릴 때 · 백업을 복원한 뒤 · 그 계정의 로그인 때 꺼진다 (`migrations/verifyExistingAdmins` 의 `demoteUnlistedAdmins`). 검사: `adminRequiresVerifiedEmail.test.js`
+- **일반 사용자가 기본 그룹에 들어가는 때는 셋이다** (#1460): 가입할 때, 관리자 표시가 꺼질 때(표시를 끄는 그 쓰기에서), 서버가 기본 그룹을 만들 때(그때 있던 일반 사용자 전원 — 한 번). 그 밖에는 서버를 시작해도 구성원을 건드리지 않는다 — 관리자가 기본 그룹에서 뺀 사용자는 빠진 채로 남는다 (`migrations/initializeDefaultGroup`). 검사: `defaultGroupOnce.test.js`
 
-### 7. Signed URL 정책
+### 7. Signed URL 정책 (#1419)
 - `/uploads/*` 직접 접근 차단. 미디어는 `/api/files/*` 라우트의 HMAC-SHA256 서명 + 만료시간 검증 후 서빙
-- API 응답 시 모든 `/uploads/...` URL 은 자동으로 signed URL 로 변환되며 DB 에는 원본 경로 유지
-- 서브디렉토리 allowlist (`/generated/`, `/reference/`, `/videos/`) 적용. null byte / `..` 차단
-- 만료 라운딩 간격: `SIGNED_URL_ROUND_SECONDS` (기본 1440초) — 동일 구간 내 동일 URL 보장으로 video 깜박임 방지
+- 서브디렉토리 allowlist (`/generated/`, `/reference/`, `/videos/`, `/audios/`) 적용. null byte / `..` 차단
+- **저장하는 결과 파일의 확장자는 `src/utils/resultFormats.js` 의 표에서만 고른다** (#1460). 모델 서버가 알려 준 파일 이름은 이름으로도 확장자로도 쓰지 않고, 표에 없는 형식의 결과물은 저장하지 않는다. 파일 주소는 표의 확장자가 아닌 파일을 내려받기로 답한다. 검사: `resultFileFormat.test.js`
+- **ffmpeg · ffprobe 는 `src/utils/ffmpegRun.js` 의 함수로만 부른다** (#1460) — 읽을 파일을 그 확장자의 형식 하나로 연다. 올린 파일의 확장자도 서버의 표에서 고르고, 올린 영상 · 오디오는 읽어서 확인한 뒤에 저장한다. 검사: `uploadFormatCheck.test.js`
+- **서명 주소는 그 글을 가진 사람이 로그인 없이 파일을 받는 값이다.** 서명은 `src/utils/mediaAddress.js` 의 함수가, **응답 본문을 만드는 동안, 미디어 문서(올린 · 만든 이미지 · 영상 · 오디오의 여섯 모델)의 `url` · `thumbnailUrl` 에 적힌 저장 경로(`/uploads/…`)에** 붙인다.
+- **미디어를 lean 으로 읽어 응답에 실으면 주소에 서명이 붙지 않는다** (스키마의 변환을 지나지 않는다) — 문서로 읽거나, 싣는 줄에서 `signedMediaAt` 에 그 자리를 적는다
+- **다른 문서에 미디어를 걸어 둘 때는 id 를 적는다** (프로젝트의 표지 · 저장한 프롬프트의 대표 이미지 — `src/services/mediaById.js`).
+- 그 밖(만료 시각의 계산 · 응답 본문을 만드는 동안과 그 밖의 길 · 다른 문서에 적힌 주소 글 · 저장 전에 서명을 떼는 자리)은 `docs/CODE_INVARIANTS.md` 7절에 있다. **이 구조에 닿는 코드를 고치기 전에 그 절을 읽는다.** 검사: `mediaAddressGuard.test.js` · `mediaAddress.test.js` · `mediaAddressRoutes.test.js` · `mediaByIdRoutes.test.js`
 
 ### 8. MCP 서버 인증 / 멀티유저
 - MCP 서버는 stdio + Streamable HTTP 양 모드 지원. HTTP 모드에서는 클라이언트가 자신의 VCC API Key 를 Bearer 토큰으로 전달 (멀티유저 독립 세션)
 - HTTP 모드의 signed URL 반환 시 `VCC_BASE_URL_FOR_MCP` 환경변수가 기준 URL. 미설정 시 base64 fallback (`mcp-remote` 의 1MB 응답 제한 회피용)
+
+### 9. 첨부 참조 (#959 · #1422)
+- 작업에 첨부한 이미지 · 영상 · 오디오는 미디어 id 로 들어오고, 워커가 그 id 로 파일을 읽어 ComfyUI · 모델 서버로 보낸다
+- 규칙은 `src/services/attachmentOwnership.js` 한 곳에 있다. **기대는 것은 하나다 — 파일을 읽는 자리마다 허용된 소유자 범위로 찾는다 (`loadAttachmentDoc`).**
+- **작업 입력의 첨부 값에서 id 를 읽는 코드는 그 파일에만 둔다** (`attachmentIdOf` · `attachmentIdsOf` · `referenceImageIdsOf`).
+- 허용 소유자(`attachmentOwnerIds`)는 서버가 정해 넘긴다: 생성은 요청자 한 사람, 재시도는 누가 누르든 작업 주인 한 사람, 파이프라인은 실행자 + 프로젝트 주인, 작업 절차는 실행자.
+- **대기열 항목의 데이터는 작업의 식별자 하나다** (`src/services/jobRun.js`). 워커는 실행할 것을 대기열 항목이 아니라 작업 문서에서 읽는다: 입력(`inputData`)과, 넣을 때 적어 둔 판의 사본 — 워크플로 본문(`workflowData`)과 실행 명세(`runSpec`: 입력 칸 정의 · 출력 종류 · 서버의 식별자 · 허용 소유자를 적은 JSON 글).
+- **작업 입력 최상위의 참조 이미지(`inputData.referenceImages`)는 v5 에서 없앴다.** 받는 값은 셋이다 — 칸이 없다 · `null` · 빈 목록.
+- **워커가 첨부 파일을 읽는 자리는 `readAttachment` 하나다** (#1427). 입력에 적힌 첨부를 읽지 못하면 던지고 작업이 그 사유로 실패한다 — 첨부를 빼고 진행하지 않는다. 비어 있는 칸은 전과 같다.
+- 응답을 만들 때 **입력에 적힌 첨부 id 로 미디어 문서를 붙이지 않는다** (`populate('inputData.…')`).
+- 그 밖(조회는 하나 · 값은 하나 · 대기열 입구의 견줌 · 명세를 적고 읽는 자리 · 없앤 입력의 판정을 지나는 자리 · 옛 값이 저장된 작업과 화면의 처리)은 `docs/CODE_INVARIANTS.md` 9절에 있다. **이 구조에 닿는 코드를 고치기 전에 그 절을 읽는다.** 검사: `attachmentRefsGuard.test.js` · `queueAttachmentOwners.test.js` · `jobRun.test.js` · `attachmentReferenceCast.test.js` · `retiredReferenceInput.test.js`
+
+### 10. 요청으로 받은 문서 · 태그 식별자 (#1428)
+- 요청이 식별자로 고른 것은 **부른 사람이 쓸 수 있는 범위에서만** 풀린다. "프로젝트를 읽을 수 있다"가 "그 프로젝트 주인의 문서 · 태그를 고를 수 있다"가 되지 않게 한다
+- **문서** (`src/services/containerDocAccess.js`): 범위는 식별자가 어디서 왔는지가 정한다.
+- **태그** (`src/services/tagAccess.js`): 문서에 다는 태그는 그 **문서 주인**의 태그와, 주인이 읽을 수 있는 프로젝트의 태그뿐이다. **정하는 곳은 그 파일 하나다 — 태그 칸(`tags` · `inputData.tags`)에 쓰는 값은 어디서 온 값이든 그 파일의 함수가 돌려준 값이다.**
+- 태그 사용 횟수(`Tag.usageCount`)를 바꾸는 코드는 `src/utils/tagUsage.js` 에만 둔다.
+- 태그 목록은 통째로 읽고, 풀려 나온 값으로 통째로 바꾼다.
+- 그 밖(입구에 넘기는 쪽 · 기동 때 도는 이관 · 받은 값의 꼴 · 검사가 읽는 코드의 꼴)은 `docs/CODE_INVARIANTS.md` 10절에 있다. **이 구조에 닿는 코드를 고치기 전에 그 절을 읽는다.** 검사: `requestIdsGuard.test.js` · `tagStoredShape.test.js`
+
+### 11. 작업판을 쓸 수 있는지의 판정 (#1431)
+- "요청한 사용자가 지금 이 작업판을 쓸 수 있는가"는 **`src/services/workboardUse.js` 한 파일**이 판정한다. 라우트 · 서비스가 그 판정을 접근 그룹이나 활성 칸을 따로 읽어 하지 않는다 — 판정하는 곳이 둘이면 둘이 어긋난다.
+- 쓰임은 셋이고 뒤로 갈수록 조건이 붙는다: **적기**(`reference` — 있다 · 접근 그룹), **열기**(`open` — 거기에 판이 켜져 있다), **실행**(`run` — 거기에 연결된 서버가 있고 켜져 있다. 이미지 · 영상 · 글 판 모두 같다).
+- 어느 쓰임인지는 부르는 자리에 글로 적는다 (`loadWorkboard(user, id, 'run')`).
+- **판의 식별자를 저장하거나 다음 자리로 넘길 때는 받은 값이 아니라 판정이 돌려준 값(`workboard._id` · 결과의 `id`)을 쓴다.**
+- 즐겨찾기(작업판 · 프로젝트)의 규칙은 `src/services/favorites.js` 한 곳에 있다
+- **요청 밖의 판정** (#1452): 저장된 주인의 이름으로 실행되는 자리(재시도 · 대기열에서 꺼낸 작업 · 도는 실행의 단계 직전)는 사용자 값을 넘기지 않고 `loadWorkboardForOwner(주인의 식별자, 판, 'run')` 를 부른다 — 판정 파일이 그 주인을 지금 읽는다. 대기열 처리기를 등록하는 파일(`queueService.js` · `pipelineRunService.js`)에 `loadWorkboard(` 를 쓰지 않는다
+- 그 밖(막힌 이유의 순서 · 접근할 수 없는 판의 문서 · 대기열 입구 · 요청 밖의 판정의 세 자리 · 목록의 조건 · 서버에 딸린 것 · 검사가 보는 꼴)은 `docs/CODE_INVARIANTS.md` 11절에 있다. **이 구조에 닿는 코드를 고치기 전에 그 절을 읽는다.** 검사: `workboardUseGuard.test.js`
+
+### 12. 응답에 싣는 작업판 · 서버 · 프롬프트 가이드의 칸 (#1437)
+- 관리자가 아닌 사용자에게 싣는 작업판 · 서버 · 프롬프트 가이드는 **`src/services/workboardView.js` 한 파일에 이름으로 적힌 칸만** 담는다. 문서를 통째로 싣고 몇 칸을 빼는 식으로 만들지 않는다 — 그러면 스키마에 칸이 생길 때마다 그 칸이 따라 나간다.
+- **꼴 함수는 응답을 싣는 줄에서 부른다** (`res.json({ workboards: boardCard(items) })`).
+- **문서는 응답으로 나갈 꼴(`toJSON`)로 바꿔 읽는다.** 이 절의 응답에 실을 값을 만들 때 `toObject()` 를 쓰지 않는다
+- 저장된 서버 키(`configuration.apiKey`)는 관리자에게도 싣지 않는다. **문서로 읽은 서버는 서버 스키마가 응답으로 나갈 꼴(`toJSON`)에서 그 칸을 뺀다**
+- **`lean()` 으로 읽은 서버는 그 변환을 지나지 않는다** (다른 문서를 lean 으로 읽으며 붙여 읽은 서버도) — 응답에 실을 서버를 lean 으로 읽을 때는 이름으로 고른 칸만 읽는다 (`.select('name serverType')` · `populate('serverId', 'name serverType')`).
+- **다른 문서에 붙여 싣는 작업판** (파이프라인 · 실행 기록 · 작업 · 대화 · 저장한 글에 적힌 판): 조회에서 붙여 읽지 않고(`populate`), 응답을 싣는 줄에서 `attachBoards(req.user, 값, '꼴', ['경로'])` 로 붙인다 (`src/services/attachedBoards.js`).
+- **작업 문서가 적어 둔 판의 워크플로 본문**(`ImageGenerationJob.workflowData`)과 **실행 명세**(`runSpec` — 넣을 때의 판의 입력 칸 정의 · 출력 종류 · 서버의 식별자와 첨부의 허용 소유자, 9절)는 작업 스키마가 응답으로 나갈 꼴(`toJSON`)에서 뺀다
+- 그 밖(안쪽 칸까지 이름으로 적기 · 누구에게 싣는지 · 화면이 붙어 온 판을 읽는 법 · 입력을 채워 만든 워크플로 · 기록에 적어 둔 값 · 검사와 그 범위)은 `docs/CODE_INVARIANTS.md` 12절에 있다. **이 구조에 닿는 코드를 고치기 전에 그 절을 읽는다.** 검사: `workboardView.test.js` · `responseShapeGuard.test.js` · `responseShapeRoutes.test.js` · `serverStoredKey.test.js` · `attachedBoardsGuard.test.js` · `attachedBoardsRecords.test.js` · `jobStoredWorkflow.test.js` · `workboardResponseText.test.js`
+
+### 13. 생성 작업의 칸 값 (#1435)
+- 생성 작업(이미지 · 영상 · 오디오)의 입력에서 **판의 칸마다 값 하나를 읽는 순서는 `src/services/jobFieldValues.js` 한 파일에 있다** (`jobValuesOf(판, 입력)`). 사전 검사 · 작업 기록 · 실행기 · 결과물의 기록이 그 파일에서 읽는다 — 읽는 자리마다 순서를 따로 두면 검사한 값과 실행되는 값이 어긋난다.
+- 순서: `additionalParams` 의 칸 이름 → 짝인 내장 입력(모델 칸 ↔ `aiModel`, 크기 칸 ↔ `imageSize`) → 판의 칸 기본값.
+- **읽는 자리는 둘이다: `additionalParams` 의 칸 이름(과 출력 형식 칸의 옛 이름 `outputFormat`), 최상위의 내장 입력 이름.** 그 밖의 자리에 적힌 값은 읽지 않는다. 모델 서버에 넘기는 인자도 판에 그 이름의 칸이 있을 때 그 칸의 값으로 넘긴다. **짝은 둘뿐이다** — 내장 입력과 이름이 같은 칸(시드 · 부정 프롬프트 등)을 위한 규칙을 더하지 않는다.
+- 생성 작업의 입력을 받는 코드에서 `inputData.additionalParams` · `inputData[이름]` 으로 값을 꺼내지 않는다. 실행기 · 사전 검사를 새로 만들면 `jobValuesOf` 로 읽고, 입력 꼴의 표(`jobInputOneValue.test.js`)에 그 길의 줄을 더한다.
+- 그 밖(순서의 넷 · 짝의 표 · 빈 값을 보낸 칸 · 생성 요청이 작업 입력을 만드는 법 · 글 작업판의 읽기 · 저장된 입력 · 검사와 그 범위)은 `docs/CODE_INVARIANTS.md` 13절에 있다. **이 구조에 닿는 코드를 고치기 전에 그 절을 읽는다.** 검사: `jobFieldValues.test.js` · `jobInputOneValue.test.js` · `jobFieldValuesGuard.test.js`
 
 ---
 
@@ -401,7 +347,7 @@ pnpm run test:e2e:headed
 - **쓰이고 있는 것**: 실행 중인 작업이 참조하는 것, 다른 문서가 가리키는 것은 남기고 사유를 돌려준다
 - **딸린 것**: 옵션(예: `deleteJob`)을 켜지 않으면 딸린 기록은 남는다. 켜면 지운 것에 딸린 것만 지운다. 파일 삭제 · 사용 횟수 같은 부수 효과는 실제로 지운 것만큼만 일어난다
 - **중간 실패**: 찾기 · 검증에서 실패하면 아무것도 지우지 않는다
-- 본보기는 `src/tests/imagesBulkDelete.test.js`. 이 사고의 경위: 검색 조건이 오류로 늘 실패해서 가려져 있던 "화면보다 넓게 지우는" 결함이, 검색을 고치는 순간 살아날 뻔했다
+- 본보기는 `src/tests/imagesBulkDelete.test.js`.
 
 ### 시스템 요소 추가
 - 명시적으로 요청되지 않는 한 인프라 구성 요소(nginx, 신규 서비스, 타임아웃 시스템)를 추가하지 말 것
@@ -456,6 +402,10 @@ updatelog 가 아니라 **GitHub 이슈의 version label 검색** 으로 확인.
 - `docs/COMFYUI_WORKFLOW_AUTHORING.md` - 작업판용 워크플로 **작성** 가이드 (신규 워크플로 만들 때)
 - `workboards/README.md` - 배포용 작업판 (import 로 바로 등록 가능한 완성품)
 - `docs/API.md` - API 문서
+- `docs/CODE_INVARIANTS.md` - 소스 검사가 지키는 구조 규칙의 전문 (미디어 주소의 서명 · 첨부 참조 · 요청으로 받은 식별자 · 작업판 판정 · 응답에 싣는 칸). **그 구조에 닿는 코드를 고치기 전에 읽는다**
+- `docs/TESTING.md` - 프론트엔드 단위 테스트 · E2E · iOS 시뮬레이터 레이아웃 검사의 실행법과 유지보수 정책
+- `docs/design-v2/UI_RULES.md` - UI 스타일 규칙과 공용 컴포넌트 목록의 전문. **화면을 고치기 전에 읽는다**
+- `docs/RULES_BACKGROUND.md` - 이 문서의 규칙이 생긴 경위 (사고 기록)
 - `docs/MCP_SERVER_API.md` - MCP Server 도구 호출 명세
 - `docs/AGENT_WORKBOARD_SETUP.md` - AI 에이전트가 서버·작업판을 등록하는 절차. **API·라우트·템플릿을 바꾸면 이 문서의 요청 예시도 함께 고치고, 알파에서 문서대로 실행해 확인한다** (QA 경로)
 - `docs/AGENT_SKILL_INTEGRATION.md` - 모델별 프롬프트 스킬을 프롬프트 가이드로 넣을지 MCP 로 처리할지 판단

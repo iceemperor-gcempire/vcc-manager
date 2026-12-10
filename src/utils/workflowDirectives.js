@@ -39,6 +39,8 @@
 // falsy 판정 — 플레이스홀더 치환 결과는 number(1/0) 또는 string 일 수 있다.
 // `_attached` 는 number 로 치환되지만, 사용자가 select 값 등을 조건으로 쓸 수도 있어
 // 문자열 "0" / "false" / "" 도 falsy 로 본다.
+const { val } = require('./logError');
+
 function isFalsy(value) {
   if (value === undefined || value === null) return true;
   if (typeof value === 'boolean') return !value;
@@ -146,7 +148,7 @@ function applyOmitDirectives(workflowObj) {
       entries.push([`${nodeId}:${outputIndex}`, source]);
     }
     if (!resolvable || entries.length === 0) {
-      console.warn(`⚠️ bypassUnless 무시 — #${nodeId} ${node.class_type}: passthrough 입력이 링크가 아닙니다`);
+      console.warn(`⚠️ bypassUnless 무시 — #${val(nodeId)} ${val(node.class_type)}: passthrough 입력이 링크가 아닙니다`);
       continue;
     }
 

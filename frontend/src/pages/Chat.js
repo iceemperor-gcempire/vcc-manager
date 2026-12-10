@@ -13,6 +13,7 @@ import { useAuth } from '../contexts/AuthContext';
 import { usePersistedState } from '../hooks/usePersistedState';
 import { useConfirm } from '../components/common/ConfirmDialog';
 import EmptyState from '../components/common/EmptyState';
+import { attachedBoardName } from '../utils/workboardResponseText';
 import ChatBubble from '../components/common/chat/ChatBubble';
 import ChatSessionList from '../components/chat/ChatSessionList';
 import ChatToolSteps from '../components/chat/ChatToolSteps';
@@ -25,7 +26,7 @@ import { chosenModelFor, effectiveModel, withModelChoice, modelLabel } from '../
 import { SESSION_PAGE_SIZE, mergeSessionPages, pushedOutSessions, nextSessionCursor, appendSessions, continuesFrom } from '../utils/chatSessionPages';
 import config from '../config';
 import {
-  toChatRows, applyChatEvent, emptyLiveTurn, mergeJobs, isJobActive, isSessionBusy,
+  toChatRows, applyChatEvent, emptyLiveTurn, mergeJobs, isJobActive, isSessionBusy, isPartnerGone, PARTNER_GONE_TEXT,
 } from '../utils/chatView';
 
 // 채팅 화면 (#1288, 에픽 #1267) — 왼쪽 대화 목록 · 가운데 대화 · 오른쪽 작업 상황 패널.
@@ -230,7 +231,7 @@ export default function Chat() {
 
   const board = useMemo(() => boards.find((b) => b._id === boardChoice) || boards[0] || null, [boards, boardChoice]);
   const partner = session
-    ? { name: session.workboardId?.name, model: session.model }
+    ? { name: attachedBoardName(session.workboardId), model: session.model }
     : (board ? { name: board.name, model: effectiveModel(modelChoices, board) } : null);
   // 새 대화에서 고른 모델 ('' = 판의 기본 모델). 대화가 시작된 뒤에는 그 대화의 모델이 바뀌지 않는다
   const chosenModel = chosenModelFor(modelChoices, board);
@@ -450,7 +451,9 @@ export default function Chat() {
   const waiting = liveHere && !(lastRow?.kind === 'bubble' && lastRow.role === 'assistant');
   // 다른 대화가 받는 중이어도 이 대화로는 보낼 수 있다. 화면 전체의 동시 스트림 수에만 상한이 있다
   const liveFull = !liveHere && liveCount(lives) >= MAX_LIVE_TURNS;
-  const composerDisabled = liveHere || liveFull || busy || notFound || loadFailed || loadingSession || (!sessionId && !board);
+  // 대화 상대 작업판을 쓸 수 없게 된 대화는 읽기만 된다 — 서버가 새 메시지를 거절한다 (#1444)
+  const partnerGone = isPartnerGone(session);
+  const composerDisabled = liveHere || liveFull || busy || notFound || loadFailed || loadingSession || partnerGone || (!sessionId && !board);
   const title = session?.title || (sessionId ? '' : '새 대화');
 
   let center;
@@ -614,7 +617,7 @@ export default function Chat() {
           onAttachmentsChange={setAttachments}
           onSend={handleSend}
           disabled={composerDisabled}
-          placeholder={busy || liveHere ? '응답을 받는 중입니다…' : liveFull ? `다른 대화 ${MAX_LIVE_TURNS}개가 응답을 받는 중입니다 — 하나가 끝나면 보낼 수 있습니다` : (listInline ? '메시지를 입력하세요 (Enter 로 보내기, Shift+Enter 로 줄바꿈)' : '메시지를 입력하세요')}
+          placeholder={partnerGone ? PARTNER_GONE_TEXT : busy || liveHere ? '응답을 받는 중입니다…' : liveFull ? `다른 대화 ${MAX_LIVE_TURNS}개가 응답을 받는 중입니다 — 하나가 끝나면 보낼 수 있습니다` : (listInline ? '메시지를 입력하세요 (Enter 로 보내기, Shift+Enter 로 줄바꿈)' : '메시지를 입력하세요')}
           visionNote={partnerSeesImages === false ? '대화 상대는 이미지를 직접 보지 못합니다 — 붙인 이미지는 생성 작업의 입력으로 쓰입니다.' : ''}
         />
       </Box>

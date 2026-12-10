@@ -20,21 +20,24 @@ const EMAIL = process.env.SHOT_EMAIL;
 const PASSWORD = process.env.SHOT_PASSWORD;
 const OUT_DIR = path.resolve(__dirname, '..', 'docs', 'images');
 
-async function getToken() {
+// 로그인하면 서버가 쿠키를 심는다 (#1417) — 그 쿠키의 이름 · 값을 그대로 쓴다 (https 설치본은 이름이 다르다)
+async function signIn() {
   const res = await fetch(`${BASE}/api/auth/signin`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', 'X-VCC-Request': '1' },
     body: JSON.stringify({ email: EMAIL, password: PASSWORD }),
   });
-  if (!res.ok) throw new Error(`signin 실패 (${res.status}): ${await res.text()}`);
-  const json = await res.json();
-  if (!json.token) throw new Error('signin 응답에 token 없음');
-  return json.token;
+  if (!res.ok) throw new Error(`signin 실패 (${res.status})`);
+  const line = (res.headers.getSetCookie ? res.headers.getSetCookie() : []).find((item) => /vcc_session=/.test(item));
+  if (!line) throw new Error('signin 응답에 로그인 쿠키 없음');
+  const [pair] = line.split(';');
+  const at = pair.indexOf('=');
+  return { name: pair.slice(0, at), value: pair.slice(at + 1) };
 }
 
-async function listProjectIds(token) {
+async function listProjectIds(session) {
   try {
-    const res = await fetch(`${BASE}/api/projects`, { headers: { Authorization: `Bearer ${token}` } });
+    const res = await fetch(`${BASE}/api/projects`, { headers: { Cookie: `${session.name}=${session.value}`, 'X-VCC-Request': '1' } });
     if (!res.ok) return [];
     const json = await res.json();
     const items = json?.data?.projects || json?.data?.items || json?.projects || [];
@@ -49,8 +52,8 @@ async function main() {
   }
   fs.mkdirSync(OUT_DIR, { recursive: true });
 
-  const token = await getToken();
-  const projectIds = await listProjectIds(token);
+  const session = await signIn();
+  const projectIds = await listProjectIds(session);
 
   const shots = [
     { name: 'dashboard', path: '/dashboard' },
@@ -62,7 +65,9 @@ async function main() {
   const browser = await chromium.launch();
   const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 });
   const url = new URL(BASE);
-  await context.addCookies([{ name: 'token', value: token, domain: url.hostname, path: '/', httpOnly: false, sameSite: 'Lax' }]);
+  // 서버가 심은 것과 같은 경로로 넣는다 (https 는 /, http 는 /api)
+  const secure = url.protocol === 'https:';
+  await context.addCookies([{ ...session, domain: url.hostname, path: secure ? '/' : '/api', httpOnly: true, secure, sameSite: 'Lax' }]);
 
   const page = await context.newPage();
   const done = [];
@@ -83,4 +88,4 @@ async function main() {
   console.log(`\n캡처 완료 (${done.length}/${shots.length}):\n  ${done.join('\n  ')}`);
 }
 
-main().catch((e) => { console.error('ERR', e.message); process.exit(1); });
+main().catch((e) => { console.error(`ERR ${e.message}`); process.exit(1); });

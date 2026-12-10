@@ -23,6 +23,7 @@ const { checkWorkboardReadiness } = require('./workboardReadiness');
 const { submitGenerationRequest, GenerationRequestError } = require('./generationRequest');
 const { normalizeGenerationParams, attachmentLimit, MAX_LISTED_OPTIONS } = require('./generationParams');
 const { isPromptOptional } = require('../utils/workflowDirectives');
+const { val } = require('../utils/logError');
 
 /** 채팅으로 만들 수 있는 출력 종류 — 텍스트 판은 대화 상대이지 생성 대상이 아니다 */
 const GENERATION_OUTPUTS = ['image', 'video', 'audio'];
@@ -158,7 +159,7 @@ async function filterReady(workboards, log) {
   }));
   const order = new Map(workboards.map((wb, i) => [wb, i]));
   kept.sort((a, b) => order.get(a) - order.get(b));
-  log(`[chatTools] readiness asked=${workboards.length} kept=${kept.length} unchecked=${unchecked.length}${unchecked.length ? ` (${String(unchecked[0]).slice(0, 120)})` : ''} dropped=${dropped.length}${dropped.length ? ` (${dropped.slice(0, 5).join('; ')})` : ''}`);
+  log(`[chatTools] readiness asked=${val(workboards.length)} kept=${val(kept.length)} unchecked=${val(unchecked.length)}${val(unchecked.length ? ` (${String(unchecked[0]).slice(0, 120)})` : '')} dropped=${val(dropped.length)}${val(dropped.length ? ` (${dropped.slice(0, 5).join('; ')})` : '')}`);
   return kept;
 }
 
@@ -222,7 +223,7 @@ function createChatTools({ user, conversation, onJob, deadlineAt = Infinity, tur
       });
       const ready = await filterReady(matched.slice(0, MAX_FOUND_WORKBOARDS * 2), log);
       const picked = ready.slice(0, MAX_FOUND_WORKBOARDS);
-      log(`[chatTools] find_workboards output=${output} needsImageInput=${wantsImage} accessible=${all.length} serverActive=${usable.length} matched=${matched.length} returned=${picked.length}`);
+      log(`[chatTools] find_workboards output=${val(output)} needsImageInput=${val(wantsImage)} accessible=${val(all.length)} serverActive=${val(usable.length)} matched=${val(matched.length)} returned=${val(picked.length)}`);
       return {
         workboards: picked.map(summarizeWorkboard),
         ...(picked.length === 0 ? { note: wantsImage ? '이미지를 입력으로 받는 작업판이 없습니다.' : '조건에 맞는 작업판이 없습니다. 관리자가 작업판을 만들어야 합니다.' } : {}),
@@ -238,19 +239,19 @@ function createChatTools({ user, conversation, onJob, deadlineAt = Infinity, tur
 
     async generate({ workboardId, prompt, negativePrompt, params } = {}) {
       if (state.generations >= MAX_GENERATIONS_PER_TURN) {
-        log(`[chatTools] generate 거절 — 턴당 상한 ${MAX_GENERATIONS_PER_TURN} 도달`);
+        log(`[chatTools] generate 거절 — 턴당 상한 ${val(MAX_GENERATIONS_PER_TURN)} 도달`);
         return { error: `한 번에 ${MAX_GENERATIONS_PER_TURN}개까지만 만들 수 있습니다. 더 만들려면 사용자에게 다시 요청받으세요.` };
       }
       // 백업·복원 중에는 데이터를 바꾸지 않는다. 요청은 잠금 전에 들어왔어도 이 호출은 지금 일어난다 (#1340)
       if (isBackupInProgress() || isRestoreInProgress()) {
-        log(`[chatTools] generate 거절 — 백업·복원 진행 중 conversation=${conversation._id}`);
+        log(`[chatTools] generate 거절 — 백업·복원 진행 중 conversation=${val(conversation._id)}`);
         return { error: '서버가 백업 또는 복원 중이라 지금은 만들 수 없습니다. 사용자에게 잠시 뒤 다시 요청해 달라고 알리세요.' };
       }
       // 이 턴이 아직 이 대화의 턴인가 — 너무 오래 돈 턴은 죽은 턴으로 보여 대화가 지워졌거나 다른 요청이 넘겨받았을 수 있다
       const turnGone = async () => {
         // turnToken — 다른 요청이 이 턴을 넘겨받았으면 표가 바뀌어 있다. 상태만 보면 넘겨받은 쪽의 processing 에 속는다 (#1397)
         if (Date.now() <= deadlineAt && (await ConversationJob.exists({ _id: conversation._id, status: 'processing', ...(turnToken ? { turnToken } : {}) }))) return null;
-        log(`[chatTools] generate 거절 — 턴이 더는 유효하지 않다 conversation=${conversation._id}`);
+        log(`[chatTools] generate 거절 — 턴이 더는 유효하지 않다 conversation=${val(conversation._id)}`);
         return { error: '이 대화의 요청이 더는 유효하지 않습니다 (너무 오래 걸렸거나 대화가 지워졌습니다). 만들지 않았습니다.' };
       };
       const goneEarly = await turnGone();
@@ -260,7 +261,7 @@ function createChatTools({ user, conversation, onJob, deadlineAt = Infinity, tur
 
       const normalized = normalizeGenerationParams(wb, params);
       if (normalized.errors.length > 0) {
-        log(`[chatTools] generate 입력 오류 workboard=${wb._id} errors=${normalized.errors.length}`);
+        log(`[chatTools] generate 입력 오류 workboard=${val(wb._id)} errors=${val(normalized.errors.length)}`);
         return { error: '입력 값이 작업판과 맞지 않습니다.', details: normalized.errors };
       }
 
@@ -285,7 +286,7 @@ function createChatTools({ user, conversation, onJob, deadlineAt = Infinity, tur
       } catch (e) {
         // 검증 실패는 모델이 고쳐 다시 부를 수 있게 문구 그대로. 그 밖의 오류는 루프(runToolCall)가 handler_error 로 돌려준다
         if (e instanceof GenerationRequestError) {
-          log(`[chatTools] generate 검증 거절 workboard=${wb._id} status=${e.status}`);
+          log(`[chatTools] generate 검증 거절 workboard=${val(wb._id)} status=${val(e.status)}`);
           return { error: e.message };
         }
         // 대기열에 넣은 뒤에 난 오류일 수 있다 — 등록됐을지 모르는 시도도 상한에 센다 (#1340)
@@ -295,7 +296,7 @@ function createChatTools({ user, conversation, onJob, deadlineAt = Infinity, tur
 
       state.generations += 1;
       state.jobIds.push(String(job._id));
-      log(`[chatTools] generate 등록 job=${job._id} workboard=${wb._id} filledDefaults=${normalized.filled.length} turnGenerations=${state.generations}`);
+      log(`[chatTools] generate 등록 job=${val(job._id)} workboard=${val(wb._id)} filledDefaults=${val(normalized.filled.length)} turnGenerations=${val(state.generations)}`);
       if (typeof onJob === 'function') onJob(job, wb);
       return {
         jobId: String(job._id),
