@@ -475,6 +475,18 @@ describe('모델을 부르기 직전마다 대화 상대를 판정한다 (#1480)
     expect(opts2.model).toBe('conv-model'); // 모델은 대화의 것 그대로
   });
 
+  test('같은 서버 문서의 종류가 턴 도중 바뀌었으면 서버 연결이 바뀐 것으로 멈춘다 — 다른 호출 방식으로 이어 보내지 않는다', async () => {
+    const start = workboard();
+    const retyped = workboard({ serverId: { ...start.serverId, serverType: 'OpenAI', serverUrl: 'https://api.invalid' } });
+    scriptModel([toolRound, answer]);
+    const conv = conversationDoc();
+    const r = await turn(conv, start, inTurn(ok(start), ok(retyped)));
+    expect(openAIChatService.completeStream).toHaveBeenCalledTimes(1);
+    expect(openAIResponsesService.completeStream).not.toHaveBeenCalled();
+    expect(r.error).toBe(TURN_STOP_TEXT.other_server);
+    expect(logs.some((l) => /partner blocked .*block=other_server/.test(l))).toBe(true);
+  });
+
   test('판이 다른 서버로 옮겨졌으면 이 턴은 멈춘다 — 시작한 서버의 모델 · 문맥을 다른 서버로 보내지 않는다', async () => {
     scriptModel([toolRound, answer]);
     const conv = conversationDoc();

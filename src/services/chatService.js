@@ -133,8 +133,9 @@ async function toModelMessages(conversation, { vision }) {
  */
 const PARTNER_GONE_MESSAGE = '대화 상대 작업판을 더는 쓸 수 없어 응답을 멈췄습니다.';
 const TURN_STOP_TEXT = Object.freeze({
-  // 판이 다른 서버로 옮겨졌다 — 이 턴은 시작한 서버의 모델 · 문맥으로 돌았으니 다른 서버로 이어 보내지 않는다
-  other_server: '대화 상대 작업판의 서버 연결이 바뀌어 응답을 멈췄습니다. 다시 보내면 지금의 연결로 이어갑니다.',
+  // 판이 다른 서버로 옮겨졌거나 서버의 종류가 바뀌었다 — 이 턴은 시작한 서버의 모델 · 문맥 · 호출 방식으로 돌았으니 이어 보내지 않는다.
+  // 다시 보내면 되는지는 말하지 않는다 — 새 연결에서 이 대화의 모델을 쓸 수 있는지는 메시지를 받는 자리가 정한다
+  other_server: '대화 상대 작업판의 서버 연결이 바뀌어 응답을 멈췄습니다.',
   // 판정 조회가 실패했다
   check_failed: '대화 상대 작업판을 지금 확인할 수 없어 응답을 멈췄습니다. 잠시 뒤 다시 보내 주세요.',
 });
@@ -145,15 +146,16 @@ const turnStopText = (block) => (Object.prototype.hasOwnProperty.call(TURN_STOP_
  * 한 턴은 모델을 여러 번 부르고(도구를 부를 때마다 한 번 더) 길게는 수십 분 돈다. 그사이 주인이 접근 그룹에서 빠지거나,
  * 판 · 서버가 꺼지거나, 계정의 승인이 풀리거나, 판이 다른 서버로 옮겨질 수 있다 — 턴을 시작할 때 읽은 판과 서버로 계속 부르지
  * 않는다. 판정은 재시도 · 대기열 · 실행의 단계와 같은 함수다 (저장된 주인을 지금 읽는다, #1452). 판이 턴을 시작한 서버에 그대로
- * 연결돼 있는지도 함께 묻는다 (onServer — 대기열의 워커와 같다). 조회가 실패하면 던지지 않고 막힌 것으로 돌려준다.
- * @param {*} turnServerId 턴을 시작할 때 판정한 판의 서버 식별자. 비어 있으면 어느 서버의 판도 아닌 것으로 막힌다
+ * 연결돼 있는지도 함께 묻는다 (onServer — 대기열의 워커와 같다). 그 서버 문서의 종류가 바뀌었으면 호출 방식 · 요금이 달라지므로
+ * 같은 서버로 보지 않는다. 조회가 실패하면 던지지 않고 막힌 것으로 돌려준다.
+ * @param {Object|null} turnServer 턴을 시작할 때 판정한 판의 서버 문서. 식별자가 없으면 어느 서버의 판도 아닌 것으로 막힌다
  * @returns {Promise<{ workboard: Object|null, block: string|null, owner: Object|null, checkFailed?: boolean }>}
  *   block 이 null 이면 workboard 는 서버 문서를 붙여 읽은 판이다. owner 는 판정에 쓴 바로 그 사용자 값이다 (계정을 쓸 수 없으면 null)
  */
-async function partnerNow(conversation, turnServerId, log) {
+async function partnerNow(conversation, turnServer, log) {
   let judged;
   try {
-    judged = await loadWorkboardForOwner(conversation.userId, conversation.workboardId, 'run', { onServer: turnServerId });
+    judged = await loadWorkboardForOwner(conversation.userId, conversation.workboardId, 'run', { onServer: (turnServer && turnServer._id) || null });
   } catch (e) {
     log(`[chat] partner check failed conversation=${val(conversation._id)}: ${errorMessage(e)}`);
     return { workboard: null, block: 'check_failed', owner: null, checkFailed: true };
@@ -162,6 +164,8 @@ async function partnerNow(conversation, turnServerId, log) {
   if (block) return { workboard: null, block, owner };
   // 판정이 보는 것(있음 · 접근 · 켜짐 · 서버) 밖의 조건 — 텍스트 판이고 서버가 채팅을 받는 종류인가
   if (!isChatCapableWorkboard(workboard)) return { workboard: null, block: 'not_chat_capable', owner };
+  // 같은 서버 문서라도 종류가 바뀌었으면 호출 방식 · 요금이 다르다 — 시작한 서버와 같은 연결로 보지 않는다
+  if (!turnServer || workboard.serverId.serverType !== turnServer.serverType) return { workboard: null, block: 'other_server', owner };
   return { workboard, block: null, owner };
 }
 
@@ -194,14 +198,14 @@ const stamp = (messages) => messages.map((m) => ({ ...m, createdAt: new Date() }
  */
 async function runChatTurn({ user, conversation, workboard, emit = () => {}, log = console.log }) {
   const model = conversation.model || defaultModelOf(workboard);
-  // 이 턴은 시작할 때 판정한 판의 서버로 돈다 — 판이 다른 서버로 옮겨지면 다음 호출에서 막힌다
-  const turnServerId = (workboard.serverId && workboard.serverId._id) || null;
+  // 이 턴은 시작할 때 판정한 판의 서버로 돈다 — 판이 다른 서버로 옮겨지거나 그 서버의 종류가 바뀌면 다음 호출에서 막힌다
+  const turnServer = workboard.serverId || null;
   // 한 번 막힌 판정은 그 턴이 끝날 때까지 막힌 채로 둔다 — 같은 라운드의 다음 도구도, 다음 모델 호출도 다시 묻지 않는다.
   // 잠깐의 조회 실패나 그사이 되돌린 설정이 막힌 뒤의 도구 · 호출을 통과시키지 않게 한다
   let stopped = null;
   const judgePartner = async () => {
     if (stopped) return stopped;
-    const judged = await partnerNow(conversation, turnServerId, log);
+    const judged = await partnerNow(conversation, turnServer, log);
     if (judged.block) stopped = judged;
     return judged;
   };
