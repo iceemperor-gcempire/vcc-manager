@@ -5,6 +5,7 @@ import {
 } from '@mui/material';
 import { Add, MoreHoriz } from '@mui/icons-material';
 import { relativeTime } from '../../utils/relativeTime';
+import { attachedBoardName } from '../../utils/workboardResponseText';
 
 // 채팅 화면 왼쪽 — 대화 목록 (#1288). 새 대화, 지난 대화 열기, 제목 바꾸기, 삭제.
 export default function ChatSessionList({ sessions, activeId, loading, onSelect, onNew, onRename, onDelete }) {
@@ -47,7 +48,7 @@ export default function ChatSessionList({ sessions, activeId, loading, onSelect,
                     {s.title || '제목 없는 대화'}
                   </Typography>
                   <Typography noWrap variant="caption" sx={{ color: 'text.tertiary', display: 'block' }}>
-                    {[s.turnInProgress ? '응답 중' : relativeTime(s.updatedAt), s.workboardId?.name].filter(Boolean).join(' · ')}
+                    {[s.turnInProgress ? '응답 중' : relativeTime(s.updatedAt), attachedBoardName(s.workboardId)].filter(Boolean).join(' · ')}
                   </Typography>
                 </Box>
                 <IconButton

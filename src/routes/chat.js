@@ -15,6 +15,7 @@ const {
 } = require('../services/chatService');
 const historyService = require('../services/historyService');
 const { deleteConversationById } = require('../services/historyDeletion');
+const { attachBoards } = require('../services/attachedBoards');
 
 const router = express.Router();
 
@@ -91,13 +92,14 @@ router.get('/sessions', requireAuth, async (req, res) => {
         .sort({ updatedAt: -1 })
         .skip((page - 1) * limit)
         .limit(limit)
-        .populate('workboardId', 'name')
         .lean(),
       ConversationJob.countDocuments(filter),
     ]);
     // turnInProgress — 응답을 받는 중인지는 서버가 판정해 준다 (죽은 턴 기준이 여기 한 곳에만 있게)
     const sessions = items.map((s) => ({ ...s, turnInProgress: isTurnInProgress(s) }));
-    res.json({ success: true, data: { sessions, pagination: { current: page, pages: Math.ceil(total / limit), total } } });
+    // 대화 상대 작업판은 조회에서 붙여 읽지 않는다 — 싣는 줄에서 요청한 사용자의 판정으로 붙인다 (#1444, docs/CODE_INVARIANTS.md 12절).
+    // 지금 접근할 수 없는 판은 식별자만, 지워진 판은 null 로 실린다
+    res.json({ success: true, data: { sessions: await attachBoards(req.user, sessions, 'label', ['workboardId']), pagination: { current: page, pages: Math.ceil(total / limit), total } } });
   } catch (error) {
     logError(`Chat sessions error:`, error);
     res.status(500).json({ message: error.message });
@@ -109,15 +111,22 @@ router.get('/sessions/:id', requireAuth, async (req, res) => {
   try {
     const conversation = await loadMyChat(req, res);
     if (!conversation) return;
-    await conversation.populate('workboardId', 'name isActive');
     const jobs = await ImageGenerationJob.find({ conversationId: conversation._id, userId: req.user._id })
       .sort({ createdAt: 1 })
       .select('-workflowData -resolvedWorkflowData')
-      .populate('workboardId', 'name outputFormat')
       .populate('resultImages')
       .populate('resultVideos')
       .populate('resultAudios');
-    res.json({ success: true, data: { session: conversation, jobs, turnInProgress: isTurnInProgress(conversation) } });
+    // 대화의 작업판과 그 대화에서 만든 작업의 작업판 — 둘 다 싣는 줄에서 붙인다 (#1444). 내 대화 · 내 작업이어도
+    // 지금 접근할 수 없는 판의 이름은 싣지 않는다
+    res.json({
+      success: true,
+      data: {
+        session: await attachBoards(req.user, conversation, 'label', ['workboardId']),
+        jobs: await attachBoards(req.user, jobs, 'label', ['workboardId']),
+        turnInProgress: isTurnInProgress(conversation),
+      },
+    });
   } catch (error) {
     logError(`Chat session get error:`, error);
     res.status(500).json({ message: error.message });

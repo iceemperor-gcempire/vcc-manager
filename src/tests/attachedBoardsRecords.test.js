@@ -1,5 +1,5 @@
 /**
- * 내 기록에 붙여 싣는 작업판 (#1437) — 작업 · 대화 · 저장한 글 · 실행 기록 · 통합 히스토리의 응답 본문으로 본다
+ * 내 기록에 붙여 싣는 작업판 (#1437) — 작업 · 대화 · 저장한 글 · 실행 기록 · 통합 히스토리 · 채팅 대화(#1444)의 응답 본문으로 본다
  *
  * 기록에 적힌 판도 요청한 사용자의 **지금의** 판정으로 붙는다 (src/services/attachedBoards.js). 내가 만든 기록이어도
  * 그 뒤에 접근이 빠진 판은 `{ _id }` 만, 지워진 판은 null 로 실린다. 기록 자체(프롬프트 · 결과 · 상태)는 그대로다.
@@ -104,6 +104,7 @@ function createApp() {
   app.use('/api/projects', require('../routes/projects'));
   app.use('/api/sequence-runs', require('../routes/sequenceRuns'));
   app.use('/api/history', require('../routes/history'));
+  app.use('/api/chat', require('../routes/chat'));
   /* eslint-enable global-require */
   return app;
 }
@@ -276,6 +277,20 @@ const ROUTES = [
     rest: (body) => body.data.conversations.map(without('workboardId')),
   },
   {
+    // 채팅 대화 목록 (#1444) — 조회는 칸을 골라 읽고(메시지는 싣지 않는다), 응답은 줄마다 "응답 중" 여부를 더한다
+    name: 'GET /api/chat/sessions — 채팅 대화 목록',
+    url: '/api/chat/sessions',
+    selects: [['select', 'title status model workboardId createdAt updatedAt']],
+    arrange() {
+      const docs = boardIds().map((id) => conversation(id, { kind: 'chat', title: '채팅' }));
+      jest.spyOn(ConversationJob, 'find').mockImplementation(() => queryOf(docs));
+      jest.spyOn(ConversationJob, 'countDocuments').mockResolvedValue(docs.length);
+      return sent(docs).map(without('workboardId')).map((doc) => ({ ...doc, turnInProgress: false }));
+    },
+    positions: (body) => body.data.sessions.map((item) => item.workboardId),
+    rest: (body) => body.data.sessions.map(without('workboardId')),
+  },
+  {
     name: 'GET /api/projects/:projectId/pipeline-runs — 파이프라인 실행 목록',
     url: `/api/projects/${PROJECT_ID}/pipeline-runs`,
     arrange() {
@@ -336,6 +351,72 @@ describe.each(ROUTES)('$name', (route) => {
     route.arrange();
     const res = await ask(route.url);
     expect(route.positions(res.body)).toEqual(shownTo('admin'));
+  });
+});
+
+describe('GET /api/chat/sessions/:id — 채팅 대화 한 건과 그 대화에서 만든 작업 (#1444)', () => {
+  // 채팅 대화는 주인만 읽는다 (관리자도 남의 대화를 읽지 못한다) — 그래서 아래 "단건" 표에 넣지 않고 따로 본다
+  const CHAT_ID = new mongoose.Types.ObjectId();
+  const chat = (workboardId, extra = {}) => new ConversationJob({
+    _id: CHAT_ID, userId: member._id, workboardId, kind: 'chat', title: '채팅', model: 'gpt-test', status: 'completed',
+    messages: [{ role: 'user', content: '질문' }, { role: 'assistant', content: '답' }], ...extra,
+  });
+  // 이 길의 작업 조회는 워크플로 칸 둘을 빼고 읽는다 — 견본도 그 꼴로 만든다
+  const CHAT_JOB_OUT = { workflowData: 0, resolvedWorkflowData: 0 };
+  const chatJob = (workboardId) => {
+    const raw = job(workboardId, { conversationId: CHAT_ID }).toObject();
+    for (const name of Object.keys(CHAT_JOB_OUT)) delete raw[name];
+    return ImageGenerationJob.hydrate(raw, CHAT_JOB_OUT);
+  };
+  const arrange = (workboardId, jobs = boardIds().map((id) => chatJob(id))) => {
+    const doc = chat(workboardId);
+    jest.spyOn(ConversationJob, 'findById').mockImplementation(() => queryOf(doc));
+    jest.spyOn(ImageGenerationJob, 'find').mockImplementation(() => queryOf(jobs));
+    return { doc, jobs };
+  };
+  const url = `/api/chat/sessions/${CHAT_ID}`;
+
+  test('대화의 판과 작업의 판 모두 지금의 판정으로 붙는다 — 대화 · 작업의 다른 칸은 그대로다', async () => {
+    const [shownOpen, shownRevoked, shownGone] = shownTo('member');
+    for (const [workboardId, expected] of [[open._id, shownOpen], [revoked._id, shownRevoked], [GONE, shownGone]]) {
+      recordCalls = [];
+      const { doc, jobs } = arrange(workboardId);
+      const res = await ask(url);
+      expect(res.status).toBe(200);
+      expect(res.body.data.session.workboardId).toEqual(expected);
+      expect(without('workboardId')(res.body.data.session)).toEqual(without('workboardId')(sent(doc)));
+      expect(res.body.data.jobs.map((item) => item.workboardId)).toEqual(shownTo('member'));
+      expect(res.body.data.jobs.map(without('workboardId'))).toEqual(sent(jobs).map(without('workboardId')));
+      expect(res.body.data.turnInProgress).toBe(false);
+      // 조회는 판을 붙여 읽지 않는다 — 작업의 결과물만 붙여 읽는다
+      expect(boardPopulates()).toEqual([]);
+      expect(recordCalls.filter(([name]) => name === 'populate').map(([, first]) => first)).toEqual(['resultImages', 'resultVideos', 'resultAudios']);
+      expect(recordCalls.filter(([name]) => name === 'select')).toEqual([['select', '-workflowData -resolvedWorkflowData']]);
+    }
+  });
+
+  test('접근이 빠진 판의 이름은 응답 어디에도 없다', async () => {
+    arrange(revoked._id, [chatJob(revoked._id)]);
+    const res = await ask(url);
+    expect(res.body.data.session.workboardId).toEqual(bare(revoked));
+    expect(res.body.data.jobs[0].workboardId).toEqual(bare(revoked));
+    expect(marksIn(res.body)).toEqual([]);
+  });
+
+  test('주인인 관리자는 접근 그룹과 무관하게 표시를 받는다', async () => {
+    mockCurrentUser = { ...admin, _id: member._id };
+    arrange(revoked._id, [chatJob(revoked._id)]);
+    const res = await ask(url);
+    expect(res.body.data.session.workboardId).toEqual(sent(boardLabel(revoked)));
+    expect(res.body.data.jobs[0].workboardId).toEqual(sent(boardLabel(revoked)));
+  });
+
+  test.each([['다른 사용자', () => other], ['관리자', () => admin]])('주인이 아니면 404 이고 판을 읽지 않는다 — %s', async (_name, who) => {
+    mockCurrentUser = who();
+    arrange(open._id);
+    const res = await ask(url);
+    expect(res.status).toBe(404);
+    expect(boardReads).toEqual([]);
   });
 });
 

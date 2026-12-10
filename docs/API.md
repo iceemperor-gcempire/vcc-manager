@@ -165,6 +165,7 @@ VCC Manager 의 REST API 엔드포인트 목록. 모든 요청의 기본 URL 은
 - **이름표가 붙는 자리**
   - 작업의 `workboardId`: `GET /jobs/my` · `GET /jobs/:id` · `GET /projects/:id/jobs`
   - 대화의 `workboardId`: `GET /conversations/my` · `GET /conversations/:id` · `GET /projects/:id/conversations`
+  - 채팅 대화의 `workboardId`: `GET /chat/sessions` 의 `sessions[].workboardId` · `GET /chat/sessions/:id` 의 `session.workboardId`. 그 대화에서 만든 작업: `GET /chat/sessions/:id` 의 `jobs[].workboardId`
   - 저장한 글의 `workboardId`: `GET /texts/generated` · `GET /texts/generated/:id`
   - 히스토리 줄의 `item.workboardId`: `GET /history`. 실행 기록의 줄은 요약이고(`stepStatuses` 등) 단계의 판을 싣지 않는다
   - 실행 기록 단계의 `steps[].workboardId`: `GET /projects/:projectId/pipeline-runs` · `GET /projects/:projectId/pipeline-runs/:runId` · `GET /sequence-runs` · `GET /sequence-runs/:runId`
@@ -231,7 +232,7 @@ VCC Manager 의 REST API 엔드포인트 목록. 모든 요청의 기본 URL 은
 | `GET` | `/jobs/queue/stats` | 큐 상태 조회 | Yes |
 
 **작업 응답의 작업판과 워크플로** (#1437)
-- 작업을 읽는 응답(`GET /jobs/my` · `GET /jobs/:id` · `GET /projects/:id/jobs` · `GET /history`)의 `workboardId` 자리에는 요청한 사용자가 지금 접근할 수 있는 판의 이름표가 붙어 온다 — 접근할 수 없는 판은 `{ _id }`, 지워진 판은 `null` 이다 (작업판 절의 "다른 문서에 붙어 오는 작업판"). 생성물 한 건 조회에 붙어 오는 작업(`jobId`)의 `workboardId` 는 저장된 식별자다
+- 작업을 읽는 응답(`GET /jobs/my` · `GET /jobs/:id` · `GET /projects/:id/jobs` · `GET /history` · 채팅 대화의 작업 `GET /chat/sessions/:id` 의 `jobs[]`)의 `workboardId` 자리에는 요청한 사용자가 지금 접근할 수 있는 판의 이름표가 붙어 온다 — 접근할 수 없는 판은 `{ _id }`, 지워진 판은 `null` 이다 (작업판 절의 "다른 문서에 붙어 오는 작업판"). 생성물 한 건 조회에 붙어 오는 작업(`jobId`)의 `workboardId` 는 저장된 식별자다
 - 작업을 만들 때 적어 둔 **판의 워크플로 본문**(`workflowData`)과 **실행 명세**(`runSpec` — 워커가 읽는 값: 그때의 판의 입력 칸 정의 · 출력 종류 · 서버의 식별자, 첨부를 읽을 수 있는 소유자 범위)는 작업의 응답에 싣지 않는다 — 작업 스키마가 응답으로 나갈 꼴에서 빼고, 관리자의 응답과 생성물 한 건 조회에 붙어 오는 작업(`jobId`)에서도 같다. 백업 파일에는 들어 있다 (백업의 서명 링크 발급 `POST /admin/backup/:id/signed-url` 과 내려받기 `GET /admin/backup/download/:id` 는 관리자의 로그인 세션에서만 된다)
 - **입력을 채워 만든 워크플로**(`resolvedWorkflowData`)는 판의 워크플로에 그 작업의 입력을 채운 것이다. 적는 자리는 둘이다 — ComfyUI 에 보내기 직전(만든 워크플로), 채운 글이 JSON 으로 읽히지 않아 실패했을 때(그 글). 이 칸이 없는 작업도 있다. **이 칸을 읽으면 판의 워크플로를 읽게 된다.** 이 칸을 싣는 응답: 작업 한 건 조회(`GET /jobs/:id` — 작업 주인과 관리자가 읽는다), 생성물 한 건 조회의 `jobId`(`GET /images/generated/:id` · `/images/videos/:id` · `/images/audios/:id` — 그 생성물의 주인과 관리자가 읽는다), 관리자의 작업 목록(`GET /admin/jobs`). `GET /jobs/my` · `GET /projects/:id/jobs` · `GET /history` 의 작업에는 두 워크플로 칸이 없다
 
@@ -360,8 +361,8 @@ VCC Manager 의 REST API 엔드포인트 목록. 모든 요청의 기본 URL 은
 | Method | Endpoint | Description | Auth |
 |:---:|---|---|:---:|
 | `GET` | `/chat/workboards` | 대화 상대로 쓸 수 있는 텍스트 작업판 (사용량 순). `textWorkboards` 는 접근 가능한 켜진 텍스트 판 전체 수 | Yes |
-| `GET` | `/chat/sessions` | 내 채팅 대화 목록 (최근에 쓴 순, 메시지 제외) — `page`, `limit`(기본 30, 최대 100). 항목마다 `turnInProgress` | Yes |
-| `GET` | `/chat/sessions/:id` | 대화 전체 + 이 대화에서 만든 작업(결과 미디어 포함) + `turnInProgress` | Yes |
+| `GET` | `/chat/sessions` | 내 채팅 대화 목록 (최근에 쓴 순, 메시지 제외) — `page`, `limit`(기본 30, 최대 100). 항목마다 `turnInProgress` 와 대화 상대 판의 이름표(`workboardId` — 접근할 수 없는 판은 `{ _id }`, 지워진 판은 `null`) | Yes |
+| `GET` | `/chat/sessions/:id` | 대화 전체 + 이 대화에서 만든 작업(결과 미디어 포함) + `turnInProgress`. 대화와 작업의 `workboardId` 는 지금 접근할 수 있는 판의 이름표로 붙어 온다 (작업판 절의 "다른 문서에 붙어 오는 작업판") | Yes |
 | `PATCH` | `/chat/sessions/:id` | 제목 변경 — `{ title }` 1~200자 | Yes |
 | `DELETE` | `/chat/sessions/:id` | 대화 삭제. 만든 작업은 남고 연결만 끊긴다. 응답 중이면 409 | Yes |
 | `POST` | `/chat/messages` | 메시지 보내기 — 응답은 SSE (아래) | Yes |

@@ -13,6 +13,7 @@ import { useAuth } from '../contexts/AuthContext';
 import { usePersistedState } from '../hooks/usePersistedState';
 import { useConfirm } from '../components/common/ConfirmDialog';
 import EmptyState from '../components/common/EmptyState';
+import { attachedBoardName } from '../utils/workboardResponseText';
 import ChatBubble from '../components/common/chat/ChatBubble';
 import ChatSessionList from '../components/chat/ChatSessionList';
 import ChatToolSteps from '../components/chat/ChatToolSteps';
@@ -140,7 +141,7 @@ export default function Chat() {
 
   const board = useMemo(() => boards.find((b) => b._id === boardChoice) || boards[0] || null, [boards, boardChoice]);
   const partner = session
-    ? { name: session.workboardId?.name, model: session.model }
+    ? { name: attachedBoardName(session.workboardId), model: session.model }
     : (board ? { name: board.name, model: board.model } : null);
   const partnerSeesImages = session
     ? boards.find((b) => b._id === session.workboardId?._id)?.acceptsImages

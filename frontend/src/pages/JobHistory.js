@@ -175,9 +175,10 @@ function convToItem(conv) {
     tokens: conv.usage?.totalTokens,
     preview: lastA?.content || '',
     status: mapStatus(conv.status),
-    // 이어가기에 쓸 판 — 텍스트 판의 대화는 표시가 실린 판만이다. 지금 접근할 수 없는 판은 식별자만 붙어 오고,
-    // 그 판으로는 잇지 못한다 (#1437). 채팅 화면의 대화는 채팅 화면이 잇는다 — 판은 거기서 본다
-    workboardId: ((conv.kind === 'chat' || attachedBoardShown(conv.workboardId)) && conv.workboardId?._id) || null,
+    // 이어가기에 쓸 판 — 표시가 실린 판만이다. 지금 접근할 수 없는 판은 식별자만 붙어 오고, 그 판으로는 잇지 못한다 (#1437).
+    // 채팅 화면의 대화도 같다 (#1444): 이어가기는 채팅 화면으로 가지만, 대화 상대 판을 쓸 수 없으면 서버가 새 메시지를 받지 않는다.
+    // 판에 접근할 수 없거나 판이 지워진 대화는 "전문 보기"로 연다
+    workboardId: (attachedBoardShown(conv.workboardId) && conv.workboardId?._id) || null,
     raw: conv,
   };
 }
