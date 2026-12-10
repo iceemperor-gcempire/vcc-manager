@@ -6,6 +6,8 @@
  */
 
 // 유지보수 상태 관리
+const { val } = require('../utils/logError');
+
 let backupInProgress = false;
 let currentBackupJobId = null;
 let restoreInProgress = false;
@@ -17,14 +19,14 @@ let currentRestoreJobId = null;
 function startBackupLock(jobId) {
   backupInProgress = true;
   currentBackupJobId = jobId;
-  console.log(`🔒 백업 잠금 시작: ${jobId}`);
+  console.log(`🔒 백업 잠금 시작: ${val(jobId)}`);
 }
 
 /**
  * 백업 종료
  */
 function endBackupLock() {
-  console.log(`🔓 백업 잠금 해제: ${currentBackupJobId}`);
+  console.log(`🔓 백업 잠금 해제: ${val(currentBackupJobId)}`);
   backupInProgress = false;
   currentBackupJobId = null;
 }
@@ -35,14 +37,14 @@ function endBackupLock() {
 function startRestoreLock(jobId) {
   restoreInProgress = true;
   currentRestoreJobId = jobId;
-  console.log(`🔒 복원 잠금 시작: ${jobId}`);
+  console.log(`🔒 복원 잠금 시작: ${val(jobId)}`);
 }
 
 /**
  * 복원 종료 (#589)
  */
 function endRestoreLock() {
-  console.log(`🔓 복원 잠금 해제: ${currentRestoreJobId}`);
+  console.log(`🔓 복원 잠금 해제: ${val(currentRestoreJobId)}`);
   restoreInProgress = false;
   currentRestoreJobId = null;
 }

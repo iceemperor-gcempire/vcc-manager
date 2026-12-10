@@ -1,10 +1,11 @@
 const express = require('express');
-const { requireAuth, requireAdmin, userHasWorkboardAccess,
+const { internalErrorMessage } = require('../utils/internalError');
+const { logError, val } = require('../utils/logError');
+const { requireAuth, requireAdmin,
   buildProjectAccessFilter, buildProjectManageFilter, buildProjectListFilter } = require('../middleware/auth');
-const { reverseSignedUrl } = require('../utils/signedUrl');
+const { reverseUploadUrls } = require('../utils/signedUrl');
 const Project = require('../models/Project');
 const Tag = require('../models/Tag');
-const User = require('../models/User');
 const GeneratedImage = require('../models/GeneratedImage');
 const GeneratedVideo = require('../models/GeneratedVideo');
 const PromptData = require('../models/PromptData');
@@ -20,32 +21,49 @@ const { validateBody, projectCreateSchema, projectUpdateSchema } = require('../u
 const { WORKBOARD_EXPORT_VERSION, APP_VERSION, buildWorkboardExportEntry } = require('../utils/workboardExport');
 const { normalizePromptEnhance } = require('../utils/promptEnhance');
 const { removeTagFromAllItems } = require('../services/tagCleanup');
+const { usableTagIds } = require('../services/tagAccess');
 const { isBuiltinTagName } = require('../services/deletionGuards');
+const { listFavorites, toggleFavorite, favoriteIdsOf, forgetFavorite } = require('../services/favorites');
+const { loadWorkboard, loadWorkboards, refusalOf } = require('../services/workboardUse');
+const { boardCard, SERVER_LABEL_FIELDS } = require('../services/workboardView');
+const { attachBoards } = require('../services/attachedBoards');
+const { pinChange, projectShown, promptDataShown, COVER_KINDS } = require('../services/mediaById');
 const historyService = require('../services/historyService');
+const { withJobListFields } = require('../services/historyItems');
 const router = express.Router();
 
 // 아직 끝나지 않은 파이프라인 실행의 상태
 const ACTIVE_RUN_STATUSES = ['pending', 'running'];
 
+// 작업판을 프로젝트에 걸 수 없을 때의 답 — 이 파일이 예전부터 쓰던 문구다. 나머지는 판정 파일의 기본값을 쓴다
+const ATTACH_REFUSALS = {
+  missing: { message: '작업판을 찾을 수 없습니다' },
+  no_access: { message: '이 작업판에 접근할 권한이 없습니다' },
+};
+// 표지로 걸 수 없는 값의 답 (#1419) — 없는 이미지 · 남의 이미지 · 꼴이 틀린 값에 같은 문구다
+const COVER_OWN_ONLY = '표지는 내가 올리거나 만든 이미지로만 정할 수 있습니다';
+// 프로젝트의 작업판 목록에 읽는 칸. additionalInputFields 도 읽는다 — 파이프라인 빌더의 단계 추가 시 customField 정보 필요 (#400 후속).
+// 싣는 것은 카드 꼴이다 (#1437) — 판정에만 쓴 칸은 꼴에 없어 실리지 않는다. 문서로 읽어 꼴 함수가 평범한 객체로 바꾼다 —
+// 스키마 기본값이 채워진 값이 실린다 (활성 칸이 없는 옛 판은 켜진 판이다)
+const PROJECT_WORKBOARD_FIELDS = 'name description workboardType outputFormat isActive serverId additionalInputFields';
+
 // GET /favorites - 즐겨찾기 프로젝트 목록 (대시보드용) - 구체적 경로를 /:id 위에 배치
+// 규칙(보이는 것만 싣는다 · 빼기는 늘 된다 · 개수는 보이는 것으로 센다)은 작업판 즐겨찾기와 같고 services/favorites.js 에 있다.
+// 볼 수 있는 프로젝트는 상세(GET /:id)와 같은 조건이다
 router.get('/favorites', requireAuth, async (req, res) => {
   try {
-    const user = await User.findById(req.user._id).populate({
-      path: 'favoriteProjects',
-      populate: { path: 'tagId', select: 'name color' }
-    });
-
-    const projects = user.favoriteProjects || [];
+    const { items: projects } = await listFavorites(req.user, 'project', { listed: true });
 
     // 각 프로젝트의 콘텐츠 카운트 조회
-    const projectsWithCounts = await Promise.all(projects.map(async (project) => ({
-      ...project.toObject(),
-      counts: await buildProjectCounts(req.user._id, project.tagId._id),
-    })));
+    const counts = await Promise.all(projects.map((project) => buildProjectCounts(req.user._id, project.tagId._id)));
 
-    res.json({ success: true, data: { projects: projectsWithCounts } });
+    // 표지의 주소는 싣는 줄에서 만든다 (#1419)
+    res.json({
+      success: true,
+      data: { projects: (await projectShown(projects)).map((shown, index) => ({ ...shown, counts: counts[index] })) },
+    });
   } catch (error) {
-    console.error('Get favorite projects error:', error);
+    logError(`Get favorite projects error:`, error);
     res.status(500).json({ success: false, message: '즐겨찾기 프로젝트 목록 조회 실패' });
   }
 });
@@ -64,7 +82,7 @@ router.get('/by-tag/:tagId', requireAuth, async (req, res) => {
 
     res.json({ success: true, data: { projectId: project._id } });
   } catch (error) {
-    console.error('Get project by tag error:', error);
+    logError(`Get project by tag error:`, error);
     res.status(500).json({ success: false, message: '프로젝트 조회 실패' });
   }
 });
@@ -88,26 +106,23 @@ router.get('/', requireAuth, async (req, res) => {
       .sort({ createdAt: -1 });
 
     // 각 프로젝트의 콘텐츠 카운트 조회 (보는 사람의 콘텐츠만 — 결과물은 개인 소유)
+    const counts = await Promise.all(projects.map((project) => buildProjectCounts(req.user._id, project.tagId._id)));
     // access: 'owner' | 'public' | 'shared' — 화면이 구역을 나누고 편집 메뉴를 가리는 데 쓴다 (#924)
-    const projectsWithCounts = await Promise.all(projects.map(async (project) => ({
-      ...project.toObject(),
-      access: String(project.userId) === String(req.user._id) ? 'owner' : (project.isPublic ? 'public' : 'shared'),
-      counts: await buildProjectCounts(req.user._id, project.tagId._id),
-    })));
+    const accessOf = (project) => (String(project.userId) === String(req.user._id) ? 'owner' : (project.isPublic ? 'public' : 'shared'));
 
-    // 즐겨찾기 목록 가져오기
-    const user = await User.findById(req.user._id).select('favoriteProjects');
-    const favoriteIds = (user.favoriteProjects || []).map(id => id.toString());
+    // 즐겨찾기 목록 가져오기 — 별 표시에 쓴다
+    const favoriteIds = await favoriteIdsOf(req.user, 'project');
 
     res.json({
       success: true,
       data: {
-        projects: projectsWithCounts,
+        // 표지의 주소는 싣는 줄에서 만든다 (#1419)
+        projects: (await projectShown(projects)).map((shown, index) => ({ ...shown, access: accessOf(projects[index]), counts: counts[index] })),
         favoriteIds
       }
     });
   } catch (error) {
-    console.error('Get projects error:', error);
+    logError(`Get projects error:`, error);
     res.status(500).json({ success: false, message: '프로젝트 목록 조회 실패' });
   }
 });
@@ -165,9 +180,9 @@ router.post('/', requireAuth, validateBody(projectCreateSchema), async (req, res
     await project.save();
     await project.populate('tagId', 'name color');
 
-    res.status(201).json({ success: true, data: { project } });
+    res.status(201).json({ success: true, data: { project: await projectShown(project) } });
   } catch (error) {
-    console.error('Create project error:', error);
+    logError(`Create project error:`, error);
     res.status(500).json({ success: false, message: '프로젝트 생성 실패' });
   }
 });
@@ -187,21 +202,20 @@ router.get('/:id', requireAuth, async (req, res) => {
     const counts = await buildProjectCounts(req.user._id, project.tagId._id);
 
     // 즐겨찾기 여부 확인
-    const user = await User.findById(req.user._id).select('favoriteProjects');
-    const isFavorite = (user.favoriteProjects || []).some(id => id.toString() === project._id.toString());
+    const isFavorite = (await favoriteIdsOf(req.user, 'project')).includes(String(project._id));
 
     res.json({
       success: true,
       data: {
         project: {
-          ...project.toObject(),
+          ...(await projectShown(project)),
           counts,
           isFavorite
         }
       }
     });
   } catch (error) {
-    console.error('Get project error:', error);
+    logError(`Get project error:`, error);
     res.status(500).json({ success: false, message: '프로젝트 조회 실패' });
   }
 });
@@ -234,27 +248,19 @@ router.put('/:id', requireAuth, validateBody(projectUpdateSchema), async (req, r
     // 빈 배열로 되돌리면 다시 개인 전용이 된다.
     if (Array.isArray(allowedGroupIds)) project.allowedGroupIds = allowedGroupIds;
 
-    if (coverImage === null) {
-      project.coverImage = undefined;
-    } else if (coverImage && typeof coverImage === 'object') {
-      // MediaGrid에서 imageType이 모델명(GeneratedImage/UploadedImage)으로 올 수 있으므로 정규화
-      let normalizedType = coverImage.imageType;
-      if (normalizedType === 'GeneratedImage') normalizedType = 'generated';
-      else if (normalizedType === 'UploadedImage') normalizedType = 'uploaded';
-
-      project.coverImage = {
-        url: reverseSignedUrl(coverImage.url),
-        imageId: coverImage.imageId,
-        imageType: normalizedType
-      };
-    }
+    // 표지 (#1419) — 걸 수 있는 것은 요청한 사람 자신의 이미지다 (관리자도 같다). 지금 걸린 것을 그대로 다시 보낸 요청은
+    // 걸린 값을 그대로 둔다. 적는 것은 이미지의 id · 종류 · 건 사람이다
+    const cover = await pinChange({ sent: coverImage, stored: project.coverImage, user: req.user, kinds: COVER_KINDS });
+    if (cover.refused) return res.status(400).json({ success: false, message: COVER_OWN_ONLY });
+    if (cover.clear) project.coverImage = undefined;
+    if (cover.pin) project.coverImage = { ...cover.pin, setBy: req.user._id };
 
     await project.save();
     await project.populate('tagId', 'name color');
 
-    res.json({ success: true, data: { project } });
+    res.json({ success: true, data: { project: await projectShown(project) } });
   } catch (error) {
-    console.error('Update project error:', error);
+    logError(`Update project error:`, error);
     res.status(500).json({ success: false, message: '프로젝트 수정 실패' });
   }
 });
@@ -264,24 +270,24 @@ router.post('/:id/workboards/:workboardId', requireAuth, async (req, res) => {
   try {
     const project = await Project.findOne({ _id: req.params.id, ...buildProjectManageFilter(req.user) });
     if (!project) return res.status(404).json({ success: false, message: '프로젝트를 찾을 수 없습니다' });
-    const wbId = req.params.workboardId;
 
-    // 작업판 접근 검사 (#802) — 이 검사가 없어서 권한 없는 작업판을 프로젝트에 붙인 뒤
-    // 파이프라인으로 실행하는 우회가 가능했다. 첫 관문이다.
-    const wb = await Workboard.findById(wbId);
-    if (!wb) return res.status(404).json({ success: false, message: '작업판을 찾을 수 없습니다' });
-    if (!userHasWorkboardAccess(req.user, wb)) {
-      return res.status(403).json({ success: false, message: '이 작업판에 접근할 권한이 없습니다' });
+    // 새로 거는 것은 열 수 있는 판만이다 (#802 · #1431) — 접근 그룹에 들고 켜져 있는 판. 첫 관문이다:
+    // 프로젝트에 걸린 판은 파이프라인의 단계가 된다
+    const { workboard, block } = await loadWorkboard(req.user, req.params.workboardId, 'open', { fields: '_id', lean: true });
+    if (block) {
+      const { status, message } = refusalOf(block, ATTACH_REFUSALS);
+      return res.status(status).json({ success: false, message });
     }
 
+    const wbId = String(workboard._id);
     if (!project.workboardIds.some((id) => id.toString() === wbId)) {
-      project.workboardIds.push(wbId);
+      project.workboardIds.push(workboard._id);
       await project.save();
     }
     res.json({ success: true, data: { workboardIds: project.workboardIds } });
   } catch (error) {
-    console.error('Add workboard to project error:', error);
-    res.status(500).json({ success: false, message: error.message });
+    logError(`Add workboard to project error:`, error);
+    res.status(500).json({ success: false, message: internalErrorMessage(error) });
   }
 });
 
@@ -295,29 +301,28 @@ router.delete('/:id/workboards/:workboardId', requireAuth, async (req, res) => {
     await project.save();
     res.json({ success: true, data: { workboardIds: project.workboardIds } });
   } catch (error) {
-    console.error('Remove workboard from project error:', error);
-    res.status(500).json({ success: false, message: error.message });
+    logError(`Remove workboard from project error:`, error);
+    res.status(500).json({ success: false, message: internalErrorMessage(error) });
   }
 });
 
 // GET /:id/workboards - 프로젝트의 작업판 목록 (populate)
 router.get('/:id/workboards', requireAuth, async (req, res) => {
   try {
-    const project = await Project.findOne({ _id: req.params.id, ...buildProjectAccessFilter(req.user) })
-      .populate({
-        path: 'workboardIds',
-        // additionalInputFields 도 포함 — 파이프라인 빌더의 단계 추가 시 customField 정보 필요 (#400 후속)
-        select: 'name description workboardType outputFormat isActive serverId additionalInputFields',
-        populate: { path: 'serverId', select: 'name serverType' }
-      });
+    const project = await Project.findOne({ _id: req.params.id, ...buildProjectAccessFilter(req.user) }).select('workboardIds');
     if (!project) return res.status(404).json({ success: false, message: '프로젝트를 찾을 수 없습니다' });
-    // 접근 가능한 작업판만 내려보낸다 (#802).
-    // 예전 데이터에 권한 없는 작업판이 이미 붙어 있을 수 있으므로 조회 시점에도 거른다.
-    const visible = (project.workboardIds || []).filter((wb) => userHasWorkboardAccess(req.user, wb));
-    res.json({ success: true, data: { workboards: visible } });
+    // 접근 가능한 작업판만 내려보낸다 (#802) — 예전 데이터에 권한 없는 작업판이 이미 붙어 있을 수 있으므로 조회 시점에도 거른다.
+    // 이미 걸려 있는 판을 알아보는 판정이다 (#1431): 꺼진 판도 "비활성"으로 싣는다 (떼어 낼 수 있어야 한다).
+    // 판은 판정 파일이 읽는다 — 판정에 쓰는 칸을 빼고 읽는 일이 없게
+    const judged = await loadWorkboards(req.user, project.workboardIds || [], 'reference', {
+      fields: PROJECT_WORKBOARD_FIELDS,
+      serverFields: SERVER_LABEL_FIELDS,
+    });
+    const visible = judged.all.filter((entry) => !entry.block).map((entry) => entry.workboard);
+    res.json({ success: true, data: { workboards: boardCard(visible) } });
   } catch (error) {
-    console.error('Project workboards fetch error:', error);
-    res.status(500).json({ success: false, message: error.message });
+    logError(`Project workboards fetch error:`, error);
+    res.status(500).json({ success: false, message: internalErrorMessage(error) });
   }
 });
 
@@ -353,10 +358,7 @@ router.delete('/:id', requireAuth, async (req, res) => {
     if (tagId) await removeTagFromAllItems(tagId);
 
     // 즐겨찾기에서 제거
-    await User.updateMany(
-      { favoriteProjects: project._id },
-      { $pull: { favoriteProjects: project._id } }
-    );
+    await forgetFavorite('project', project._id);
 
     // 이 프로젝트의 파이프라인과 그 실행 기록. 조건은 위에서 찾은 프로젝트의 id 다 — 요청 값으로 만들지 않는다.
     // 다른 프로젝트의 파이프라인이 이 프로젝트를 결과 귀속처(targetProjectId)로 돌린 실행은 그쪽 것이라 남긴다.
@@ -371,7 +373,7 @@ router.delete('/:id', requireAuth, async (req, res) => {
     const runIds = await historyService.idsOf(PipelineRun, { projectId: project._id });
     const runs = await PipelineRun.deleteMany({ projectId: project._id, status: { $nin: ACTIVE_RUN_STATUSES } });
     await historyService.forget('PipelineRun', runIds);
-    console.log(`🗑️  프로젝트 삭제 ${project._id}: 파이프라인 ${pipelines.deletedCount ?? 0}개 · 실행 기록 ${runs.deletedCount ?? 0}건`);
+    console.log(`🗑️  프로젝트 삭제 ${val(project._id)}: 파이프라인 ${val(pipelines.deletedCount ?? 0)}개 · 실행 기록 ${val(runs.deletedCount ?? 0)}건`);
 
     // 전용 태그 삭제
     if (tagId) await Tag.findByIdAndDelete(tagId);
@@ -385,7 +387,7 @@ router.delete('/:id', requireAuth, async (req, res) => {
       data: { deletedPipelines: pipelines.deletedCount ?? 0, deletedPipelineRuns: runs.deletedCount ?? 0 },
     });
   } catch (error) {
-    console.error('Delete project error:', error);
+    logError(`Delete project error:`, error);
     res.status(500).json({ success: false, message: '프로젝트 삭제 실패' });
   }
 });
@@ -393,42 +395,23 @@ router.delete('/:id', requireAuth, async (req, res) => {
 // POST /:id/favorite - 즐겨찾기 토글
 router.post('/:id/favorite', requireAuth, async (req, res) => {
   try {
-    const project = await Project.findOne({
-      _id: req.params.id,
-      ...buildProjectAccessFilter(req.user)
-    });
-
-    if (!project) {
-      return res.status(404).json({ success: false, message: '프로젝트를 찾을 수 없습니다' });
+    // 빼기는 프로젝트를 더는 볼 수 없어도 된다. 넣는 것은 볼 수 있는 프로젝트만, 개수 제한은 지금 보이는 즐겨찾기로 센다
+    const result = await toggleFavorite(req.user, 'project', req.params.id);
+    if (result.outcome === 'no_user') return res.status(404).json({ success: false, message: '사용자를 찾을 수 없습니다' });
+    if (result.outcome === 'not_found') return res.status(404).json({ success: false, message: '프로젝트를 찾을 수 없습니다' });
+    if (result.outcome === 'full') {
+      return res.status(400).json({ success: false, message: `즐겨찾기는 최대 ${result.max}개까지 가능합니다` });
     }
-
-    const user = await User.findById(req.user._id);
-    const favoriteIndex = user.favoriteProjects.findIndex(
-      id => id.toString() === project._id.toString()
-    );
-
-    if (favoriteIndex > -1) {
-      // 이미 즐겨찾기에 있으면 제거
-      user.favoriteProjects.splice(favoriteIndex, 1);
-    } else {
-      // 최대 3개 제한
-      if (user.favoriteProjects.length >= 3) {
-        return res.status(400).json({ success: false, message: '즐겨찾기는 최대 3개까지 가능합니다' });
-      }
-      user.favoriteProjects.push(project._id);
-    }
-
-    await user.save();
 
     res.json({
       success: true,
       data: {
-        isFavorite: favoriteIndex === -1,
-        favoriteCount: user.favoriteProjects.length
+        isFavorite: result.outcome === 'added',
+        favoriteCount: result.favoriteCount
       }
     });
   } catch (error) {
-    console.error('Toggle favorite error:', error);
+    logError(`Toggle favorite error:`, error);
     res.status(500).json({ success: false, message: '즐겨찾기 토글 실패' });
   }
 });
@@ -481,7 +464,7 @@ router.get('/:id/images', requireAuth, async (req, res) => {
       }
     });
   } catch (error) {
-    console.error('Get project images error:', error);
+    logError(`Get project images error:`, error);
     res.status(500).json({ success: false, message: '프로젝트 이미지 조회 실패' });
   }
 });
@@ -514,7 +497,7 @@ router.get('/:id/prompt-data', requireAuth, async (req, res) => {
     res.json({
       success: true,
       data: {
-        promptDataList,
+        promptDataList: await promptDataShown(req.user._id, promptDataList),
         pagination: {
           page: parseInt(page),
           limit: parseInt(limit),
@@ -523,7 +506,7 @@ router.get('/:id/prompt-data', requireAuth, async (req, res) => {
       }
     });
   } catch (error) {
-    console.error('Get project prompt data error:', error);
+    logError(`Get project prompt data error:`, error);
     res.status(500).json({ success: false, message: '프로젝트 프롬프트 데이터 조회 실패' });
   }
 });
@@ -549,12 +532,8 @@ router.get('/:id/jobs', requireAuth, async (req, res) => {
     if (status) filter.status = status;
 
     const [jobs, total] = await Promise.all([
-      ImageGenerationJob.find(filter)
-        .populate('workboardId', 'name')
-        .populate('resultImages')
-        .populate('resultVideos')
-        .populate('resultAudios')
-        .populate('inputData.tags', 'name color isProjectTag')
+      // 작업 목록(/jobs/my)과 같은 칸으로 읽는다 — 워크플로 칸 둘은 목록에 싣지 않고, 화면은 작업 한 건을 다시 읽는다
+      withJobListFields(ImageGenerationJob.find(filter))
         .sort({ createdAt: -1 })
         .skip((parseInt(page) - 1) * parseInt(limit))
         .limit(parseInt(limit)),
@@ -564,7 +543,8 @@ router.get('/:id/jobs', requireAuth, async (req, res) => {
     res.json({
       success: true,
       data: {
-        jobs,
+        // 작업에 적힌 판은 요청한 사람의 판정으로 붙인다 (#1437)
+        jobs: await attachBoards(req.user, jobs, 'label', ['workboardId']),
         pagination: {
           page: parseInt(page),
           limit: parseInt(limit),
@@ -574,7 +554,7 @@ router.get('/:id/jobs', requireAuth, async (req, res) => {
       }
     });
   } catch (error) {
-    console.error('Get project jobs error:', error);
+    logError(`Get project jobs error:`, error);
     res.status(500).json({ success: false, message: '프로젝트 작업 히스토리 조회 실패' });
   }
 });
@@ -603,14 +583,14 @@ router.get('/:id/conversations', requireAuth, async (req, res) => {
         .sort({ createdAt: -1 })
         .skip(skip)
         .limit(parseInt(limit))
-        .populate('workboardId', 'name workboardType outputFormat')
         .lean(),
       ConversationJob.countDocuments(filter),
     ]);
     res.json({
       success: true,
       data: {
-        conversations: items,
+        // 대화에 적힌 판은 요청한 사람의 판정으로 붙인다 (#1437)
+        conversations: await attachBoards(req.user, items, 'label', ['workboardId']),
         pagination: {
           current: parseInt(page),
           pages: Math.ceil(total / parseInt(limit)),
@@ -619,8 +599,8 @@ router.get('/:id/conversations', requireAuth, async (req, res) => {
       },
     });
   } catch (error) {
-    console.error('Get project conversations error:', error);
-    res.status(500).json({ success: false, message: error.message });
+    logError(`Get project conversations error:`, error);
+    res.status(500).json({ success: false, message: internalErrorMessage(error) });
   }
 });
 
@@ -728,7 +708,7 @@ router.get('/:id/export', requireAdmin, async (req, res) => {
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
     res.json(exportData);
   } catch (error) {
-    console.error('Project export error:', error);
+    logError(`Project export error:`, error);
     res.status(500).json({ success: false, message: '프로젝트 내보내기에 실패했습니다.' });
   }
 });
@@ -873,7 +853,8 @@ router.post('/import', requireAdmin, async (req, res) => {
         userId: req.user._id,
         title: doc.title || '',
         content: doc.content || '',
-        tags: docTagIds,
+        // 가져오는 사람의 태그다 (방금 만든 프로젝트 태그 + 이름으로 찾았거나 만든 분류 태그). 다른 자리와 같은 곳을 지난다 (#1428)
+        tags: await usableTagIds(req.user, docTagIds, 'project import document'),
       });
       created.docs.push(newDoc);
     }
@@ -885,7 +866,8 @@ router.post('/import', requireAdmin, async (req, res) => {
         .map((st) => ({
           workboardId: created.workboards[st.workboardIndex]._id,
           autoInject: st.autoInject !== false,
-          inputs: st.inputs || {},
+          // 입력에 든 서명 주소는 저장 경로로 되돌려 적는다 (#1419) — 파이프라인을 저장하는 길과 같다
+          inputs: reverseUploadUrls(st.inputs || {}),
           contextDocIds: (st.contextDocIndexes || [])
             .map((di) => created.docs[di]?._id)
             .filter(Boolean),
@@ -927,7 +909,7 @@ router.post('/import', requireAdmin, async (req, res) => {
       },
     });
   } catch (error) {
-    console.error('Project import error:', error);
+    logError(`Project import error:`, error);
     // best-effort 롤백 — 생성 순서 역순
     try {
       const Pipeline2 = require('../models/Pipeline');
@@ -939,7 +921,7 @@ router.post('/import', requireAdmin, async (req, res) => {
       if (created.project) await Project.deleteOne({ _id: created.project._id });
       if (created.tag) await Tag.deleteOne({ _id: created.tag._id });
     } catch (rollbackErr) {
-      console.error('Project import rollback error:', rollbackErr);
+      logError(`Project import rollback error:`, rollbackErr);
     }
     res.status(400).json({ success: false, message: error.message || '프로젝트 가져오기에 실패했습니다.' });
   }

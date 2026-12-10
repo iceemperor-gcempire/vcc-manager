@@ -6,26 +6,44 @@
  *
  * 저장 형식(자기서술적): `enc:v1:<ivHex>:<authTagHex>:<ciphertextHex>`
  * - isEncrypted() 로 평문/암호문 구분 → 멱등 암호화 + 점진 마이그레이션 안전.
- * - 키 미설정 시 평문 그대로 둠(기존 동작 유지, 앱이 깨지지 않음) — 경고만 출력.
+ * - 키가 없으면 암호화하지 않은 값을 돌려주지 않고 던진다 (#1409). 서버는 켤 때 키가 있는지 먼저 본다 (config/startupSecrets).
  *
  * 키: CONFIG_ENCRYPTION_KEY 우선, 없으면 BACKUP_ENCRYPTION_KEY 재사용 (64자리 hex = 32바이트).
  */
 const crypto = require('crypto');
+const { errorMessage } = require('./logError');
 
 const ALGORITHM = 'aes-256-gcm';
 const PREFIX = 'enc:v1:';
 
+const KEY_SHAPE = /^[a-fA-F0-9]{64}$/;
+
+/** 암호화 키의 문제 — 'missing'(없다) · 'malformed'(64자리 hex 가 아니다). 문제가 없으면 null */
+function encryptionKeyProblem(env = process.env) {
+  const hex = env.CONFIG_ENCRYPTION_KEY || env.BACKUP_ENCRYPTION_KEY;
+  if (!hex) return 'missing';
+  return KEY_SHAPE.test(hex) ? null : 'malformed';
+}
+
 function getKey() {
-  const hex = process.env.CONFIG_ENCRYPTION_KEY || process.env.BACKUP_ENCRYPTION_KEY;
-  if (!hex || !/^[a-fA-F0-9]{64}$/.test(hex)) return null;
-  return Buffer.from(hex, 'hex'); // 32 bytes
+  if (encryptionKeyProblem()) return null;
+  return Buffer.from(process.env.CONFIG_ENCRYPTION_KEY || process.env.BACKUP_ENCRYPTION_KEY, 'hex'); // 32 bytes
 }
 
 let warned = false;
 function warnNoKey() {
   if (!warned) {
-    console.warn('[secretCrypto] CONFIG_ENCRYPTION_KEY/BACKUP_ENCRYPTION_KEY 미설정 — provider 키가 평문으로 저장/조회됩니다.');
+    console.warn('[secretCrypto] CONFIG_ENCRYPTION_KEY/BACKUP_ENCRYPTION_KEY 미설정 — 암호화된 provider 키를 읽을 수 없습니다.');
     warned = true;
+  }
+}
+
+/** 암호화 키가 없어 값을 암호화하지 못했다 (#1409) — 암호화하지 않은 값을 저장하지 않는다 */
+class EncryptionKeyMissingError extends Error {
+  constructor() {
+    super('암호화 키가 설정되지 않아 값을 저장할 수 없습니다 (BACKUP_ENCRYPTION_KEY 또는 CONFIG_ENCRYPTION_KEY)');
+    this.name = 'EncryptionKeyMissingError';
+    this.code = 'ENCRYPTION_KEY_MISSING';
   }
 }
 
@@ -34,13 +52,13 @@ function isEncrypted(value) {
 }
 
 /**
- * 평문 → 암호문 문자열. 이미 암호문이거나 빈 값이면 그대로(멱등). 키 없으면 평문 유지.
+ * 평문 → 암호문 문자열. 이미 암호문이거나 빈 값이면 그대로(멱등). 키가 없으면 던진다 — 평문을 돌려주지 않는다 (#1409).
  */
 function encryptSecret(plain) {
   if (plain == null || plain === '') return plain;
   if (isEncrypted(plain)) return plain;
   const key = getKey();
-  if (!key) { warnNoKey(); return plain; }
+  if (!key) throw new EncryptionKeyMissingError();
 
   const iv = crypto.randomBytes(12);
   const cipher = crypto.createCipheriv(ALGORITHM, key, iv);
@@ -69,9 +87,9 @@ function decryptSecret(value) {
     pt += decipher.final('utf8');
     return pt;
   } catch (error) {
-    console.error('[secretCrypto] 복호화 실패:', error.message);
+    console.error(`[secretCrypto] 복호화 실패: ${errorMessage(error)}`);
     return null;
   }
 }
 
-module.exports = { encryptSecret, decryptSecret, isEncrypted };
+module.exports = { encryptSecret, decryptSecret, isEncrypted, encryptionKeyProblem, EncryptionKeyMissingError };

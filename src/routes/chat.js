@@ -8,6 +8,7 @@ const UploadedImage = require('../models/UploadedImage');
 const GeneratedImage = require('../models/GeneratedImage');
 const { MAX_IMAGES } = require('../utils/visionImages');
 const { isChatConversation, idleTurnFilter } = require('../utils/conversationView');
+const { logError, val } = require('../utils/logError');
 const {
   runChatTurn, buildSystemPrompt, defaultModelOf, titleFrom,
   isChatCapableWorkboard, isTurnInProgress,
@@ -55,7 +56,7 @@ router.get('/workboards', requireAuth, async (req, res) => {
     // 채팅에는 판의 입력 화면이 없어 모델을 고를 곳이 없다 — 기본 모델이 없는 판은 대화 상대가 못 된다
     const capable = all.filter(isChatCapableWorkboard);
     const usable = capable.filter((wb) => defaultModelOf(wb));
-    console.log(`[chat] workboards accessibleText=${all.length} chatCapable=${capable.length} withDefaultModel=${usable.length}`);
+    console.log(`[chat] workboards accessibleText=${val(all.length)} chatCapable=${val(capable.length)} withDefaultModel=${val(usable.length)}`);
     res.json({
       success: true,
       data: {
@@ -73,7 +74,7 @@ router.get('/workboards', requireAuth, async (req, res) => {
       },
     });
   } catch (error) {
-    console.error('Chat workboards error:', error);
+    logError(`Chat workboards error:`, error);
     res.status(500).json({ message: error.message });
   }
 });
@@ -98,7 +99,7 @@ router.get('/sessions', requireAuth, async (req, res) => {
     const sessions = items.map((s) => ({ ...s, turnInProgress: isTurnInProgress(s) }));
     res.json({ success: true, data: { sessions, pagination: { current: page, pages: Math.ceil(total / limit), total } } });
   } catch (error) {
-    console.error('Chat sessions error:', error);
+    logError(`Chat sessions error:`, error);
     res.status(500).json({ message: error.message });
   }
 });
@@ -118,7 +119,7 @@ router.get('/sessions/:id', requireAuth, async (req, res) => {
       .populate('resultAudios');
     res.json({ success: true, data: { session: conversation, jobs, turnInProgress: isTurnInProgress(conversation) } });
   } catch (error) {
-    console.error('Chat session get error:', error);
+    logError(`Chat session get error:`, error);
     res.status(500).json({ message: error.message });
   }
 });
@@ -136,7 +137,7 @@ router.patch('/sessions/:id', requireAuth, async (req, res) => {
     await historyService.refresh('ConversationJob', conversation._id);
     res.json({ success: true, data: { _id: conversation._id, title } });
   } catch (error) {
-    console.error('Chat session rename error:', error);
+    logError(`Chat session rename error:`, error);
     res.status(500).json({ message: error.message });
   }
 });
@@ -147,10 +148,10 @@ router.delete('/sessions/:id', requireAuth, async (req, res) => {
     // 내 채팅 대화만 — 규칙은 services/historyDeletion 에 있다 (대화 삭제 · 히스토리 일괄 삭제와 같다)
     const out = await deleteConversationById(req.params.id, req.user, { ownerOnly: true, chatOnly: true });
     if (!out.ok) return res.status(out.status).json({ message: out.reason });
-    console.log(`[chat] session deleted conversation=${req.params.id} unlinkedJobs=${out.unlinkedJobs || 0}`);
+    console.log(`[chat] session deleted conversation=${val(req.params.id)} unlinkedJobs=${val(out.unlinkedJobs || 0)}`);
     res.json({ success: true });
   } catch (error) {
-    console.error('Chat session delete error:', error);
+    logError(`Chat session delete error:`, error);
     res.status(500).json({ message: error.message });
   }
 });
@@ -172,7 +173,7 @@ const isUnansweredDeadTurn = (conversation, requestId) => {
 // 이미 받은 전송 요청 (#1297) — 메시지를 다시 붙이지도, 턴을 다시 돌리지도 않는다. 화면이 평소처럼 읽도록 SSE 로
 // 어느 대화인지만 알려 주고 닫는다. 화면은 그 대화의 저장본(응답 중이면 turnInProgress)을 읽어 이어 본다
 function answerDuplicate(res, conversation, requestId) {
-  console.log(`[chat] duplicate request conversation=${conversation._id} requestId=${requestId}`);
+  console.log(`[chat] duplicate request conversation=${val(conversation._id)} requestId=${val(requestId)}`);
   res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-cache, no-transform', 'X-Accel-Buffering': 'no' });
   res.write(`event: session\ndata: ${JSON.stringify({ sessionId: String(conversation._id), title: conversation.title || '' })}\n\n`);
   res.write(`event: duplicate\ndata: ${JSON.stringify({ sessionId: String(conversation._id) })}\n\n`);
@@ -239,7 +240,7 @@ router.post('/messages', requireAuth, async (req, res) => {
     if (imageIds.length > 0 && !resume) {
       attachments = await findMyImages(imageIds, req.user._id);
       if (attachments.length !== imageIds.length) {
-        console.log(`[chat] attachments rejected asked=${imageIds.length} mine=${attachments.length}`);
+        console.log(`[chat] attachments rejected asked=${val(imageIds.length)} mine=${val(attachments.length)}`);
         return res.status(400).json({ message: '붙인 이미지 중 쓸 수 없는 것이 있습니다 — 내가 올리거나 만든 이미지만 붙일 수 있습니다.' });
       }
     }
@@ -255,7 +256,7 @@ router.post('/messages', requireAuth, async (req, res) => {
         { new: true },
       );
       if (!conversation) return answerDuplicate(res, dead, requestId);
-      console.log(`[chat] resuming dead turn conversation=${conversation._id} requestId=${requestId}`);
+      console.log(`[chat] resuming dead turn conversation=${val(conversation._id)} requestId=${val(requestId)}`);
     } else if (conversation) {
       // 턴을 잡는 것과 메시지를 붙이는 것을 한 번의 갱신으로 한다 — 위의 isTurnInProgress 검사만으로는 동시에 온
       // 두 요청이 모두 통과한다 (실호출에서 확인). 조건에 맞는 요청 하나만 문서를 받는다.
@@ -331,7 +332,7 @@ router.post('/messages', requireAuth, async (req, res) => {
     finished = true;
     res.end();
   } catch (error) {
-    console.error('Chat message error:', error);
+    logError(`Chat message error:`, error);
     if (heartbeat) clearInterval(heartbeat);
     if (res.headersSent) {
       try { res.write(`event: error\ndata: ${JSON.stringify({ message: error.message })}\n\n`); } catch (_) {}

@@ -2,7 +2,7 @@ import { describe, test, expect } from 'vitest';
 import {
   runStatusMeta, runProgress, retryStartIndex, blockedSummary, stepGroupGaps,
   toEditorState, buildSequencePayload, newEditorStep, moveItem, isRunInProgress,
-  setFieldMode, initialRunValues, applyRunPrefill, missingRequiredInputs, buildRunInputs, describeRunInput,
+  setFieldMode, initialRunValues, applyRunPrefill, missingRequiredInputs, buildRunInputs, describeRunInput, stepContinuations,
 } from './sequenceRuns';
 
 describe('실행 상태 표시', () => {
@@ -36,10 +36,19 @@ describe('retryStartIndex', () => {
 });
 
 describe('blockedSummary', () => {
-  test('막힌 단계를 번호와 사유로', () => {
-    expect(blockedSummary({ steps: [{ blocked: null }, { blocked: 'no_access' }] })).toBe('2단계 작업판 접근 권한 없음');
+  test('막힌 단계를 번호와 사유로 — 사유의 말은 서버가 실어 보낸 것을 그대로 쓴다', () => {
+    const steps = [
+      { blocked: null, blockedText: null },
+      { blocked: 'no_access', blockedText: '작업판 접근 권한 없음' },
+      { blocked: 'server_inactive', blockedText: '작업판의 서버가 비활성' },
+    ];
+    expect(blockedSummary({ steps })).toBe('2단계 작업판 접근 권한 없음, 3단계 작업판의 서버가 비활성');
     expect(blockedSummary({ steps: [] })).toBe('단계가 없습니다');
     expect(blockedSummary({ steps: [{ blocked: null }] })).toBe('');
+  });
+
+  test('말이 없는 응답이면 이유 값을 그대로 보여 준다 (빈칸으로 두지 않는다)', () => {
+    expect(blockedSummary({ steps: [{ blocked: 'inactive' }] })).toBe('1단계 inactive');
   });
 });
 
@@ -174,5 +183,42 @@ describe('moveItem', () => {
     expect(moveItem(list, 2, 1)).toEqual(['a', 'c', 'b']);
     expect(moveItem(list, 0, -1)).toBe(list);
     expect(list).toEqual(['a', 'b', 'c']);
+  });
+});
+
+// 실행 상세에서 단계의 결과로 이어 가기 (#1437) — 이어 갈 판은 단계에 붙어 온 판으로 읽는다.
+// 단계에 딸려 온 작업 · 대화에는 판의 식별자만 적혀 있다 (지금 접근할 수 있는지를 알려 주지 않는다)
+describe('stepContinuations — 실행 상세의 계속하기 · 대화 이어가기', () => {
+  const BOARD = 'a'.repeat(24);
+  const shown = { _id: BOARD, name: '그림 판', workboardType: 'image', outputFormat: 'image' };
+  const withheld = { _id: BOARD };
+  const job = { _id: 'j1', workboardId: BOARD, inputData: { prompt: 'p' }, resultImages: [] };
+  const conversation = { _id: 'c1', workboardId: BOARD, model: 'gpt-x' };
+
+  test('계속하기에 넘기는 작업은 판 자리에 단계의 판을 싣는다 — 표시 · 식별자만 · 지워진 판 그대로', () => {
+    for (const board of [shown, withheld, null]) {
+      const out = stepContinuations({ workboardId: board, imageGenerationJobId: job });
+      expect(out.job).toBe(job);
+      expect(out.continueJob).toEqual({ ...job, workboardId: board });
+      // 받은 작업은 고치지 않는다
+      expect(job.workboardId).toBe(BOARD);
+    }
+  });
+
+  test('대화 이어가기는 표시가 실린 판의 대화만이다 — 주소의 판은 단계에 붙어 온 판이다', () => {
+    expect(stepContinuations({ workboardId: shown, conversationJobId: conversation }).conversationPath)
+      .toBe(`/prompt-generate/${BOARD}?conversationId=c1`);
+    // 지금 접근할 수 없는 판 · 지워진 판 · 붙어 오지 않은 값(식별자만 적힌 글)
+    for (const board of [withheld, null, undefined, BOARD, {}]) {
+      const out = stepContinuations({ workboardId: board, conversationJobId: conversation });
+      expect(out.conversation).toBe(conversation);
+      expect(out.conversationPath).toBeNull();
+    }
+  });
+
+  test('딸려 온 작업 · 대화가 없으면(식별자만 · 없음) 이어 갈 것도 없다', () => {
+    for (const step of [{ workboardId: shown }, { workboardId: shown, imageGenerationJobId: 'j1', conversationJobId: 'c1' }, { workboardId: shown, imageGenerationJobId: null, conversationJobId: null }, {}, null, undefined]) {
+      expect(stepContinuations(step)).toEqual({ job: null, conversation: null, continueJob: null, conversationPath: null });
+    }
   });
 });

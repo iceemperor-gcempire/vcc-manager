@@ -45,6 +45,19 @@ describe('깨진 본문', () => {
     expect(logged.join('\n')).toContain(`POST ${path}`);
   });
 
+  test('주소의 경로 · 쿼리에 든 토큰도 로그에 남지 않는다 — 접근 로그와 같은 표기를 쓴다', async () => {
+    const app = express();
+    app.use(express.json());
+    app.post('/api/auth/verify-reset-token/:token', (req, res) => res.json({ ok: true }));
+    app.use(errorHandler);
+    const res = await request(app).post(`/api/auth/verify-reset-token/${TOKEN}?sig=${TOKEN}`).set('Content-Type', 'application/json').send('{"a":');
+    expect(res.status).toBe(400);
+    const all = logged.join('\n');
+    expect(all).toContain('요청 본문을 읽지 못했다');
+    expect(all).toContain('POST /api/auth/verify-reset-token/');
+    expect(all).not.toContain(TOKEN);
+  });
+
   // 폼(urlencoded) 본문 — JSON 과 다른 종류의 오류가 난다 (항목 수 · 깊이). 원문이 오류에 실려 오는 것은 같다
   const form = [
     ['항목이 너무 많은 폼', `token=${TOKEN}&password=${encodeURIComponent(PASSWORD)}&` + Array.from({ length: 1100 }, (_, i) => `f${i}=1`).join('&'), 413],

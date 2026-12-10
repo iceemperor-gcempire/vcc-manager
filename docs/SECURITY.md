@@ -109,7 +109,7 @@ command: redis-server --appendonly yes --requirepass ${REDIS_PASSWORD} --protect
 
 GOOGLE_CLIENT_ID=production_only_client_id
 GOOGLE_CLIENT_SECRET=production_only_client_secret
-GOOGLE_CALLBACK_URL=https://yourdomain.com/auth/google/callback
+GOOGLE_CALLBACK_URL=https://yourdomain.com/api/auth/google/callback
 ```
 
 ## 3. 데이터 보안

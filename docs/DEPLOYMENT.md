@@ -24,7 +24,8 @@ cp .env.example .env
 # (선택) .env 진단 — 누락 변수 / 빈 시크릿 점검. 구버전 .env 업그레이드에 유용
 npm run env:doctor
 #   누락 키 자동 추가(기존 값 보존, .env.bak 백업): node scripts/env-doctor.js --fix
-#   빈 시크릿 자동 생성:                              node scripts/env-doctor.js --fix --generate-secrets
+#   서버가 요구하는 값 만들기 (JWT_SECRET · BACKUP_ENCRYPTION_KEY 가 비어 있거나 예시 값 그대로면 새로 만든다):
+#                                                    node scripts/env-doctor.js --fix --generate-secrets
 #   프로덕션 .env.production 점검:                     node scripts/env-doctor.js --prod
 
 # 2. 컨테이너 실행
@@ -128,7 +129,7 @@ MONGODB_URI=mongodb://localhost:27017/vcc-manager
 # Google OAuth
 GOOGLE_CLIENT_ID=your_google_client_id
 GOOGLE_CLIENT_SECRET=your_google_client_secret
-GOOGLE_CALLBACK_URL=http://localhost:3136/auth/google/callback
+GOOGLE_CALLBACK_URL=http://localhost:3136/api/auth/google/callback
 
 # JWT
 JWT_SECRET=your_jwt_secret_key
@@ -167,7 +168,7 @@ REDIS_PASSWORD=secure_redis_password_here
 # Google OAuth (프로덕션)
 GOOGLE_CLIENT_ID=production_google_client_id
 GOOGLE_CLIENT_SECRET=production_google_client_secret
-GOOGLE_CALLBACK_URL=https://yourdomain.com/auth/google/callback
+GOOGLE_CALLBACK_URL=https://yourdomain.com/api/auth/google/callback
 
 # 보안 키 (32자 이상)
 JWT_SECRET=production_jwt_secret_min_32_chars

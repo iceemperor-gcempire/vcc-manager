@@ -1,6 +1,10 @@
 const express = require('express');
-const { requireAuth, userHasWorkboardAccess, userHasProjectAccess } = require('../middleware/auth');
-const { loadContextDocs, loadSystemPromptDoc, resolveProjectTag } = require('../services/containerDocAccess');
+const { internalErrorMessage } = require('../utils/internalError');
+const { requireAuth, userHasProjectAccess } = require('../middleware/auth');
+const { loadWorkboard, loadWorkboardForOwner, refusalOf } = require('../services/workboardUse');
+const { attachBoards } = require('../services/attachedBoards');
+const { loadRequesterContextDocs, loadRequesterSystemPromptDoc } = require('../services/containerDocAccess');
+const { usableTagIds } = require('../services/tagAccess');
 const { loadTargetWorkboardInstructions } = require('../services/targetWorkboardInstructions');
 const { addImageGenerationJob, getQueueStats, cancelQueueJob, abortActiveJob } = require('../services/queueService');
 const openAIChatService = require('../services/openAIChatService');
@@ -11,7 +15,6 @@ const ConversationJob = require('../models/ConversationJob');
 const { isChatConversation } = require('../utils/conversationView');
 const GeneratedImage = require('../models/GeneratedImage');
 const GeneratedVideo = require('../models/GeneratedVideo');
-const Workboard = require('../models/Workboard');
 const { escapeRegex } = require('../utils/escapeRegex');
 const Server = require('../models/Server');
 const { getFieldValueByRole } = require('../utils/customFieldHelpers');
@@ -21,7 +24,7 @@ const Project = require('../models/Project');
 const Tag = require('../models/Tag');
 const UploadedText = require('../models/UploadedText');
 const { loadVisionImages } = require('../utils/visionImages');
-const { decryptSecret } = require('../utils/secretCrypto');
+const { serverApiKey } = require('../utils/serverSecrets');
 const { findSilentVideoViolation } = require('../services/videoAudioGuard');
 const { findOrientationViolation } = require('../services/imageOrientationGuard');
 const { findModelFolderViolation } = require('../services/modelFolderGuard');
@@ -33,7 +36,9 @@ const { deleteJobById } = require('../services/historyDeletion');
 const { readBodyFlag, readQueryFlag, misplacedFlag } = require('../utils/booleanFlag');
 const { excludeSequenceStepJobs } = require('../utils/historyFilters');
 const { submitGenerationRequest, GenerationRequestError } = require('../services/generationRequest');
-const { findUnusableAttachments, describeUnusableAttachments } = require('../services/attachmentOwnership');
+const {
+  findUnusableAttachments, describeUnusableAttachments, attachmentIdOf, carriesRetiredReferenceInput, RETIRED_REFERENCE_INPUT_GUIDE,
+} = require('../services/attachmentOwnership');
 
 // 세계관 (사전 컨텍스트) + 작업 지침 → 단일 system 메시지로 합성 (#396).
 // system prompt = LLM 의 역할 / 작업 방침 (작업판 admin 정의)
@@ -48,6 +53,7 @@ const { withJobListFields } = require('../services/historyItems');
 // 프로젝트의 세계관 UploadedText 들 로드 (#396 → #400 일반화).
 // 더 이상 flag (isWorldviewTag) 가 아닌 name 으로 세계관 태그를 조회 — 일반화된 태그 시스템.
 const { BUILTIN_TAG_NAMES } = require('../constants/builtinTags');
+const { logError, logFields, logKeys, val } = require('../utils/logError');
 // 세계관 문서는 **프로젝트 소유자**의 문서다 (#923) — 공유 프로젝트의 독자가 실행해도
 // 소유자의 세계관이 주입된다. 접근은 프로젝트가 판정한다 (userHasProjectAccess).
 async function getProjectWorldview(viewer, project) {
@@ -60,15 +66,26 @@ async function getProjectWorldview(viewer, project) {
     userId: ownerId,
     tags: { $all: [project.tagId, worldviewTag._id] },
   }).sort({ createdAt: 1 }).lean();
-  console.log(`[containerDocAccess] worldview(project ${project._id}): found=${texts.length}`);
+  console.log(`[containerDocAccess] worldview(project ${val(project._id)}): found=${val(texts.length)}`);
   return texts;
 }
 const router = express.Router();
 
+// 글 판을 실행할 수 없을 때의 답 — 이 길이 예전부터 쓰던 문구다. 나머지는 판정 파일의 기본값을 쓴다
+const PROMPT_RUN_REFUSALS = {
+  missing: { message: 'Workboard not found' },
+  server_missing: { message: 'Server is not available' },
+  server_inactive: { message: 'Server is not available' },
+};
+
+// 재시도가 판정에 막혔을 때의 답 (#1452). 판정의 주체는 누르는 사람이 아니라 작업 주인이라, 접근이 없을 때의 문구만 따로 둔다 —
+// 관리자가 남의 작업을 눌렀을 때 "내 권한"으로 읽히지 않게. 나머지는 판정 파일의 기본값을 쓴다
+const RETRY_REFUSALS = { no_access: { message: '작업 주인이 지금 이 작업판을 쓸 수 없어 다시 시도할 수 없습니다.' } };
+
 router.post('/generate', requireAuth, async (req, res) => {
   try {
     console.log('🎯 Image generation request received');
-    console.log('📋 Request body:', JSON.stringify(req.body, null, 2));
+    console.log(`📋 Request body keys: ${logKeys(req.body)}`);
 
     // 검증과 작업 등록은 서비스에 있다 (#1269) — 채팅 도구도 같은 함수를 쓴다
     const job = await submitGenerationRequest({ user: req.user, body: req.body });
@@ -109,7 +126,8 @@ router.get('/my', requireAuth, async (req, res) => {
     const total = await ImageGenerationJob.countDocuments(filter);
     
     res.json({
-      jobs,
+      // 작업에 적힌 판은 요청한 사람의 판정으로 붙인다 (#1437) — 내 작업이어도 지금 접근할 수 없는 판은 식별자만 실린다
+      jobs: await attachBoards(req.user, jobs, 'label', ['workboardId']),
       pagination: {
         current: parseInt(page),
         pages: Math.ceil(total / limit),
@@ -117,18 +135,19 @@ router.get('/my', requireAuth, async (req, res) => {
       }
     });
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    res.status(500).json({ message: internalErrorMessage(error) });
   }
 });
 
 router.get('/:id', requireAuth, async (req, res) => {
   try {
     const job = await ImageGenerationJob.findById(req.params.id)
-      .populate('workboardId', 'name')
       .populate('resultImages')
       .populate('resultVideos')
-      .populate('resultAudios')
-      .populate('inputData.referenceImages.imageId');
+      .populate('resultAudios');
+    // 입력에 적힌 첨부 id(참조 이미지 등)로 미디어 문서를 붙여 주지 않는다 (#1422) — 입력의 id 는 요청이 적어 보낸 값이고,
+    // 그 미디어를 이 사람이 볼 수 있는지는 여기서 따지지 않는다. 결과물(result*)은 서버가 적은 것이라 붙인다.
+    // 작업판은 조회에서 붙이지 않고, 싣는 줄에서 요청한 사람의 판정으로 붙인다 (#1437)
     
     if (!job) {
       return res.status(404).json({ message: 'Job not found' });
@@ -138,9 +157,9 @@ router.get('/:id', requireAuth, async (req, res) => {
       return res.status(403).json({ message: 'Access denied' });
     }
     
-    res.json({ job });
+    res.json({ job: await attachBoards(req.user, job, 'label', ['workboardId']) });
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    res.status(500).json({ message: internalErrorMessage(error) });
   }
 });
 
@@ -172,8 +191,8 @@ router.delete('/:id', requireAuth, async (req, res) => {
 
     res.json({ message, deletedImagesCount, deletedVideosCount, deletedAudiosCount });
   } catch (error) {
-    console.error('Job deletion error:', error);
-    res.status(500).json({ message: error.message });
+    logError(`Job deletion error:`, error);
+    res.status(500).json({ message: internalErrorMessage(error) });
   }
 });
 
@@ -216,11 +235,11 @@ router.post('/bulk-delete', requireAuth, async (req, res) => {
       totals.deletedAudiosCount += counts.deletedAudiosCount;
     }
 
-    console.log(`🗑️  bulk-delete (#902): 요청 ${ids.length} → 삭제 ${totals.deleted} · 건너뜀 ${totals.skipped}` + (deleteContent ? ` · 콘텐츠 ${totals.deletedImagesCount}/${totals.deletedVideosCount}/${totals.deletedAudiosCount}` : ' · 콘텐츠 보존'));
+    console.log(`🗑️  bulk-delete (#902): 요청 ${val(ids.length)} → 삭제 ${val(totals.deleted)} · 건너뜀 ${val(totals.skipped)} · 콘텐츠 ${val(deleteContent ? `${totals.deletedImagesCount}/${totals.deletedVideosCount}/${totals.deletedAudiosCount}` : '보존')}`);
     res.json({ message: `${totals.deleted}개 삭제${totals.skipped ? `, ${totals.skipped}개 건너뜀` : ''}`, ...totals, results });
   } catch (error) {
-    console.error('Bulk job deletion error:', error);
-    res.status(500).json({ message: error.message });
+    logError(`Bulk job deletion error:`, error);
+    res.status(500).json({ message: internalErrorMessage(error) });
   }
 });
 
@@ -244,49 +263,69 @@ router.post('/:id/retry', requireAuth, async (req, res) => {
       return res.status(400).json({ message: 'Maximum retry attempts reached' });
     }
 
-    // 무음 영상 + "소리도 참조" 조합의 재시도는 반드시 같은 이유로 죽는다 — 여기서 사유를 알린다 (#859)
-    const retryWb = await Workboard.findById(job.workboardId).lean();
-    if (retryWb) {
-      // 첨부 참조는 작업 주인 기준 (#959) — 저장된 입력이 재시도로 검증을 비켜가지 않게
-      const unusable = await findUnusableAttachments({
-        workboard: retryWb, inputData: job.inputData || {}, ownerIds: [job.userId], label: 'retry',
-      });
-      if (unusable.length > 0) {
-        return res.status(400).json({ message: describeUnusableAttachments(unusable) });
-      }
-      const silentViolation = await findSilentVideoViolation(retryWb, job.inputData || {});
-      if (silentViolation) {
-        return res.status(400).json({ message: silentViolation });
-      }
-      const orientationViolation = await findOrientationViolation(retryWb, job.inputData || {});
-      if (orientationViolation) {
-        return res.status(400).json({ message: orientationViolation });
-      }
-      // 판의 폴더 제한이 나중에 생겼으면 예전 작업의 모델이 밖일 수 있다 (#1086)
-      const folderViolation = findModelFolderViolation(retryWb, job.inputData || {});
-      if (folderViolation) {
-        return res.status(400).json({ message: folderViolation });
-      }
-      const loraViolation = await findLoraFolderViolation(retryWb, (job.inputData || {}).prompt)
-        || findLoraFieldViolation(retryWb, job.inputData || {});
-      if (loraViolation) {
-        return res.status(400).json({ message: loraViolation });
-      }
-      // 판의 선택지가 나중에 줄었으면 예전 작업의 값이 밖일 수 있다 (#1163)
-      const valueViolation = findFieldValueViolation(retryWb, job.inputData || {});
-      if (valueViolation) {
-        return res.status(400).json({ message: valueViolation });
-      }
+    // 없어진 입력 (#1422, v5) 에 값이 적힌 옛 작업은 다시 돌리지 않는다 — 그 값을 모델에 보내던 자리가 없어져, 돌리면 이미지가 빠진
+    // 다른 결과가 나온다. 재시도 횟수를 올리기 전에 본다 (받지 않은 재시도가 횟수를 쓰지 않게)
+    if (carriesRetiredReferenceInput(job.inputData)) {
+      return res.status(400).json({ message: RETIRED_REFERENCE_INPUT_GUIDE });
     }
 
-    await job.incrementRetry();
-    
+    // 작업 주인이 지금 이 판을 실행할 수 있는가 (#1452) — 생성 요청과 같은 판정이다 (있는가 · 접근 그룹 · 판의 활성 · 서버의 활성).
+    // 주체는 누가 누르든(관리자 포함) 작업 주인이다: 새 작업의 주인 · 첨부의 범위 · 태그가 모두 주인 기준이고, 대기열에서 꺼낼 때의
+    // 확인도 주인으로 한다. 주인은 판정 파일이 지금 읽는다. 아래 사전 검사들은 판정을 지난 판만 읽는다 — 거절 문구에 실리는
+    // 판의 설정(허용 폴더 · 칸의 이름)이 그 판을 쓸 수 없는 사람에게 가지 않는다
+    const { workboard: retryWb, block } = await loadWorkboardForOwner(job.userId, job.workboardId, 'run');
+    console.log(`[retry] job ${val(job._id)}: 판정 ${val(block || 'ok')}`);
+    if (block) {
+      const refusal = refusalOf(block, RETRY_REFUSALS);
+      return res.status(refusal.status).json({ message: refusal.message });
+    }
+
+    // 재시도가 쓸 수 있는 첨부는 작업 주인 한 사람의 것이다 (#959) — 누가 누르든(관리자 포함) 넓히지 않는다.
+    // 아래 확인 · 첨부의 내용을 읽는 사전 검사 · 대기열에 넣는 자리가 같은 값을 쓴다 (#1422)
+    const retryOwners = [job.userId];
+    // 저장된 입력이 재시도로 검증을 비켜가지 않게
+    const unusable = await findUnusableAttachments({
+      workboard: retryWb, inputData: job.inputData || {}, ownerIds: retryOwners, label: 'retry',
+    });
+    if (unusable.length > 0) {
+      return res.status(400).json({ message: describeUnusableAttachments(unusable) });
+    }
+    // 무음 영상 + "소리도 참조" 조합의 재시도는 반드시 같은 이유로 죽는다 — 여기서 사유를 알린다 (#859)
+    const silentViolation = await findSilentVideoViolation(retryWb, job.inputData || {}, retryOwners);
+    if (silentViolation) {
+      return res.status(400).json({ message: silentViolation });
+    }
+    const orientationViolation = await findOrientationViolation(retryWb, job.inputData || {}, retryOwners);
+    if (orientationViolation) {
+      return res.status(400).json({ message: orientationViolation });
+    }
+    // 판의 폴더 제한이 나중에 생겼으면 예전 작업의 모델이 밖일 수 있다 (#1086)
+    const folderViolation = findModelFolderViolation(retryWb, job.inputData || {});
+    if (folderViolation) {
+      return res.status(400).json({ message: folderViolation });
+    }
+    const loraViolation = await findLoraFolderViolation(retryWb, (job.inputData || {}).prompt)
+      || findLoraFieldViolation(retryWb, job.inputData || {});
+    if (loraViolation) {
+      return res.status(400).json({ message: loraViolation });
+    }
+    // 판의 선택지가 나중에 줄었으면 예전 작업의 값이 밖일 수 있다 (#1163)
+    const valueViolation = findFieldValueViolation(retryWb, job.inputData || {});
+    if (valueViolation) {
+      return res.status(400).json({ message: valueViolation });
+    }
+
+    // 입구에는 판정이 돌려준 판의 식별자를 넘긴다 (저장된 값이 아니다)
     const newJob = await addImageGenerationJob(
       job.userId,
-      job.workboardId,
-      job.inputData
+      retryWb._id,
+      job.inputData,
+      { attachmentOwnerIds: retryOwners }
     );
-    
+
+    // 재시도 횟수는 대기열이 받아들인 뒤에 센다 (#1452) — 위의 거절(판정 · 사전 검사 · 입구)은 횟수를 쓰지 않는다
+    await job.incrementRetry();
+
     res.json({
       message: 'Job retry initiated successfully',
       job: {
@@ -323,7 +362,7 @@ router.patch('/:id/memo', requireAuth, async (req, res) => {
     await historyService.refresh('ImageGenerationJob', job._id);
     res.json({ job: { _id: job._id, memo } });
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    res.status(500).json({ message: internalErrorMessage(error) });
   }
 });
 
@@ -332,7 +371,7 @@ router.get('/queue/stats', requireAuth, async (req, res) => {
     const stats = await getQueueStats();
     res.json({ stats });
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    res.status(500).json({ message: internalErrorMessage(error) });
   }
 });
 
@@ -367,11 +406,11 @@ router.post('/:id/cancel', requireAuth, async (req, res) => {
     // 큐에서 제거 (waiting/delayed 면 실행 자체를 차단). 그 대기열 항목이 이 작업의 것일 때만 뺀다 (#1325).
     // 대기열 번호는 전이 결과에서 읽는다 — 처음 읽은 문서보다 새 값이다
     const { removed, state } = await cancelQueueJob(cancelled.queueJobId || job.queueJobId, { expectedJobId: job._id });
-    console.log(`🚫 Job ${job._id} cancelled (queue: ${removed ? 'removed' : state || 'not found'}, http aborted: ${aborted})`);
+    console.log(`🚫 Job ${val(job._id)} cancelled (queue: ${val(removed ? 'removed' : state || 'not found')}, http aborted: ${val(aborted)})`);
 
     res.json({ message: 'Job cancelled successfully', queueRemoved: removed, httpAborted: aborted });
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    res.status(500).json({ message: internalErrorMessage(error) });
   }
 });
 
@@ -386,14 +425,11 @@ router.post('/generate-prompt', requireAuth, async (req, res) => {
       });
     }
 
-    const workboard = await Workboard.findById(workboardId).populate('serverId');
-    if (!workboard) {
-      return res.status(404).json({ message: 'Workboard not found' });
-    }
-
-    // 작업판 접근 권한 검사 (#198)
-    if (!userHasWorkboardAccess(req.user, workboard)) {
-      return res.status(403).json({ message: '이 작업판에 접근할 권한이 없습니다.' });
+    // 실행할 수 있는 판인가 (#198 · #1431) — 있는가 · 접근 그룹 · 판의 활성 · 서버의 활성을 한 번에 판정한다
+    const { workboard, block } = await loadWorkboard(req.user, workboardId, 'run');
+    if (block) {
+      const refusal = refusalOf(block, PROMPT_RUN_REFUSALS);
+      return res.status(refusal.status).json({ message: refusal.message });
     }
 
     if (workboard.outputFormat !== 'text' && workboard.workboardType !== 'prompt') {
@@ -401,9 +437,6 @@ router.post('/generate-prompt', requireAuth, async (req, res) => {
     }
 
     const server = workboard.serverId;
-    if (!server || !server.isActive) {
-      return res.status(400).json({ message: 'Server is not available' });
-    }
 
     // 대상 작업판 지침 (#1109) — 프롬프트를 받을 이미지·영상 판이 가진 AI 프롬프트 생성 지침.
     // 새 대화의 시스템 메시지에만 들어간다. 이어가기는 저장된 시스템 메시지를 그대로 쓰므로 다시 읽지 않는다.
@@ -430,14 +463,14 @@ router.post('/generate-prompt', requireAuth, async (req, res) => {
     // 멀티턴 시 model 은 기존 대화에 저장된 값을 우선 (작업판 변경에도 일관성 유지)
     let model = resolvedModel;
 
-    console.log('Prompt generation request:', {
-      workboardId,
+    console.log(`Prompt generation request: ${logFields({
+      workboardId: workboard._id,
       model,
       temperature,
-      serverUrl: server.serverUrl,
+      serverId: server._id,
       hasApiKey: !!server.configuration?.apiKey,
       isContinuation: !!conversationId,
-    });
+    })}`);
 
     // 비전 첨부 (#517 → #519 통합): 작업판의 image 타입 customField 값(imageId)을 비전 입력으로.
     // 별도 토글 없이 image 필드가 있으면 동작하고, 첨부가 없으면 그냥 일반 채팅으로 진행.
@@ -450,8 +483,11 @@ router.post('/generate-prompt', requireAuth, async (req, res) => {
     const collectedImageIds = [];
     for (const fname of imageFieldNames) {
       const v = inputData[fname];
-      if (Array.isArray(v)) collectedImageIds.push(...v.filter(Boolean));
-      else if (v) collectedImageIds.push(v);
+      // 값에서 id 를 꺼내는 규칙은 attachmentOwnership 한 곳에 있다 (#1422). 읽는 쪽(loadVisionImages)은 소유자 조건으로 찾는다
+      for (const entry of Array.isArray(v) ? v : [v]) {
+        const id = attachmentIdOf(entry, 'image');
+        if (id) collectedImageIds.push(id);
+      }
     }
     if (collectedImageIds.length > 0) {
       const loaded = await loadVisionImages(collectedImageIds, req.user._id);
@@ -503,19 +539,21 @@ router.post('/generate-prompt', requireAuth, async (req, res) => {
       }));
     } else {
       // 신규 대화 — 세계관 / 사전 컨텍스트 / 시스템 프롬프트 문서 주입 (#396, #401).
-      // 우선순위:
-      //   1. 명시적 doc IDs (파이프라인 단계가 보낸 contextDocIds / systemPromptDocId)
-      //   2. useWorldview + projectId → 프로젝트의 모든 세계관 문서 (단일샷 fallback)
-      // 문서는 컨테이너(프로젝트) 기준으로 읽는다 (#923) — pipelineRunService 와 같은 헬퍼.
-      const project = projectId ? await Project.findById(projectId).lean() : null;
+      // 문서가 들어오는 길은 둘이고, 푸는 범위가 다르다 (#1428):
+      //   1. 요청이 식별자로 고른 문서 (contextDocIds · systemPromptDocId) — 요청한 사람의 문서로만 풀린다.
+      //      프로젝트를 함께 보내도 넓어지지 않는다
+      //   2. useWorldview + projectId — 프로젝트 주인이 그 프로젝트에 걸어 둔 세계관 문서 (#923)
+      // 프로젝트는 요청한 사람이 읽을 수 있을 때만 쓴다. 읽을 수 없는 프로젝트의 id 는 대화 기록에도 남기지 않는다
+      const requestedProject = projectId ? await Project.findById(projectId).lean() : null;
+      const project = requestedProject && userHasProjectAccess(req.user, requestedProject) ? requestedProject : null;
       let worldviewTexts = [];
       let resolvedSystemPrompt = systemPrompt; // 작업판 customField 의 system_prompt 가 기본
       if (Array.isArray(contextDocIds) && contextDocIds.length > 0) {
-        worldviewTexts = await loadContextDocs({ docIds: contextDocIds, viewer: req.user, project, label: 'job contextDocs' });
+        worldviewTexts = await loadRequesterContextDocs({ docIds: contextDocIds, viewer: req.user, label: 'job contextDocs' });
       } else if (useWorldview) {
         worldviewTexts = await getProjectWorldview(req.user, project);
       }
-      const spDoc = await loadSystemPromptDoc({ docId: systemPromptDocId, viewer: req.user, project, label: 'job systemPromptDoc' });
+      const spDoc = await loadRequesterSystemPromptDoc({ docId: systemPromptDocId, viewer: req.user, label: 'job systemPromptDoc' });
       if (spDoc) {
         // 문서의 title + content 를 합쳐서 system prompt 로 사용 (title 은 헤더로)
         resolvedSystemPrompt = spDoc.title ? `## ${spDoc.title}\n${spDoc.content || ''}` : (spDoc.content || '');
@@ -524,7 +562,7 @@ router.post('/generate-prompt', requireAuth, async (req, res) => {
         ? joinDocs(worldviewTexts)
         : '';
       // 작업판에 연결된 프롬프트 가이드 (#766) — 전역 문서라 요청자 필터 없음.
-      // 접근 통제는 위의 userHasWorkboardAccess 검사가 이미 끝냈다.
+      // 접근 통제는 위의 작업판 판정이 이미 끝냈다.
       const guides = await loadGuidesForWorkboard(workboard);
       const composedSystem = composeSystemPrompt({
         guides,
@@ -544,14 +582,13 @@ router.post('/generate-prompt', requireAuth, async (req, res) => {
         attachments: turnAttachments,
         images: turnImages,
       });
-      // 프로젝트 작업 시 자동으로 프로젝트 태그 주입 (이미지 작업과 통일된 필터 메커니즘, #397 후속)
-      // 프로젝트 태그 — 독자도 읽을 수 있는 프로젝트면 붙는다 (#923)
-      const destTagId = resolveProjectTag({ viewer: req.user, project });
-      const projectTagIds = destTagId ? [destTagId] : [];
+      // 프로젝트의 태그를 대화에 단다 (#397 후속 — 태그로 거르는 목록에 이 대화가 나오게). 공유 프로젝트의 독자의 대화에도 달린다 (#923).
+      // 달 수 있는 태그인지는 다른 자리와 같은 곳이 정한다 (#1428, services/tagAccess)
+      const projectTagIds = await usableTagIds(req.user, project?.tagId ? [project.tagId] : [], 'conversation project tag');
       conversation = await historyService.create(ConversationJob, {
         userId: req.user._id,
         workboardId: workboard._id,
-        projectId: projectId || undefined,
+        projectId: project ? project._id : undefined,
         tags: projectTagIds,
         serverType: server.serverType,
         model,
@@ -595,14 +632,14 @@ router.post('/generate-prompt', requireAuth, async (req, res) => {
     }, 15000);
 
     let result, usage;
-    const serverApiKey = decryptSecret(server.configuration?.apiKey); // at-rest 복호화 (#594)
+    const apiKeyOfServer = serverApiKey(server); // 쓰는 자리에서만 평문 (#594, #1411)
     try {
       if (server.serverType === 'Gemini') {
         // Gemini 는 스트리밍 미구현 — 헤더는 이미 flush 됐으니 TTFB 는 확보됨.
         // 결과를 단일 token 이벤트로 전송해 프론트 SSE 처리 경로를 통일.
         ({ content: result, usage } = await geminiService.complete(
           server.serverUrl,
-          serverApiKey,
+          apiKeyOfServer,
           messages,
           { model, temperature, timeout: server.configuration?.timeout || 60000, extraParams: workboard.llmExtraParams }
         ));
@@ -610,7 +647,7 @@ router.post('/generate-prompt', requireAuth, async (req, res) => {
       } else {
         ({ content: result, usage } = await openAIChatService.completeStream(
           server.serverUrl,
-          serverApiKey,
+          apiKeyOfServer,
           messages,
           { model, temperature, timeout: server.configuration?.timeout || 60000, extraParams: workboard.llmExtraParams },
           (delta) => sse('token', { delta })
@@ -686,7 +723,7 @@ router.post('/generate-prompt', requireAuth, async (req, res) => {
     finished = true;
     res.end();
   } catch (error) {
-    console.error('Prompt generation error:', error);
+    logError(`Prompt generation error:`, error);
     if (heartbeat) clearInterval(heartbeat);
     // 헤더가 이미 나갔으면(스트리밍 시작 후) error 이벤트로, 아니면 JSON 으로.
     if (res.headersSent) {

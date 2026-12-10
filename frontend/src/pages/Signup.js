@@ -6,7 +6,6 @@ import {
   Button,
   Box,
   TextField,
-  Divider,
   Link,
   InputAdornment,
   IconButton,
@@ -15,7 +14,6 @@ import {
   LinearProgress
 } from '@mui/material';
 import {
-  Google as GoogleIcon,
   Visibility,
   VisibilityOff,
   Email,
@@ -31,6 +29,7 @@ import { debounce } from '../utils/debounce';
 import toast from 'react-hot-toast';
 import { authAPI } from '../services/api';
 import { useAuth } from '../contexts/AuthContext';
+import GoogleLoginButton from '../components/auth/GoogleLoginButton';
 import AuthLayout, { AuthTitle } from '../components/auth/AuthLayout';
 
 const validatePassword = (password) => {
@@ -158,10 +157,6 @@ function Signup() {
           toast.error(errorMessage);
         }
       } });
-
-  const handleGoogleSignup = () => {
-    window.location.href = '/api/auth/google';
-  };
 
   const onSubmit = (data) => {
     // 서버에서 전체 검증을 수행하므로 모든 데이터를 전송
@@ -373,23 +368,7 @@ function Signup() {
             </Button>
           </form>
 
-          <Divider sx={{ my: 3 }}>
-            <Typography variant="body2" color="text.secondary" sx={{ whiteSpace: 'nowrap' }}>
-              또는
-            </Typography>
-          </Divider>
-
-          {/* Google Signup */}
-          <Button
-            fullWidth
-            variant="outlined"
-            size="large"
-            startIcon={<GoogleIcon />}
-            onClick={handleGoogleSignup}
-            sx={{ mb: 3, py: 1.5 }}
-          >
-            Google로 회원가입
-          </Button>
+          <GoogleLoginButton label="Google로 회원가입" />
 
           {/* Sign In Link */}
           <Box textAlign="center">

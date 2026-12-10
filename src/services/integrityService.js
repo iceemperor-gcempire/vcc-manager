@@ -31,6 +31,7 @@ const Group = require('../models/Group');
 const { USER_CONTENT_MODELS } = require('./userDeletionService');
 const { deleteMediaFilesFor } = require('./mediaFileCleanup');
 const { BY_NAME: MEDIA_MODELS_BY_NAME, GENERATED_MEDIA_MODELS_BY_TYPE } = require('../models/mediaModels');
+const { errorMessage, logFields, val } = require('../utils/logError');
 
 // 구조 리소스 — 소유 필드가 끊겨도 삭제하지 않는다 (소유권 이전 정책 별개, 리포트 전용)
 const STRUCTURAL_CHECKS = [
@@ -151,7 +152,7 @@ async function cleanupOwnerOrphans({ apply = false } = {}) {
   }
 
   if (skippedOwners.size > 0) {
-    console.warn(`⚠️ orphan 정제: 사용자 목록에는 없었지만 다시 확인하니 있는 소유자 ${skippedOwners.size}명 — 이들의 콘텐츠는 지우지 않았습니다 (${[...skippedOwners].slice(0, 5).join(', ')}${skippedOwners.size > 5 ? ' …' : ''})`);
+    console.warn(`⚠️ orphan 정제: 사용자 목록에는 없었지만 다시 확인하니 있는 소유자 ${val(skippedOwners.size)}명 — 이들의 콘텐츠는 지우지 않았습니다 (${val([...skippedOwners].slice(0, 5).join(', '))}${val(skippedOwners.size > 5 ? ' …' : '')})`);
   }
   return { apply, results, files, skippedOwners: skippedOwners.size };
 }
@@ -348,16 +349,14 @@ async function cleanupOrphanFiles({
         deleted += 1;
       } catch (error) {
         failed += 1;
-        console.error('고아 파일 삭제 실패:', file, error.message);
+        console.error(`고아 파일 삭제 실패: ${logFields({ file })} ${errorMessage(error)}`);
       }
     }
   }
 
   // 0건이어도 남긴다 — 스캔 결과가 비었는지, 최근 파일이라 걸러졌는지 구분되어야 한다
   console.log(
-    `🗑️ 고아 파일 정제 (${apply ? 'apply' : 'dry-run'}): 스캔 ${orphanFiles.length}건 → ` +
-    `대상 ${candidates.length}건 · 최근이라 제외 ${skippedRecent}건 · 삭제 ${deleted}건 · 실패 ${failed}건 · ` +
-    `${(freedBytes / 1048576).toFixed(1)}MB`
+    `🗑️ 고아 파일 정제 (${val(apply ? 'apply' : 'dry-run')}): 스캔 ${val(orphanFiles.length)}건 → 대상 ${val(candidates.length)}건 · 최근이라 제외 ${val(skippedRecent)}건 · 삭제 ${val(deleted)}건 · 실패 ${val(failed)}건 · ${val((freedBytes / 1048576).toFixed(1))}MB`
   );
 
   return {

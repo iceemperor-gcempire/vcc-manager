@@ -9,6 +9,7 @@ const ApiKey = require('../models/ApiKey');
 const { escapeRegex } = require('../utils/escapeRegex');
 const { deleteUserAndContent } = require('../services/userDeletionService');
 const { GENERATED_MEDIA_MODELS_BY_TYPE } = require('../models/mediaModels');
+const { logError } = require('../utils/logError');
 const router = express.Router();
 
 router.get('/users', requireAdmin, async (req, res) => {
@@ -99,7 +100,7 @@ router.post('/users/:id/reject', requireAdmin, async (req, res) => {
       return res.status(400).json({ message: 'User is already rejected' });
     }
     
-    await user.reject(req.user._id);
+    await user.reject(req.user._id);   // 거절과 같은 쓰기에서 그 계정의 로그인 토큰을 끊는다 (#1413)
     await user.populate('approvedBy', 'nickname email');
     
     res.json({ 
@@ -132,9 +133,9 @@ router.delete('/users/:id', requireAdmin, requireNonApiKeyAuth, async (req, res)
     }
     
     // 개인 콘텐츠 cascade 삭제 — 단일 헬퍼로 통합 (영상/대화/텍스트 등 누락 방지, #660)
-    await deleteUserAndContent(userId);
+    const { filesNotDeleted } = await deleteUserAndContent(userId);
 
-    res.json({ message: 'User deleted successfully' });
+    res.json({ message: 'User deleted successfully', filesNotDeleted });
   } catch (error) {
     res.status(error.status || 500).json({ message: error.message });
   }
@@ -325,7 +326,7 @@ router.get('/integrity', requireAdmin, async (req, res) => {
       data: { owners, danglingJobRefs, danglingGroupRefs, files, checkedAt: new Date() }
     });
   } catch (error) {
-    console.error('Integrity check error:', error);
+    logError(`Integrity check error:`, error);
     res.status(500).json({ success: false, message: '정합성 점검에 실패했습니다.' });
   }
 });
@@ -338,7 +339,7 @@ router.post('/integrity/cleanup-owner-orphans', requireAdmin, requireNonApiKeyAu
     const result = await integrityService.cleanupOwnerOrphans({ apply });
     res.json({ success: true, data: result });
   } catch (error) {
-    console.error('Integrity cleanup error:', error);
+    logError(`Integrity cleanup error:`, error);
     res.status(500).json({ success: false, message: 'orphan 정제에 실패했습니다.' });
   }
 });
@@ -352,7 +353,7 @@ router.post('/integrity/cleanup-orphan-files', requireAdmin, requireNonApiKeyAut
     const result = await integrityService.cleanupOrphanFiles({ apply });
     res.json({ success: true, data: result });
   } catch (error) {
-    console.error('Orphan file cleanup error:', error);
+    logError(`Orphan file cleanup error:`, error);
     res.status(500).json({ success: false, message: '고아 파일 정제에 실패했습니다.' });
   }
 });
@@ -367,7 +368,7 @@ router.post('/integrity/rebuild-history', requireAdmin, async (req, res) => {
     res.json({ success: true, data: { results, complete } });
   } catch (error) {
     if (error.status === 409) return res.status(409).json({ success: false, message: error.message });
-    console.error('History rebuild error:', error);
+    logError(`History rebuild error:`, error);
     res.status(500).json({ success: false, message: '히스토리를 다시 맞추지 못했습니다.' });
   }
 });
