@@ -22,6 +22,11 @@ jest.mock('../services/chatService', () => ({
   ...jest.requireActual('../services/chatService'),
   runChatTurn: jest.fn(),
 }));
+// 판정 파일은 실물이다 — 무엇을 어떤 쓰임으로 물었는지만 엿본다 (#1480)
+jest.mock('../services/workboardUse', () => {
+  const actual = jest.requireActual('../services/workboardUse');
+  return { ...actual, loadWorkboard: jest.fn(actual.loadWorkboard) };
+});
 
 const Workboard = require('../models/Workboard');
 const ConversationJob = require('../models/ConversationJob');
@@ -283,6 +288,8 @@ describe('POST /messages', () => {
     expect(Workboard.findById).toHaveBeenCalledWith(WB);
     const [filter, update, options] = ConversationJob.findOneAndUpdate.mock.calls[0];
     expect(filter._id).toBe(CONV);
+    // 주인도 조건이다 — 턴 안의 판정은 이 갱신이 돌려준 문서의 주인으로 한다 (#1480)
+    expect(filter.userId).toBe(ME);
     expect(filter.$or[0]).toEqual({ status: { $ne: 'processing' } });
     expect(filter.$or[1].updatedAt.$lte).toBeInstanceOf(Date);
     expect(update.$push.messages).toMatchObject({ role: 'user', content: '하나 더', attachments: [] });
@@ -375,6 +382,17 @@ describe('POST /messages', () => {
     expect(res.status).toBe(status);
     expect(ConversationJob.create).not.toHaveBeenCalled();
     expect(runChatTurn).not.toHaveBeenCalled();
+  });
+
+  test('대화 상대의 확인은 판정 파일의 실행 판정이다 — 요청한 사용자로, 새 대화는 고른 판 · 이어가기는 대화에 저장된 판 (#1480)', async () => {
+    const { loadWorkboard } = require('../services/workboardUse');
+    await send({ workboardId: WB, text: 'hi' });
+    expect(loadWorkboard.mock.calls.map(([who, wbId, use]) => [who, String(wbId), use])).toEqual([[mockCurrentUser, WB, 'run']]);
+    loadWorkboard.mockClear();
+    ConversationJob.findById.mockResolvedValue(chatDoc({ workboardId: hex('s') }));
+    ConversationJob.findOneAndUpdate.mockResolvedValue(chatDoc({ status: 'processing' }));
+    await send({ sessionId: CONV, workboardId: WB, text: 'hi' });
+    expect(loadWorkboard.mock.calls.map(([who, wbId, use]) => [who, String(wbId), use])).toEqual([[mockCurrentUser, hex('s'), 'run']]);
   });
 
   test('이어가기 — 대화에 저장된 판에 접근할 수 없게 됐으면 400, 턴을 돌리지 않는다 (#1480)', async () => {

@@ -264,8 +264,9 @@ router.post('/messages', requireAuth, async (req, res) => {
       // 턴을 잡는 것과 메시지를 붙이는 것을 한 번의 갱신으로 한다 — 위의 isTurnInProgress 검사만으로는 동시에 온
       // 두 요청이 모두 통과한다 (실호출에서 확인). 조건에 맞는 요청 하나만 문서를 받는다.
       conversation = await ConversationJob.findOneAndUpdate(
-        // 같은 요청 id 의 메시지가 이미 있으면 붙이지 않는다 — 동시에 온 같은 요청 둘 중 하나만 통과한다 (#1297)
-        { _id: conversation._id, ...idleTurnFilter(), ...(requestId ? { 'messages.requestId': { $ne: requestId } } : {}) },
+        // 같은 요청 id 의 메시지가 이미 있으면 붙이지 않는다 — 동시에 온 같은 요청 둘 중 하나만 통과한다 (#1297).
+        // 주인도 조건에 넣는다 — 턴 안의 판정은 이 갱신이 돌려준 문서의 주인으로 한다 (#1480)
+        { _id: conversation._id, userId: req.user._id, ...idleTurnFilter(), ...(requestId ? { 'messages.requestId': { $ne: requestId } } : {}) },
         { $push: { messages: userMessage }, $set: { status: 'processing' }, $unset: { error: 1 } },
         { new: true },
       );

@@ -17,7 +17,7 @@ const { createChatTools } = require('../services/chatTools');
 const { loadVisionImages } = require('../utils/visionImages');
 const {
   runChatTurn, toModelMessages, buildSystemPrompt, defaultModelOf, titleFrom, isChatCapableWorkboard, isTurnInProgress,
-  CHAT_SYSTEM_PROMPT, CHAT_MAX_ROUNDS, STALE_TURN_MS, TURN_HEARTBEAT_MS, TURN_HEARTBEAT_MAX_MS, PARTNER_GONE_MESSAGE,
+  CHAT_SYSTEM_PROMPT, CHAT_MAX_ROUNDS, STALE_TURN_MS, TURN_HEARTBEAT_MS, TURN_HEARTBEAT_MAX_MS, PARTNER_GONE_MESSAGE, TURN_STOP_TEXT,
 } = require('../services/chatService');
 const ConversationJob = require('../models/ConversationJob');
 
@@ -26,7 +26,7 @@ const call = (cid, name, args = {}) => ({ id: cid, name, arguments: JSON.stringi
 
 const workboard = (extra = {}) => ({
   _id: 'wb', isActive: true, outputFormat: 'text', llmExtraParams: { temperature: 1 },
-  serverId: { isActive: true, serverType: 'OpenAI Compatible', serverUrl: 'http://llm.invalid', configuration: { apiKey: 'enc', timeout: 1234 } },
+  serverId: { _id: 'srv-1', isActive: true, serverType: 'OpenAI Compatible', serverUrl: 'http://llm.invalid', configuration: { apiKey: 'enc', timeout: 1234 } },
   additionalInputFields: [{ name: 'base_model', type: 'baseModel', defaultValue: 'board-model' }],
   incrementUsage: jest.fn(async () => {}),
   ...extra,
@@ -49,7 +49,8 @@ const emit = (event, data) => events.push([event, data]);
 const passes = (wb) => async () => ({ workboard: wb, block: null, owner: { _id: 'user-1', isAdmin: false, groupIds: [] } });
 const turn = (conversation, wb = workboard(), judge = passes(wb)) => {
   loadWorkboardForOwner.mockImplementation(judge);
-  return runChatTurn({ user: { _id: 'user-1' }, conversation, workboard: wb, emit, log: (l) => logs.push(l) });
+  // 요청자 값과 대화의 주인을 다른 값으로 둔다 — 판정이 대화의 주인으로 하는지 가른다 (실제로는 라우트가 같은 사람만 들인다)
+  return runChatTurn({ user: { _id: 'requester-1' }, conversation, workboard: wb, emit, log: (l) => logs.push(l) });
 };
 
 /** 응답을 차례로 내놓는 가짜 LLM. 항목이 Error 면 그 호출에서 던진다 */
@@ -415,7 +416,8 @@ describe('모델을 부르기 직전마다 대화 상대를 판정한다 (#1480)
     expect(r.ok).toBe(true);
     expect(order).toEqual(['judge', 'model', 'judge', 'model']);
     // 첫 인자는 대화 문서의 주인 칸이다 — 턴을 연 요청의 사용자 값이 아니다
-    expect(loadWorkboardForOwner.mock.calls).toEqual([['user-1', 'wb', 'run'], ['user-1', 'wb', 'run']]);
+    // 판이 턴을 시작한 서버에 그대로 연결돼 있는지도 묻는다 (onServer — 대기열의 워커와 같다)
+    expect(loadWorkboardForOwner.mock.calls).toEqual([['user-1', 'wb', 'run', { onServer: 'srv-1' }], ['user-1', 'wb', 'run', { onServer: 'srv-1' }]]);
   });
 
   test('도구 라운드 뒤에 막히면 다음 모델을 부르지 않고 고정된 안내로 끝난다 — 저장한 라운드와 등록한 작업은 남는다', async () => {
@@ -473,12 +475,44 @@ describe('모델을 부르기 직전마다 대화 상대를 판정한다 (#1480)
     expect(opts2.model).toBe('conv-model'); // 모델은 대화의 것 그대로
   });
 
-  test('판정 조회가 실패해도 턴은 실패로 기록되고 던지지 않는다', async () => {
+  test('판이 다른 서버로 옮겨졌으면 이 턴은 멈춘다 — 시작한 서버의 모델 · 문맥을 다른 서버로 보내지 않는다', async () => {
+    scriptModel([toolRound, answer]);
+    const conv = conversationDoc();
+    const r = await turn(conv, workboard(), inTurn(ok(workboard()), blocked('other_server')));
+    expect(openAIChatService.completeStream).toHaveBeenCalledTimes(1);
+    expect(r.error).toBe(TURN_STOP_TEXT.other_server);
+    expect(conv.error).toEqual({ message: TURN_STOP_TEXT.other_server });
+    expect(conv.messages.map((m) => m.role)).toEqual(['system', 'user', 'assistant', 'tool']);
+  });
+
+  test('턴을 시작한 판에 서버 식별자가 없으면 어느 서버의 판도 아닌 것으로 묻는다 (빈 값으로 서버 확인을 건너뛰지 않는다)', async () => {
+    scriptModel([answer]);
+    const noId = workboard({ serverId: { isActive: true, serverType: 'OpenAI Compatible', serverUrl: 'http://llm.invalid', configuration: {} } });
+    await turn(conversationDoc(), noId);
+    expect(loadWorkboardForOwner.mock.calls[0][3]).toEqual({ onServer: null });
+  });
+
+  test('판정 조회가 실패하면 고정된 안내로 끝난다 — 조회 오류의 글은 대화에 남기지 않고 로그에만', async () => {
     scriptModel([answer]);
     const conv = conversationDoc();
-    const r = await turn(conv, workboard(), async () => { throw new Error('db down'); });
-    expect(r.ok).toBe(false);
+    const r = await turn(conv, workboard(), async () => { throw new Error('db down at mongo-internal:27017'); });
+    expect(r).toMatchObject({ ok: false, error: TURN_STOP_TEXT.check_failed });
     expect(conv.status).toBe('failed');
+    expect(conv.error).toEqual({ message: TURN_STOP_TEXT.check_failed });
+    expect(JSON.stringify(events)).not.toMatch(/mongo-internal/);
+    expect(logs.some((l) => /partner check failed conversation=conv: .*mongo-internal/.test(l))).toBe(true);
     expect(openAIChatService.completeStream).not.toHaveBeenCalled();
+  });
+
+  test('도구에도 같은 판정을 넘긴다 — 도구가 부르면 같은 인자로 판정하고 결과를 그대로 돌려준다', async () => {
+    scriptModel([answer]);
+    const wb = workboard();
+    await turn(conversationDoc(), wb);
+    const { partnerNow } = createChatTools.mock.calls[0][0];
+    loadWorkboardForOwner.mockClear();
+    expect(await partnerNow()).toEqual({ workboard: wb, block: null, owner: { _id: 'user-1', isAdmin: false, groupIds: [] } });
+    expect(loadWorkboardForOwner.mock.calls).toEqual([['user-1', 'wb', 'run', { onServer: 'srv-1' }]]);
+    loadWorkboardForOwner.mockRejectedValueOnce(new Error('db down'));
+    expect(await partnerNow()).toEqual({ workboard: null, block: 'check_failed', owner: null, checkFailed: true });
   });
 });

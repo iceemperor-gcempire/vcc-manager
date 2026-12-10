@@ -42,9 +42,8 @@ const GROUP = id('g');
 const user = { _id: id('1'), isAdmin: false, groupIds: [GROUP] };
 // 판정 파일이 도구를 부를 때마다 지금 읽는 계정 문서 — 켜져 있고 승인된 계정 (요청의 인증과 같은 기준)
 const account = { ...user, isActive: true, approvalStatus: 'approved' };
-// 대화 상대 판 — 판이 없는 도구(판 찾기 · 작업 보기)는 이 판을 대화 주인으로 판정한다
-const PARTNER = id('p');
-const conversation = { _id: id('c'), userId: user._id, workboardId: PARTNER };
+// 대화 — 판을 여는 판정은 이 대화의 주인으로 한다
+const conversation = { _id: id('c'), userId: user._id, workboardId: id('p') };
 // 계정을 지금 읽는 조회 — 판정 파일의 `User.findById(…).select(…)`
 const accountIs = (doc) => User.findById.mockImplementation(() => ({ select: jest.fn(async () => doc) }));
 const activeServer = { isActive: true, serverType: 'ComfyUI', serverUrl: 'http://comfy.invalid' };
@@ -62,17 +61,16 @@ const board = (c, extra = {}) => ({
 const findChain = (docs) => { const chain = { sort: () => chain, populate: async () => docs }; return chain; };
 const byIdChain = (doc) => { const chain = { populate: async () => doc, then: (res, rej) => Promise.resolve(doc).then(res, rej) }; return chain; };
 
-// 대화 상대 판 — 텍스트 판. 판정 파일이 식별자로 읽는다
-const partnerBoard = (extra = {}) => board('p', { outputFormat: 'text', serverId: { isActive: true, serverType: 'OpenAI Compatible' }, ...extra });
-let mockPartner;
-let mockTarget;
-const byKey = () => Workboard.findById.mockImplementation((key) => byIdChain(String(key) === PARTNER ? mockPartner : mockTarget));
-// 도구가 여는 판 (대화 상대가 아닌 식별자로 읽힐 때)
-const targetIs = (doc) => { mockTarget = doc; byKey(); };
-const partnerIs = (doc) => { mockPartner = doc; byKey(); };
+// 도구가 여는 판 — 판정 파일이 식별자로 읽는다
+const targetIs = (doc) => Workboard.findById.mockImplementation(() => byIdChain(doc));
+
+// 대화 상대의 판정 (services/chatService 의 partnerNow 가 넘어온다). 판정 자체는 chatService.test.js 가 본다 —
+// 여기서는 도구가 부를 때마다 이것부터 지나고 그 결과를 어떻게 쓰는지를 본다
+const passed = (owner = { _id: user._id, isAdmin: false, groupIds: [GROUP] }) => ({ workboard: {}, block: null, owner });
+let partnerNow;
 
 let logs;
-const make = (extra = {}) => createChatTools({ user, conversation, log: (l) => logs.push(l), ...extra });
+const make = (extra = {}) => createChatTools({ user, conversation, partnerNow, log: (l) => logs.push(l), ...extra });
 
 beforeEach(() => {
   jest.clearAllMocks();
@@ -80,8 +78,8 @@ beforeEach(() => {
   mockBackup = false;
   mockRestore = false;
   accountIs(account);
-  mockTarget = null;
-  partnerIs(partnerBoard());
+  targetIs(null);
+  partnerNow = jest.fn(async () => passed());
   ConversationJob.exists.mockImplementation(async () => ({ _id: conversation._id }));
   checkWorkboardReadiness.mockResolvedValue({ issues: [], unavailable: null });
   submitGenerationRequest.mockImplementation(async () => ({ _id: id('j'), status: 'pending' }));
@@ -339,55 +337,76 @@ describe('병합 전 전체 리뷰 반영 (#1340)', () => {
     notRegistered();
   });
 
-  // 계정은 요청의 인증과 같은 기준으로 본다 — 켜져 있고 승인된 계정만 (#1480). 승인이 풀린 계정도 꺼진 계정과 같다
+  // 도구는 부를 때마다 대화 상대의 판정부터 지난다 — 모델을 부르기 직전과 같은 판정이다 (#1480). 막히면 어느 도구도 돌지 않는다
+  const PARTNER_GONE = '대화 상대 작업판을 더는 쓸 수 없어 이 대화를 이어갈 수 없습니다.';
+  const allFour = async (tools) => [
+    await tools.handlers.find_workboards({ output: 'image' }),
+    await tools.handlers.get_workboard({ workboardId: id('a') }),
+    await tools.handlers.generate({ workboardId: id('a'), prompt: 'p' }),
+    await tools.handlers.get_job({ jobId: id('j') }),
+  ];
+  const nothingRead = () => {
+    expect(Workboard.find).not.toHaveBeenCalled();
+    expect(Workboard.findById).not.toHaveBeenCalled();
+    expect(ImageGenerationJob.findById).not.toHaveBeenCalled();
+    notRegistered();
+  };
+
+  test.each([
+    ['대화 상대가 막혔다', { workboard: null, block: 'inactive', owner: { _id: user._id, isAdmin: false, groupIds: [GROUP] } }, PARTNER_GONE],
+    ['대화 상대가 다른 서버로 옮겨졌다', { workboard: null, block: 'other_server', owner: { _id: user._id, isAdmin: false, groupIds: [GROUP] } }, PARTNER_GONE],
+    ['계정을 쓸 수 없다 (주인으로 읽히지 않는다)', { workboard: null, block: 'no_access', owner: null }, '계정을 쓸 수 없습니다.'],
+    ['판정 조회가 실패했다', { workboard: null, block: 'check_failed', owner: null, checkFailed: true }, '지금은 대화 상대 작업판을 확인할 수 없습니다. 사용자에게 잠시 뒤 다시 요청해 달라고 알리세요.'],
+  ])('%s — 네 도구 모두 돌지 않고 판 · 작업을 읽지 않는다', async (_n, judged, message) => {
+    partnerNow.mockResolvedValue(judged);
+    Workboard.find.mockReturnValue(findChain([board('a')]));
+    ImageGenerationJob.findById.mockReturnValue(lean({ _id: id('j'), userId: user._id, conversationId: conversation._id, status: 'completed' }));
+    expect(await allFour(make())).toEqual([{ error: message }, { error: message }, { error: message }, { error: message }]);
+    expect(partnerNow).toHaveBeenCalledTimes(4);
+    nothingRead();
+  });
+
+  // 계정은 요청의 인증과 같은 기준으로 본다 — 켜져 있고 승인된 계정만. 대화 상대의 판정을 지난 뒤에 판을 여는 판정에서도 판정 파일이
+  // 주인을 다시 읽는다 (그사이 승인이 풀린 경우)
   test.each([
     ['지워진 계정', null],
     ['꺼진 계정', { ...account, isActive: false }],
     ['승인을 기다리는 계정', { ...account, approvalStatus: 'pending' }],
     ['승인이 거절된 계정', { ...account, approvalStatus: 'rejected' }],
-  ])('%s 이면 어떤 판도 주지 않고 작업도 알려 주지 않는다', async (_n, fresh) => {
+  ])('판을 여는 판정에서 %s 이면 판을 주지 않는다', async (_n, fresh) => {
     accountIs(fresh);
-    Workboard.find.mockReturnValue(findChain([board('a')]));
-    ImageGenerationJob.findById.mockReturnValue(lean({ _id: id('j'), userId: user._id, conversationId: conversation._id, status: 'completed' }));
     const tools = make();
-    expect((await tools.handlers.find_workboards({ output: 'image' })).error).toMatch(/계정을 쓸 수 없습니다/);
     expect((await tools.handlers.get_workboard({ workboardId: id('a') })).error).toMatch(/계정을 쓸 수 없습니다/);
     expect((await tools.handlers.generate({ workboardId: id('a'), prompt: 'p' })).error).toMatch(/계정을 쓸 수 없습니다/);
-    expect((await tools.handlers.get_job({ jobId: id('j') })).error).toMatch(/계정을 쓸 수 없습니다/);
-    expect(Workboard.find).not.toHaveBeenCalled();
     expect(Workboard.findById).not.toHaveBeenCalled(); // 주인으로 읽히지 않는 계정이면 판을 읽지 않는다
-    expect(ImageGenerationJob.findById).not.toHaveBeenCalled();
     notRegistered();
   });
 
-  test('도구는 대화의 주인으로 판정한다 — 판을 여는 도구는 그 판으로, 판이 없는 도구는 대화 상대 판으로', async () => {
+  test('도구마다 대화 상대를 먼저 판정하고, 판을 여는 도구는 대화의 주인으로 그 판을 판정한다', async () => {
     Workboard.find.mockReturnValue(findChain([]));
     ImageGenerationJob.findById.mockReturnValue(lean(null));
-    const tools = make();
+    const order = [];
+    partnerNow.mockImplementation(async () => { order.push('partner'); return passed(); });
+    User.findById.mockImplementation((who) => { order.push(`owner:${String(who)}`); return { select: async () => account }; });
+    const tools = make({ user: { ...user, _id: id('9') } }); // 요청자 값이 아니라 대화의 주인으로 판정한다
     await tools.handlers.find_workboards({ output: 'image' });
     await tools.handlers.get_job({ jobId: id('j') });
     await tools.handlers.get_workboard({ workboardId: id('a') });
     await tools.handlers.generate({ workboardId: id('a'), prompt: 'p' });
-    // 도구를 부를 때마다 주인을 읽는다 (판정 파일이 읽는다)
-    expect(User.findById.mock.calls.map((c) => String(c[0]))).toEqual([user._id, user._id, user._id, user._id]);
-    expect(Workboard.findById.mock.calls.map((c) => String(c[0]))).toEqual([PARTNER, PARTNER, id('a'), id('a')]);
+    expect(order).toEqual(['partner', 'partner', 'partner', `owner:${user._id}`, 'partner', `owner:${user._id}`]);
+    expect(Workboard.findById.mock.calls.map((c) => String(c[0]))).toEqual([id('a'), id('a')]);
   });
 
-  // 판이 없는 도구는 대화 상대 판으로 판정한다 — 모델을 부르기 직전의 판정과 같다. 막히면 그 도구도 돌지 않는다
-  test.each([
-    ['접근 그룹에서 빠진 대화 상대', () => partnerBoard({ allowedGroupIds: [id('x')] })],
-    ['꺼진 대화 상대', () => partnerBoard({ isActive: false })],
-    ['지워진 대화 상대', () => null],
-    ['서버가 꺼진 대화 상대', () => partnerBoard({ serverId: { isActive: false, serverType: 'OpenAI Compatible' } })],
-  ])('%s — 판 찾기 · 작업 보기는 돌지 않는다', async (_n, make2) => {
-    partnerIs(make2());
-    Workboard.find.mockReturnValue(findChain([board('a')]));
-    ImageGenerationJob.findById.mockReturnValue(lean({ _id: id('j'), userId: user._id, conversationId: conversation._id, status: 'completed' }));
-    const tools = make();
-    expect(await tools.handlers.find_workboards({ output: 'image' })).toEqual({ error: '대화 상대 작업판을 더는 쓸 수 없어 이 대화를 이어갈 수 없습니다.' });
-    expect(await tools.handlers.get_job({ jobId: id('j') })).toEqual({ error: '대화 상대 작업판을 더는 쓸 수 없어 이 대화를 이어갈 수 없습니다.' });
-    expect(Workboard.find).not.toHaveBeenCalled();
-    expect(ImageGenerationJob.findById).not.toHaveBeenCalled();
+  test('판 찾기의 조건은 대화 상대 판정이 지금 읽은 주인 값으로 만든다 — 턴을 시작할 때의 그룹이 아니다', async () => {
+    const OTHER = id('h');
+    partnerNow.mockResolvedValue(passed({ _id: user._id, isAdmin: false, groupIds: [OTHER] }));
+    Workboard.find.mockReturnValue(findChain([]));
+    await make().handlers.find_workboards({ output: 'image' });
+    expect(Workboard.find).toHaveBeenCalledWith({ allowedGroupIds: { $in: [OTHER] }, isActive: { $ne: false }, outputFormat: 'image' });
+  });
+
+  test('대화 상대의 판정 없이는 도구를 만들지 않는다', () => {
+    expect(() => createChatTools({ user, conversation, log: () => {} })).toThrow(/partnerNow/);
   });
 
   test('생성 요청은 판정이 지금 읽은 사용자 값으로 낸다 — 턴을 시작할 때의 값이 아니다', async () => {

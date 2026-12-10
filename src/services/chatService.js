@@ -128,30 +128,48 @@ async function toModelMessages(conversation, { vision }) {
 }
 
 /**
- * 턴 도중 대화 상대를 쓸 수 없게 됐을 때 대화에 남기는 말 (#1480). 고정된 글이다 — 판의 이름 · 막힌 이유를 싣지 않는다
- * (막힌 이유는 로그에만 남긴다).
+ * 턴 도중 대화 상대가 막혔을 때 대화에 남기는 말 (#1480). 고정된 글이다 — 판의 이름을 싣지 않는다. 막힌 이유 · 조회 오류의
+ * 글은 로그에만 남긴다. 아래 표에 없는 이유(없다 · 접근 · 꺼짐 · 서버 · 채팅 상대가 못 됨)는 모두 PARTNER_GONE_MESSAGE 다.
  */
 const PARTNER_GONE_MESSAGE = '대화 상대 작업판을 더는 쓸 수 없어 응답을 멈췄습니다.';
+const TURN_STOP_TEXT = Object.freeze({
+  // 판이 다른 서버로 옮겨졌다 — 이 턴은 시작한 서버의 모델 · 문맥으로 돌았으니 다른 서버로 이어 보내지 않는다
+  other_server: '대화 상대 작업판의 서버 연결이 바뀌어 응답을 멈췄습니다. 다시 보내면 지금의 연결로 이어갑니다.',
+  // 판정 조회가 실패했다
+  check_failed: '대화 상대 작업판을 지금 확인할 수 없어 응답을 멈췄습니다. 잠시 뒤 다시 보내 주세요.',
+});
+const turnStopText = (block) => (Object.prototype.hasOwnProperty.call(TURN_STOP_TEXT, block) ? TURN_STOP_TEXT[block] : PARTNER_GONE_MESSAGE);
 
 /**
- * 대화 상대를 지금 판정한다 (#1480) — 모델을 부르기 직전마다. 한 턴은 모델을 여러 번 부르고(도구를 부를 때마다 한 번 더)
- * 길게는 수십 분 돈다. 그사이 주인이 접근 그룹에서 빠지거나, 판 · 서버가 꺼지거나, 계정의 승인이 풀릴 수 있다 — 턴을 시작할 때
- * 읽은 판과 서버로 계속 부르지 않는다. 판정은 재시도 · 대기열 · 실행의 단계와 같은 함수다 (저장된 주인을 지금 읽는다, #1452).
- * @returns {Promise<{ workboard: Object|null, block: string|null }>} block 이 null 이면 workboard 는 서버 문서를 붙여 읽은 판이다
+ * 대화 상대를 지금 판정한다 (#1480) — 모델을 부르기 직전마다, 그리고 도구를 부를 때마다 (services/chatTools 가 받아 쓴다).
+ * 한 턴은 모델을 여러 번 부르고(도구를 부를 때마다 한 번 더) 길게는 수십 분 돈다. 그사이 주인이 접근 그룹에서 빠지거나,
+ * 판 · 서버가 꺼지거나, 계정의 승인이 풀리거나, 판이 다른 서버로 옮겨질 수 있다 — 턴을 시작할 때 읽은 판과 서버로 계속 부르지
+ * 않는다. 판정은 재시도 · 대기열 · 실행의 단계와 같은 함수다 (저장된 주인을 지금 읽는다, #1452). 판이 턴을 시작한 서버에 그대로
+ * 연결돼 있는지도 함께 묻는다 (onServer — 대기열의 워커와 같다). 조회가 실패하면 던지지 않고 막힌 것으로 돌려준다.
+ * @param {*} turnServerId 턴을 시작할 때 판정한 판의 서버 식별자. 비어 있으면 어느 서버의 판도 아닌 것으로 막힌다
+ * @returns {Promise<{ workboard: Object|null, block: string|null, owner: Object|null, checkFailed?: boolean }>}
+ *   block 이 null 이면 workboard 는 서버 문서를 붙여 읽은 판이다. owner 는 판정에 쓴 바로 그 사용자 값이다 (계정을 쓸 수 없으면 null)
  */
-async function partnerNow(conversation) {
-  const { workboard, block } = await loadWorkboardForOwner(conversation.userId, conversation.workboardId, 'run');
-  if (block) return { workboard: null, block };
+async function partnerNow(conversation, turnServerId, log) {
+  let judged;
+  try {
+    judged = await loadWorkboardForOwner(conversation.userId, conversation.workboardId, 'run', { onServer: turnServerId });
+  } catch (e) {
+    log(`[chat] partner check failed conversation=${val(conversation._id)}: ${errorMessage(e)}`);
+    return { workboard: null, block: 'check_failed', owner: null, checkFailed: true };
+  }
+  const { workboard, block, owner } = judged;
+  if (block) return { workboard: null, block, owner };
   // 판정이 보는 것(있음 · 접근 · 켜짐 · 서버) 밖의 조건 — 텍스트 판이고 서버가 채팅을 받는 종류인가
-  if (!isChatCapableWorkboard(workboard)) return { workboard: null, block: 'not_chat_capable' };
-  return { workboard, block: null };
+  if (!isChatCapableWorkboard(workboard)) return { workboard: null, block: 'not_chat_capable', owner };
+  return { workboard, block: null, owner };
 }
 
 /** 턴 도중 대화 상대가 막혔다 — 루프가 모델 호출의 실패로 받아 턴을 끝낸다 */
-class ChatPartnerGoneError extends Error {
+class ChatTurnStoppedError extends Error {
   constructor(block) {
-    super(PARTNER_GONE_MESSAGE);
-    this.name = 'ChatPartnerGoneError';
+    super(turnStopText(block));
+    this.name = 'ChatTurnStoppedError';
     this.block = block;
   }
 }
@@ -176,9 +194,13 @@ const stamp = (messages) => messages.map((m) => ({ ...m, createdAt: new Date() }
  */
 async function runChatTurn({ user, conversation, workboard, emit = () => {}, log = console.log }) {
   const model = conversation.model || defaultModelOf(workboard);
+  // 이 턴은 시작할 때 판정한 판의 서버로 돈다 — 판이 다른 서버로 옮겨지면 다음 호출에서 막힌다
+  const turnServerId = (workboard.serverId && workboard.serverId._id) || null;
+  const judgePartner = () => partnerNow(conversation, turnServerId, log);
   const { tools, handlers, state } = createChatTools({
     user,
     conversation,
+    partnerNow: judgePartner, // 도구도 부를 때마다 같은 판정을 지난다 (#1480)
     deadlineAt: Date.now() + TURN_HEARTBEAT_MAX_MS, // 갱신 시각을 더는 안 찍는 때부터는 생성도 받지 않는다
     onJob: (job, wb) => emit('job', { jobId: String(job._id), status: job.status, workboard: { id: String(wb._id), name: wb.name, output: wb.outputFormat } }),
     log,
@@ -221,10 +243,10 @@ async function runChatTurn({ user, conversation, workboard, emit = () => {}, log
       // 부르기 직전마다 대화 상대를 판정하고, 서버의 주소 · 키는 그 판정이 읽은 문서에서 읽는다 (#1480).
       // 막히면 던진다 — 루프는 모델 호출의 실패로 받아 멈추고, 그때까지 저장한 라운드는 남는다
       callModel: async (msgs, offered) => {
-        const now = await partnerNow(conversation);
+        const now = await judgePartner();
         if (now.block) {
           log(`[chat] partner blocked conversation=${val(conversation._id)} block=${val(now.block)} savedRounds=${val(savedRounds)}`);
-          throw new ChatPartnerGoneError(now.block);
+          throw new ChatTurnStoppedError(now.block);
         }
         const server = now.workboard.serverId;
         return chatModelService(server).completeStream(
@@ -295,6 +317,7 @@ module.exports = {
   CHAT_SERVER_TYPES,
   CHAT_SYSTEM_PROMPT,
   PARTNER_GONE_MESSAGE,
+  TURN_STOP_TEXT,
   CHAT_MAX_ROUNDS,
   STALE_TURN_MS,
   TURN_HEARTBEAT_MS,

@@ -173,39 +173,45 @@ async function existingIds(Model, ids) {
 /**
  * @param {Object} ctx
  * @param {Object} ctx.user 요청자
- * @param {Object} ctx.conversation 지금 대화 (만든 작업을 여기에 잇는다). 도구의 판정은 이 대화의 주인(`userId`)과 대화 상대 판(`workboardId`)으로 한다
+ * @param {Object} ctx.conversation 지금 대화 (만든 작업을 여기에 잇는다). 판을 여는 판정은 이 대화의 주인(`userId`)으로 한다
+ * @param {Function} ctx.partnerNow async () => { block, owner, checkFailed? } — 대화 상대를 지금 판정한다 (services/chatService 의
+ *   partnerNow — 모델을 부르기 직전의 판정과 같은 것). 도구는 부를 때마다 이것부터 지난다
  * @param {Function} [ctx.onJob] (job, workboard) => void — 작업이 등록된 직후 (화면에 알리는 용도)
  * @param {Function} [ctx.log]
  * @returns {{ tools: Array, handlers: Object, state: { generations: number, jobIds: string[] } }}
  */
-function createChatTools({ user, conversation, onJob, deadlineAt = Infinity, log = console.log }) {
+function createChatTools({ user, conversation, partnerNow, onJob, deadlineAt = Infinity, log = console.log }) {
+  if (typeof partnerNow !== 'function') throw new Error('createChatTools: partnerNow 가 필요하다');
   const state = { generations: 0, jobIds: [] };
 
   // 턴은 분 단위로 돈다. 그사이 그룹에서 빠지거나 계정이 꺼졌거나 승인이 풀렸으면 반영한다 — 요청을 받을 때의 user 로
-  // 판정하지 않는다 (#1340). 도구마다 대화의 주인을 판정 파일이 지금 읽게 한다 (#1480): 계정의 상태(켜짐 · 승인 — 요청의
-  // 인증과 같은 기준)도 그쪽이 본다. 판을 여는 도구는 그 판으로, 판이 없는 도구는 대화 상대 판으로 판정한다
+  // 판정하지 않는다 (#1340). 도구는 부를 때마다 대화 상대를 판정하고(모델을 부르기 직전과 같은 판정), 판을 여는 도구는 그 판도
+  // 대화의 주인으로 판정한다 (#1480). 주인은 판정 파일이 지금 읽는다 — 계정의 상태(켜짐 · 승인, 요청의 인증과 같은 기준)도 그쪽이 본다
   const NO_ACCOUNT = { error: '계정을 쓸 수 없습니다.' };
   const PARTNER_GONE = { error: '대화 상대 작업판을 더는 쓸 수 없어 이 대화를 이어갈 수 없습니다.' };
+  const CHECK_FAILED = { error: '지금은 대화 상대 작업판을 확인할 수 없습니다. 사용자에게 잠시 뒤 다시 요청해 달라고 알리세요.' };
 
   /**
-   * 판이 없는 도구(판 찾기 · 작업 보기)의 판정 — 대화 상대 판을 대화 주인으로 지금 판정한다. 모델을 부르기 직전의 판정
-   * (services/chatService)과 같은 함수다. owner 는 그 판정에 쓴 바로 그 사용자 값이다 — 판 찾기의 조건이 이 값을 쓴다.
+   * 이 턴이 아직 이어질 수 있는가 — 대화 상대의 판정. owner 는 그 판정에 쓴 바로 그 사용자 값이다 (판 찾기의 조건이 이 값을 쓴다).
    * @returns {Promise<{ owner: Object|null, error?: Object }>}
    */
   async function turnOwner() {
-    const { block, owner } = await loadWorkboardForOwner(conversation.userId, conversation.workboardId, 'run');
-    if (!owner) return { owner: null, error: NO_ACCOUNT };
-    if (block) return { owner: null, error: PARTNER_GONE };
-    return { owner };
+    const judged = await partnerNow();
+    if (judged.checkFailed) return { owner: null, error: CHECK_FAILED };
+    if (!judged.owner) return { owner: null, error: NO_ACCOUNT };
+    if (judged.block) return { owner: null, error: PARTNER_GONE };
+    return { owner: judged.owner };
   }
 
   /**
    * 실행할 수 있는 생성용 판 하나. 못 쓰면 도구 결과로 돌려줄 오류 객체.
-   * 판정은 판정 파일이 한다 (#1480) — 대화 주인을 지금 읽어 접근 그룹 · 판의 켜짐 · 서버의 켜짐을 본다.
+   * 대화 상대를 판정한 뒤, 그 판을 판정 파일로 판정한다 (#1480) — 대화 주인을 지금 읽어 접근 그룹 · 판의 켜짐 · 서버의 켜짐을 본다.
    * owner 는 그 판정에 쓴 바로 그 사용자 값이다 — 생성 요청도 이 값으로 낸다.
    */
   async function openGenerationBoard(workboardId) {
     if (!isObjectId(workboardId)) return { error: 'workboardId 가 올바르지 않습니다. find_workboards 가 준 id 를 쓰세요.' };
+    const turn = await turnOwner();
+    if (turn.error) return turn.error;
     const { workboard: wb, block, owner } = await loadWorkboardForOwner(conversation.userId, workboardId, 'run');
     if (!owner) return NO_ACCOUNT;
     // 없는 판과 권한 없는 판을 같은 말로 답한다 — id 로 판의 존재를 캐지 못하게.
