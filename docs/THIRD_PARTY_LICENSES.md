@@ -18,7 +18,7 @@ GPL·LGPL 처럼 원문을 함께 실어야 하는 라이선스는 `scripts/lice
 | 구성 | 패키지 | 라이선스 |
 |---|---|---|
 | 백엔드 | 250 | MIT 197 · Apache-2.0 20 · ISC 13 · BSD-3-Clause 11 · BlueOak-1.0.0 4 · BSD-2-Clause 2 · LGPL-3.0-or-later 1 · MIT-0 1 · Unknown 1 |
-| 웹 화면 | 214 | MIT 205 · BSD-3-Clause 3 · ISC 3 · (MPL-2.0 OR Apache-2.0) 1 · 0BSD 1 · Apache-2.0 1 |
+| 웹 화면 | 213 | MIT 204 · BSD-3-Clause 3 · ISC 3 · (MPL-2.0 OR Apache-2.0) 1 · 0BSD 1 · Apache-2.0 1 |
 | MCP 서버 | 91 | MIT 81 · ISC 7 · BSD-3-Clause 2 · BSD-2-Clause 1 |
 
 ## 검토한 라이선스
@@ -413,7 +413,6 @@ GPL·LGPL 처럼 원문을 함께 실어야 하는 라이선스는 `scripts/lice
 | `is-decimal` | 2.0.1 | MIT |
 | `is-hexadecimal` | 2.0.1 | MIT |
 | `is-plain-obj` | 4.1.0 | MIT |
-| `js-cookie` | 3.0.8 | MIT |
 | `js-tokens` | 4.0.0 | MIT |
 | `jsesc` | 3.1.0 | MIT |
 | `json-parse-even-better-errors` | 2.3.1 | MIT |

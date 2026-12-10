@@ -1,4 +1,5 @@
 const mongoose = require('mongoose');
+const { logError } = require('../utils/logError');
 
 // Phase D (#200): 구 ModelCache 모델 (collection: `modelcaches`) 가 ServerModelCache 로
 // 대체됨. 구 collection 은 더 이상 참조되지 않으므로 drop.
@@ -18,7 +19,7 @@ async function dropLegacyModelCacheCollection() {
       console.log('[Migration] modelcaches collection 없음');
       return;
     }
-    console.error('[Migration] modelcaches drop 오류:', error);
+    logError(`[Migration] modelcaches drop 오류:`, error);
   }
 }
 

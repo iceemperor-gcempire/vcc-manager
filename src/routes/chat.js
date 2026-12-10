@@ -1,7 +1,8 @@
 const crypto = require('crypto');
 const express = require('express');
 const mongoose = require('mongoose');
-const { requireAuth, userHasWorkboardAccess, buildWorkboardAccessFilter } = require('../middleware/auth');
+const { requireAuth } = require('../middleware/auth');
+const { loadWorkboard, openableWorkboardFilter } = require('../services/workboardUse');
 const ConversationJob = require('../models/ConversationJob');
 const ImageGenerationJob = require('../models/ImageGenerationJob');
 const Workboard = require('../models/Workboard');
@@ -11,12 +12,14 @@ const { MAX_IMAGES } = require('../utils/visionImages');
 const { isChatConversation, idleTurnFilter } = require('../utils/conversationView');
 const { hideAddresses } = require('../utils/hideAddresses');
 const { resolveChatModel, hasModelPicker } = require('../services/chatModelChoice');
+const { logError, val } = require('../utils/logError');
 const {
   runChatTurn, finishInterruptedTurn, failTakenOverTurn, buildSystemPrompt, defaultModelOf, titleFrom,
   isChatCapableWorkboard, isTurnInProgress,
 } = require('../services/chatService');
 const historyService = require('../services/historyService');
 const { deleteConversationById } = require('../services/historyDeletion');
+const { attachBoards } = require('../services/attachedBoards');
 
 const router = express.Router();
 
@@ -52,13 +55,14 @@ async function findMyImages(imageIds, userId) {
 // GET /workboards — 대화 상대로 고를 수 있는 텍스트 판 (사용량 순). 비어 있으면 화면이 만들라고 안내한다
 router.get('/workboards', requireAuth, async (req, res) => {
   try {
-    const all = await Workboard.find({ ...buildWorkboardAccessFilter(req.user), isActive: true, outputFormat: 'text' })
+    // 열 수 있는 판의 조건은 판정 파일의 것을 쓴다 — 켜짐 칸이 비어 있는 판을 다른 목록 · 판정과 같게 읽는다 (#1480)
+    const all = await Workboard.find({ ...openableWorkboardFilter(req.user), outputFormat: 'text' })
       .sort({ usageCount: -1, name: 1 })
       .populate('serverId', 'name serverType isActive');
     // 기본 모델이 있거나, 새 대화에서 모델을 고를 수 있는 판(서버 모델 목록에서 고르는 칸이 있는 판)이어야 한다 (#1385)
     const capable = all.filter(isChatCapableWorkboard);
     const usable = capable.filter((wb) => defaultModelOf(wb) || hasModelPicker(wb));
-    console.log(`[chat] workboards accessibleText=${all.length} chatCapable=${capable.length} usable=${usable.length}`);
+    console.log(`[chat] workboards accessibleText=${val(all.length)} chatCapable=${val(capable.length)} usable=${val(usable.length)}`);
     res.json({
       success: true,
       data: {
@@ -78,7 +82,7 @@ router.get('/workboards', requireAuth, async (req, res) => {
       },
     });
   } catch (error) {
-    console.error('Chat workboards error:', error);
+    logError(`Chat workboards error:`, error);
     res.status(500).json({ message: error.message });
   }
 });
@@ -111,29 +115,30 @@ router.get('/sessions', requireAuth, async (req, res) => {
         .sort({ updatedAt: -1, _id: -1 })
         .skip(cursor ? 0 : (page - 1) * limit)
         .limit(limit)
-        .populate('workboardId', 'name')
         .lean(),
       ConversationJob.countDocuments(mine),
     ]);
     // turnInProgress — 응답을 받는 중인지는 서버가 판정해 준다 (죽은 턴 기준이 여기 한 곳에만 있게)
     const sessions = items.map((s) => ({ ...s, turnInProgress: isTurnInProgress(s) }));
-    console.log(`[chat] sessions ${cursor ? 'cursor' : `page=${page}`} limit=${limit} returned=${sessions.length} total=${total}`);
-    res.json({ success: true, data: { sessions, pagination: { current: cursor ? null : page, pages: Math.ceil(total / limit), total } } });
+    console.log(`[chat] sessions mode=${val(cursor ? 'cursor' : 'page')} page=${val(cursor ? null : page)} limit=${val(limit)} returned=${val(sessions.length)} total=${val(total)}`);
+    // 대화 상대 작업판은 조회에서 붙여 읽지 않는다 — 싣는 줄에서 요청한 사용자의 판정으로 붙인다 (#1444, docs/CODE_INVARIANTS.md 12절).
+    // 지금 접근할 수 없는 판은 식별자만, 지워진 판은 null 로 실린다
+    res.json({ success: true, data: { sessions: await attachBoards(req.user, sessions, 'label', ['workboardId']), pagination: { current: cursor ? null : page, pages: Math.ceil(total / limit), total } } });
   } catch (error) {
-    console.error('Chat sessions error:', error);
+    logError(`Chat sessions error:`, error);
     res.status(500).json({ message: error.message });
   }
 });
 
 /**
  * 이 대화에서 만든 내 작업 (만든 순, 결과 미디어 포함) — 대화 상세와 작업만 읽는 조회가 같은 꼴을 쓴다.
- * 작업 오류 문구의 서버 주소는 가려서 보낸다 (#1342) — 채팅 화면이 그 문구를 그대로 보인다. 작업 기록은 고치지 않는다
+ * 작업 오류 문구의 서버 주소는 가려서 보낸다 (#1342) — 채팅 화면이 그 문구를 그대로 보인다. 작업 기록은 고치지 않는다.
+ * 작업판은 여기서 붙여 읽지 않는다 — 응답을 싣는 줄에서 요청한 사용자의 판정으로 붙인다 (#1444)
  */
 async function findChatJobs(conversationId, userId) {
   const jobs = await ImageGenerationJob.find({ conversationId, userId })
     .sort({ createdAt: 1 })
     .select('-workflowData -resolvedWorkflowData')
-    .populate('workboardId', 'name outputFormat')
     .populate('resultImages')
     .populate('resultVideos')
     .populate('resultAudios');
@@ -148,11 +153,19 @@ router.get('/sessions/:id', requireAuth, async (req, res) => {
   try {
     const conversation = await loadMyChat(req, res);
     if (!conversation) return;
-    await conversation.populate('workboardId', 'name isActive');
     const jobs = await findChatJobs(conversation._id, req.user._id);
-    res.json({ success: true, data: { session: conversation, jobs, turnInProgress: isTurnInProgress(conversation) } });
+    // 대화의 작업판과 그 대화에서 만든 작업의 작업판 — 둘 다 싣는 줄에서 붙인다 (#1444). 내 대화 · 내 작업이어도
+    // 지금 접근할 수 없는 판의 이름은 싣지 않는다
+    res.json({
+      success: true,
+      data: {
+        session: await attachBoards(req.user, conversation, 'label', ['workboardId']),
+        jobs: await attachBoards(req.user, jobs, 'label', ['workboardId']),
+        turnInProgress: isTurnInProgress(conversation),
+      },
+    });
   } catch (error) {
-    console.error('Chat session get error:', error);
+    logError(`Chat session get error:`, error);
     res.status(500).json({ message: error.message });
   }
 });
@@ -164,9 +177,9 @@ router.get('/sessions/:id/jobs', requireAuth, async (req, res) => {
     const conversation = await loadMyChat(req, res);
     if (!conversation) return;
     const jobs = await findChatJobs(conversation._id, req.user._id);
-    res.json({ success: true, data: { jobs } });
+    res.json({ success: true, data: { jobs: await attachBoards(req.user, jobs, 'label', ['workboardId']) } });
   } catch (error) {
-    console.error('Chat session jobs error:', error);
+    logError('Chat session jobs error:', error);
     res.status(500).json({ message: error.message });
   }
 });
@@ -184,7 +197,7 @@ router.patch('/sessions/:id', requireAuth, async (req, res) => {
     await historyService.refresh('ConversationJob', conversation._id);
     res.json({ success: true, data: { _id: conversation._id, title } });
   } catch (error) {
-    console.error('Chat session rename error:', error);
+    logError(`Chat session rename error:`, error);
     res.status(500).json({ message: error.message });
   }
 });
@@ -195,10 +208,10 @@ router.delete('/sessions/:id', requireAuth, async (req, res) => {
     // 내 채팅 대화만 — 규칙은 services/historyDeletion 에 있다 (대화 삭제 · 히스토리 일괄 삭제와 같다)
     const out = await deleteConversationById(req.params.id, req.user, { ownerOnly: true, chatOnly: true });
     if (!out.ok) return res.status(out.status).json({ message: out.reason });
-    console.log(`[chat] session deleted conversation=${req.params.id} unlinkedJobs=${out.unlinkedJobs || 0}`);
+    console.log(`[chat] session deleted conversation=${val(req.params.id)} unlinkedJobs=${val(out.unlinkedJobs || 0)}`);
     res.json({ success: true });
   } catch (error) {
-    console.error('Chat session delete error:', error);
+    logError(`Chat session delete error:`, error);
     res.status(500).json({ message: error.message });
   }
 });
@@ -247,8 +260,7 @@ async function jobsOfInterruptedTurn(conversation, requestId) {
   }
   const jobs = !since || Number.isNaN(since.getTime()) ? [] : await ImageGenerationJob.find({ conversationId: conversation._id, userId: conversation.userId, createdAt: { $gte: since } })
     .sort({ createdAt: 1 })
-    .select('status workboardId createdAt')
-    .populate('workboardId', 'name outputFormat');
+    .select('status createdAt');
   for (const j of jobs) ids.add(String(j._id));
   return { jobs, registered: ids.size };
 }
@@ -262,7 +274,7 @@ const abandonedTurnNote = ({ jobs, registered }) => (registered > 0
 // 이미 받은 전송 요청 (#1297) — 메시지를 다시 붙이지도, 턴을 다시 돌리지도 않는다. 화면이 평소처럼 읽도록 SSE 로
 // 어느 대화인지만 알려 주고 닫는다. 화면은 그 대화의 저장본(응답 중이면 turnInProgress)을 읽어 이어 본다
 function answerDuplicate(res, conversation, requestId) {
-  console.log(`[chat] duplicate request conversation=${conversation._id} requestId=${requestId}`);
+  console.log(`[chat] duplicate request conversation=${val(conversation._id)} requestId=${val(requestId)}`);
   res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-cache, no-transform', 'X-Accel-Buffering': 'no' });
   res.write(`event: session\ndata: ${JSON.stringify({ sessionId: String(conversation._id), title: conversation.title || '' })}\n\n`);
   res.write(`event: duplicate\ndata: ${JSON.stringify({ sessionId: String(conversation._id) })}\n\n`);
@@ -316,12 +328,13 @@ router.post('/messages', requireAuth, async (req, res) => {
       }
     }
 
-    // 대화 상대 판 — 이어가기는 대화에 저장된 판. 판이 그 뒤 꺼졌거나 권한이 빠졌으면 여기서 막는다
-    const workboard = await Workboard.findById(conversation ? conversation.workboardId : workboardId).populate('serverId');
-    if (!workboard || !userHasWorkboardAccess(req.user, workboard)) {
+    // 대화 상대 판 — 이어가기는 대화에 저장된 판. 판이 그 뒤 꺼졌거나 권한이 빠졌으면 여기서 막는다.
+    // 판정은 판정 파일의 실행 판정이다 — 턴 안에서 모델을 부르기 직전마다 하는 판정과 같다 (#1480, services/chatService)
+    const { workboard, block } = await loadWorkboard(req.user, conversation ? conversation.workboardId : workboardId, 'run');
+    if (block === 'missing' || block === 'no_access') {
       return res.status(conversation ? 400 : 404).json({ message: '대화 상대 작업판을 쓸 수 없습니다.' });
     }
-    if (!isChatCapableWorkboard(workboard)) {
+    if (block || !isChatCapableWorkboard(workboard)) {
       return res.status(400).json({ message: '이 작업판은 채팅 상대로 쓸 수 없습니다 (꺼져 있거나, 텍스트 작업판이 아니거나, 서버 종류가 지원되지 않습니다).' });
     }
     // 대화를 시작한 뒤 판이 다른 서버로 옮겨졌으면, 이 대화의 모델을 새 서버에서 다시 확인한다 (#1397) — 새 대화와 같은 기준이다.
@@ -329,7 +342,7 @@ router.post('/messages', requireAuth, async (req, res) => {
     let movedMessage = null;
     if (conversation && conversation.chatServerId && String(conversation.chatServerId) !== String(workboard.serverId._id)) {
       const still = await resolveChatModel(workboard, conversation.model, defaultModelOf(workboard));
-      console.log(`[chat] workboard moved to another server conversation=${conversation._id} modelOk=${!still.error}`);
+      console.log(`[chat] workboard moved to another server conversation=${val(conversation._id)} modelOk=${val(!still.error)}`);
       if (still.error) movedMessage = '이 대화의 작업판이 다른 서버로 옮겨져, 이 대화의 모델을 그 서버에서 쓸 수 없습니다. 새 대화를 시작해 주세요.';
     }
     // 죽은 턴을 넘겨받는 요청은 여기서 돌려보내지 않는다 — 돌려보내면 그 대화가 응답 중에 갇힌다. 넘겨받은 뒤에 닫는다 (아래)
@@ -341,7 +354,7 @@ router.post('/messages', requireAuth, async (req, res) => {
     if (imageIds.length > 0 && !resume) {
       attachments = await findMyImages(imageIds, req.user._id);
       if (attachments.length !== imageIds.length) {
-        console.log(`[chat] attachments rejected asked=${imageIds.length} mine=${attachments.length}`);
+        console.log(`[chat] attachments rejected asked=${val(imageIds.length)} mine=${val(attachments.length)}`);
         return res.status(400).json({ message: '붙인 이미지 중 쓸 수 없는 것이 있습니다 — 내가 올리거나 만든 이미지만 붙일 수 있습니다.' });
       }
     }
@@ -357,7 +370,7 @@ router.post('/messages', requireAuth, async (req, res) => {
         { new: true },
       );
       if (!conversation) return answerDuplicate(res, dead, requestId);
-      console.log(`[chat] resuming dead turn conversation=${conversation._id} requestId=${requestId}`);
+      console.log(`[chat] resuming dead turn conversation=${val(conversation._id)} requestId=${val(requestId)}`);
     } else if (conversation) {
       // 턴을 잡는 것과 메시지를 붙이는 것을 한 번의 갱신으로 한다 — 위의 isTurnInProgress 검사만으로는 동시에 온
       // 두 요청이 모두 통과한다 (실호출에서 확인). 조건에 맞는 요청 하나만 문서를 받는다.
@@ -366,13 +379,14 @@ router.post('/messages', requireAuth, async (req, res) => {
       let closing = null;
       if (conversation.status === 'processing' && openTurnStart(conversation) >= 0) {
         const left = await jobsOfInterruptedTurn(conversation);
-        console.log(`[chat] closing dead turn before new message conversation=${conversation._id} registered=${left.registered} found=${left.jobs.length}`);
+        console.log(`[chat] closing dead turn before new message conversation=${val(conversation._id)} registered=${val(left.registered)} found=${val(left.jobs.length)}`);
         closing = { role: 'assistant', content: abandonedTurnNote(left), createdAt: new Date() };
       }
       const base = conversation;
       const push = (extra, messages) => ConversationJob.findOneAndUpdate(
-        // 같은 요청 id 의 메시지가 이미 있으면 붙이지 않는다 — 동시에 온 같은 요청 둘 중 하나만 통과한다 (#1297)
-        { _id: base._id, ...idleTurnFilter(), ...(requestId ? { 'messages.requestId': { $ne: requestId } } : {}), ...extra },
+        // 같은 요청 id 의 메시지가 이미 있으면 붙이지 않는다 — 동시에 온 같은 요청 둘 중 하나만 통과한다 (#1297).
+        // 주인도 조건에 넣는다 — 턴 안의 판정은 이 갱신이 돌려준 문서의 주인으로 한다 (#1480)
+        { _id: base._id, userId: req.user._id, ...idleTurnFilter(), ...(requestId ? { 'messages.requestId': { $ne: requestId } } : {}), ...extra },
         { $push: { messages }, $set: { status: 'processing', turnToken }, $unset: { error: 1 } },
         { new: true },
       );
@@ -448,7 +462,7 @@ router.post('/messages', requireAuth, async (req, res) => {
     emit('session', { sessionId: String(conversation._id), title: conversation.title || '' });
     // 넘겨받은 죽은 턴이 이미 작업을 등록해 뒀으면 다시 돌리지 않는다 — 같은 생성이 한 번 더 등록된다 (#1342)
     const leftover = resume ? await jobsOfInterruptedTurn(conversation, requestId) : { jobs: [], registered: 0 };
-    if (resume) console.log(`[chat] dead turn leftover jobs conversation=${conversation._id} registered=${leftover.registered} found=${leftover.jobs.length}`);
+    if (resume) console.log(`[chat] dead turn leftover jobs conversation=${val(conversation._id)} registered=${val(leftover.registered)} found=${val(leftover.jobs.length)}`);
     if (leftover.registered > 0) await finishInterruptedTurn({ conversation, jobs: leftover.jobs, registered: leftover.registered, turnToken, emit });
     // 넘겨받은 턴인데 판이 옮겨져 이 대화의 모델을 못 쓴다 — 모델을 부르지 않고 실패로 닫는다 (응답 중에 갇히지 않게)
     else if (movedMessage) await failTakenOverTurn({ conversation, message: movedMessage, turnToken, emit });
@@ -458,7 +472,7 @@ router.post('/messages', requireAuth, async (req, res) => {
     finished = true;
     res.end();
   } catch (error) {
-    console.error('Chat message error:', error);
+    logError(`Chat message error:`, error);
     if (heartbeat) clearInterval(heartbeat);
     if (res.headersSent) {
       // 스트림 안에서는 문구가 그대로 화면에 뜬다 — 서버 주소는 가린다 (원문은 위 로그에)

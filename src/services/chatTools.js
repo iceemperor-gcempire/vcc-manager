@@ -11,18 +11,18 @@ const mongoose = require('mongoose');
 const Workboard = require('../models/Workboard');
 const ImageGenerationJob = require('../models/ImageGenerationJob');
 const { hideAddresses } = require('../utils/hideAddresses');
-const User = require('../models/User');
 const ConversationJob = require('../models/ConversationJob');
 const { isBackupInProgress, isRestoreInProgress } = require('../middleware/backupLock');
 const GeneratedImage = require('../models/GeneratedImage');
 const GeneratedVideo = require('../models/GeneratedVideo');
 const GeneratedAudio = require('../models/GeneratedAudio');
-const { userHasWorkboardAccess, buildWorkboardAccessFilter } = require('../middleware/auth');
+const { loadWorkboardForOwner, openableWorkboardFilter } = require('./workboardUse');
 const { ATTACHMENT_FIELD_TYPES } = require('../constants/mediaTypes');
 const { checkWorkboardReadiness } = require('./workboardReadiness');
 const { submitGenerationRequest, GenerationRequestError } = require('./generationRequest');
 const { normalizeGenerationParams, attachmentLimit, MAX_LISTED_OPTIONS } = require('./generationParams');
 const { isPromptOptional } = require('../utils/workflowDirectives');
+const { errorMessage, val } = require('../utils/logError');
 
 /** 채팅으로 만들 수 있는 출력 종류 — 텍스트 판은 대화 상대이지 생성 대상이 아니다 */
 const GENERATION_OUTPUTS = ['image', 'video', 'audio'];
@@ -158,7 +158,7 @@ async function filterReady(workboards, log) {
   }));
   const order = new Map(workboards.map((wb, i) => [wb, i]));
   kept.sort((a, b) => order.get(a) - order.get(b));
-  log(`[chatTools] readiness asked=${workboards.length} kept=${kept.length} unchecked=${unchecked.length}${unchecked.length ? ` (${String(unchecked[0]).slice(0, 120)})` : ''} dropped=${dropped.length}${dropped.length ? ` (${dropped.slice(0, 5).join('; ')})` : ''}`);
+  log(`[chatTools] readiness asked=${val(workboards.length)} kept=${val(kept.length)} unchecked=${val(unchecked.length)}${val(unchecked.length ? ` (${String(unchecked[0]).slice(0, 120)})` : '')} dropped=${val(dropped.length)}${val(dropped.length ? ` (${dropped.slice(0, 5).join('; ')})` : '')}`);
   return kept;
 }
 
@@ -174,43 +174,74 @@ async function existingIds(Model, ids) {
 /**
  * @param {Object} ctx
  * @param {Object} ctx.user 요청자
- * @param {Object} ctx.conversation 지금 대화 (만든 작업을 여기에 잇는다)
+ * @param {Object} ctx.conversation 지금 대화 (만든 작업을 여기에 잇는다). 판을 여는 판정은 이 대화의 주인(`userId`)으로 한다
+ * @param {Function} ctx.partnerNow async () => { block, owner, checkFailed? } — 대화 상대를 지금 판정한다 (services/chatService 의
+ *   partnerNow — 모델을 부르기 직전의 판정과 같은 것). 도구는 부를 때마다 이것부터 지난다
  * @param {Function} [ctx.onJob] (job, workboard) => void — 작업이 등록된 직후 (화면에 알리는 용도)
  * @param {Function} [ctx.log]
  * @returns {{ tools: Array, handlers: Object, state: { generations: number, jobIds: string[] } }}
  */
-function createChatTools({ user, conversation, onJob, deadlineAt = Infinity, turnToken, log = console.log }) {
+function createChatTools({ user, conversation, partnerNow, onJob, deadlineAt = Infinity, turnToken, log = console.log }) {
+  if (typeof partnerNow !== 'function') throw new Error('createChatTools: partnerNow 가 필요하다');
   const state = { generations: 0, jobIds: [] };
 
-  // 턴은 분 단위로 돈다. 그사이 그룹에서 빠지거나 계정이 꺼졌으면 반영한다 — 요청을 받을 때의 user 로 판정하지 않는다 (#1340)
-  async function currentUser() {
-    const fresh = await User.findById(user._id);
-    return fresh && fresh.isActive !== false ? fresh : null;
-  }
+  // 턴은 분 단위로 돈다. 그사이 그룹에서 빠지거나 계정이 꺼졌거나 승인이 풀렸으면 반영한다 — 요청을 받을 때의 user 로
+  // 판정하지 않는다 (#1340). 도구는 부를 때마다 대화 상대를 판정하고(모델을 부르기 직전과 같은 판정), 판을 여는 도구는 그 판도
+  // 대화의 주인으로 판정한다 (#1480). 주인은 판정 파일이 지금 읽는다 — 계정의 상태(켜짐 · 승인, 요청의 인증과 같은 기준)도 그쪽이 본다
   const NO_ACCOUNT = { error: '계정을 쓸 수 없습니다.' };
+  const PARTNER_GONE = { error: '대화 상대 작업판을 더는 쓸 수 없어 이 대화를 이어갈 수 없습니다.' };
+  const CHECK_FAILED = { error: '지금은 대화 상대 작업판을 확인할 수 없습니다. 사용자에게 잠시 뒤 다시 요청해 달라고 알리세요.' };
+  const BOARD_CHECK_FAILED = { error: '지금은 이 작업판을 확인할 수 없습니다. 사용자에게 잠시 뒤 다시 요청해 달라고 알리세요.' };
 
-  /** 접근 가능하고 활성인 생성용 판 하나. 못 쓰면 도구 결과로 돌려줄 오류 객체 */
-  async function loadWorkboard(workboardId) {
+  /**
+   * 이 턴이 아직 이어질 수 있는가 — 대화 상대의 판정. owner 는 그 판정에 쓴 바로 그 사용자 값이다 (판 찾기의 조건이 이 값을 쓴다).
+   * @returns {Promise<{ owner: Object|null, error?: Object }>}
+   */
+  async function turnOwner() {
+    const judged = await partnerNow();
+    if (judged.checkFailed) return { owner: null, error: CHECK_FAILED };
+    if (!judged.owner) return { owner: null, error: NO_ACCOUNT };
+    if (judged.block) return { owner: null, error: PARTNER_GONE };
+    return { owner: judged.owner };
+  }
+
+  /**
+   * 실행할 수 있는 생성용 판 하나. 못 쓰면 도구 결과로 돌려줄 오류 객체.
+   * 대화 상대를 판정한 뒤, 그 판을 판정 파일로 판정한다 (#1480) — 대화 주인을 지금 읽어 접근 그룹 · 판의 켜짐 · 서버의 켜짐을 본다.
+   * owner 는 그 판정에 쓴 바로 그 사용자 값이다 — 생성 요청도 이 값으로 낸다.
+   */
+  async function openGenerationBoard(workboardId) {
     if (!isObjectId(workboardId)) return { error: 'workboardId 가 올바르지 않습니다. find_workboards 가 준 id 를 쓰세요.' };
-    const me = await currentUser();
-    if (!me) return NO_ACCOUNT;
-    const wb = await Workboard.findById(workboardId).populate('serverId');
+    const turn = await turnOwner();
+    if (turn.error) return turn.error;
+    let judged;
+    try {
+      judged = await loadWorkboardForOwner(conversation.userId, workboardId, 'run');
+    } catch (e) {
+      // 조회 오류의 글은 도구 결과(대화에 저장되고 모델에 다시 실린다)에 싣지 않는다 — 로그에만
+      log(`[chatTools] 작업판 판정 조회 실패 conversation=${val(conversation._id)}: ${errorMessage(e)}`);
+      return BOARD_CHECK_FAILED;
+    }
+    const { workboard: wb, block, owner } = judged;
+    if (!owner) return NO_ACCOUNT;
     // 없는 판과 권한 없는 판을 같은 말로 답한다 — id 로 판의 존재를 캐지 못하게.
     // 서버가 꺼진 판도 못 쓴다 — find_workboards 는 이미 거르지만 예전에 받은 id 로 바로 부를 수 있다 (#1340)
-    if (!wb || !wb.isActive || !wb.serverId || !wb.serverId.isActive || !userHasWorkboardAccess(me, wb)) return { error: '쓸 수 없는 작업판입니다. find_workboards 로 다시 찾으세요.' };
+    if (block) return { error: '쓸 수 없는 작업판입니다. find_workboards 로 다시 찾으세요.' };
     if (!GENERATION_OUTPUTS.includes(wb.outputFormat)) return { error: '이 작업판은 생성용이 아닙니다 (텍스트 작업판).' };
-    return { wb };
+    return { wb, owner };
   }
 
   const handlers = {
     async find_workboards({ output, needsImageInput } = {}) {
       if (!GENERATION_OUTPUTS.includes(output)) return { error: `output 은 ${GENERATION_OUTPUTS.join(', ')} 중 하나여야 합니다.` };
-      const me = await currentUser();
-      if (!me) return NO_ACCOUNT;
-      const all = await Workboard.find({ ...buildWorkboardAccessFilter(me), isActive: true, outputFormat: output })
+      const { owner, error } = await turnOwner();
+      if (error) return error;
+      // 열 수 있는 판의 조건은 판정 파일의 것을 쓴다 — 켜짐 칸이 비어 있는 판을 다른 목록 · 판정과 같게 읽는다 (#1480)
+      const all = await Workboard.find({ ...openableWorkboardFilter(owner), outputFormat: output })
         .sort({ usageCount: -1, name: 1 })
         .populate('serverId');
-      const usable = all.filter((wb) => wb.serverId && wb.serverId.isActive);
+      // 서버의 켜짐도 판정과 같게 읽는다 — 꺼진 것은 false 뿐이다
+      const usable = all.filter((wb) => wb.serverId && wb.serverId.isActive !== false);
       const wantsImage = needsImageInput === true;
       const matched = usable.filter((wb) => {
         const fields = (wb.additionalInputFields || []).filter(Boolean);
@@ -222,7 +253,7 @@ function createChatTools({ user, conversation, onJob, deadlineAt = Infinity, tur
       });
       const ready = await filterReady(matched.slice(0, MAX_FOUND_WORKBOARDS * 2), log);
       const picked = ready.slice(0, MAX_FOUND_WORKBOARDS);
-      log(`[chatTools] find_workboards output=${output} needsImageInput=${wantsImage} accessible=${all.length} serverActive=${usable.length} matched=${matched.length} returned=${picked.length}`);
+      log(`[chatTools] find_workboards output=${val(output)} needsImageInput=${val(wantsImage)} accessible=${val(all.length)} serverActive=${val(usable.length)} matched=${val(matched.length)} returned=${val(picked.length)}`);
       return {
         workboards: picked.map(summarizeWorkboard),
         ...(picked.length === 0 ? { note: wantsImage ? '이미지를 입력으로 받는 작업판이 없습니다.' : '조건에 맞는 작업판이 없습니다. 관리자가 작업판을 만들어야 합니다.' } : {}),
@@ -231,36 +262,36 @@ function createChatTools({ user, conversation, onJob, deadlineAt = Infinity, tur
     },
 
     async get_workboard({ workboardId } = {}) {
-      const { wb, error } = await loadWorkboard(workboardId);
+      const { wb, error } = await openGenerationBoard(workboardId);
       if (error) return { error };
       return describeWorkboard(wb);
     },
 
     async generate({ workboardId, prompt, negativePrompt, params } = {}) {
       if (state.generations >= MAX_GENERATIONS_PER_TURN) {
-        log(`[chatTools] generate 거절 — 턴당 상한 ${MAX_GENERATIONS_PER_TURN} 도달`);
+        log(`[chatTools] generate 거절 — 턴당 상한 ${val(MAX_GENERATIONS_PER_TURN)} 도달`);
         return { error: `한 번에 ${MAX_GENERATIONS_PER_TURN}개까지만 만들 수 있습니다. 더 만들려면 사용자에게 다시 요청받으세요.` };
       }
       // 백업·복원 중에는 데이터를 바꾸지 않는다. 요청은 잠금 전에 들어왔어도 이 호출은 지금 일어난다 (#1340)
       if (isBackupInProgress() || isRestoreInProgress()) {
-        log(`[chatTools] generate 거절 — 백업·복원 진행 중 conversation=${conversation._id}`);
+        log(`[chatTools] generate 거절 — 백업·복원 진행 중 conversation=${val(conversation._id)}`);
         return { error: '서버가 백업 또는 복원 중이라 지금은 만들 수 없습니다. 사용자에게 잠시 뒤 다시 요청해 달라고 알리세요.' };
       }
       // 이 턴이 아직 이 대화의 턴인가 — 너무 오래 돈 턴은 죽은 턴으로 보여 대화가 지워졌거나 다른 요청이 넘겨받았을 수 있다
       const turnGone = async () => {
         // turnToken — 다른 요청이 이 턴을 넘겨받았으면 표가 바뀌어 있다. 상태만 보면 넘겨받은 쪽의 processing 에 속는다 (#1397)
         if (Date.now() <= deadlineAt && (await ConversationJob.exists({ _id: conversation._id, status: 'processing', ...(turnToken ? { turnToken } : {}) }))) return null;
-        log(`[chatTools] generate 거절 — 턴이 더는 유효하지 않다 conversation=${conversation._id}`);
+        log(`[chatTools] generate 거절 — 턴이 더는 유효하지 않다 conversation=${val(conversation._id)}`);
         return { error: '이 대화의 요청이 더는 유효하지 않습니다 (너무 오래 걸렸거나 대화가 지워졌습니다). 만들지 않았습니다.' };
       };
       const goneEarly = await turnGone();
       if (goneEarly) return goneEarly;
-      const { wb, error } = await loadWorkboard(workboardId);
+      const { wb, owner, error } = await openGenerationBoard(workboardId);
       if (error) return { error };
 
       const normalized = normalizeGenerationParams(wb, params);
       if (normalized.errors.length > 0) {
-        log(`[chatTools] generate 입력 오류 workboard=${wb._id} errors=${normalized.errors.length}`);
+        log(`[chatTools] generate 입력 오류 workboard=${val(wb._id)} errors=${val(normalized.errors.length)}`);
         return { error: '입력 값이 작업판과 맞지 않습니다.', details: normalized.errors };
       }
 
@@ -270,8 +301,9 @@ function createChatTools({ user, conversation, onJob, deadlineAt = Infinity, tur
 
       let job;
       try {
+        // 요청자는 위의 판정이 지금 읽은 값으로 넘긴다 — 턴을 시작할 때의 user 가 아니다 (그룹 · 관리자 여부가 첨부 범위를 정한다)
         job = await submitGenerationRequest({
-          user,
+          user: owner,
           body: {
             workboardId: String(wb._id),
             prompt: typeof prompt === 'string' ? prompt : '',
@@ -285,7 +317,7 @@ function createChatTools({ user, conversation, onJob, deadlineAt = Infinity, tur
       } catch (e) {
         // 검증 실패는 모델이 고쳐 다시 부를 수 있게 문구 그대로. 그 밖의 오류는 루프(runToolCall)가 handler_error 로 돌려준다
         if (e instanceof GenerationRequestError) {
-          log(`[chatTools] generate 검증 거절 workboard=${wb._id} status=${e.status}`);
+          log(`[chatTools] generate 검증 거절 workboard=${val(wb._id)} status=${val(e.status)}`);
           return { error: e.message };
         }
         // 대기열에 넣은 뒤에 난 오류일 수 있다 — 등록됐을지 모르는 시도도 상한에 센다 (#1340)
@@ -295,7 +327,7 @@ function createChatTools({ user, conversation, onJob, deadlineAt = Infinity, tur
 
       state.generations += 1;
       state.jobIds.push(String(job._id));
-      log(`[chatTools] generate 등록 job=${job._id} workboard=${wb._id} filledDefaults=${normalized.filled.length} turnGenerations=${state.generations}`);
+      log(`[chatTools] generate 등록 job=${val(job._id)} workboard=${val(wb._id)} filledDefaults=${val(normalized.filled.length)} turnGenerations=${val(state.generations)}`);
       if (typeof onJob === 'function') onJob(job, wb);
       return {
         jobId: String(job._id),
@@ -307,6 +339,9 @@ function createChatTools({ user, conversation, onJob, deadlineAt = Infinity, tur
 
     async get_job({ jobId } = {}) {
       if (!isObjectId(jobId)) return { error: 'jobId 가 올바르지 않습니다.' };
+      // 다른 도구처럼 부를 때마다 판정한다 (#1480)
+      const { error } = await turnOwner();
+      if (error) return error;
       const job = await ImageGenerationJob.findById(jobId).lean();
       // 남의 작업과 없는 작업을 같은 말로 답한다
       // 이 대화에서 만든 작업만 — 내 다른 작업의 상태·결과가 이 대화의 기록에 섞이지 않게 (#1340)

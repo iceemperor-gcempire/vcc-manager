@@ -1,5 +1,4 @@
 import axios from 'axios';
-import Cookies from 'js-cookie';
 import toast from 'react-hot-toast';
 
 export const API_BASE_URL = import.meta.env.VITE_API_URL || '/api';
@@ -11,12 +10,30 @@ const api = axios.create({
   },
 });
 
+// 로그인은 서버가 심은 쿠키로 한다 (#1417) — 화면의 스크립트는 로그인 토큰을 읽지도 싣지도 않는다.
+// 대신 모든 요청에 이 헤더를 붙인다: 서버는 이 헤더가 없는 쓰기 요청을 받지 않는다 (다른 사이트가 보낸 요청은 이 헤더를 붙일 수 없다).
+export const BROWSER_HEADER = { 'X-VCC-Request': '1' };
+
+// 쿠키는 이 브라우저의 모든 탭이 함께 쓴다 — 다른 탭에서 로그인이 바뀌면 이 탭의 요청도 그 로그인으로 나간다.
+// 그래서 이 화면이 아는 로그인의 번호(GET /auth/me 가 준다)를 요청에 싣고, 서버는 번호가 지금의 로그인과 다르면 받지 않는다 (409).
+// 번호는 메모리에만 둔다. 알아도 로그인할 수 없는 값이다
+let sessionId = null;
+export const setSessionId = (id) => { sessionId = typeof id === 'string' && id ? id : null; };
+/** 공용 클라이언트를 안 거치는 요청(fetch · 스트리밍)이 실을 헤더 */
+export const browserHeaders = () => (sessionId ? { ...BROWSER_HEADER, 'X-VCC-Session': sessionId } : { ...BROWSER_HEADER });
+
+// 서버가 "로그인을 다시 확인하라"고 답했을 때 부를 것 — AuthContext 가 넣는다.
+// 401(로그인이 풀렸을 수 있다)과 409 session_changed(다른 탭에서 로그인이 바뀌었다) 모두 서버에 다시 물어 정리한다
+let onUnauthorized = null;
+export const setUnauthorizedHandler = (handler) => { onUnauthorized = handler; };
+/** 공용 클라이언트를 안 거치는 요청(fetch · 스트리밍)이 401 · 409 를 받았을 때도 같은 길로 보낸다 */
+export const reportUnauthorized = () => { if (onUnauthorized) onUnauthorized(); };
+export const isSessionChanged = (status, body) => status === 409 && body?.code === 'session_changed';
+
 api.interceptors.request.use(
   (config) => {
-    const token = Cookies.get('token');
-    if (token) {
-      config.headers.Authorization = `Bearer ${token}`;
-    }
+    // noLogin: 지금의 로그인과 무관한 요청(로그인 시도 · 로그인 여부 확인)에는 번호를 싣지 않는다
+    Object.assign(config.headers, config.noLogin ? BROWSER_HEADER : browserHeaders());
     return config;
   },
   (error) => {
@@ -54,13 +71,22 @@ export const errorToastId = (message) => `api-error:${message}`;
 api.interceptors.response.use(
   (response) => response,
   (error) => {
-    if (error.response?.status === 401) {
-      Cookies.remove('token');
-      window.location.href = '/login';
+    // 401 은 "로그인이 풀렸는지 다시 확인하라"는 신호다 — 여기서 바로 로그인을 지우지 않는다 (#1417).
+    // 옛 로그인으로 보낸 요청의 401 이 늦게 와도, 다시 물었을 때 로그인돼 있으면 아무 일도 없다.
+    // noLogin: 지금의 로그인과 무관한 요청(로그인 시도 · 로그인 여부 확인 자체)은 이 신호로 보지 않는다
+    if (error.response?.status === 401 && !error.config?.noLogin) reportUnauthorized();
+    // 다른 탭에서 로그인이 바뀌었다 — 다시 확인하는 쪽이 화면을 정리한다. 여기서 따로 알리지 않는다
+    if (isSessionChanged(error.response?.status, error.response?.data)) {
+      reportUnauthorized();
+      return Promise.reject(error);
     }
 
     // 같은 문구의 알림은 하나만 둔다 (#1298) — 서버가 내려가 있으면 주기적으로 다시 읽는 화면(채팅 응답 대기 ·
     // 작업 히스토리 등)이 읽을 때마다 같은 알림을 쌓는다. id 가 같으면 새로 쌓지 않고 있던 알림을 갱신한다
+    // skipErrorToast: 화면이 결과를 스스로 알리는 요청은 여기서 알리지 않는다 (요청 설정에 넣는다).
+    // 화면이 사라진 뒤에 온 실패가 다른 화면에 알림으로 뜨거나, 같은 실패가 두 번 알려지지 않게 한다
+    if (error.config?.skipErrorToast) return Promise.reject(error);
+
     const message = deriveErrorMessage(error);
     toast.error(message, { id: errorToastId(message) });
 
@@ -69,16 +95,21 @@ api.interceptors.response.use(
 );
 
 export const authAPI = {
-  getProfile: () => api.get('/auth/me'),
-  logout: () => api.post('/auth/logout'),
-  getStatus: () => api.get('/auth/status'),
+  // 로그인돼 있는지 묻는다 — 401 은 '아니다'라는 답이지 다시 확인할 신호가 아니다
+  getProfile: () => api.get('/auth/me', { noLogin: true, skipErrorToast: true }),
+  // 실패는 AuthContext 가 알린다 (로그인 상태를 지우지 않고)
+  logout: () => api.post('/auth/logout', undefined, { skipErrorToast: true }),
+  // 로그인 전 화면이 묻는다 — 지금의 로그인과 무관하고, 실패해도 알리지 않는다 (#1416)
+  getStatus: () => api.get('/auth/status', { skipErrorToast: true, noLogin: true }),
   signup: (data) => api.post('/auth/signup', data),
-  signin: (data) => api.post('/auth/signin', data),
+  signin: (data) => api.post('/auth/signin', data, { noLogin: true }),
   checkEmail: (email) => api.get(`/auth/check-email/${encodeURIComponent(email)}`),
   checkNickname: (nickname) => api.get(`/auth/check-nickname/${encodeURIComponent(nickname)}`),
   requestPasswordReset: (email) => api.post('/auth/forgot-password', { email }),
-  verifyResetToken: (token) => api.get(`/auth/verify-reset-token/${token}`),
-  resetPassword: (data) => api.post('/auth/reset-password', data)
+  // 토큰은 본문으로 보낸다 — 주소에 실으면 서버 · 프록시의 로그에 남는다 (#1402)
+  // 재설정 화면이 결과를 스스로 알린다 (만료 · 지금 확인할 수 없음 · 제출 실패) — 공용 오류 알림은 띄우지 않는다
+  verifyResetToken: (token) => api.post('/auth/verify-reset-token', { token }, { skipErrorToast: true }),
+  resetPassword: (data) => api.post('/auth/reset-password', data, { skipErrorToast: true })
 };
 
 export const userAPI = {
@@ -175,6 +206,9 @@ export const imageAPI = {
   getGenerated: (params) => api.get('/images/generated', { params }),
   getUploadedById: (id) => api.get(`/images/uploaded/${id}`),
   getGeneratedById: (id) => api.get(`/images/generated/${id}`),
+  // 첨부로 쓸 수 있는 미디어를 id 로 다시 읽는다 (#1419). type 은 image · video · audio, ids 는 한 번에 50개까지.
+  // 화면은 utils/attachedMedia 를 거쳐 부른다 (나눠 청하기 · 찾지 못한 id 처리가 거기 있다)
+  getAttachments: (type, ids) => api.get('/images/attachments', { params: { type, ids: ids.join(',') } }),
   updateUploaded: (id, data) => api.put(`/images/uploaded/${id}`, data),
   updateGenerated: (id, data) => api.put(`/images/generated/${id}`, data),
   deleteUploaded: (id) => api.delete(`/images/uploaded/${id}`),

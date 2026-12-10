@@ -2,6 +2,7 @@ import React from 'react';
 import { Box, Typography, CircularProgress } from '@mui/material';
 import ReactMarkdown from 'react-markdown';
 import { BRAND_GRADIENTS } from '../../../utils/brandGradients';
+import { useAttachedMedia } from '../../../hooks/useAttachedMedia';
 
 // 마크다운 본문 — 말풍선 안에서 문단·목록·코드의 간격을 본문 크기에 맞춘다
 const MARKDOWN_SX = {
@@ -18,6 +19,28 @@ const MARKDOWN_SX = {
   '& table': { borderCollapse: 'collapse', display: 'block', overflowX: 'auto' },
   '& th, & td': { border: 1, borderColor: 'divider', px: 2, py: 1 },
 };
+
+// 메시지의 첨부 이미지 (#1419) — 메시지에 적힌 id 로 지금 읽은 이미지를 그린다. 메시지에 함께 적힌 주소는 그리지 않는다.
+// 읽어 오지 못한 이미지(지워졌다 · 내가 첨부할 수 있는 것이 아니다)는 그리지 않는다
+function BubbleAttachments({ attachments }) {
+  const ids = attachments.map((a) => a?.imageId).filter(Boolean).map(String);
+  const media = useAttachedMedia('image', ids);
+  const shown = ids.map((id) => media.get(id.toLowerCase())).filter(Boolean);
+  if (shown.length === 0) return null;
+  return (
+    <Box sx={{ display: 'flex', gap: 1.5, flexWrap: 'wrap', mb: 2 }}>
+      {shown.map((image, index) => (
+        <Box
+          key={`${image._id}-${index}`}
+          component="img"
+          src={image.url}
+          alt="첨부 이미지"
+          sx={{ width: 64, height: 64, objectFit: 'cover', borderRadius: 2, border: '1px solid', borderColor: 'divider' }}
+        />
+      ))}
+    </Box>
+  );
+}
 
 /**
  * v2 채팅 말풍선 (#572) — 대화형 화면 공용.
@@ -70,19 +93,7 @@ export default function ChatBubble({ role, content, attachments, actions, stream
                 }),
           }}
         >
-          {attachments?.length > 0 && (
-            <Box sx={{ display: 'flex', gap: 1.5, flexWrap: 'wrap', mb: 2 }}>
-              {attachments.map((a, ai) => (
-                <Box
-                  key={ai}
-                  component="img"
-                  src={a.url}
-                  alt="첨부 이미지"
-                  sx={{ width: 64, height: 64, objectFit: 'cover', borderRadius: 2, border: '1px solid', borderColor: 'divider' }}
-                />
-              ))}
-            </Box>
-          )}
+          {attachments?.length > 0 && <BubbleAttachments attachments={attachments} />}
           {markdown && !streaming ? (
             <Typography component="div" variant="body2" sx={MARKDOWN_SX}>
               <ReactMarkdown>{content}</ReactMarkdown>

@@ -44,7 +44,7 @@ describe('loadSequenceContextDocs', () => {
     const docs = await loadSequenceContextDocs({ docIds: ['d1', 'd2'], label: 't' });
     expect(docs).toHaveLength(1);
     expect(SequenceDoc.find).toHaveBeenCalledWith({ _id: { $in: ['d1', 'd2'] } });
-    expect(console.log).toHaveBeenCalledWith('[containerDocAccess] t: asked=2 found=1 skipped=[{"id":"d2","reason":"not_found"}]');
+    expect(console.log).toHaveBeenCalledWith('[containerDocAccess] t: asked=2 found=1 skipped=id=d2 reason=not_found');
     expect(UploadedText.find).not.toHaveBeenCalled();
   });
 
@@ -58,7 +58,7 @@ describe('loadSequenceSystemPromptDoc', () => {
   test('없으면 null + 0건 로그', async () => {
     SequenceDoc.findOne.mockReturnValue(chainable(null));
     expect(await loadSequenceSystemPromptDoc({ docId: 'x', label: 'sp' })).toBeNull();
-    expect(console.log).toHaveBeenCalledWith('[containerDocAccess] sp: asked=1 found=0 skipped=[{"id":"x","reason":"not_found"}]');
+    expect(console.log).toHaveBeenCalledWith('[containerDocAccess] sp: asked=1 found=0 skipped=id=x reason=not_found');
   });
 });
 

@@ -33,4 +33,26 @@ describe('오류 알림은 같은 문구면 하나만 둔다 (#1298)', () => {
     const error = { response: { status: 500, data: {} } };
     await expect(onError(error)).rejects.toBe(error);
   });
+
+  // 화면이 결과를 스스로 알리는 요청 (#1402 — 비밀번호 재설정)
+  test('skipErrorToast 가 걸린 요청은 여기서 알리지 않는다 — 오류는 그대로 호출한 쪽으로 넘어간다', async () => {
+    const error = { response: { status: 503, data: { message: '유지보수 중입니다' } }, config: { skipErrorToast: true } };
+    await expect(onError(error)).rejects.toBe(error);
+    expect(toast.error).not.toHaveBeenCalled();
+    // 걸리지 않은 요청은 전처럼 알린다
+    await fail({ response: { status: 503, data: { message: '유지보수 중입니다' } }, config: {} });
+    expect(toast.error).toHaveBeenCalledTimes(1);
+  });
+
+  test('재설정 요청 둘은 skipErrorToast 로 보낸다', async () => {
+    const { authAPI } = await import('./api');
+    const post = vi.spyOn(api, 'post').mockResolvedValue({ data: {} });
+    await authAPI.verifyResetToken('t');
+    await authAPI.resetPassword({ token: 't', password: 'p', confirmPassword: 'p' });
+    expect(post.mock.calls).toEqual([
+      ['/auth/verify-reset-token', { token: 't' }, { skipErrorToast: true }],
+      ['/auth/reset-password', { token: 't', password: 'p', confirmPassword: 'p' }, { skipErrorToast: true }],
+    ]);
+    post.mockRestore();
+  });
 });

@@ -15,7 +15,8 @@
  */
 const { GENERATED_MEDIA_MODELS, UPLOADED_MEDIA_MODELS } = require('../constants/mediaTypes');
 const { BY_NAME: MEDIA_MODELS } = require('../models/mediaModels');
-const { deleteFile, uploadUrlToDiskPath } = require('../utils/fileUpload');
+const { removeFile, uploadUrlToDiskPath } = require('../utils/fileUpload');
+const { val } = require('../utils/logError');
 
 /** 본체 외에 별도 파일로 만들어지는 파생 산출물(썸네일)이 있는 모델 */
 const THUMBNAIL_MODELS = new Set(['GeneratedVideo', 'UploadedVideo']);
@@ -29,14 +30,16 @@ const MEDIA_FILE_MODEL_NAMES = Object.freeze([...GENERATED_MEDIA_MODELS, ...UPLO
  * @param {Object} filter - mongoose 필터 (예: `{ userId }`, `{ userId: { $in: [...] } }`)
  * @param {Object} [options]
  * @param {string} [options.uploadRoot] - 업로드 루트 (기본 UPLOAD_PATH)
- * @returns {Promise<{deleted: number, absent: number, kept: number, byCollection: Array<{collection, docs, deleted, absent}>}>}
+ * @returns {Promise<{deleted: number, absent: number, failed: number, kept: number, byCollection: Array<{collection, docs, deleted, absent, failed}>}>}
  *   `kept` 는 지우지 않는 다른 문서가 같은 파일을 쓰고 있어 남긴 것
  *   `absent` 는 경로는 알았는데 디스크에 이미 없던 것 — 실패가 아니라 이미 정리된 상태다.
+ *   `failed` 는 지우지 못한 것 (#1460) — 파일이 디스크에 남아 있다. 부르는 쪽이 문서를 지우면 그 파일은 문서 없이 남는다
  */
 async function deleteMediaFilesFor(filter, { uploadRoot = process.env.UPLOAD_PATH || './uploads' } = {}) {
   const byCollection = [];
   let deleted = 0;
   let absent = 0;
+  let failed = 0;
   let kept = 0; // 다른 문서가 함께 써서 남긴 파일
 
   for (const name of MEDIA_FILE_MODEL_NAMES) {
@@ -71,23 +74,24 @@ async function deleteMediaFilesFor(filter, { uploadRoot = process.env.UPLOAD_PAT
       }
     }
 
-    const results = await Promise.allSettled(targets.map((p) => deleteFile(p)));
-    // deleteFile 은 파일이 없으면 false 를 돌려준다 (예외 아님)
-    const removed = results.filter((r) => r.status === 'fulfilled' && r.value === true).length;
-    const notFound = targets.length - removed;
+    // removeFile 은 던지지 않고 결과를 셋으로 돌려준다 — 이미 없던 것과 지우지 못한 것을 가른다
+    const results = await Promise.all(targets.map((p) => removeFile(p)));
+    const removed = results.filter((r) => r === 'deleted').length;
+    const notFound = results.filter((r) => r === 'absent').length;
+    const notRemoved = targets.length - removed - notFound;
 
     deleted += removed;
     absent += notFound;
-    byCollection.push({ collection: name, docs: docs.length, deleted: removed, absent: notFound });
+    failed += notRemoved;
+    byCollection.push({ collection: name, docs: docs.length, deleted: removed, absent: notFound, failed: notRemoved });
   }
 
   // 0건이어도 남긴다 — "대상이 없었다" 와 "이 단계가 안 돌았다" 가 로그에서 구분되어야 한다
   console.log(
-    `🧹 미디어 파일 정리: 삭제 ${deleted}건 · 이미 없음 ${absent}건 · 함께 써서 남김 ${kept}건 | ` +
-    byCollection.map((c) => `${c.collection} ${c.deleted}/${c.docs}`).join(', ')
+    `🧹 미디어 파일 정리: 삭제 ${val(deleted)}건 · 이미 없음 ${val(absent)}건 · 지우지 못함 ${val(failed)}건 · 함께 써서 남김 ${val(kept)}건 | ${val(byCollection.map((c) => `${c.collection} ${c.deleted}/${c.docs}`).join(', '))}`
   );
 
-  return { deleted, absent, kept, byCollection };
+  return { deleted, absent, failed, kept, byCollection };
 }
 
 module.exports = { deleteMediaFilesFor, MEDIA_FILE_MODEL_NAMES };

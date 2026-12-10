@@ -1,11 +1,16 @@
 const express = require('express');
+const { internalErrorMessage } = require('../utils/internalError');
+const { errorMessage, logError, val } = require('../utils/logError');
 const router = express.Router();
 const Server = require('../models/Server');
 const ServerLoraCache = require('../models/ServerLoraCache');
 const ServerModelCache = require('../models/ServerModelCache');
 const Workboard = require('../models/Workboard');
 const ModelLicense = require('../models/ModelLicense');
-const { requireAuth, requireAdmin, userHasWorkboardAccess } = require('../middleware/auth');
+const { requireAuth, requireAdmin } = require('../middleware/auth');
+const {
+  loadWorkboard, refusalOf, hasOpenableWorkboardOn, inactiveIncluded, INACTIVE_LIST_REFUSAL,
+} = require('../services/workboardUse');
 const loraMetadataService = require('../services/loraMetadataService');
 const modelMetadataService = require('../services/modelMetadataService');
 const comfyUIService = require('../services/comfyUIService');
@@ -15,6 +20,12 @@ const { validateBody, serverCreateSchema, serverUpdateSchema } = require('../uti
 const { buildWorkboardModelFilters } = require('../utils/workboardModelFilters');
 const { resolveModelLicense } = require('../constants/modelLicense');
 const { normalizeModelFolders } = require('../utils/modelFolders');
+const {
+  serverStatus, seesWhole, shownTo, SERVER_STATUS_FIELDS,
+} = require('../services/workboardView');
+
+// 판 없이 온 일반 사용자에게 답하는 문구 — 모델 목록의 기본 모드 · 상세 모드가 같이 쓴다
+const NO_BOARD_FOR_MODELS = '작업판을 통해서만 모델 목록을 조회할 수 있습니다.';
 
 // 쿼리로 받은 허용 폴더 (#1172) — 작업판 편집기가 아직 저장하지 않은 폴더 값으로 기본값 목록을 거를 때 보낸다.
 // 목록을 좁히기만 하므로 권한 문제는 없다. 정규화는 판 저장과 같은 규칙(normalizeModelFolders)이고,
@@ -26,10 +37,49 @@ function foldersFromQuery(raw) {
   return folders.length > 0 ? folders : undefined;
 }
 
+/**
+ * 서버에 딸린 목록(모델 · LoRA)을 읽는 작업판 맥락 (#198 · #1431).
+ * 일반 사용자는 열 수 있는 작업판을 통해서만 읽는다 — 그 판은 이 서버에 연결된 판이어야 한다 (다른 서버의 판을 내밀어
+ * 이 서버의 목록을 읽지 못한다). 관리자에게 판은 문이 아니다 — 관리 화면에서 판 없이 읽는다. 관리자가 준 판은 목록을
+ * 거르는 기준이라 꺼진 판이어도 된다 (작업 절차 관리 화면이 꺼진 판의 단계 값을 고를 때 쓴다). 있는 판이고 이 서버의
+ * 판이어야 하는 것은 관리자에게도 같다.
+ * 서버 문서를 읽기 전에 부른다 — 맥락이 막힌 요청에는 그 서버에 대한 것을 아무것도 답하지 않는다.
+ * @param {string} noBoardMessage 판 없이 온 일반 사용자에게 답할 문구
+ * @returns {Promise<{ workboard: Object|null, refusal?: { status: number, message: string } }>}
+ */
+async function listWorkboardOf(req, noBoardMessage) {
+  const { workboardId } = req.query;
+  if (!workboardId) {
+    return req.user?.isAdmin
+      ? { workboard: null }
+      : { workboard: null, refusal: { status: 403, message: noBoardMessage } };
+  }
+  const { workboard, block } = req.user?.isAdmin
+    ? await loadWorkboard(req.user, workboardId, 'reference', { onServer: req.params.id })
+    : await loadWorkboard(req.user, workboardId, 'open', { onServer: req.params.id });
+  return block ? { workboard: null, refusal: refusalOf(block) } : { workboard };
+}
+
+// 동기화 상태를 읽는 사람 (#1431) — 관리자와, 그 서버에 연결된 판을 열 수 있는 사용자 (모델 · LoRA 선택기가 진행 표시에 쓴다)
+const NO_BOARD_FOR_STATUS = '이 서버의 작업판을 열 수 있는 사용자만 동기화 상태를 조회할 수 있습니다.';
+// 실패 사유의 원문은 관리자에게만 싣는다 — 동기화가 실패하며 남긴 글이다
+const SYNC_FAILURE_FOR_USERS = '자세한 내용은 관리자에게 문의하세요.';
+
+function syncStatusFor(user, status) {
+  if (user?.isAdmin || !status.errorMessage) return status;
+  return { ...status, errorMessage: SYNC_FAILURE_FOR_USERS };
+}
+
 // 서버 목록 조회 (일반 사용자도 접근 가능)
 router.get('/', requireAuth, async (req, res) => {
   try {
-    const { serverType, includeInactive = false } = req.query;
+    const { serverType } = req.query;
+
+    // 꺼진 서버까지 싣는 목록은 관리자의 것이다 (서버 관리 화면)
+    const includeInactive = inactiveIncluded(req.user, req.query.includeInactive);
+    if (includeInactive === null) {
+      return res.status(INACTIVE_LIST_REFUSAL.status).json({ success: false, message: INACTIVE_LIST_REFUSAL.message });
+    }
 
     let filter = {};
 
@@ -37,21 +87,22 @@ router.get('/', requireAuth, async (req, res) => {
       filter.serverType = serverType;
     }
 
-    if (!includeInactive || includeInactive === 'false') {
+    if (!includeInactive) {
       filter.isActive = true;
     }
     
-    const servers = await Server.find(filter)
-      .populate('createdBy', 'email nickname')
-      .select('-configuration.apiKey') // API 키는 보안상 제외
-      .sort({ name: 1 });
-    
+    // 관리자의 목록(서버 관리 화면)은 저장된 키를 뺀 문서를 읽는다. 다른 사용자에게는 이름 · 종류 · 상태만 읽어 싣는다 (#1437)
+    const listing = Server.find(filter).sort({ name: 1 });
+    const servers = seesWhole(req.user)
+      ? await listing.populate('createdBy', 'email nickname').select('-configuration.apiKey') // API 키는 보안상 제외
+      : await listing.select(SERVER_STATUS_FIELDS);
+
     res.json({
       success: true,
-      data: { servers }
+      data: { servers: shownTo(req.user, servers, serverStatus) }
     });
   } catch (error) {
-    console.error('서버 목록 조회 오류:', error);
+    logError(`서버 목록 조회 오류:`, error);
     res.status(500).json({
       success: false,
       message: '서버 목록을 불러오는데 실패했습니다.'
@@ -79,7 +130,7 @@ router.get('/:id', requireAdmin, async (req, res) => {
       data: { server }
     });
   } catch (error) {
-    console.error('서버 상세 조회 오류:', error);
+    logError(`서버 상세 조회 오류:`, error);
     res.status(500).json({
       success: false,
       message: '서버 정보를 불러오는데 실패했습니다.'
@@ -143,18 +194,19 @@ router.post('/', requireAdmin, validateBody(serverCreateSchema), async (req, res
     try {
       await server.checkHealth();
     } catch (error) {
-      console.warn('서버 생성 후 헬스체크 실패:', error.message);
+      console.warn(`서버 생성 후 헬스체크 실패: ${errorMessage(error)}`);
     }
     
     await server.populate('createdBy', 'email nickname');
     
+    // 방금 저장한 문서에는 저장된 키가 들어 있다 — 응답으로 나갈 꼴에서 서버 스키마가 뺀다 (#1437)
     res.status(201).json({
       success: true,
       data: { server, healthCheck: server.healthCheck || null },
       message: '서버가 성공적으로 생성되었습니다.'
     });
   } catch (error) {
-    console.error('서버 생성 오류:', error);
+    logError(`서버 생성 오류:`, error);
     
     if (error.name === 'ValidationError') {
       return res.status(400).json({
@@ -233,7 +285,7 @@ router.put('/:id', requireAdmin, validateBody(serverUpdateSchema), async (req, r
       try {
         await server.checkHealth();
       } catch (error) {
-        console.warn('서버 수정 후 헬스체크 실패:', error.message);
+        console.warn(`서버 수정 후 헬스체크 실패: ${errorMessage(error)}`);
       }
       healthCheck = server.healthCheck || null;
     }
@@ -246,7 +298,7 @@ router.put('/:id', requireAdmin, validateBody(serverUpdateSchema), async (req, r
       message: '서버가 성공적으로 수정되었습니다.'
     });
   } catch (error) {
-    console.error('서버 수정 오류:', error);
+    logError(`서버 수정 오류:`, error);
     
     if (error.name === 'ValidationError') {
       return res.status(400).json({
@@ -285,7 +337,7 @@ router.post('/:id/health-check', requireAdmin, async (req, res) => {
       message: '헬스체크가 완료되었습니다.'
     });
   } catch (error) {
-    console.error('서버 헬스체크 오류:', error);
+    logError(`서버 헬스체크 오류:`, error);
     res.status(500).json({
       success: false,
       message: '헬스체크에 실패했습니다.'
@@ -315,7 +367,7 @@ router.post('/health-check/all', requireAdmin, async (req, res) => {
       message: `${servers.length}개 서버의 헬스체크가 완료되었습니다.`
     });
   } catch (error) {
-    console.error('전체 서버 헬스체크 오류:', error);
+    logError(`전체 서버 헬스체크 오류:`, error);
     res.status(500).json({
       success: false,
       message: '헬스체크에 실패했습니다.'
@@ -333,6 +385,18 @@ router.post('/health-check/all', requireAdmin, async (req, res) => {
 // - SaaS provider (OpenAI / Gemini) 의 모델 목록도 detailed 모드에서 동일 응답 구조로 노출 (hash 무관, provider subdoc 사용)
 router.get('/:id/models', requireAuth, async (req, res) => {
   try {
+    const detailed = req.query.detailed === 'true';
+
+    // 기본 모드는 작업판의 제한을 적용하지 않고 서버의 파일 이름을 통째로 싣는다 (캐시가 없으면 서버에서 다시 읽어 온다) — 관리자만
+    if (!detailed && !req.user?.isAdmin) {
+      return res.status(403).json({ success: false, message: NO_BOARD_FOR_MODELS });
+    }
+    // 상세 모드의 작업판 맥락 — 서버 문서를 읽기 전에 판정한다
+    const context = detailed ? await listWorkboardOf(req, NO_BOARD_FOR_MODELS) : { workboard: null };
+    if (context.refusal) {
+      return res.status(context.refusal.status).json({ success: false, message: context.refusal.message });
+    }
+
     const server = await Server.findById(req.params.id);
 
     if (!server) {
@@ -341,8 +405,6 @@ router.get('/:id/models', requireAuth, async (req, res) => {
         message: '서버를 찾을 수 없습니다.'
       });
     }
-
-    const detailed = req.query.detailed === 'true';
 
     // detailed 모드: 모델 동기화 지원 serverType 모두 동일 응답 구조로 처리 (LoRA `/loras` 와 동일 패턴)
     if (detailed) {
@@ -353,7 +415,7 @@ router.get('/:id/models', requireAuth, async (req, res) => {
         });
       }
 
-      const { search, hasMetadata, baseModel, workboardId, outputFormat: outputFormatQuery, page = 1, limit = 50 } = req.query;
+      const { search, hasMetadata, baseModel, outputFormat: outputFormatQuery, page = 1, limit = 50 } = req.query;
       // allowedBaseModels: query string 으로 array 또는 single 둘 다 받기.
       let allowedBaseModels = req.query.allowedBaseModels;
       if (typeof allowedBaseModels === 'string') {
@@ -369,21 +431,15 @@ router.get('/:id/models', requireAuth, async (req, res) => {
       let outputFormat = outputFormatQuery || undefined;
       let source = undefined;
       let allowedFolders = undefined;
-      if (workboardId) {
-        const wb = await Workboard.findById(workboardId);
-        if (!wb) {
-          return res.status(404).json({ success: false, message: '작업판을 찾을 수 없습니다.' });
-        }
-        if (!userHasWorkboardAccess(req.user, wb)) {
-          return res.status(403).json({ success: false, message: '이 작업판에 접근할 권한이 없습니다.' });
-        }
+      const wb = context.workboard;
+      if (wb) {
         ({ allowedBaseModels, allowedFolders, whitelist, source } = buildWorkboardModelFilters(wb, server.serverType));
         // 명시적 outputFormat 쿼리가 없으면 workboard 의 것으로 자동 적용
         if (!outputFormat && wb.outputFormat) {
           outputFormat = wb.outputFormat;
         }
       } else {
-        // 판 없이 폴더만 보낸 경우 (#1172) — 작업판 편집의 기본값 선택기. 판이 있으면 판의 저장값이 우선이다
+        // 판 없이 폴더만 보낸 경우 (#1172) — 작업판 편집의 기본값 선택기 (관리자). 판이 있으면 판의 저장값이 우선이다
         allowedFolders = foldersFromQuery(req.query.allowedFolders);
       }
 
@@ -460,11 +516,11 @@ router.get('/:id/models', requireAuth, async (req, res) => {
       }
     });
   } catch (error) {
-    console.error('모델 목록 조회 오류:', error);
+    logError(`모델 목록 조회 오류:`, error);
     res.status(500).json({
       success: false,
       message: '모델 목록을 불러오는데 실패했습니다.',
-      error: error.message
+      error: internalErrorMessage(error)
     });
   }
 });
@@ -472,6 +528,13 @@ router.get('/:id/models', requireAuth, async (req, res) => {
 // LoRA 목록 조회 (검색 지원)
 router.get('/:id/loras', requireAuth, async (req, res) => {
   try {
+    // LoRA 직접 목록 접근 제거 — 일반 사용자는 작업판 맥락(권한 + 노출정책)으로만 조회한다. 서버 문서를 읽기 전에 판정한다.
+    // 관리자만 관리 화면용으로 작업판 없이 전체 LoRA 를 조회한다.
+    const context = await listWorkboardOf(req, '작업판을 통해서만 LoRA 목록을 조회할 수 있습니다.');
+    if (context.refusal) {
+      return res.status(context.refusal.status).json({ success: false, message: context.refusal.message });
+    }
+
     const server = await Server.findById(req.params.id);
 
     if (!server) {
@@ -489,33 +552,20 @@ router.get('/:id/loras', requireAuth, async (req, res) => {
       });
     }
 
-    const { search, hasMetadata, baseModel, workboardId, page = 1, limit = 50 } = req.query;
+    const { search, hasMetadata, baseModel, page = 1, limit = 50 } = req.query;
 
     // 작업판 컨텍스트의 LoRA 노출 정책 (#198 Phase D)·LoRA 폴더 제한 (#1099) 적용
     let whitelist = undefined;
     let allowedFolders = undefined;
-    if (workboardId) {
-      const wb = await Workboard.findById(workboardId);
-      if (!wb) {
-        return res.status(404).json({ success: false, message: '작업판을 찾을 수 없습니다.' });
-      }
-      if (!userHasWorkboardAccess(req.user, wb)) {
-        return res.status(403).json({ success: false, message: '이 작업판에 접근할 권한이 없습니다.' });
-      }
+    const wb = context.workboard;
+    if (wb) {
       allowedFolders = Array.isArray(wb.allowedLoraFolders) ? [...wb.allowedLoraFolders] : [];
       if (wb.loraExposurePolicy === 'whitelist') {
         whitelist = wb.loraWhitelist || [];
         if (whitelist.length === 0) whitelist = ['__no_loras_in_whitelist__'];
       }
-    } else if (!req.user?.isAdmin) {
-      // LoRA 직접 목록 접근 제거 — 일반 사용자는 작업판 컨텍스트(권한 + 노출정책) 로만 조회 가능.
-      // admin 만 관리 UI 용으로 작업판 없이 전체 LoRA 조회 허용.
-      return res.status(403).json({
-        success: false,
-        message: '작업판을 통해서만 LoRA 목록을 조회할 수 있습니다.'
-      });
     } else {
-      // 작업판 편집의 기본값 선택기가 편집 중인 허용 LoRA 폴더로 거른다 (#1172)
+      // 작업판 편집의 기본값 선택기(관리자)가 편집 중인 허용 LoRA 폴더로 거른다 (#1172)
       allowedFolders = foldersFromQuery(req.query.allowedFolders);
     }
 
@@ -540,11 +590,11 @@ router.get('/:id/loras', requireAuth, async (req, res) => {
       data: result
     });
   } catch (error) {
-    console.error('LoRA 목록 조회 오류:', error);
+    logError(`LoRA 목록 조회 오류:`, error);
     res.status(500).json({
       success: false,
       message: 'LoRA 목록을 불러오는데 실패했습니다.',
-      error: error.message
+      error: internalErrorMessage(error)
     });
   }
 });
@@ -573,10 +623,10 @@ router.post('/:id/models/sync', requireAdmin, async (req, res) => {
 
     modelMetadataService.syncServerModels(server, { forceRefresh })
       .then(() => {
-        console.log(`Model sync completed for server ${server.name} (${server.serverType})`);
+        console.log(`Model sync completed for server ${val(server.name)} (${val(server.serverType)})`);
       })
       .catch((err) => {
-        console.error(`Model sync failed for server ${server.name}:`, err);
+        logError(`Model sync failed for server ${val(server.name)}:`, err);
       });
 
     res.json({
@@ -584,7 +634,7 @@ router.post('/:id/models/sync', requireAdmin, async (req, res) => {
       message: '모델 동기화가 시작되었습니다. 상태는 /models/status 에서 확인하세요.'
     });
   } catch (error) {
-    console.error('모델 동기화 시작 오류:', error);
+    logError(`모델 동기화 시작 오류:`, error);
     res.status(500).json({
       success: false,
       message: '모델 동기화를 시작하는데 실패했습니다.',
@@ -596,6 +646,11 @@ router.post('/:id/models/sync', requireAdmin, async (req, res) => {
 // Model 동기화 상태 조회
 router.get('/:id/models/status', requireAuth, async (req, res) => {
   try {
+    // 서버 문서를 읽기 전에 본다
+    if (!await hasOpenableWorkboardOn(req.user, req.params.id)) {
+      return res.status(403).json({ success: false, message: NO_BOARD_FOR_STATUS });
+    }
+
     const server = await Server.findById(req.params.id);
 
     if (!server) {
@@ -609,14 +664,14 @@ router.get('/:id/models/status', requireAuth, async (req, res) => {
 
     res.json({
       success: true,
-      data: status
+      data: syncStatusFor(req.user, status)
     });
   } catch (error) {
-    console.error('모델 동기화 상태 조회 오류:', error);
+    logError(`모델 동기화 상태 조회 오류:`, error);
     res.status(500).json({
       success: false,
       message: '동기화 상태를 조회하는데 실패했습니다.',
-      error: error.message
+      error: internalErrorMessage(error)
     });
   }
 });
@@ -638,7 +693,7 @@ router.delete('/:id/models/cache', requireAdmin, async (req, res) => {
     await cache.save();
     res.json({ success: true, message: '모델 캐시를 비웠습니다.' });
   } catch (error) {
-    console.error('모델 캐시 삭제 오류:', error);
+    logError(`모델 캐시 삭제 오류:`, error);
     res.status(500).json({
       success: false,
       message: '모델 캐시 삭제에 실패했습니다.',
@@ -671,10 +726,10 @@ router.post('/:id/loras/sync', requireAdmin, async (req, res) => {
     // 비동기로 동기화 시작 (응답은 즉시 반환)
     loraMetadataService.syncServerLoras(server._id, server.serverUrl, { forceRefresh })
       .then(() => {
-        console.log(`LoRA sync completed for server ${server.name}`);
+        console.log(`LoRA sync completed for server ${val(server.name)}`);
       })
       .catch((err) => {
-        console.error(`LoRA sync failed for server ${server.name}:`, err);
+        logError(`LoRA sync failed for server ${val(server.name)}:`, err);
       });
 
     res.json({
@@ -682,7 +737,7 @@ router.post('/:id/loras/sync', requireAdmin, async (req, res) => {
       message: 'LoRA 동기화가 시작되었습니다. 상태는 /loras/status에서 확인하세요.'
     });
   } catch (error) {
-    console.error('LoRA 동기화 시작 오류:', error);
+    logError(`LoRA 동기화 시작 오류:`, error);
     res.status(500).json({
       success: false,
       message: 'LoRA 동기화를 시작하는데 실패했습니다.',
@@ -694,6 +749,11 @@ router.post('/:id/loras/sync', requireAdmin, async (req, res) => {
 // LoRA 동기화 상태 조회
 router.get('/:id/loras/status', requireAuth, async (req, res) => {
   try {
+    // 서버 문서를 읽기 전에 본다
+    if (!await hasOpenableWorkboardOn(req.user, req.params.id)) {
+      return res.status(403).json({ success: false, message: NO_BOARD_FOR_STATUS });
+    }
+
     const server = await Server.findById(req.params.id);
 
     if (!server) {
@@ -707,14 +767,14 @@ router.get('/:id/loras/status', requireAuth, async (req, res) => {
 
     res.json({
       success: true,
-      data: status
+      data: syncStatusFor(req.user, status)
     });
   } catch (error) {
-    console.error('LoRA 동기화 상태 조회 오류:', error);
+    logError(`LoRA 동기화 상태 조회 오류:`, error);
     res.status(500).json({
       success: false,
       message: '동기화 상태를 조회하는데 실패했습니다.',
-      error: error.message
+      error: internalErrorMessage(error)
     });
   }
 });
@@ -735,7 +795,7 @@ router.delete('/:id/loras/cache', requireAdmin, async (req, res) => {
     await cache.save();
     res.json({ success: true, message: 'LoRA 캐시를 비웠습니다.' });
   } catch (error) {
-    console.error('LoRA 캐시 삭제 오류:', error);
+    logError(`LoRA 캐시 삭제 오류:`, error);
     res.status(500).json({
       success: false,
       message: 'LoRA 캐시 삭제에 실패했습니다.',
@@ -758,7 +818,7 @@ router.post('/:id/loras/sync/reset', requireAdmin, async (req, res) => {
       message: 'LoRA 동기화 상태가 초기화되었습니다.'
     });
   } catch (error) {
-    console.error('LoRA 동기화 reset 오류:', error);
+    logError(`LoRA 동기화 reset 오류:`, error);
     res.status(500).json({ success: false, message: 'reset 실패', error: error.message });
   }
 });
@@ -777,7 +837,7 @@ router.post('/:id/models/sync/reset', requireAdmin, async (req, res) => {
       message: '모델 동기화 상태가 초기화되었습니다.'
     });
   } catch (error) {
-    console.error('모델 동기화 reset 오류:', error);
+    logError(`모델 동기화 reset 오류:`, error);
     res.status(500).json({ success: false, message: 'reset 실패', error: error.message });
   }
 });
@@ -795,7 +855,6 @@ router.delete('/:id', requireAdmin, async (req, res) => {
     }
 
     // 서버를 사용하는 워크보드가 있는지 확인
-    const Workboard = require('../models/Workboard');
     const workboardCount = await Workboard.countDocuments({ serverId: server._id });
 
     if (workboardCount > 0) {
@@ -816,7 +875,7 @@ router.delete('/:id', requireAdmin, async (req, res) => {
       message: '서버가 성공적으로 삭제되었습니다.'
     });
   } catch (error) {
-    console.error('서버 삭제 오류:', error);
+    logError(`서버 삭제 오류:`, error);
     res.status(500).json({
       success: false,
       message: '서버 삭제에 실패했습니다.'

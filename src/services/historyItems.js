@@ -2,11 +2,13 @@
 //
 // 목록에 싣는 필드를 여기 한 곳에서 정한다. 종류별 목록 API(/jobs/my · /conversations/my · /dashboard/pipeline-runs)와
 // 통합 히스토리(/history)가 같은 함수를 쓴다 — 한쪽만 고쳐 화면마다 항목 모양이 달라지지 않게.
+//
+// 기록에 적힌 작업판은 여기서 붙여 읽지 않는다 (#1437) — 식별자인 채로 돌려주고, 응답을 싣는 줄이 요청한 사람의 판정으로
+// 붙인다 (services/attachedBoards). 여기서 붙여 읽으면 그 판은 판정을 지나지 않는다.
 
 const { toConversationListItem } = require('../utils/conversationView');
 
 // 아래 조회가 참조로 붙이는 모델을 여기서 불러 둔다 — 다른 모듈이 먼저 불렀기를 기대하지 않는다
-require('../models/Workboard');
 require('../models/GeneratedImage');
 require('../models/GeneratedVideo');
 require('../models/GeneratedAudio');
@@ -15,20 +17,19 @@ require('../models/Pipeline');
 require('../models/Project');
 require('../models/SequenceRun');
 
-/** 생성 작업 목록 조회에 필드 선택 · 참조 붙이기를 건다 (워크플로 본문은 싣지 않는다) */
+/** 생성 작업 목록 조회에 필드 선택 · 참조 붙이기를 건다 (워크플로 본문 · 실행 명세는 읽지 않는다) */
 function withJobListFields(query) {
   return query
-    .select('-resolvedWorkflowData -workflowData')
-    .populate('workboardId', 'name')
+    .select('-resolvedWorkflowData -workflowData -runSpec')
     .populate('resultImages')
     .populate('resultVideos')
     .populate('resultAudios')
     .populate('inputData.tags', 'name color isProjectTag');
 }
 
-/** 대화 목록 조회에 참조 붙이기를 건다. 결과는 toConversationItems 로 줄인다 */
+/** 대화 목록 조회를 평범한 객체로 읽는다. 결과는 toConversationItems 로 줄인다 */
 function withConversationListFields(query) {
-  return query.populate('workboardId', 'name workboardType outputFormat').lean();
+  return query.lean();
 }
 
 /** 대화 목록 항목 — 도구 결과 본문은 목록에서 줄인다 (#1282) */
@@ -65,7 +66,6 @@ function toRunItem(run) {
 function withSequenceRunListFields(query) {
   return query
     .select('-runInputs')
-    .populate('steps.workboardId', 'name outputFormat')
     .populate('targetProjectId', 'name')
     .lean();
 }

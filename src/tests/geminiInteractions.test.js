@@ -194,7 +194,7 @@ describe('completeStream — 요청', () => {
 
   test('요청이 거절되면 서버가 말한 이유를 전한다 — 본문이 스트림으로 와도, 키가 들어 있으면 가린다', async () => {
     axios.post.mockRejectedValue({ response: { data: Readable.from([Buffer.from(JSON.stringify({ error: { message: 'bad key secret-key', code: 'invalid_request' } }))]) } });
-    await expect(run(USER)).rejects.toThrow('Gemini: bad key [키 가림]');
+    await expect(run(USER)).rejects.toThrow('Gemini: bad key <가림>');
     // 배열로 감싸 오는 경우
     axios.post.mockRejectedValue({ response: { data: Readable.from([Buffer.from(JSON.stringify([{ error: { message: 'wrapped', code: 'invalid_request' } }]))]) } });
     await expect(run(USER)).rejects.toThrow('Gemini: wrapped');
@@ -380,7 +380,7 @@ describe('completeStream — 끝나지 못한 응답', () => {
 
   test('스트림 안에서 온 오류는 실패다 (HTTP 는 200) — 키가 들어 있으면 가린다', async () => {
     axios.post.mockResolvedValue(sse(created, ...textStep(0, '가'), { error: { message: 'quota exceeded for secret-key', code: 'rate_limit_exceeded' }, event_type: 'error' }));
-    await expect(run(USER)).rejects.toThrow('Gemini: quota exceeded for [키 가림]');
+    await expect(run(USER)).rejects.toThrow('Gemini: quota exceeded for <가림>');
   });
 
   test('조각 사이가 기한보다 길게 조용하면 중단한다', async () => {

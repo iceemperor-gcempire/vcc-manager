@@ -14,7 +14,10 @@
 // - 일시 오류 `malformed_response` 는 다시 보내라는 뜻이다 — 아무것도 흘려보내기 전이면 한 번 다시 보낸다
 
 const axios = require('axios');
+require('../utils/outboundGuard');
 const { readSSEData } = require('../utils/sseStream');
+const { NO_REDIRECT, outsideText, sentSecrets } = require('../utils/outsideText');
+const { val } = require('../utils/logError');
 
 const DEFAULT_SERVER_URL = 'https://generativelanguage.googleapis.com';
 const INTERACTIONS_PATH = '/v1beta/interactions';
@@ -33,9 +36,6 @@ const parseArgs = (text) => {
     return v && typeof v === 'object' && !Array.isArray(v) ? v : {};
   } catch (_) { return {}; }
 };
-
-/** 서버가 준 오류 문구에 키가 그대로 들어 있으면 가린다 — 문구는 로그 · 대화 기록 · 화면으로 간다 */
-const withoutKey = (text, apiKey) => (apiKey ? String(text).split(apiKey).join('[키 가림]') : String(text));
 
 /** 저장해 둔 생각 단계가 돌려보낼 수 있는 꼴인가 — 서명이 있는 thought 단계만 */
 const isThoughtStep = (s) => !!s && typeof s === 'object' && s.type === 'thought' && typeof s.signature === 'string' && s.signature.length > 0;
@@ -138,9 +138,13 @@ const isTransient = (err) => err && err.geminiCode === 'malformed_response';
 /** 저장해 둔 서명이 깨져 거절된 것인가 */
 const isCorruptedSignature = (err) => err && /corrupted thought signature/i.test(String(err.geminiMessage || ''));
 
-/** 오류에 Gemini 의 코드와 문구를 달아 던진다 — 문구의 키는 가린다 */
-function geminiError(message, code, apiKey, { emitted = false } = {}) {
-  const safe = withoutKey(message || '응답 생성에 실패했습니다.', apiKey);
+/**
+ * 오류에 Gemini 의 코드와 문구를 달아 던진다. 서버가 준 문구는 밖에서 온 글이다 — 공용 가리기(길이 · 한 줄 · 이 호출이 보낸
+ * 인증 값)를 지나 싣는다. 문구는 로그 · 대화 기록 · 화면으로 간다
+ * @param {string[]} secrets 이 호출이 보낸 인증 값 (sentSecrets)
+ */
+function geminiError(message, code, secrets, { emitted = false } = {}) {
+  const safe = outsideText(message || '응답 생성에 실패했습니다.', { secrets });
   const err = new Error(`Gemini: ${safe}`);
   err.geminiCode = code || null;
   err.geminiMessage = safe;
@@ -149,7 +153,7 @@ function geminiError(message, code, apiKey, { emitted = false } = {}) {
 }
 
 /** 한 번의 요청 — 스트림을 읽어 { content, toolCalls, thoughts, usage } 로 */
-async function requestOnce({ url, apiKey, body, wantsTools, options, onToken }) {
+async function requestOnce({ url, apiKey, secrets, body, wantsTools, options, onToken }) {
   let response;
   try {
     response = await axios.post(url, body, {
@@ -158,12 +162,12 @@ async function requestOnce({ url, apiKey, body, wantsTools, options, onToken }) 
       timeout: options.timeout || 60000,
       responseType: 'stream',
       // 다른 곳으로 넘기는 응답을 따라가지 않는다 — 키 헤더가 넘겨받은 곳으로 함께 간다
-      maxRedirects: 0,
+      ...NO_REDIRECT,
     });
   } catch (err) {
     // 스트림 요청이 실패하면 오류 본문도 stream 으로 온다 — 모아서 읽는다
     const parsed = await readErrorBody(err);
-    if (parsed) throw geminiError(parsed.message, parsed.code, apiKey);
+    if (parsed) throw geminiError(parsed.message, parsed.code, secrets);
     throw err;
   }
 
@@ -176,6 +180,8 @@ async function requestOnce({ url, apiKey, body, wantsTools, options, onToken }) 
     totalMs: options.streamTotalTimeout || undefined,
     idleError: (sec) => `Gemini: ${sec}초 동안 응답이 오지 않아 중단했습니다.`,
     totalError: (min) => `Gemini: 응답이 ${min}분 넘게 이어져 중단했습니다.`,
+    // 응답을 받던 중의 전송 오류 — 문구를 그대로 올리지 않는다
+    transportError: (err) => new Error(`Gemini: 응답을 받다가 끊겼습니다 (${outsideText(err?.message, { secrets, max: 200 })})`),
     onData: (data) => {
       if (data === '[DONE]') return true;
       let json;
@@ -213,9 +219,9 @@ async function requestOnce({ url, apiKey, body, wantsTools, options, onToken }) 
     },
   });
 
-  if (failure) throw geminiError(failure.message, failure.code, apiKey, { emitted });
+  if (failure) throw geminiError(failure.message, failure.code, secrets, { emitted });
   // 완료 이벤트 없이 끝났다 (연결이 닫혔거나 스트림이 잘렸다) — 받다 만 응답이다. 도구 호출을 실행하거나 잘린 글을 답으로 저장하지 않는다
-  if (!completed || ended === 'close') throw geminiError('응답이 중간에 끊겼습니다.', null, apiKey, { emitted });
+  if (!completed || ended === 'close') throw geminiError('응답이 중간에 끊겼습니다.', null, secrets, { emitted });
 
   const received = steps.filter(Boolean);
   const content = received.filter((s) => s.type === 'model_output').map((s) => s.text).join('');
@@ -245,14 +251,14 @@ async function requestOnce({ url, apiKey, body, wantsTools, options, onToken }) 
   // 도구 호출은 서버가 "도구 결과를 기다린다"로 끝냈을 때만 믿는다
   if (status === 'requires_action') {
     // 끝 이벤트(step.stop)를 못 받은 도구 호출이 있으면 받다 만 것이다 — 인자가 덜 왔을 수 있다. 실행하지 않는다
-    if (received.some((s) => s.type === 'function_call' && !s.stopped)) throw geminiError('응답이 중간에 끊겼습니다.', null, apiKey, { emitted });
+    if (received.some((s) => s.type === 'function_call' && !s.stopped)) throw geminiError('응답이 중간에 끊겼습니다.', null, secrets, { emitted });
     return { content, toolCalls: wantsTools ? calls : [], thoughts, usage };
   }
   if (status === 'completed') return { content, toolCalls: [], thoughts, usage };
   // 출력 한도에서 끊긴 응답 — 도구 호출은 버리고, 글이 있으면 글만 돌려준다 (OpenAI 경로와 같다)
   if (status === 'incomplete' && content.trim()) return { content, toolCalls: [], thoughts, usage };
   // 그 밖의 종료(실패 · 취소 · 모르는 상태)는 글이 일부 왔어도 답으로 치지 않는다
-  throw geminiError(describeStatus(status), status, apiKey, { emitted });
+  throw geminiError(describeStatus(status), status, secrets, { emitted });
 }
 
 /** 스트림 요청의 오류 본문 → { message, code }. 못 읽으면 null */
@@ -298,12 +304,14 @@ const completeStream = async (serverUrl, apiKey, messages, options = {}, onToken
   if (!model) throw new Error('Gemini Chat: model is required');
   if (!apiKey) throw new Error('Gemini Chat: api key is required');
   if (toInteractionSteps(messages).steps.length === 0) throw new Error('Gemini Chat: messages is empty');
+  // 밖에서 온 글(서버의 오류 문구 · 전송 오류)을 실을 때 가릴, 이 호출이 보낸 인증 값
+  const secrets = sentSecrets(resolvedServerUrl, apiKey);
 
-  const log = typeof options.log === 'function' ? options.log : console.log;
+  const { log = console.log } = options; // 로그 함수를 받는 자리 — 받지 않으면 console.log (scripts/log-call-rule 이 허용하는 꼴)
   const tools = toInteractionTools(options.tools);
   const wantsTools = tools.length > 0;
   const { config, dropped } = toGenerationConfig(options.extraParams);
-  if (dropped.length > 0) log(`[gemini] generation_config 로 옮기지 못한 작업판 설정을 뺐다: ${dropped.slice(0, 10).join(', ')}`);
+  if (dropped.length > 0) log(`[gemini] generation_config 로 옮기지 못한 작업판 설정을 뺐다: ${val(dropped.slice(0, 10).join(', '))}`);
 
   const build = (withThoughts) => {
     const { systemInstruction, steps } = toInteractionSteps(messages, { withThoughts });
@@ -320,7 +328,7 @@ const completeStream = async (serverUrl, apiKey, messages, options = {}, onToken
     };
   };
   const url = `${resolvedServerUrl}${INTERACTIONS_PATH}`;
-  const once = (withThoughts) => requestOnce({ url, apiKey, body: build(withThoughts), wantsTools, options, onToken });
+  const once = (withThoughts) => requestOnce({ url, apiKey, secrets, body: build(withThoughts), wantsTools, options, onToken });
 
   let withThoughts = true;
   let retriedTransient = false;

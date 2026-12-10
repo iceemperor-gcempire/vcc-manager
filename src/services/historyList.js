@@ -9,6 +9,7 @@ const { HISTORY_MEDIA_TYPES } = require('../models/HistoryEntry');
 const { KINDS, LISTED_KINDS } = require('./historyKinds');
 const historyService = require('./historyService');
 const { escapeRegex } = require('../utils/escapeRegex');
+const { val } = require('../utils/logError');
 
 const DEFAULT_LIMIT = 20;
 const MAX_LIMIT = 100;
@@ -123,7 +124,7 @@ async function sweepMissing(missing, userId) {
   }
   let removed = 0;
   for (const [modelName, entries] of byModel) removed += await historyService.forgetEntries(modelName, entries, { userId, before });
-  console.warn(`[history] 원본이 붙지 않은 기록 ${missing.length}건을 목록에서 뺐다 (user=${userId}) — 그중 원본이 없는 오래된 ${removed}건을 지웠다`);
+  console.warn(`[history] 원본이 붙지 않은 기록 ${val(missing.length)}건을 목록에서 뺐다 (user=${val(userId)}) — 그중 원본이 없는 오래된 ${val(removed)}건을 지웠다`);
 }
 
 /**

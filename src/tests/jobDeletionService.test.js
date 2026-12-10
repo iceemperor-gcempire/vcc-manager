@@ -2,7 +2,11 @@
  * jobDeletionService (#902) — 단건/선택 삭제가 공유하는 규칙.
  * 모델·파일 삭제를 mock 해 "무엇을 지우고 무엇을 끊는지" 만 본다.
  */
-jest.mock('../models/UploadedImage', () => ({ findByIdAndUpdate: jest.fn().mockResolvedValue(null), findById: jest.fn().mockResolvedValue(null) }));
+// 참조 이미지에 적어 둔 기록을 거두는 일은 첨부 모듈이 한다 (#1422) — 여기서는 "맡기고, 실패하면 멈춘다"만 본다. 거두는 규칙은 attachmentReferenceMarks.test.js
+jest.mock('../services/attachmentOwnership', () => ({
+  ...jest.requireActual('../services/attachmentOwnership'),
+  releaseReferenceImages: jest.fn(async () => 0),
+}));
 jest.mock('../models/GeneratedImage', () => ({ findByIdAndDelete: jest.fn().mockResolvedValue(null), updateMany: jest.fn().mockResolvedValue({}) }));
 jest.mock('../models/GeneratedVideo', () => ({ findByIdAndDelete: jest.fn().mockResolvedValue(null), updateMany: jest.fn().mockResolvedValue({}) }));
 jest.mock('../models/GeneratedAudio', () => ({ findByIdAndDelete: jest.fn().mockResolvedValue(null), updateMany: jest.fn().mockResolvedValue({}) }));
@@ -14,7 +18,7 @@ const GeneratedImage = require('../models/GeneratedImage');
 const GeneratedVideo = require('../models/GeneratedVideo');
 const GeneratedAudio = require('../models/GeneratedAudio');
 const ImageGenerationJob = require('../models/ImageGenerationJob');
-const UploadedImage = require('../models/UploadedImage');
+const { releaseReferenceImages } = require('../services/attachmentOwnership');
 const { deleteFile } = require('../utils/fileUpload');
 const { deleteJobRecord, checkDeletable, claimPendingForDeletion, cancelActiveJobsOf, deleteFinishedJobRecords, FINISHED_STATUSES, QUEUE_CLEANUP_TIMEOUT_MS } = require('../services/jobDeletionService');
 const { cancelQueueJob, abortActiveJob } = require('../services/queueService');
@@ -48,7 +52,35 @@ describe('deleteJobRecord', () => {
     expect(GeneratedAudio.updateMany).toHaveBeenCalledWith({ _id: { $in: ['aud-1'] } }, { $unset: { jobId: 1 } });
     expect(deleteFile).not.toHaveBeenCalled();
     expect(ImageGenerationJob.findByIdAndDelete).toHaveBeenCalledWith('job-1');
-    expect(UploadedImage.findByIdAndUpdate).toHaveBeenCalledWith('ref-1', { $pull: { referencedBy: { jobId: 'job-1' } } });
+  });
+
+  // 참조 기록 (#1422) — 입력의 id 로 미디어 문서를 직접 찾거나 고치지 않고 첨부 모듈에 맡긴다
+  test('참조 이미지의 기록 거두기를 그 작업으로 맡긴다 — 결과물 · 작업 기록을 지우기 전에', async () => {
+    const target = job();
+    await deleteJobRecord(target, { deleteContent: true });
+    expect(releaseReferenceImages).toHaveBeenCalledTimes(1);
+    expect(releaseReferenceImages.mock.calls[0][0]).toBe(target);
+    const released = releaseReferenceImages.mock.invocationCallOrder[0];
+    expect(released).toBeLessThan(deleteFile.mock.invocationCallOrder[0]);
+    expect(released).toBeLessThan(GeneratedImage.findByIdAndDelete.mock.invocationCallOrder[0]);
+    expect(released).toBeLessThan(ImageGenerationJob.findByIdAndDelete.mock.invocationCallOrder[0]);
+  });
+
+  test('참조 이미지가 없는 작업도 같은 길로 간다 (거둘 것이 없다는 판단도 그쪽이 한다)', async () => {
+    await deleteJobRecord({ ...job(), inputData: {} }, { deleteContent: false });
+    expect(releaseReferenceImages).toHaveBeenCalledTimes(1);
+    expect(ImageGenerationJob.findByIdAndDelete).toHaveBeenCalledWith('job-1');
+  });
+
+  test.each([[true], [false]])('기록 거두기가 실패하면 멈춘다 (결과물 삭제=%s) — 파일 · 결과물 · 작업 기록을 지우지 않는다', async (deleteContent) => {
+    releaseReferenceImages.mockRejectedValueOnce(new Error('db down'));
+    await expect(deleteJobRecord(job(), { deleteContent })).rejects.toThrow('db down');
+    expect(deleteFile).not.toHaveBeenCalled();
+    for (const Model of [GeneratedImage, GeneratedVideo, GeneratedAudio]) {
+      expect(Model.findByIdAndDelete).not.toHaveBeenCalled();
+      expect(Model.updateMany).not.toHaveBeenCalled();
+    }
+    expect(ImageGenerationJob.findByIdAndDelete).not.toHaveBeenCalled();
   });
 
   test('콘텐츠 동반 삭제: 파일 + 레코드 삭제, 종류별 카운트', async () => {

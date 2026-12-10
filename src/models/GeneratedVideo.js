@@ -1,4 +1,5 @@
 const mongoose = require('mongoose');
+const { signedAddressJSON } = require('../utils/mediaAddress');
 
 const generatedVideoSchema = new mongoose.Schema({
   filename: {
@@ -81,7 +82,10 @@ const generatedVideoSchema = new mongoose.Schema({
     default: 0
   }
 }, {
-  timestamps: true
+  timestamps: true,
+  // 응답 본문을 만드는 동안 글로 바뀔 때 `url` · `thumbnailUrl` 이 서명 주소로 나간다 (#1419, utils/mediaAddress).
+  // 문서 자체 · toObject() · lean() 조회 · 백업에는 저장된 경로 그대로다
+  toJSON: signedAddressJSON
 });
 
 generatedVideoSchema.methods.incrementDownloadCount = function() {
