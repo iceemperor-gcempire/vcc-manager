@@ -126,12 +126,15 @@ function toGenerationConfig(extraParams) {
   return { config, dropped };
 }
 
-/** 응답이 글 없이 끝난 상태를 사용자가 읽을 문구로 */
+/**
+ * 응답이 글 없이 끝난 상태를 사용자가 읽을 문구로. 모르는 상태 값은 밖에서 온 글이다 — 여기서 자르지 않는다: 자른 조각은
+ * 보낸 인증 값과 맞지 않아 가려지지 않는다. 가리기와 길이 제한은 geminiError 의 공용 가리기가 한다 (가린 뒤에 자른다)
+ */
 const describeStatus = (status) => ({
   incomplete: '출력 한도에서 끊겼습니다. 작업판의 최대 출력 토큰을 늘리거나 요청을 나눠 보세요.',
   failed: '응답 생성에 실패했습니다.',
   cancelled: '응답 생성이 취소됐습니다.',
-}[status] || `응답이 정상으로 끝나지 않았습니다 (상태: ${String(status).slice(0, 40)}).`);
+}[status] || `응답이 정상으로 끝나지 않았습니다 (상태: ${String(status)}).`);
 
 /** 다시 보내면 되는 오류인가 — 서버가 그렇게 말한 것만 */
 const isTransient = (err) => err && err.geminiCode === 'malformed_response';
@@ -328,7 +331,17 @@ const completeStream = async (serverUrl, apiKey, messages, options = {}, onToken
     };
   };
   const url = `${resolvedServerUrl}${INTERACTIONS_PATH}`;
-  const once = (withThoughts) => requestOnce({ url, apiKey, secrets, body: build(withThoughts), wantsTools, options, onToken });
+  // 다시 보내는 요청도 처음 받은 시간 안에서 한다 — 호출하는 쪽(채팅의 턴)이 준 남은 시간을 재시도마다 새로 쓰지 않는다
+  const startedAt = Date.now();
+  const once = (withThoughts) => {
+    let callOptions = options;
+    if (options.streamTotalTimeout) {
+      const remaining = options.streamTotalTimeout - (Date.now() - startedAt);
+      if (remaining <= 0) throw new Error(`Gemini: 응답이 ${Math.max(1, Math.round(options.streamTotalTimeout / 60000))}분 넘게 이어져 중단했습니다.`);
+      callOptions = { ...options, streamTotalTimeout: remaining, timeout: Math.min(options.timeout || 60000, remaining) };
+    }
+    return requestOnce({ url, apiKey, secrets, body: build(withThoughts), wantsTools, options: callOptions, onToken });
+  };
 
   let withThoughts = true;
   let retriedTransient = false;

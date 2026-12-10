@@ -383,6 +383,15 @@ describe('completeStream — 끝나지 못한 응답', () => {
     await expect(run(USER)).rejects.toThrow('Gemini: quota exceeded for <가림>');
   });
 
+  test('모르는 종료 상태에 키가 걸쳐 있어도 가린다 — 자른 조각이 남지 않는다', async () => {
+    // 예전에는 상태 값을 40자에서 먼저 잘라, 키의 앞부분("secre")이 가려지지 않고 남았다
+    const status = `${'s'.repeat(35)}secret-key`;
+    axios.post.mockResolvedValue(sse(created, completedEvent(status)));
+    const err = await run(USER).catch((e) => e);
+    expect(err.message).toContain('<가림>');
+    expect(err.message).not.toMatch(/secre/);
+  });
+
   test('조각 사이가 기한보다 길게 조용하면 중단한다', async () => {
     const stream = new PassThrough();
     axios.post.mockResolvedValue({ data: stream });
@@ -437,6 +446,28 @@ describe('completeStream — 다시 보내기', () => {
       .mockRejectedValueOnce({ response: { data: Readable.from([Buffer.from(JSON.stringify({ error: { message: 'Model generated a malformed response.' } }))]) } })
       .mockResolvedValueOnce(answer());
     expect((await run(USER)).content).toBe('네');
+  });
+
+  test('다시 보내는 요청은 처음 받은 시간 가운데 남은 만큼만 쓴다 — 재시도마다 시간을 새로 받지 않는다', async () => {
+    jest.useFakeTimers();
+    try {
+      axios.post
+        .mockImplementationOnce(async () => { jest.advanceTimersByTime(40_000); throw reject('malformed response', 'malformed_response'); })
+        .mockResolvedValueOnce(answer());
+      expect((await run(USER, { timeout: 90_000, streamTotalTimeout: 100_000 })).content).toBe('네');
+      const second = axios.post.mock.calls[1][2];
+      expect(second.timeout).toBeLessThanOrEqual(60_000);
+      // 둘째 요청이 받은 남은 시간은 처음의 100초에서 쓴 40초를 뺀 것이다 (기한은 스트림 읽기에 넘어간다 — 요청 설정에는 timeout 으로 보인다)
+      expect(second.timeout).toBeGreaterThan(55_000);
+
+      // 첫 요청이 시간을 다 쓰면 다시 보내지 않는다
+      axios.post.mockReset();
+      axios.post.mockImplementationOnce(async () => { jest.advanceTimersByTime(100_001); throw reject('malformed response', 'malformed_response'); });
+      await expect(run(USER, { streamTotalTimeout: 100_000 })).rejects.toThrow(/분 넘게 이어져 중단했습니다/);
+      expect(axios.post).toHaveBeenCalledTimes(1);
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   test('일시 오류가 두 번 이어지면 그만둔다', async () => {
