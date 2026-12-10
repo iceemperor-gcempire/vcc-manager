@@ -183,13 +183,17 @@ describe('GET /api/chat/sessions/:id — 문서로 읽어 싣는 길 (대화에�
       status: 'completed',
       messages: [{ role: 'user', content: `질문 ${COPY} ${STALE}` }, { role: 'assistant', content: `답 ${COPY}` }],
     });
-    const job = new ImageGenerationJob({
+    // 이 길의 작업 조회는 워크플로 칸 둘을 빼고 읽는다 — 견본도 그 꼴로 만든다
+    const CHAT_JOB_OUT = { workflowData: 0, resolvedWorkflowData: 0 };
+    const raw = new ImageGenerationJob({
       userId: member._id,
       workboardId: oid(),
       conversationId: conversation._id,
       status: 'completed',
       inputData: { prompt: `프롬프트 ${COPY} ${STALE}`, additionalParams: copiedInputs() },
-    });
+    }).toObject();
+    for (const name of Object.keys(CHAT_JOB_OUT)) delete raw[name];
+    const job = ImageGenerationJob.hydrate(raw, CHAT_JOB_OUT);
     job.resultImages = [image];
     job.resultVideos = [video];
     job.resultAudios = [audio];
@@ -210,6 +214,9 @@ describe('GET /api/chat/sessions/:id — 문서로 읽어 싣는 길 (대화에�
     // 작업의 입력과, 결과물 문서가 적어 둔 입력값의 사본도 그대로다
     expect(res.body.data.jobs[0].inputData).toEqual(sent(job.toObject()).inputData);
     expect(res.body.data.jobs[0].resultImages[0].generationParams).toEqual(sent(image.toObject()).generationParams);
+    expect(res.body.data.jobs[0].resultVideos[0].generationParams).toEqual(sent(video.toObject()).generationParams);
+    expect(res.body.data.jobs[0].resultAudios[0].generationParams).toEqual(sent(audio.toObject()).generationParams);
+    expect(res.body.data.jobs[0]).not.toHaveProperty('workflowData');
     // 이 파일은 판을 모두 지워진 판으로 둔다 — 붙은 자리는 null 이다
     expect(res.body.data.session.workboardId).toBeNull();
     expect(res.body.data.jobs[0].workboardId).toBeNull();
