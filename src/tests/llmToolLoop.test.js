@@ -100,8 +100,8 @@ describe('runToolLoop', () => {
     expect(r.content).toBe('끝');
   });
 
-  test('핸들러가 던진 오류의 글은 로그에만 남는다 (#1480)', async () => {
-    const { callModel } = scripted([{ content: '', toolCalls: [call('c', 'boom', {})] }, { content: '끝', toolCalls: [] }]);
+  test('핸들러가 던진 오류의 글은 로그에만 남는다 — 다음 모델 호출에도 싣지 않는다 (#1480)', async () => {
+    const { callModel, seen } = scripted([{ content: '', toolCalls: [call('c', 'boom', {})] }, { content: '끝', toolCalls: [] }]);
     const logs = [];
     const results = [];
     const r = await runToolLoop({
@@ -111,6 +111,10 @@ describe('runToolLoop', () => {
     });
     expect(logs.some((l) => /tool=boom handler_error: .*mongo-internal/.test(l))).toBe(true);
     expect(JSON.stringify([r.newMessages, results])).not.toMatch(/mongo-internal/);
+    // 다음 모델 호출이 받은 메시지 — 도구 결과는 고정된 안내다
+    const sentBack = seen[1].messages.filter((m) => m.role === 'tool');
+    expect(sentBack.map((m) => m.content)).toEqual([JSON.stringify({ error: HANDLER_ERROR_TEXT })]);
+    expect(JSON.stringify(seen[1].messages)).not.toMatch(/mongo-internal/);
   });
 
   test('빈 인자 문자열은 빈 객체로 본다', async () => {

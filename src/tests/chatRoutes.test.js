@@ -391,13 +391,15 @@ describe('POST /messages', () => {
     loadWorkboard.mockClear();
     ConversationJob.findById.mockResolvedValue(chatDoc({ workboardId: hex('s') }));
     ConversationJob.findOneAndUpdate.mockResolvedValue(chatDoc({ status: 'processing', workboardId: hex('s') }));
-    // 판정이 읽은 그 문서(서버를 붙여 읽은 것)가 그대로 턴으로 간다 — 턴은 그 서버를 기준으로 돈다
-    const stored = textBoard({ _id: hex('s') });
-    Workboard.findById.mockImplementation(() => boardChain(stored));
+    // 판정이 읽은 그 문서(서버를 붙여 읽은 것)가 그대로 턴으로 간다 — 턴은 그 서버를 기준으로 돈다. 읽을 때마다 다른 객체를 주어
+    // 판정 뒤에 판을 다시 읽어 넘기는 회귀를 가른다
+    const reads = [];
+    Workboard.findById.mockImplementation(() => { const doc = textBoard({ _id: hex('s') }); reads.push(doc); return boardChain(doc); });
     runChatTurn.mockClear();
     await send({ sessionId: CONV, workboardId: WB, text: 'hi' });
     expect(loadWorkboard.mock.calls.map(([who, wbId, use]) => [who, String(wbId), use])).toEqual([[mockCurrentUser, hex('s'), 'run']]);
-    expect(runChatTurn.mock.calls[0][0].workboard).toBe(stored);
+    expect(reads).toHaveLength(1);
+    expect(runChatTurn.mock.calls[0][0].workboard).toBe(reads[0]);
   });
 
   test('이어가기 — 대화에 저장된 판에 접근할 수 없게 됐으면 400, 턴을 돌리지 않는다 (#1480)', async () => {
