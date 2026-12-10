@@ -76,6 +76,8 @@ beforeEach(() => {
   logSpy = jest.spyOn(console, 'log').mockImplementation(() => {});
   mockCurrentUser = { _id: ME, isAdmin: false, groupIds: [GROUP] };
   Workboard.findById.mockImplementation(() => boardChain(textBoard()));
+  // 응답에 붙이는 판의 조회 (attachBoards) — 기본은 대화 상대 판 하나. 앞 테스트가 정한 값에 기대지 않는다
+  Workboard.find.mockReturnValue(chain([textBoard()]));
   ConversationJob.findOne.mockImplementation(async () => null);
   runChatTurn.mockImplementation(async ({ emit }) => { emit('token', { delta: '네' }); emit('done', { content: '네' }); return { ok: true }; });
   UploadedImage.find.mockReturnValue(chain([]));
@@ -230,6 +232,73 @@ describe('대화 목록·상세·제목·삭제', () => {
     const res = await request(app).get(`/api/chat/sessions/${CONV}/jobs`);
     expect(res.status).toBe(404);
     expect(ImageGenerationJob.find).not.toHaveBeenCalled();
+  });
+
+  describe('응답에 붙는 대화 상대 작업판 (#1444) — 지금의 접근 판정으로 붙는다', () => {
+    const LABEL = { _id: WB, name: '채팅 판', outputFormat: 'text' };
+    const jobOn = (workboardId) => ({ _id: hex('j'), status: 'completed', workboardId });
+    const sessionsOf = (rows) => { const c = chain(rows); c.populate = jest.fn(() => c); ConversationJob.find.mockReturnValue(c); ConversationJob.countDocuments.mockResolvedValue(rows.length); return c; };
+    const jobsOf = (rows) => { const c = chain(rows); c.populate = jest.fn(() => c); ImageGenerationJob.find.mockReturnValue(c); return c; };
+
+    test('접근할 수 있는 판은 이름표로 — 조회에서 판을 붙여 읽지 않는다', async () => {
+      const sessions = sessionsOf([{ _id: CONV, title: '제목', workboardId: WB }]);
+      const list = await request(app).get('/api/chat/sessions');
+      expect(list.body.data.sessions[0].workboardId).toEqual(LABEL);
+      expect(sessions.populate).not.toHaveBeenCalled();
+
+      const doc = chatDoc();
+      ConversationJob.findById.mockResolvedValue(doc);
+      const jobs = jobsOf([jobOn(WB)]);
+      const one = await request(app).get(`/api/chat/sessions/${CONV}`);
+      expect(one.body.data.session.workboardId).toEqual(LABEL);
+      expect(one.body.data.jobs[0].workboardId).toEqual(LABEL);
+      expect(doc.populate).not.toHaveBeenCalled();
+      // 작업의 결과물은 붙여 읽는다 — 판은 아니다
+      expect(jobs.populate.mock.calls.map(([path]) => path)).toEqual(['resultImages', 'resultVideos', 'resultAudios']);
+      // 판은 요청한 식별자로 묻는다
+      expect(Workboard.find).toHaveBeenCalledWith({ _id: { $in: [WB] } });
+    });
+
+    test('접근 그룹에서 빠진 판은 식별자만 — 내 대화 · 내 작업이어도 이름을 싣지 않는다', async () => {
+      mockCurrentUser = { _id: ME, isAdmin: false, groupIds: [] };
+      sessionsOf([{ _id: CONV, title: '제목', workboardId: WB }]);
+      expect((await request(app).get('/api/chat/sessions')).body.data.sessions[0].workboardId).toEqual({ _id: WB });
+
+      ConversationJob.findById.mockResolvedValue(chatDoc());
+      jobsOf([jobOn(WB)]);
+      const one = await request(app).get(`/api/chat/sessions/${CONV}`);
+      expect(one.status).toBe(200);
+      expect(one.body.data.session.workboardId).toEqual({ _id: WB });
+      expect(one.body.data.jobs[0].workboardId).toEqual({ _id: WB });
+      expect(JSON.stringify(one.body)).not.toContain('채팅 판');
+      // 대화 자체는 그대로 읽힌다
+      expect(one.body.data.session.messages).toHaveLength(3);
+    });
+
+    test('지워진 판은 null', async () => {
+      Workboard.find.mockReturnValue(chain([]));
+      sessionsOf([{ _id: CONV, title: '제목', workboardId: WB }]);
+      expect((await request(app).get('/api/chat/sessions')).body.data.sessions[0].workboardId).toBeNull();
+
+      ConversationJob.findById.mockResolvedValue(chatDoc());
+      jobsOf([jobOn(WB)]);
+      const one = await request(app).get(`/api/chat/sessions/${CONV}`);
+      expect(one.body.data.session.workboardId).toBeNull();
+      expect(one.body.data.jobs[0].workboardId).toBeNull();
+    });
+
+    test('관리자는 접근 그룹과 무관하게 이름표를 받는다', async () => {
+      mockCurrentUser = { _id: ME, isAdmin: true, groupIds: [] };
+      sessionsOf([{ _id: CONV, title: '제목', workboardId: WB }]);
+      expect((await request(app).get('/api/chat/sessions')).body.data.sessions[0].workboardId).toEqual(LABEL);
+    });
+
+    test('남의 대화는 404 — 판을 읽지 않는다', async () => {
+      ConversationJob.findById.mockResolvedValue(chatDoc({ userId: hex('o') }));
+      const res = await request(app).get(`/api/chat/sessions/${CONV}`);
+      expect(res.status).toBe(404);
+      expect(Workboard.find).not.toHaveBeenCalled();
+    });
   });
 
   test('응답을 받는 중인지는 서버가 알려 준다 — 오래 멈춘 processing 은 아니다 (#1288)', async () => {
@@ -701,11 +770,12 @@ describe('POST /messages — 메시지만 올라가고 턴이 죽은 요청을 �
       const claimed = withSentAt({ updatedAt: new Date() });
       ConversationJob.findById.mockResolvedValue(withSentAt());
       ConversationJob.findOneAndUpdate.mockResolvedValue(claimed);
-      ImageGenerationJob.find.mockReturnValue(chain([{ _id: JOB, status: 'processing', workboardId: { _id: WB, name: '그림 판', outputFormat: 'image' } }]));
+      ImageGenerationJob.find.mockReturnValue(chain([{ _id: JOB, status: 'processing' }]));
       const res = await send({ sessionId: CONV, text: '고양이', requestId: RID });
       const events = sseEvents(res.text);
       expect(events.map((e) => e[0])).toEqual(['session', 'job', 'token', 'done']);
-      expect(events[1][1]).toEqual({ jobId: JOB, status: 'processing', workboard: { id: WB, name: '그림 판', output: 'image' } });
+      // 작업판은 싣지 않는다 — 화면은 작업 조회로 지금의 판정이 붙은 작업판을 받는다 (#1444)
+      expect(events[1][1]).toEqual({ jobId: JOB, status: 'processing', workboard: null });
       expect(events[3][1].jobIds).toEqual([JOB]);
       expect(runChatTurn).not.toHaveBeenCalled();
       // 그 턴의 사용자 메시지 뒤에 이 대화에서 만든 내 작업만 본다

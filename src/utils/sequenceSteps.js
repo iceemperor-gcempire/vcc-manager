@@ -2,6 +2,7 @@ const { idOf } = require('./runSteps');
 const {
   INPUT_MODES, stepFields, outputTypeOf, acceptsOutput,
 } = require('./sequenceInputs');
+const { describeBlock } = require('../services/workboardUse');
 
 // 작업 절차 단계의 정규화·점검 (#952). 라우트가 DB 에서 읽은 작업판·문서를 넘기면 순수하게 판정한다.
 
@@ -137,32 +138,31 @@ function computeGroupCoverage(sequence, workboardsById) {
 }
 
 /**
- * 이 사용자가 지금 이 작업 절차를 실행할 수 있는지. 실행 시작 전 점검용이며, 실행 중에도
- * 단계마다 작업판 접근을 다시 본다 (pipelineRunService — 최종 방어선).
- * @param {Function} hasWorkboardAccess (user, workboard) => boolean — middleware/auth 의 판정 함수
+ * 지금 이 작업 절차를 실행할 수 있는지 — 막힌 단계와 그 이유를 늘어놓는다. 실행 시작 전 점검용이며, 실행 중에도
+ * 단계마다 다시 본다 (pipelineRunService — 최종 방어선).
+ *
+ * 판정은 여기서 하지 않는다. 단계의 작업판을 **실행 판정으로 읽은 결과**를 받는다
+ * (services/workboardUse 의 loadWorkboards(사용자, 단계의 작업판들, 'run')) — 누가 실행하려는지는 그 결과에 들어 있다.
+ * @param {Object} sequence
+ * @param {{ of: (id: *) => { workboard: Object|null, block: string|null } }} judged
+ * @returns {{ runnable: boolean, blockedSteps: Array<{ stepIndex: number, reason: string, workboardName: string|null }> }}
+ *   reason 은 판정 파일의 막힌 이유 그대로다. workboardName 은 판정이 문서를 내준 판의 이름이다 — 없는 판과
+ *   접근할 수 없는 판은 null 이다 (어느 단계인지와 이유만 알린다)
  */
-function checkRunnable(user, sequence, workboardsById, hasWorkboardAccess) {
+function checkRunnable(sequence, judged) {
   const steps = sequence.steps || [];
   const blockedSteps = [];
   steps.forEach((s, stepIndex) => {
-    const wb = workboardsById.get(idOf(s.workboardId));
-    if (!wb) blockedSteps.push({ stepIndex, reason: 'missing', workboardName: null });
-    else if (wb.isActive === false) blockedSteps.push({ stepIndex, reason: 'inactive', workboardName: wb.name });
-    else if (!hasWorkboardAccess(user, wb)) blockedSteps.push({ stepIndex, reason: 'no_access', workboardName: wb.name });
+    const { workboard, block } = judged.of(s.workboardId);
+    if (block) blockedSteps.push({ stepIndex, reason: block, workboardName: workboard ? workboard.name : null });
   });
   return { runnable: steps.length > 0 && blockedSteps.length === 0, blockedSteps };
 }
 
-const BLOCK_REASON_TEXT = {
-  missing: '작업판이 삭제됨',
-  inactive: '작업판이 비활성',
-  no_access: '작업판 접근 권한 없음',
-};
-
 function describeBlockedSteps(blockedSteps) {
   const parts = blockedSteps.map((b) => {
     const name = b.workboardName ? ` (${b.workboardName})` : '';
-    return `${b.stepIndex + 1}단계${name}: ${BLOCK_REASON_TEXT[b.reason] || b.reason}`;
+    return `${b.stepIndex + 1}단계${name}: ${describeBlock(b.reason)}`;
   });
   return `실행할 수 없는 단계가 있습니다 — ${parts.join(', ')}`;
 }

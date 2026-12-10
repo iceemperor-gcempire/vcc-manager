@@ -1,5 +1,7 @@
 const axios = require('axios');
+require('../utils/outboundGuard');
 const { readSSEData } = require('../utils/sseStream');
+const { NO_REDIRECT, outsideText, sentSecrets } = require('../utils/outsideText');
 
 const extractValue = (input) => {
   if (input && typeof input === 'object' && input.value !== undefined) {
@@ -109,7 +111,7 @@ const complete = async (serverUrl, apiKey, messages, options = {}) => {
     response = await axios.post(
       `${resolvedServerUrl}/v1/chat/completions`,
       requestBody,
-      { headers, timeout: options.timeout || 60000 }
+      { headers, timeout: options.timeout || 60000, ...NO_REDIRECT }
     );
   } catch (err) {
     const apiMessage = err.response?.data?.error?.message;
@@ -118,7 +120,7 @@ const complete = async (serverUrl, apiKey, messages, options = {}) => {
         `${model} 모델 사용에는 OpenAI 조직 인증(Verify Organization)이 필요합니다. https://platform.openai.com/settings/organization/general 에서 인증 후 약 15분 대기하세요.`
       );
     }
-    if (apiMessage) throw new Error(`OpenAI: ${apiMessage}`);
+    if (apiMessage) throw new Error(`OpenAI: ${outsideText(apiMessage, { secrets: sentSecrets(resolvedServerUrl, apiKey) })}`);
     throw err;
   }
 
@@ -220,7 +222,7 @@ const completeStream = async (serverUrl, apiKey, messages, options = {}, onToken
     response = await axios.post(
       `${resolvedServerUrl}/v1/chat/completions`,
       requestBody,
-      { headers, timeout: options.timeout || 60000, responseType: 'stream' }
+      { headers, timeout: options.timeout || 60000, responseType: 'stream', ...NO_REDIRECT }
     );
   } catch (err) {
     // 스트림 요청이 실패하면 오류 본문도 stream 으로 온다 — 모아서 읽는다. 읽지 않으면 사용자에게는
@@ -231,7 +233,7 @@ const completeStream = async (serverUrl, apiKey, messages, options = {}, onToken
         `${model} 모델 사용에는 OpenAI 조직 인증(Verify Organization)이 필요합니다. https://platform.openai.com/settings/organization/general 에서 인증 후 약 15분 대기하세요.`
       );
     }
-    if (apiMessage) throw new Error(`OpenAI: ${apiMessage}`);
+    if (apiMessage) throw new Error(`OpenAI: ${outsideText(apiMessage, { secrets: sentSecrets(resolvedServerUrl, apiKey) })}`);
     throw err;
   }
 
@@ -249,6 +251,8 @@ const completeStream = async (serverUrl, apiKey, messages, options = {}, onToken
   const ended = await readSSEData(response.data, {
     idleMs: options.streamIdleTimeout || undefined,
     totalMs: options.streamTotalTimeout || undefined,
+    // 응답을 받던 중의 전송 오류 — 문구를 그대로 올리지 않는다
+    transportError: (err) => new Error(`OpenAI: 응답을 받다가 끊겼습니다 (${outsideText(err?.message, { secrets: sentSecrets(resolvedServerUrl, apiKey), max: 200 })})`),
     onData: (data) => {
       // 끝 표시를 받았으면 연결이 닫히기를 기다리지 않는다 — 그 뒤로도 연결을 열어 두는 서버가 있다
       if (data === '[DONE]') return true;
@@ -288,7 +292,8 @@ const completeStream = async (serverUrl, apiKey, messages, options = {}, onToken
     },
   });
 
-  if (streamError) throw new Error(`LLM 서버가 응답 도중 오류를 보냈습니다: ${String(streamError).slice(0, 300)}`);
+  // 스트림 안에서 온 오류 문구도 밖에서 온 글이다 — 보낸 인증 값을 가리고 길이를 줄여 싣는다
+  if (streamError) throw new Error(`LLM 서버가 응답 도중 오류를 보냈습니다: ${outsideText(String(streamError), { secrets: sentSecrets(resolvedServerUrl, apiKey), max: 300 })}`);
   // 끝 표시도 정상 종료도 없이 연결만 닫혔다 — 받다 만 응답이다. 도구 호출을 실행하거나 잘린 글을 답으로 저장하지 않는다
   if (ended === 'close') throw new Error('LLM 서버와의 연결이 응답 도중 끊겼습니다.');
   // 본문은 정상으로 끝났는데 끝 표시([DONE])도 종료 사유도 없다 — 중간의 프록시가 잘라 낸 응답도 이렇게 보인다.
@@ -314,7 +319,7 @@ const completeStream = async (serverUrl, apiKey, messages, options = {}, onToken
     if (!content.trim()) {
       throw new Error(finishReason === 'length'
         ? 'LLM 응답이 출력 한도에서 끊겼습니다. 작업판의 최대 출력 토큰을 늘리거나 요청을 나눠 보세요.'
-        : `LLM 응답이 정상으로 끝나지 않았습니다 (사유: ${String(finishReason).slice(0, 60)}). 도구 호출을 실행하지 않았습니다.`);
+        : `LLM 응답이 정상으로 끝나지 않았습니다 (사유: ${outsideText(String(finishReason), { secrets: sentSecrets(resolvedServerUrl, apiKey), max: 60 })}). 도구 호출을 실행하지 않았습니다.`);
     }
     return { content, toolCalls: [], usage: normalizedUsage };
   }

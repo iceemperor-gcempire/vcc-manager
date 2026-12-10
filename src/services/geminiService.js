@@ -1,6 +1,8 @@
 const axios = require('axios');
+require('../utils/outboundGuard');
 const { readSSEData } = require('../utils/sseStream');
 const { readErrorMessage } = require('./openAIChatService');
+const { NO_REDIRECT, outsideText, sentSecrets } = require('../utils/outsideText');
 
 const DEFAULT_SERVER_URL = 'https://generativelanguage.googleapis.com';
 
@@ -80,10 +82,12 @@ const generateImage = async (serverUrl, apiKey, prompt, options = {}) => {
       generationConfig
     },
     {
-      params: { key: apiKey },
+      // 키는 주소(쿼리)가 아니라 헤더로 보낸다 — 주소는 접근 로그 · 프록시 로그 · 오류 객체에 남는다
       headers: {
-        'Content-Type': 'application/json'
+        'Content-Type': 'application/json',
+        'x-goog-api-key': apiKey
       },
+      ...NO_REDIRECT,
       timeout: options.timeout || 300000,
       signal: options.signal
     }
@@ -153,8 +157,8 @@ const complete = async (serverUrl, apiKey, messages, options = {}) => {
     `${resolvedServerUrl}/v1beta/models/${model}:generateContent`,
     { contents, generationConfig },
     {
-      params: { key: apiKey },
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
+      ...NO_REDIRECT,
       timeout: options.timeout || 60000,
     }
   );
@@ -287,9 +291,6 @@ const toGeminiTools = (tools) => (Array.isArray(tools) && tools.length > 0
     }
   : {});
 
-/** 서버가 준 오류 문구에 키가 그대로 들어 있으면 가린다 — 문구는 로그 · 대화 기록 · 화면으로 간다 */
-const withoutKey = (text, apiKey) => (apiKey ? String(text).split(apiKey).join('[키 가림]') : String(text));
-
 /** 응답이 글 없이 끝난 사유를 사용자가 읽을 문구로 */
 const describeFinish = (reason) => ({
   MAX_TOKENS: '출력 한도에서 끊겼습니다. 작업판의 최대 출력 토큰을 늘리거나 요청을 나눠 보세요.',
@@ -315,6 +316,8 @@ const completeStream = async (serverUrl, apiKey, messages, options = {}, onToken
   const model = extractValue(options.model);
   if (!model) throw new Error('Gemini Chat: model is required');
   if (!apiKey) throw new Error('Gemini Chat: api key is required');
+  // 밖에서 온 글(서버의 오류 문구 · 종료 사유 · 전송 오류)을 실을 때 가릴, 이 호출이 보낸 인증 값
+  const secrets = sentSecrets(resolvedServerUrl, apiKey);
 
   const { systemInstruction, contents } = toGeminiContents(messages);
   if (contents.length === 0) throw new Error('Gemini Chat: messages is empty');
@@ -340,14 +343,13 @@ const completeStream = async (serverUrl, apiKey, messages, options = {}, onToken
         headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
         timeout: options.timeout || 60000,
         responseType: 'stream',
-        // 다른 곳으로 넘기는 응답을 따라가지 않는다 — 키 헤더가 넘겨받은 곳으로 함께 간다
-        maxRedirects: 0,
+        ...NO_REDIRECT,
       },
     );
   } catch (err) {
     // 스트림 요청이 실패하면 오류 본문도 stream 으로 온다 — 모아서 읽는다
     const apiMessage = await readErrorMessage(err);
-    if (apiMessage) throw new Error(`Gemini: ${withoutKey(apiMessage, apiKey)}`);
+    if (apiMessage) throw new Error(`Gemini: ${outsideText(apiMessage, { secrets })}`);
     throw err;
   }
 
@@ -362,6 +364,8 @@ const completeStream = async (serverUrl, apiKey, messages, options = {}, onToken
     totalMs: options.streamTotalTimeout || undefined,
     idleError: (sec) => `Gemini: ${sec}초 동안 응답이 오지 않아 중단했습니다.`,
     totalError: (min) => `Gemini: 응답이 ${min}분 넘게 이어져 중단했습니다.`,
+    // 응답을 받던 중의 전송 오류 — 문구를 그대로 올리지 않는다
+    transportError: (err) => new Error(`Gemini: 응답을 받다가 끊겼습니다 (${outsideText(err?.message, { secrets, max: 200 })})`),
     onData: (data) => {
       let json;
       try { json = JSON.parse(data); } catch { return false; }
@@ -395,8 +399,8 @@ const completeStream = async (serverUrl, apiKey, messages, options = {}, onToken
     },
   });
 
-  if (failure) throw new Error(`Gemini: ${withoutKey(failure, apiKey)}`);
-  if (blockReason) throw new Error(`Gemini: 요청이 정책에 걸려 막혔습니다 (${withoutKey(String(blockReason), apiKey)}).`);
+  if (failure) throw new Error(`Gemini: ${outsideText(failure, { secrets })}`);
+  if (blockReason) throw new Error(`Gemini: 요청이 정책에 걸려 막혔습니다 (${outsideText(String(blockReason), { secrets, max: 120 })}).`);
   // 끝 이벤트 없이 연결만 닫혔다 — 마지막 줄까지 왔더라도 받다 만 응답으로 본다 (OpenAI 경로와 같다)
   if (ended === 'close') throw new Error('Gemini: 응답이 중간에 끊겼습니다.');
 
@@ -413,7 +417,7 @@ const completeStream = async (serverUrl, apiKey, messages, options = {}, onToken
   // 정상 종료가 아닌 응답의 도구 호출은 실행하지 않는다 — 여러 호출 중 앞의 것만 온전히 왔을 수 있다 (OpenAI 경로와 같다)
   const stopped = finishReason === 'STOP';
   if (!stopped && (toolCalls.length > 0 || !content.trim())) {
-    if (!content.trim()) throw new Error(`Gemini: ${withoutKey(describeFinish(String(finishReason)), apiKey)}`);
+    if (!content.trim()) throw new Error(`Gemini: ${describeFinish(outsideText(String(finishReason), { secrets, max: 120 }))}`);
     return { content, toolCalls: [], usage: normalizedUsage };
   }
 

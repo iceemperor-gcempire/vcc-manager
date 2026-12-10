@@ -16,7 +16,7 @@
 // - modelSource: 모델 목록 동기화 방식. 'checkpoint'(ComfyUI 파일 스캔) / 'openai'(GET /v1/models)
 //   / 'gemini'(GET /v1beta/models). 없으면 모델 동기화 미지원.
 // - healthCheck.path: serverUrl 뒤에 붙는 헬스체크 경로 (null 이면 serverUrl 자체 GET).
-// - healthCheck.auth: 'bearer'(Authorization 헤더) / 'query-key'(?key= 쿼리, Gemini 방식).
+// - healthCheck.auth: 'bearer'(Authorization 헤더) / 'goog-api-key'(x-goog-api-key 헤더, Gemini 방식 — 키를 주소에 싣지 않는다).
 // - defaultUrl: 서버 등록 UI 의 URL 자동 입력 프리셋 (공식 base URL 이 알려진 provider 만, 없으면 null).
 // - icon: 서버 카드 아이콘 키 — frontend 가 MUI 컴포넌트로 매핑 ('computer'/'text'/'storage').
 const SERVER_TYPE_SPECS = Object.freeze({
@@ -52,7 +52,7 @@ const SERVER_TYPE_SPECS = Object.freeze({
     color: '#4285f4', // Google blue
     outputFormats: Object.freeze(['image', 'text']),
     modelSource: 'gemini',
-    healthCheck: Object.freeze({ path: '/v1beta/models', auth: 'query-key' }),
+    healthCheck: Object.freeze({ path: '/v1beta/models', auth: 'goog-api-key' }),
     defaultUrl: 'https://generativelanguage.googleapis.com',
     icon: 'storage',
   }),

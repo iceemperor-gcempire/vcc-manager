@@ -8,8 +8,10 @@
 // (`store: false`) — 기록은 우리 DB 가 갖고, 매번 전체를 다시 보낸다.
 
 const axios = require('axios');
+require('../utils/outboundGuard');
 const { readSSEData } = require('../utils/sseStream');
 const { readErrorMessage } = require('./openAIChatService');
+const { NO_REDIRECT, outsideText, sentSecrets } = require('../utils/outsideText');
 
 const extractValue = (input) => (input && typeof input === 'object' && input.value !== undefined ? input.value : input);
 
@@ -169,7 +171,7 @@ const completeStream = async (serverUrl, apiKey, messages, options = {}, onToken
     response = await axios.post(
       `${resolvedServerUrl}/v1/responses`,
       requestBody,
-      { headers, timeout: options.timeout || 60000, responseType: 'stream' },
+      { headers, timeout: options.timeout || 60000, responseType: 'stream', ...NO_REDIRECT },
     );
   } catch (err) {
     const apiMessage = await readErrorMessage(err);
@@ -178,7 +180,7 @@ const completeStream = async (serverUrl, apiKey, messages, options = {}, onToken
         `${model} 모델 사용에는 OpenAI 조직 인증(Verify Organization)이 필요합니다. https://platform.openai.com/settings/organization/general 에서 인증 후 약 15분 대기하세요.`
       );
     }
-    if (apiMessage) throw new Error(`OpenAI: ${apiMessage}`);
+    if (apiMessage) throw new Error(`OpenAI: ${outsideText(apiMessage, { secrets: sentSecrets(resolvedServerUrl, apiKey) })}`);
     throw err;
   }
 
@@ -210,6 +212,8 @@ const completeStream = async (serverUrl, apiKey, messages, options = {}, onToken
     totalMs: options.streamTotalTimeout || undefined,
     idleError: (sec) => `OpenAI: ${sec}초 동안 응답이 오지 않아 중단했습니다.`,
     totalError: (min) => `OpenAI: 응답이 ${min}분 넘게 이어져 중단했습니다.`,
+    // 응답을 받던 중의 전송 오류 — 문구를 그대로 올리지 않는다
+    transportError: (err) => new Error(`OpenAI: 응답을 받다가 끊겼습니다 (${outsideText(err?.message, { secrets: sentSecrets(resolvedServerUrl, apiKey), max: 200 })})`),
     onData: (data) => {
       if (data === '[DONE]') return false;
       let json;
@@ -220,7 +224,7 @@ const completeStream = async (serverUrl, apiKey, messages, options = {}, onToken
     },
   });
 
-  if (failure) throw new Error(`OpenAI: ${failure}`);
+  if (failure) throw new Error(`OpenAI: ${outsideText(failure, { secrets: sentSecrets(resolvedServerUrl, apiKey) })}`);
   // 완료 이벤트 없이 닫혔다 — 빈 응답으로 넘기면 원인이 사라진다
   if (!final) throw new Error('OpenAI: 응답이 중간에 끊겼습니다.');
 
@@ -229,7 +233,7 @@ const completeStream = async (serverUrl, apiKey, messages, options = {}, onToken
   // 실행하지도 기록에 남기지도 않는다
   const { content, toolCalls } = fromResponsesOutput(final.output, { wantsTools: wantsTools && !incomplete });
   if (incomplete && !content) {
-    throw new Error(`OpenAI: 응답이 끝나기 전에 멈췄습니다 (${final.incomplete_details?.reason || '사유 없음'}).`);
+    throw new Error(`OpenAI: 응답이 끝나기 전에 멈췄습니다 (${outsideText(final.incomplete_details?.reason, { secrets: sentSecrets(resolvedServerUrl, apiKey), max: 120 }) || '사유 없음'}).`);
   }
   return { content, toolCalls, usage: normalizeUsage(final.usage) };
 };

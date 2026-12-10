@@ -1,5 +1,6 @@
 const mongoose = require('mongoose');
 const { normalizeModelFolders } = require('../utils/modelFolders');
+const { errorMessage } = require('../utils/logError');
 
 // AI 프롬프트 생성 지침 상한 (#1109) — 모델별 작성 가이드를 통째로 담을 수 있게 PromptGuide 와 같은 상한
 const PROMPT_GENERATOR_INSTRUCTIONS_MAX = 1_000_000;
@@ -251,27 +252,6 @@ workboardSchema.methods.incrementUsage = function() {
   return this.save();
 };
 
-// 서버 정보와 함께 조회하는 static method
-workboardSchema.statics.findWithServer = function(filter = {}) {
-  return this.find(filter)
-    .populate('serverId', 'name serverType serverUrl outputType isActive')
-    .populate('createdBy', 'email nickname');
-};
-
-// 특정 서버를 사용하는 워크보드 조회
-workboardSchema.statics.findByServer = function(serverId) {
-  return this.find({ serverId, isActive: true })
-    .populate('serverId', 'name serverType serverUrl outputType isActive')
-    .populate('createdBy', 'email nickname');
-};
-
-// 워크보드 타입별 조회
-workboardSchema.statics.findByType = function(workboardType, filter = {}) {
-  return this.find({ ...filter, workboardType, isActive: true })
-    .populate('serverId', 'name serverType serverUrl outputType isActive')
-    .populate('createdBy', 'email nickname');
-};
-
 workboardSchema.methods.validateWorkflowData = function() {
   try {
     if (!this.workflowData || this.workflowData.trim().length === 0) {
@@ -304,7 +284,7 @@ workboardSchema.methods.validateWorkflowData = function() {
     }
   } catch (error) {
     // 검증 실패시 경고만 출력하고 통과시킴 (개발 편의성)
-    console.warn('Workflow validation warning:', error.message);
+    console.warn(`Workflow validation warning: ${errorMessage(error)}`);
     console.warn('Allowing workflow save despite validation error for development flexibility');
     return true; // 임시로 항상 true 반환하여 저장 허용
   }

@@ -4,6 +4,8 @@
 // 도구만 부르고 글은 없는 assistant 메시지, JSON 덩어리인 tool 메시지. 여기서 화면 줄(row)로 바꾼다.
 // 스트리밍 중인 턴도 같은 줄 모양으로 만들어 저장본과 똑같이 그린다.
 
+import { attachedBoardShown } from './workboardResponseText';
+
 const TOOL_LABELS = {
   find_workboards: '작업판 찾기',
   get_workboard: '작업판 살펴보기',
@@ -102,7 +104,8 @@ export function applyChatEvent(turn, event, data) {
     next.jobs = [...turn.jobs, {
       _id: data.jobId,
       status: data.status || 'pending',
-      workboardId: { _id: data.workboard?.id, name: data.workboard?.name, outputFormat: data.workboard?.output },
+      // 작업판 없이 온 작업(끊긴 턴이 등록해 둔 것)은 null 로 둔다 — 이름 없는 객체로 두면 "접근할 수 없는 작업판"으로 읽힌다 (#1444)
+      workboardId: data.workboard ? { _id: data.workboard.id, name: data.workboard.name, outputFormat: data.workboard.output } : null,
     }];
     return next;
   }
@@ -138,4 +141,17 @@ export function jobResults(job) {
  */
 export function isSessionBusy(detail) {
   return detail?.turnInProgress === true;
+}
+
+/** 대화 상대 작업판을 쓸 수 없게 된 대화의 입력 칸 안내 */
+export const PARTNER_GONE_TEXT = '대화 상대 작업판을 쓸 수 없어 이 대화는 이어갈 수 없습니다. 지난 대화는 그대로 읽을 수 있습니다.';
+
+/**
+ * 읽기만 되는 대화인가 — 대화 상대 작업판이 이름과 함께 붙어 오지 않은 대화다 (#1444).
+ * 접근 그룹에서 빠진 판(`{ _id }` 만 온다)과 지워진 판(`null`)의 대화는 서버가 새 메시지를 거절한다 (routes/chat.js) —
+ * 쓰게 해 놓고 거절하지 않도록 화면이 먼저 막는다. 히스토리의 "이어가기"(pages/JobHistory)와 같은 기준이다.
+ * 대화를 아직 읽지 못했으면(session 없음) 읽기 전용으로 치지 않는다.
+ */
+export function isPartnerGone(session) {
+  return !!session && !attachedBoardShown(session.workboardId);
 }

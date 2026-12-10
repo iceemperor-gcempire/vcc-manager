@@ -5,11 +5,17 @@
 //
 // 대상 판은 요청자가 고른 텍스트 판과 별개의 판이므로 접근 검사를 따로 한다. 하지 않으면 id 만 알면
 // 볼 수 없는 판의 지침을 시스템 프롬프트로 끌어다 읽을 수 있다. 판정은 단건 조회(GET /api/workboards/:id)와
-// 같다 — 없으면 404, 비활성이거나 권한이 없으면 403.
+// 같다 (열 수 있는 판인가) — 없으면 404, 비활성이거나 권한이 없으면 403.
 
 const mongoose = require('mongoose');
-const Workboard = require('../models/Workboard');
-const { userHasWorkboardAccess } = require('../middleware/auth');
+const { loadWorkboard, refusalOf } = require('./workboardUse');
+
+// 이 길이 예전부터 쓰던 문구 — 꺼진 판과 권한 없는 판을 같은 말로 답한다
+const TARGET_REFUSALS = {
+  missing: { message: '대상 작업판을 찾을 수 없습니다.' },
+  no_access: { message: '대상 작업판에 접근할 권한이 없습니다.' },
+  inactive: { message: '대상 작업판에 접근할 권한이 없습니다.' },
+};
 
 /**
  * @param {Object} args
@@ -23,16 +29,11 @@ async function loadTargetWorkboardInstructions({ targetWorkboardId, user }) {
   if (!mongoose.isValidObjectId(targetWorkboardId)) {
     return { error: { status: 400, message: '대상 작업판 id 가 올바르지 않습니다.' } };
   }
-  const workboard = await Workboard.findById(targetWorkboardId)
-    .select('name isActive allowedGroupIds promptGeneratorInstructions')
-    .lean();
-  if (!workboard) {
-    return { error: { status: 404, message: '대상 작업판을 찾을 수 없습니다.' } };
-  }
-  // lean() 은 스키마 기본값(isActive: true)을 채우지 않는다 — 필드가 없는 옛 문서를 비활성으로 오판하지 않게 false 만 본다
-  if (workboard.isActive === false || !userHasWorkboardAccess(user, workboard)) {
-    return { error: { status: 403, message: '대상 작업판에 접근할 권한이 없습니다.' } };
-  }
+  const { workboard, block } = await loadWorkboard(user, targetWorkboardId, 'open', {
+    fields: 'name promptGeneratorInstructions',
+    lean: true,
+  });
+  if (block) return { error: refusalOf(block, TARGET_REFUSALS) };
   return { workboard, instructions: (workboard.promptGeneratorInstructions || '').trim() };
 }
 

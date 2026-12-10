@@ -60,7 +60,10 @@ import AudioSelectDialog from '../components/common/AudioSelectDialog';
 import PromptGeneratorDialog from '../components/PromptGeneratorDialog';
 import { MONO } from '../theme';
 import { isPromptHidden } from '../utils/promptVisibility';
-import { restorableAdditionalParams } from '../utils/continueJob';
+import { workboardServerText } from '../utils/workboardResponseText';
+import { restorableAdditionalParams, storedAttachments, readContinueJobData, clearContinueJobData } from '../utils/continueJob';
+import { isAttachmentType, restoreStoredAttachments, attachmentRestoreNotice } from '../utils/attachedMedia';
+import { retiredReferenceNotice } from '../utils/retiredReferenceInput';
 import { BRAND_GRADIENTS } from '../utils/brandGradients';
 import config from '../config';
 import { ATTACHMENT_FIELD_TYPES } from '../templates/capabilities';
@@ -915,6 +918,30 @@ function ImageGeneration() {
   const promptHidden = isPromptHidden({ serverType: workboardData?.serverId?.serverType, supportedInputs: workboardData?.supportedInputs });
   const showPromptCard = !promptHidden || supportedInputs.lora || supportedInputs.negativePrompt || supportedInputs.seed;
 
+  // 계속하기로 넘어온 입력 — 이 작업판의 것일 때만 쓴다. 지금 계정이 둔 것만 읽힌다 (#1417).
+  // 여기서는 읽기만 하고, 폼에 옮기는 그때 지운다 (아래 초기화)
+  const continueData = React.useMemo(() => {
+    if (!workboardData?._id) return null;
+    const stored = readContinueJobData();
+    return stored && stored.workboardId === workboardData._id ? stored : null;
+  }, [workboardData?._id]);
+
+  // 저장된 입력의 첨부는 그대로 옮기지 않는다 (#1419) — 적힌 id 로 미디어를 다시 찾아, 찾은 것으로만 첨부 칸을 채운다.
+  // 찾아 올 때까지 폼을 열지 않고 기다렸다가 다른 값과 함께 한 번에 채운다: 첨부 칸이 그리는 목록과 폼이 보내는 목록이 같게
+  const continuedAttachments = React.useMemo(
+    () => (continueData ? storedAttachments({ inputData: continueData.inputData, fields: workboardData?.additionalInputFields }) : {}),
+    [continueData, workboardData?._id]
+  );
+  const hasContinuedAttachments = Object.keys(continuedAttachments).length > 0;
+  const attachmentRestore = useQuery({
+    queryKey: ['continueAttachments', workboardData?._id, continuedAttachments],
+    queryFn: () => restoreStoredAttachments(continuedAttachments),
+    enabled: hasContinuedAttachments,
+    staleTime: Infinity,   // 이 계속하기에 한 번 읽는다
+    gcTime: 0,
+  });
+  const awaitingAttachments = hasContinuedAttachments && attachmentRestore.isPending;
+
   // 작업판 데이터가 로드되면 선택 필드들의 기본값 설정
   useEffect(() => {
 
@@ -923,31 +950,23 @@ function ImageGeneration() {
       if (initializedRef.current === workboardData._id) {
         return;
       }
+      // 계속하기의 첨부를 찾는 중이면 기다린다 (#1419) — 조회가 끝나면(실패로 끝나도) 이 효과가 다시 돈다
+      if (awaitingAttachments) {
+        return;
+      }
 
-
-      // 로컬스토리지에서 계속하기 데이터 확인
-      const continueJobData = localStorage.getItem('continueJobData');
       let jobInputData = null;
 
       let lastGeneratedMedia = null;
       let prevOutputFormat = null; // 이전 작업의 출력 타입 (#673 — base_model prefill 조건 판단용)
       let sameWorkboardContinue = false; // #762 — 같은 작업판 계속하기 여부
 
-      if (continueJobData) {
-        try {
-          const parsedData = JSON.parse(continueJobData);
-          // 동일한 작업판인 경우 사용
-          if (parsedData.workboardId === workboardData._id) {
-            jobInputData = parsedData.inputData;
-            lastGeneratedMedia = parsedData.lastGeneratedMedia || null;
-            prevOutputFormat = parsedData.prevOutputFormat || null; // #673
-            sameWorkboardContinue = parsedData.sameWorkboard === true; // #762
-            localStorage.removeItem('continueJobData'); // 사용 후 제거
-          } else {
-          }
-        } catch (error) {
-          console.warn('Failed to parse continue job data:', error);
-        }
+      if (continueData) {
+        jobInputData = continueData.inputData;
+        lastGeneratedMedia = continueData.lastGeneratedMedia || null;
+        prevOutputFormat = continueData.prevOutputFormat || null; // #673
+        sameWorkboardContinue = continueData.sameWorkboard === true; // #762
+        clearContinueJobData(); // 폼에 옮기는 지금 지운다
       }
 
       // 초기화 완료 표시
@@ -1031,6 +1050,8 @@ function ImageGeneration() {
                 }
               } else if (field.type === 'baseModel' && !allowBaseModelPrefill) {
                 // #673 비호환/기본값 → 이전 base_model 안 가져옴 (작업판 기본값/빈값 유지)
+              } else if (isAttachmentType(field.type)) {
+                // 첨부 칸에는 저장된 값을 옮기지 않는다 (#1419) — 아래에서, 지금 찾은 미디어로만 채운다
               } else {
                 // 다른 타입의 경우 그대로 사용
                 safeSetValue(`additionalParams.${paramKey}`, inputValue);
@@ -1040,6 +1061,11 @@ function ImageGeneration() {
             }
           });
         }
+
+        // 첨부 칸 — 저장된 입력에 적힌 id 로 지금 찾은 미디어 (#1419). 찾지 못한 첨부는 여기 없다.
+        // 폼의 첨부 칸에 저장된 입력의 값을 넣는 자리는 여기 하나다
+        const refound = hasContinuedAttachments ? attachmentRestore.data : null;
+        Object.entries(refound?.values || {}).forEach(([k, v]) => safeSetValue(`additionalParams.${k}`, v));
 
         // 마지막 생성 미디어 → 이미지 타입 필드 주입
         if (lastGeneratedMedia?.image && workboardData.additionalInputFields) {
@@ -1054,11 +1080,6 @@ function ImageGeneration() {
               }]);
             }
           }
-        }
-
-        // 참조 이미지 설정 (있는 경우)
-        if (jobInputData.referenceImages) {
-          safeSetValue('referenceImages', jobInputData.referenceImages);
         }
 
         // 태그 복원 (계속하기 시 프로젝트 태그 등 유지)
@@ -1078,6 +1099,15 @@ function ImageGeneration() {
         }
 
         toast.success('이전 작업 설정을 불러왔습니다');
+        // 옛 작업의 참조 이미지는 옮겨 오지 않는다 (#1422) — 있었으면 알린다
+        const retiredNotice = retiredReferenceNotice({ inputData: jobInputData, fields: workboardData.additionalInputFields });
+        if (retiredNotice) toast(retiredNotice, { icon: '⚠️', duration: 8000 });
+        // 다 옮기지 못한 첨부가 있으면 알린다 (#1419) — 조회가 실패한 것과 찾지 못한 것은 말이 다르다
+        const attachmentNotice = attachmentRestoreNotice({
+          failed: hasContinuedAttachments && attachmentRestore.isError,
+          missing: refound?.missing,
+        });
+        if (attachmentNotice) toast(attachmentNotice, { icon: '⚠️', duration: 8000 });
       } else {
 
         // F2: baseInputFields 기반 hardcoded 기본값 제거 — customField 의 defaultValue 만 사용
@@ -1121,7 +1151,8 @@ function ImageGeneration() {
         }, 100);
       }
     }
-  }, [workboardData, setValue, reset, getValues, userPreferences.useRandomSeedOnContinue]);
+  }, [workboardData, setValue, reset, getValues, userPreferences.useRandomSeedOnContinue,
+    continueData, hasContinuedAttachments, awaitingAttachments, attachmentRestore.data, attachmentRestore.isError]);
 
   const onSubmit = async (formData) => {
     setGenerating(true);
@@ -1160,7 +1191,8 @@ function ImageGeneration() {
     }
   };
 
-  if (isLoading) {
+  // 계속하기의 첨부를 찾는 동안에도 폼을 열지 않는다 (#1419) — 찾기 전에 고른 첨부와 되살린 첨부가 엇갈리지 않게
+  if (isLoading || awaitingAttachments) {
     return (
       <Container maxWidth="lg" sx={{ mt: 4 }}>
         <Box display="flex" justifyContent="center">
@@ -1180,9 +1212,8 @@ function ImageGeneration() {
     );
   }
 
-  // 서버 표시용 host — serverUrl 이 비정상이어도 렌더가 죽지 않게 가드
-  let serverHost = '-';
-  try { serverHost = new URL(workboardData?.serverUrl || '').host; } catch (_) { serverHost = workboardData?.serverUrl || '-'; }
+  // 서버 표시 — 응답에 서버 주소 칸이 실려 있으면(관리자) 그 host 를, 실려 있지 않으면 서버의 이름을 적는다 (#1437)
+  const serverText = workboardServerText(workboardData);
 
   return (
     <Container maxWidth="lg" sx={{ mt: 4, mb: 8 }}>
@@ -1225,7 +1256,7 @@ function ImageGeneration() {
               <ContentCopy fontSize="inherit" />
             </IconButton>
             <Typography variant="caption" sx={{ color: 'text.tertiary' }}>
-              {serverHost} · v{workboardData?.version || 1} · 사용횟수 {workboardData?.usageCount || 0}회
+              {serverText.text} · v{workboardData?.version || 1} · 사용횟수 {workboardData?.usageCount || 0}회
             </Typography>
           </Box>
         </Box>
@@ -1502,7 +1533,7 @@ function ImageGeneration() {
 
               <Box sx={{ mt: 2, mb: 3.5, display: 'flex', flexDirection: 'column', gap: 1.5 }}>
                 {[
-                  ['서버', serverHost, true],
+                  ['서버', serverText.text, serverText.isAddress],
                   ['버전', `v${workboardData?.version || 1}`, false],
                   ['사용횟수', `${workboardData?.usageCount || 0}회`, false],
                   ['대기 큐', queueStatsText, false],

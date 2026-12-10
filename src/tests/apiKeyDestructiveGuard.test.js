@@ -31,15 +31,16 @@ const LOGIN_ONLY = [
 ];
 
 // 관리자 계정의 범용 키로 되는 파괴적 작업 (#1061) — 마운트 지점(/api 기준)도 함께 둔다 (MCP 허용 목록 대조용)
+// 견본 경로의 식별자는 실제 꼴(24자리 16진수)로 적는다 — 허용 목록은 그 꼴만 식별자로 본다 (#1420). 다른 글을 넣으면 "막힌다"는 단언이 늘 참이 된다
 const ADMIN_KEY_OPEN = [
   // 구성물 삭제 — 이미 키로 되는 수정과 위험이 비슷하다. 쓰는 곳이 있으면 각 라우트가 거부한다
-  ['workboards', 'delete', '/:id', '/workboards/x1'],
-  ['servers', 'delete', '/:id', '/servers/x1'],
-  ['groups', 'delete', '/:id', '/groups/x1'],
-  ['sequences', 'delete', '/:id', '/sequences/x1'],
-  ['sequenceDocs', 'delete', '/:id', '/sequence-docs/x1'],
-  ['promptGuides', 'delete', '/:id', '/prompt-guides/x1'],
-  ['modelLicenses', 'delete', '/:id', '/model-licenses/x1'],
+  ['workboards', 'delete', '/:id', '/workboards/5f0000000000000000000001'],
+  ['servers', 'delete', '/:id', '/servers/5f0000000000000000000001'],
+  ['groups', 'delete', '/:id', '/groups/5f0000000000000000000001'],
+  ['sequences', 'delete', '/:id', '/sequences/5f0000000000000000000001'],
+  ['sequenceDocs', 'delete', '/:id', '/sequence-docs/5f0000000000000000000001'],
+  ['promptGuides', 'delete', '/:id', '/prompt-guides/5f0000000000000000000001'],
+  ['modelLicenses', 'delete', '/:id', '/model-licenses/5f0000000000000000000001'],
   // 백업 실행 — 시간당 1회 제한·디스크 점검이 라우트에 있다
   ['backup', 'post', '/', '/admin/backup'],
 ];
