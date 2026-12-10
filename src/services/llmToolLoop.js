@@ -10,7 +10,7 @@
 // 도구 쪽 실패는 전부 throw 하지 않고 도구 결과로 모델에게 돌려준다. 모델이 인자를 고쳐 다시
 // 부를 수 있고, 대화가 중간에 끊기지 않는다. 모델 호출 자체의 실패(`callModel` throw)만 밖으로 나간다.
 
-const { val } = require('../utils/logError');
+const { errorMessage, val } = require('../utils/logError');
 
 const DEFAULT_MAX_ROUNDS = 8;
 // 도구 결과 하나의 글자 수 상한 — 목록형 도구가 컨텍스트를 다 채우지 못하게 한다
@@ -46,13 +46,19 @@ const serializeResult = (value, maxChars) => {
 };
 
 const errorResult = (message) => JSON.stringify({ error: message });
-const defaultDescribeError = (e) => String(e?.message || e);
+
+/**
+ * 핸들러가 던진 오류의 도구 결과 (#1480). 고칠 수 있는 실패(검증 · 권한 · 없는 판)는 핸들러가 값으로 돌려준다 — 던진 오류는
+ * 예상하지 못한 것(조회 실패 등)이다. 도구 결과는 대화에 저장되고 다음 호출에 다시 실리므로 오류의 글은 싣지 않는다 (로그에만).
+ * 던진 시점은 알 수 없다 — 생성 작업이 대기열에 들어간 뒤일 수도 있다. 그래서 다시 해 보라고 권하지 않는다 (같은 작업이 두 번 들어간다)
+ */
+const HANDLER_ERROR_TEXT = '도구를 실행하는 중에 서버 오류가 났습니다. 이 요청은 일부 처리됐을 수 있습니다 (생성이면 작업이 이미 등록됐을 수 있습니다). 인자나 작업판을 바꿔서라도 같은 요청을 다시 보내지 말고, 사용자에게 오류가 났고 결과가 작업 패널에 나타날 수도 있다고 알리세요.';
 
 /**
  * 도구 호출 하나를 실행해 도구 결과 문자열과 판정을 돌려준다. throw 하지 않는다.
  * outcome: 'ok' | 'unknown_tool' | 'bad_arguments' | 'handler_error'
  */
-async function runToolCall(call, handlers, maxResultChars, describeError = defaultDescribeError) {
+async function runToolCall(call, handlers, maxResultChars, log = console.log) {
   const handler = Object.prototype.hasOwnProperty.call(handlers, call.name) ? handlers[call.name] : null;
   if (typeof handler !== 'function') {
     return {
@@ -74,8 +80,8 @@ async function runToolCall(call, handlers, maxResultChars, describeError = defau
     const { text, truncated } = serializeResult(value, maxResultChars);
     return { outcome: 'ok', content: text, truncated, args };
   } catch (e) {
-    // 오류 문구도 길이를 자른다 — 그대로 대화에 저장된다
-    return { outcome: 'handler_error', content: errorResult(String(describeError(e)).slice(0, 2000)), args };
+    log(`[llmToolLoop] tool=${val(call.name)} handler_error: ${errorMessage(e)}`);
+    return { outcome: 'handler_error', content: errorResult(HANDLER_ERROR_TEXT), args };
   }
 }
 
@@ -103,8 +109,6 @@ async function runToolLoop({
   maxResultChars = DEFAULT_MAX_RESULT_CHARS,
   maxCallsPerRound = DEFAULT_MAX_CALLS_PER_ROUND,
   maxArgumentChars = DEFAULT_MAX_ARGUMENT_CHARS,
-  // 핸들러가 던진 오류를 모델에게 줄 문구로 — 문구는 대화에 저장되고 다음 호출에도 실린다. 가릴 것이 있으면 호출자가 정한다
-  describeError = defaultDescribeError,
   onToolCall,
   onToolResult,
   onRound,
@@ -157,7 +161,7 @@ async function runToolLoop({
       if (typeof onToolCall === 'function') onToolCall(call);
       const result = call.oversized
         ? { outcome: 'bad_arguments', content: errorResult(`도구 인자가 너무 깁니다 (${call.oversized}자, 상한 ${maxArgumentChars}자).`) }
-        : await runToolCall(call, handlers, maxResultChars, describeError);
+        : await runToolCall(call, handlers, maxResultChars, log);
       outcomes[result.outcome] += 1;
       log(`[llmToolLoop] round=${val(rounds)} tool=${val(call.name)} outcome=${val(result.outcome)} resultChars=${val(result.content.length)}${val(result.truncated ? ' truncated=true' : '')}`);
       const toolMessage = { role: 'tool', toolCallId: call.id, name: call.name, content: result.content };
@@ -182,4 +186,4 @@ async function runToolLoop({
   }
 }
 
-module.exports = { runToolLoop, runToolCall, DEFAULT_MAX_ROUNDS, DEFAULT_MAX_RESULT_CHARS, DEFAULT_MAX_CALLS_PER_ROUND, DEFAULT_MAX_ARGUMENT_CHARS, LIMIT_NOTICE };
+module.exports = { runToolLoop, runToolCall, DEFAULT_MAX_ROUNDS, DEFAULT_MAX_RESULT_CHARS, DEFAULT_MAX_CALLS_PER_ROUND, DEFAULT_MAX_ARGUMENT_CHARS, LIMIT_NOTICE, HANDLER_ERROR_TEXT };
