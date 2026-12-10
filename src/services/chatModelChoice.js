@@ -54,8 +54,16 @@ async function resolveChatModel(workboard, requested, defaultModel, { log = cons
   if (!hasModelPicker(workboard)) return { error: '이 작업판은 모델을 고를 수 없습니다. 기본 모델로 대화합니다.' };
 
   // 생성 작업의 입력 꼴로 넘긴다 — 모델 칸의 값은 최상위 aiModel 에서 읽힌다 (services/jobFieldValues). 다른 이름으로 넘기면
-  // 그 값은 읽히지 않고 판의 기본 모델이 검사된다
-  const violation = findModelFolderViolation(workboard, { aiModel: requested });
+  // 그 값은 읽히지 않고 판의 기본 모델이 검사된다.
+  // 채팅은 판의 모델 칸 하나만 쓴다 — 그 칸만 든 판으로 묻는다. 생성 작업의 검사는 종류가 baseModel 인 칸을 모두 보므로,
+  // 판을 그대로 넘기면 채팅이 쓰지 않는 다른 모델 칸의 기본값 때문에 고를 수 있는 모델이 거절된다
+  const modelFieldOnly = {
+    allowedModelFolders: workboard.allowedModelFolders,
+    modelExposurePolicy: workboard.modelExposurePolicy,
+    modelWhitelist: workboard.modelWhitelist,
+    additionalInputFields: [getFieldByRole(workboard, FIELD_ROLES.MODEL)],
+  };
+  const violation = findModelFolderViolation(modelFieldOnly, { aiModel: requested });
   if (violation) return { error: violation };
   const listed = await isListedModel(workboard, workboard.serverId, requested);
   log(`[chat] model choice workboard=${val(workboard._id)} listed=${val(listed)}`);

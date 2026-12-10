@@ -86,6 +86,21 @@ describe('고른 모델', () => {
     expect((await resolve(board({ modelExposurePolicy: 'whitelist', modelWhitelist: [] }), 'other-model')).error).toContain('정해 둔 모델만');
   });
 
+  test('채팅이 쓰지 않는 다른 모델 칸의 기본값은 따지지 않는다 — 고른 모델만 판의 제한으로 본다', async () => {
+    // 둘째 모델 칸의 기본값이 노출 목록 밖이다. 채팅은 첫 모델 칸만 쓰므로, 목록에 있는 모델을 고르면 받는다
+    const twoFields = board({
+      modelExposurePolicy: 'whitelist',
+      modelWhitelist: ['board-model', 'other-model'],
+      additionalInputFields: [
+        { name: 'base_model', type: 'baseModel', defaultValue: 'board-model' },
+        { name: 'refiner_model', type: 'baseModel', defaultValue: 'unlisted-refiner' },
+      ],
+    });
+    expect(await resolve(twoFields, 'other-model')).toEqual({ model: 'other-model' });
+    // 고른 모델이 목록 밖이면 그대로 거절한다
+    expect((await resolve(twoFields, 'other-model-mini')).error).toContain('정해 둔 모델만');
+  });
+
   test('다른 서버의 모델은 못 고른다 — 그 판의 서버 목록만 본다', async () => {
     const other = board({ serverId: { _id: 'other-srv', serverType: 'OpenAI' } });
     expect((await resolve(other, 'other-model')).error).toContain('고를 수 없는 모델');
