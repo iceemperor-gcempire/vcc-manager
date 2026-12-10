@@ -2,7 +2,7 @@
  * llmToolLoop (#769) — 가짜 모델로 재호출 루프와 방어를 고정한다.
  */
 
-const { runToolLoop, LIMIT_NOTICE } = require('../services/llmToolLoop');
+const { runToolLoop, LIMIT_NOTICE, HANDLER_ERROR_TEXT } = require('../services/llmToolLoop');
 
 const TOOLS = [{ name: 'echo', description: '', parameters: { type: 'object', properties: {} } }];
 const call = (id, name, args) => ({ id, name, arguments: typeof args === 'string' ? args : JSON.stringify(args) });
@@ -94,8 +94,23 @@ describe('runToolLoop', () => {
     expect(echo).not.toHaveBeenCalled();
     const toolMsgs = r.newMessages.filter((m) => m.role === 'tool');
     expect(JSON.parse(toolMsgs[0].content).error).toMatch(/없는 도구입니다: nope.*echo, boom/);
-    expect(JSON.parse(toolMsgs[3].content).error).toBe('서버가 꺼져 있습니다');
+    // 핸들러가 던진 오류는 고정된 안내로 — 오류의 글은 대화(도구 결과)에 싣지 않는다 (#1480)
+    expect(JSON.parse(toolMsgs[3].content).error).toBe(HANDLER_ERROR_TEXT);
+    expect(r.newMessages.map((m) => m.content).join('\n')).not.toMatch(/서버가 꺼져 있습니다/);
     expect(r.content).toBe('끝');
+  });
+
+  test('핸들러가 던진 오류의 글은 로그에만 남는다 (#1480)', async () => {
+    const { callModel } = scripted([{ content: '', toolCalls: [call('c', 'boom', {})] }, { content: '끝', toolCalls: [] }]);
+    const logs = [];
+    const results = [];
+    const r = await runToolLoop({
+      messages: [], tools: TOOLS, callModel, log: (l) => logs.push(l),
+      handlers: { boom: async () => { throw new Error('connect ECONNREFUSED mongo-internal:27017'); } },
+      onToolResult: (c, res) => results.push(res.content),
+    });
+    expect(logs.some((l) => /tool=boom handler_error: .*mongo-internal/.test(l))).toBe(true);
+    expect(JSON.stringify([r.newMessages, results])).not.toMatch(/mongo-internal/);
   });
 
   test('빈 인자 문자열은 빈 객체로 본다', async () => {
@@ -222,9 +237,9 @@ describe('한 응답의 도구 호출 양 (#1340)', () => {
     expect(r.newMessages[1].content).toMatch(/너무 깁니다/);
   });
 
-  test('도구가 던진 긴 오류 문구는 잘라 싣는다', async () => {
+  test('도구가 던진 긴 오류 문구도 싣지 않는다 — 도구 결과는 고정된 안내 한 줄', async () => {
     const { callModel } = scripted([{ content: '', toolCalls: [call('c', 'echo', {})] }, { content: '끝', toolCalls: [] }]);
     const r = await runToolLoop({ messages: [], tools: TOOLS, handlers: { echo: async () => { throw new Error('e'.repeat(50000)); } }, callModel, log: quiet });
-    expect(r.newMessages[1].content.length).toBeLessThan(2100);
+    expect(r.newMessages[1].content).toBe(JSON.stringify({ error: HANDLER_ERROR_TEXT }));
   });
 });
