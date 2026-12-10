@@ -10,13 +10,12 @@
 const mongoose = require('mongoose');
 const Workboard = require('../models/Workboard');
 const ImageGenerationJob = require('../models/ImageGenerationJob');
-const User = require('../models/User');
 const ConversationJob = require('../models/ConversationJob');
 const { isBackupInProgress, isRestoreInProgress } = require('../middleware/backupLock');
 const GeneratedImage = require('../models/GeneratedImage');
 const GeneratedVideo = require('../models/GeneratedVideo');
 const GeneratedAudio = require('../models/GeneratedAudio');
-const { userHasWorkboardAccess, buildWorkboardAccessFilter } = require('../middleware/auth');
+const { loadWorkboardForOwner, openableWorkboardFilter } = require('./workboardUse');
 const { ATTACHMENT_FIELD_TYPES } = require('../constants/mediaTypes');
 const { checkWorkboardReadiness } = require('./workboardReadiness');
 const { submitGenerationRequest, GenerationRequestError } = require('./generationRequest');
@@ -174,7 +173,7 @@ async function existingIds(Model, ids) {
 /**
  * @param {Object} ctx
  * @param {Object} ctx.user 요청자
- * @param {Object} ctx.conversation 지금 대화 (만든 작업을 여기에 잇는다)
+ * @param {Object} ctx.conversation 지금 대화 (만든 작업을 여기에 잇는다). 도구의 판정은 이 대화의 주인(`userId`)과 대화 상대 판(`workboardId`)으로 한다
  * @param {Function} [ctx.onJob] (job, workboard) => void — 작업이 등록된 직후 (화면에 알리는 용도)
  * @param {Function} [ctx.log]
  * @returns {{ tools: Array, handlers: Object, state: { generations: number, jobIds: string[] } }}
@@ -182,35 +181,51 @@ async function existingIds(Model, ids) {
 function createChatTools({ user, conversation, onJob, deadlineAt = Infinity, log = console.log }) {
   const state = { generations: 0, jobIds: [] };
 
-  // 턴은 분 단위로 돈다. 그사이 그룹에서 빠지거나 계정이 꺼졌으면 반영한다 — 요청을 받을 때의 user 로 판정하지 않는다 (#1340)
-  async function currentUser() {
-    const fresh = await User.findById(user._id);
-    return fresh && fresh.isActive !== false ? fresh : null;
-  }
+  // 턴은 분 단위로 돈다. 그사이 그룹에서 빠지거나 계정이 꺼졌거나 승인이 풀렸으면 반영한다 — 요청을 받을 때의 user 로
+  // 판정하지 않는다 (#1340). 도구마다 대화의 주인을 판정 파일이 지금 읽게 한다 (#1480): 계정의 상태(켜짐 · 승인 — 요청의
+  // 인증과 같은 기준)도 그쪽이 본다. 판을 여는 도구는 그 판으로, 판이 없는 도구는 대화 상대 판으로 판정한다
   const NO_ACCOUNT = { error: '계정을 쓸 수 없습니다.' };
+  const PARTNER_GONE = { error: '대화 상대 작업판을 더는 쓸 수 없어 이 대화를 이어갈 수 없습니다.' };
 
-  /** 접근 가능하고 활성인 생성용 판 하나. 못 쓰면 도구 결과로 돌려줄 오류 객체 */
-  async function loadWorkboard(workboardId) {
+  /**
+   * 판이 없는 도구(판 찾기 · 작업 보기)의 판정 — 대화 상대 판을 대화 주인으로 지금 판정한다. 모델을 부르기 직전의 판정
+   * (services/chatService)과 같은 함수다. owner 는 그 판정에 쓴 바로 그 사용자 값이다 — 판 찾기의 조건이 이 값을 쓴다.
+   * @returns {Promise<{ owner: Object|null, error?: Object }>}
+   */
+  async function turnOwner() {
+    const { block, owner } = await loadWorkboardForOwner(conversation.userId, conversation.workboardId, 'run');
+    if (!owner) return { owner: null, error: NO_ACCOUNT };
+    if (block) return { owner: null, error: PARTNER_GONE };
+    return { owner };
+  }
+
+  /**
+   * 실행할 수 있는 생성용 판 하나. 못 쓰면 도구 결과로 돌려줄 오류 객체.
+   * 판정은 판정 파일이 한다 (#1480) — 대화 주인을 지금 읽어 접근 그룹 · 판의 켜짐 · 서버의 켜짐을 본다.
+   * owner 는 그 판정에 쓴 바로 그 사용자 값이다 — 생성 요청도 이 값으로 낸다.
+   */
+  async function openGenerationBoard(workboardId) {
     if (!isObjectId(workboardId)) return { error: 'workboardId 가 올바르지 않습니다. find_workboards 가 준 id 를 쓰세요.' };
-    const me = await currentUser();
-    if (!me) return NO_ACCOUNT;
-    const wb = await Workboard.findById(workboardId).populate('serverId');
+    const { workboard: wb, block, owner } = await loadWorkboardForOwner(conversation.userId, workboardId, 'run');
+    if (!owner) return NO_ACCOUNT;
     // 없는 판과 권한 없는 판을 같은 말로 답한다 — id 로 판의 존재를 캐지 못하게.
     // 서버가 꺼진 판도 못 쓴다 — find_workboards 는 이미 거르지만 예전에 받은 id 로 바로 부를 수 있다 (#1340)
-    if (!wb || !wb.isActive || !wb.serverId || !wb.serverId.isActive || !userHasWorkboardAccess(me, wb)) return { error: '쓸 수 없는 작업판입니다. find_workboards 로 다시 찾으세요.' };
+    if (block) return { error: '쓸 수 없는 작업판입니다. find_workboards 로 다시 찾으세요.' };
     if (!GENERATION_OUTPUTS.includes(wb.outputFormat)) return { error: '이 작업판은 생성용이 아닙니다 (텍스트 작업판).' };
-    return { wb };
+    return { wb, owner };
   }
 
   const handlers = {
     async find_workboards({ output, needsImageInput } = {}) {
       if (!GENERATION_OUTPUTS.includes(output)) return { error: `output 은 ${GENERATION_OUTPUTS.join(', ')} 중 하나여야 합니다.` };
-      const me = await currentUser();
-      if (!me) return NO_ACCOUNT;
-      const all = await Workboard.find({ ...buildWorkboardAccessFilter(me), isActive: true, outputFormat: output })
+      const { owner, error } = await turnOwner();
+      if (error) return error;
+      // 열 수 있는 판의 조건은 판정 파일의 것을 쓴다 — 켜짐 칸이 비어 있는 판을 다른 목록 · 판정과 같게 읽는다 (#1480)
+      const all = await Workboard.find({ ...openableWorkboardFilter(owner), outputFormat: output })
         .sort({ usageCount: -1, name: 1 })
         .populate('serverId');
-      const usable = all.filter((wb) => wb.serverId && wb.serverId.isActive);
+      // 서버의 켜짐도 판정과 같게 읽는다 — 꺼진 것은 false 뿐이다
+      const usable = all.filter((wb) => wb.serverId && wb.serverId.isActive !== false);
       const wantsImage = needsImageInput === true;
       const matched = usable.filter((wb) => {
         const fields = (wb.additionalInputFields || []).filter(Boolean);
@@ -231,7 +246,7 @@ function createChatTools({ user, conversation, onJob, deadlineAt = Infinity, log
     },
 
     async get_workboard({ workboardId } = {}) {
-      const { wb, error } = await loadWorkboard(workboardId);
+      const { wb, error } = await openGenerationBoard(workboardId);
       if (error) return { error };
       return describeWorkboard(wb);
     },
@@ -251,7 +266,7 @@ function createChatTools({ user, conversation, onJob, deadlineAt = Infinity, log
         log(`[chatTools] generate 거절 — 턴이 더는 유효하지 않다 conversation=${val(conversation._id)}`);
         return { error: '이 대화의 요청이 더는 유효하지 않습니다 (너무 오래 걸렸거나 대화가 지워졌습니다). 만들지 않았습니다.' };
       }
-      const { wb, error } = await loadWorkboard(workboardId);
+      const { wb, owner, error } = await openGenerationBoard(workboardId);
       if (error) return { error };
 
       const normalized = normalizeGenerationParams(wb, params);
@@ -262,8 +277,9 @@ function createChatTools({ user, conversation, onJob, deadlineAt = Infinity, log
 
       let job;
       try {
+        // 요청자는 위의 판정이 지금 읽은 값으로 넘긴다 — 턴을 시작할 때의 user 가 아니다 (그룹 · 관리자 여부가 첨부 범위를 정한다)
         job = await submitGenerationRequest({
-          user,
+          user: owner,
           body: {
             workboardId: String(wb._id),
             prompt: typeof prompt === 'string' ? prompt : '',
@@ -303,6 +319,9 @@ function createChatTools({ user, conversation, onJob, deadlineAt = Infinity, log
 
     async get_job({ jobId } = {}) {
       if (!isObjectId(jobId)) return { error: 'jobId 가 올바르지 않습니다.' };
+      // 다른 도구처럼 부를 때마다 판정한다 (#1480)
+      const { error } = await turnOwner();
+      if (error) return error;
       const job = await ImageGenerationJob.findById(jobId).lean();
       // 남의 작업과 없는 작업을 같은 말로 답한다
       // 이 대화에서 만든 작업만 — 내 다른 작업의 상태·결과가 이 대화의 기록에 섞이지 않게 (#1340)

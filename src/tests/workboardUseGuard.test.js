@@ -527,10 +527,9 @@ describe('접근을 판정하는 함수는 판정 파일만 부른다', () => {
 
   test('그 이름이 나오는 파일은 정해져 있다', () => {
     const named = Object.keys(tableOf((code) => (mentions(code, ACCESS) > 0 ? ['나온다'] : [])));
+    // 채팅 탭의 파일도 판정 파일을 지난다 (#1480) — 판 목록 · 대화 시작 · 도구 모두
     expect(named).toEqual([
       AUTH,                         // 정의하는 곳
-      'src/routes/chat.js',         // 채팅 탭 — 판 목록 · 대화 시작 (다른 작업 줄기)
-      'src/services/chatTools.js',  // 채팅 탭 — 판을 찾고 여는 도구 (다른 작업 줄기)
       HOME,
     ]);
   });
@@ -622,7 +621,9 @@ describe('판정 함수를 부르는 자리', () => {
   // 새 줄이 생기면 — 쓰임이 맞는가(적기만 하면 reference, 열면 open, 실행하면 run), 그 뒤에 쓰는 식별자가 판정이 돌려준 값인가를 본다
   test('부르는 자리는 정해져 있다', () => {
     const { ours, chat } = splitChat(tableOf((code, file) => (file === HOME ? [] : collect(code, file).rows)));
-    expect(chat).toEqual([]); // 채팅 탭은 아직 판정 파일을 쓰지 않는다 — 쓰게 되면 이 줄을 고친다
+    // 채팅 탭의 파일 (#1480) — 줄은 고정하지 않는다 (파일 머리말). 대화 상대 목록 · 메시지 보내기(라우트), 모델을 부르기 직전마다의
+    // 대화 상대 판정(대화 한 턴), 판을 찾고 여는 도구
+    expect(chat).toEqual(['src/routes/chat.js', 'src/services/chatService.js', 'src/services/chatTools.js']);
     expect(ours).toEqual({
       'src/routes/dashboard.js': [
         'openableWorkboardFilter(req.user)',  // 대시보드의 판 사용량 — 열 수 있는 판만
@@ -1350,7 +1351,8 @@ describe('요청 밖에서는 저장된 주인을 지금 읽어 판정한다 (#1
     // 줄마다: 첫 인자에 적힌 글 @ 그 호출을 감싼 라우트 · 함수. 첫 인자는 저장된 문서의 주인 칸이다 — 요청한 사용자가 아니다
     test('부르는 자리와 첫 인자는 정해져 있다 — 요청의 값으로 시작하는 첫 인자는 없다', () => {
       const { ours, chat } = splitChat(tableOf((code, file) => (file === HOME ? [] : ownerJudgments(code, file))));
-      expect(chat).toEqual([]);
+      // 채팅 (#1480) — 한 턴이 모델을 부르기 직전마다 · 도구를 부를 때마다, 대화의 주인으로 판정한다 (줄은 고정하지 않는다)
+      expect(chat).toEqual(['src/services/chatService.js', 'src/services/chatTools.js']);
       expect(ours).toEqual({
         [JOBS]: ['job.userId @ post /:id/retry'],                // 재시도 — 저장된 작업의 주인 (누르는 사람이 아니다)
         [RUNS]: [

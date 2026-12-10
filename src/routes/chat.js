@@ -1,6 +1,7 @@
 const express = require('express');
 const mongoose = require('mongoose');
-const { requireAuth, userHasWorkboardAccess, buildWorkboardAccessFilter } = require('../middleware/auth');
+const { requireAuth } = require('../middleware/auth');
+const { loadWorkboard, openableWorkboardFilter } = require('../services/workboardUse');
 const ConversationJob = require('../models/ConversationJob');
 const ImageGenerationJob = require('../models/ImageGenerationJob');
 const Workboard = require('../models/Workboard');
@@ -50,7 +51,8 @@ async function findMyImages(imageIds, userId) {
 // GET /workboards — 대화 상대로 고를 수 있는 텍스트 판 (사용량 순). 비어 있으면 화면이 만들라고 안내한다
 router.get('/workboards', requireAuth, async (req, res) => {
   try {
-    const all = await Workboard.find({ ...buildWorkboardAccessFilter(req.user), isActive: true, outputFormat: 'text' })
+    // 열 수 있는 판의 조건은 판정 파일의 것을 쓴다 — 켜짐 칸이 비어 있는 판을 다른 목록 · 판정과 같게 읽는다 (#1480)
+    const all = await Workboard.find({ ...openableWorkboardFilter(req.user), outputFormat: 'text' })
       .sort({ usageCount: -1, name: 1 })
       .populate('serverId', 'name serverType isActive');
     // 채팅에는 판의 입력 화면이 없어 모델을 고를 곳이 없다 — 기본 모델이 없는 판은 대화 상대가 못 된다
@@ -225,12 +227,13 @@ router.post('/messages', requireAuth, async (req, res) => {
       }
     }
 
-    // 대화 상대 판 — 이어가기는 대화에 저장된 판. 판이 그 뒤 꺼졌거나 권한이 빠졌으면 여기서 막는다
-    const workboard = await Workboard.findById(conversation ? conversation.workboardId : workboardId).populate('serverId');
-    if (!workboard || !userHasWorkboardAccess(req.user, workboard)) {
+    // 대화 상대 판 — 이어가기는 대화에 저장된 판. 판이 그 뒤 꺼졌거나 권한이 빠졌으면 여기서 막는다.
+    // 판정은 판정 파일의 실행 판정이다 — 턴 안에서 모델을 부르기 직전마다 하는 판정과 같다 (#1480, services/chatService)
+    const { workboard, block } = await loadWorkboard(req.user, conversation ? conversation.workboardId : workboardId, 'run');
+    if (block === 'missing' || block === 'no_access') {
       return res.status(conversation ? 400 : 404).json({ message: '대화 상대 작업판을 쓸 수 없습니다.' });
     }
-    if (!isChatCapableWorkboard(workboard)) {
+    if (block || !isChatCapableWorkboard(workboard)) {
       return res.status(400).json({ message: '이 작업판은 채팅 상대로 쓸 수 없습니다 (꺼져 있거나, 텍스트 작업판이 아니거나, 서버 종류가 지원되지 않습니다).' });
     }
 

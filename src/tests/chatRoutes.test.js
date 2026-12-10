@@ -92,7 +92,8 @@ describe('GET /workboards', () => {
     ]));
     const res = await request(app).get('/api/chat/workboards');
     expect(res.status).toBe(200);
-    expect(Workboard.find).toHaveBeenCalledWith({ allowedGroupIds: { $in: [GROUP] }, isActive: true, outputFormat: 'text' });
+    // 열 수 있는 판의 조건은 판정 파일의 것이다 — 켜짐 칸은 false 만 꺼진 것으로 읽는다 (#1480)
+    expect(Workboard.find).toHaveBeenCalledWith({ allowedGroupIds: { $in: [GROUP] }, isActive: { $ne: false }, outputFormat: 'text' });
     expect(res.body.data.textWorkboards).toBe(4);
     expect(res.body.data.workboards).toEqual([
       { _id: WB, name: '채팅 판', description: '', usageCount: 5, model: 'board-model', server: { name: 'Local', serverType: 'OpenAI Compatible' }, acceptsImages: true },
@@ -365,11 +366,25 @@ describe('POST /messages', () => {
     ['이미지 판', () => textBoard({ outputFormat: 'image' }), 400],
     ['Gemini 서버의 판', () => textBoard({ serverId: { isActive: true, serverType: 'Gemini' } }), 400],
     ['꺼진 판', () => textBoard({ isActive: false }), 400],
+    // 판정 파일의 실행 판정을 지난다 (#1480) — 서버가 꺼졌거나 없는 판도 대화 상대가 못 된다
+    ['서버가 꺼진 판', () => textBoard({ serverId: { name: 'Local', isActive: false, serverType: 'OpenAI Compatible' } }), 400],
+    ['서버가 없는 판', () => textBoard({ serverId: null }), 400],
   ])('대화 상대로 못 쓰는 판: %s', async (_, make, status) => {
     Workboard.findById.mockImplementation(() => boardChain(make()));
     const res = await send({ workboardId: WB, text: 'hi' });
     expect(res.status).toBe(status);
     expect(ConversationJob.create).not.toHaveBeenCalled();
+    expect(runChatTurn).not.toHaveBeenCalled();
+  });
+
+  test('이어가기 — 대화에 저장된 판에 접근할 수 없게 됐으면 400, 턴을 돌리지 않는다 (#1480)', async () => {
+    ConversationJob.findById.mockResolvedValue(chatDoc());
+    Workboard.findById.mockImplementation(() => boardChain(textBoard({ allowedGroupIds: [hex('n')] })));
+    const res = await send({ sessionId: CONV, text: 'hi' });
+    expect(res.status).toBe(400);
+    expect(res.body.message).toBe('대화 상대 작업판을 쓸 수 없습니다.');
+    expect(ConversationJob.findOneAndUpdate).not.toHaveBeenCalled();
+    expect(runChatTurn).not.toHaveBeenCalled();
   });
 
   test('판에 기본 모델이 없으면 400', async () => {

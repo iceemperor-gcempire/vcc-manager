@@ -19,6 +19,7 @@ const { computeOpenAITextCost } = require('../utils/pricing');
 const { getFieldByRole } = require('../utils/customFieldHelpers');
 const { FIELD_ROLES, WELL_KNOWN_FIELD_NAME_TO_ROLE } = require('../constants/fieldRoles');
 const { errorMessage, val } = require('../utils/logError');
+const { loadWorkboardForOwner } = require('./workboardUse');
 
 /**
  * 채팅 상대가 될 수 있는 서버 종류. Gemini 는 응답 형식이 달라 보류.
@@ -126,6 +127,35 @@ async function toModelMessages(conversation, { vision }) {
   }));
 }
 
+/**
+ * 턴 도중 대화 상대를 쓸 수 없게 됐을 때 대화에 남기는 말 (#1480). 고정된 글이다 — 판의 이름 · 막힌 이유를 싣지 않는다
+ * (막힌 이유는 로그에만 남긴다).
+ */
+const PARTNER_GONE_MESSAGE = '대화 상대 작업판을 더는 쓸 수 없어 응답을 멈췄습니다.';
+
+/**
+ * 대화 상대를 지금 판정한다 (#1480) — 모델을 부르기 직전마다. 한 턴은 모델을 여러 번 부르고(도구를 부를 때마다 한 번 더)
+ * 길게는 수십 분 돈다. 그사이 주인이 접근 그룹에서 빠지거나, 판 · 서버가 꺼지거나, 계정의 승인이 풀릴 수 있다 — 턴을 시작할 때
+ * 읽은 판과 서버로 계속 부르지 않는다. 판정은 재시도 · 대기열 · 실행의 단계와 같은 함수다 (저장된 주인을 지금 읽는다, #1452).
+ * @returns {Promise<{ workboard: Object|null, block: string|null }>} block 이 null 이면 workboard 는 서버 문서를 붙여 읽은 판이다
+ */
+async function partnerNow(conversation) {
+  const { workboard, block } = await loadWorkboardForOwner(conversation.userId, conversation.workboardId, 'run');
+  if (block) return { workboard: null, block };
+  // 판정이 보는 것(있음 · 접근 · 켜짐 · 서버) 밖의 조건 — 텍스트 판이고 서버가 채팅을 받는 종류인가
+  if (!isChatCapableWorkboard(workboard)) return { workboard: null, block: 'not_chat_capable' };
+  return { workboard, block: null };
+}
+
+/** 턴 도중 대화 상대가 막혔다 — 루프가 모델 호출의 실패로 받아 턴을 끝낸다 */
+class ChatPartnerGoneError extends Error {
+  constructor(block) {
+    super(PARTNER_GONE_MESSAGE);
+    this.name = 'ChatPartnerGoneError';
+    this.block = block;
+  }
+}
+
 /** 턴이 도는 동안 대화의 갱신 시각을 찍는 간격 — STALE_TURN_MS 보다 훨씬 짧아야 한다 */
 const TURN_HEARTBEAT_MS = 60 * 1000;
 /** 갱신 시각을 찍어 주는 최대 시간 — 이보다 긴 턴은 죽은 턴과 구분하지 않는다 */
@@ -140,12 +170,11 @@ const stamp = (messages) => messages.map((m) => ({ ...m, createdAt: new Date() }
  * @param {Object} args
  * @param {Object} args.user
  * @param {Object} args.conversation ConversationJob 문서 (kind: 'chat')
- * @param {Object} args.workboard 대화 상대 텍스트 판 (serverId populate)
+ * @param {Object} args.workboard 대화 상대 텍스트 판 (serverId populate). 모델을 부를 때는 이 문서가 아니라 그때 판정한 판 · 서버를 쓴다
  * @param {Function} [args.emit] (event, data) => void — 화면으로 보내는 진행 이벤트
  * @returns {Promise<{ ok: boolean, content?: string, error?: string, usage: Object, jobIds: string[], rounds: number, limitReached: boolean }>}
  */
 async function runChatTurn({ user, conversation, workboard, emit = () => {}, log = console.log }) {
-  const server = workboard.serverId;
   const model = conversation.model || defaultModelOf(workboard);
   const { tools, handlers, state } = createChatTools({
     user,
@@ -182,7 +211,6 @@ async function runChatTurn({ user, conversation, workboard, emit = () => {}, log
   let result;
   try {
     const messages = await toModelMessages(conversation, { vision: sendsVision(workboard) });
-    const apiKey = serverApiKey(server);
     result = await runToolLoop({
       messages,
       tools,
@@ -190,13 +218,23 @@ async function runChatTurn({ user, conversation, workboard, emit = () => {}, log
       maxRounds: CHAT_MAX_ROUNDS,
       maxResultChars: CHAT_MAX_RESULT_CHARS,
       log,
-      callModel: (msgs, offered) => chatModelService(server).completeStream(
-        server.serverUrl,
-        apiKey,
-        msgs,
-        { model, tools: offered, timeout: server.configuration?.timeout || 60000, extraParams: workboard.llmExtraParams },
-        (delta) => emit('token', { delta }),
-      ),
+      // 부르기 직전마다 대화 상대를 판정하고, 서버의 주소 · 키는 그 판정이 읽은 문서에서 읽는다 (#1480).
+      // 막히면 던진다 — 루프는 모델 호출의 실패로 받아 멈추고, 그때까지 저장한 라운드는 남는다
+      callModel: async (msgs, offered) => {
+        const now = await partnerNow(conversation);
+        if (now.block) {
+          log(`[chat] partner blocked conversation=${val(conversation._id)} block=${val(now.block)} savedRounds=${val(savedRounds)}`);
+          throw new ChatPartnerGoneError(now.block);
+        }
+        const server = now.workboard.serverId;
+        return chatModelService(server).completeStream(
+          server.serverUrl,
+          serverApiKey(server),
+          msgs,
+          { model, tools: offered, timeout: server.configuration?.timeout || 60000, extraParams: now.workboard.llmExtraParams },
+          (delta) => emit('token', { delta }),
+        );
+      },
       onToolCall: (call) => emit('tool_call', { id: call.id, name: call.name, arguments: call.arguments }),
       // outcome 'ok' 는 도구가 돌았다는 뜻일 뿐이다 — 도구가 오류를 돌려줬는지는 failed 로 알린다 (화면의 실시간 표시용)
       onToolResult: (call, r) => emit('tool_result', { id: call.id, name: call.name, outcome: r.outcome, failed: r.outcome !== 'ok' || /^\s*\{\s*"error"/.test(r.content || '') }),
@@ -256,6 +294,7 @@ module.exports = {
   isTurnInProgress,
   CHAT_SERVER_TYPES,
   CHAT_SYSTEM_PROMPT,
+  PARTNER_GONE_MESSAGE,
   CHAT_MAX_ROUNDS,
   STALE_TURN_MS,
   TURN_HEARTBEAT_MS,

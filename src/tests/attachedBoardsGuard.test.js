@@ -676,7 +676,8 @@ describe('서버 · 사용자 · 가이드 · 그룹을 붙여 읽는 자리', (
       // 실행 판정 — 작업을 실행하는 쪽이 서버 문서(주소 · 저장된 키 · 설정)를 읽는다. 응답에 싣는 값이 아니다
       'src/services/workboardUse.js': ['(라우트 밖) — serverId 통째로'],
     });
-    expect(found.chat).toEqual(['src/routes/chat.js', 'src/services/chatTools.js']);
+    // 채팅의 메시지 보내기는 판정 파일의 실행 판정으로 읽는다 (#1480). 판 찾기 도구는 서버의 종류 · 켜짐으로 고르고 준비 검사에 서버를 넘긴다
+    expect(found.chat).toEqual(['src/services/chatTools.js']);
   });
 
   test('관리자 전용이 아닌 자리에서 사용자 문서를 붙이는 곳은 정해져 있다', () => {

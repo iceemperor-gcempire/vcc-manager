@@ -7,14 +7,17 @@ jest.mock('../services/openAIResponsesService', () => ({ completeStream: jest.fn
 jest.mock('../services/chatTools', () => ({ createChatTools: jest.fn() }));
 jest.mock('../utils/visionImages', () => ({ loadVisionImages: jest.fn(async (ids) => ids.map((i) => ({ imageId: i, url: `/uploads/${i}`, base64: `b64-${i}`, mimeType: 'image/jpeg' }))) }));
 jest.mock('../utils/secretCrypto', () => ({ decryptSecret: (v) => (v ? `dec:${v}` : v) }));
+// 대화 상대의 판정 (#1480) — 판정 자체는 workboardUse.test.js 가 본다. 여기서는 언제 · 무엇으로 부르고 결과를 어떻게 쓰는지를 본다
+jest.mock('../services/workboardUse', () => ({ loadWorkboardForOwner: jest.fn() }));
 
 const openAIChatService = require('../services/openAIChatService');
+const { loadWorkboardForOwner } = require('../services/workboardUse');
 const openAIResponsesService = require('../services/openAIResponsesService');
 const { createChatTools } = require('../services/chatTools');
 const { loadVisionImages } = require('../utils/visionImages');
 const {
   runChatTurn, toModelMessages, buildSystemPrompt, defaultModelOf, titleFrom, isChatCapableWorkboard, isTurnInProgress,
-  CHAT_SYSTEM_PROMPT, CHAT_MAX_ROUNDS, STALE_TURN_MS, TURN_HEARTBEAT_MS, TURN_HEARTBEAT_MAX_MS,
+  CHAT_SYSTEM_PROMPT, CHAT_MAX_ROUNDS, STALE_TURN_MS, TURN_HEARTBEAT_MS, TURN_HEARTBEAT_MAX_MS, PARTNER_GONE_MESSAGE,
 } = require('../services/chatService');
 const ConversationJob = require('../models/ConversationJob');
 
@@ -31,7 +34,7 @@ const workboard = (extra = {}) => ({
 
 /** 저장할 때마다 메시지 role 목록을 찍어 두는 가짜 대화 문서 */
 function conversationDoc(messages = [{ role: 'system', content: 'sys' }, { role: 'user', content: '고양이 그려 줘' }]) {
-  const doc = { _id: 'conv', userId: 'user-1', model: 'conv-model', status: 'processing', messages: [...messages], saves: [] };
+  const doc = { _id: 'conv', userId: 'user-1', workboardId: 'wb', model: 'conv-model', status: 'processing', messages: [...messages], saves: [] };
   doc.save = jest.fn(async () => { doc.saves.push({ status: doc.status, roles: doc.messages.map((m) => m.role) }); });
   return doc;
 }
@@ -42,7 +45,12 @@ let seenMessages;
 let events;
 let logs;
 const emit = (event, data) => events.push([event, data]);
-const turn = (conversation, wb = workboard()) => runChatTurn({ user: { _id: 'user-1' }, conversation, workboard: wb, emit, log: (l) => logs.push(l) });
+// judge — 모델을 부르기 직전마다의 판정이 돌려줄 값. 기본은 넘긴 판 그대로 통과
+const passes = (wb) => async () => ({ workboard: wb, block: null, owner: { _id: 'user-1', isAdmin: false, groupIds: [] } });
+const turn = (conversation, wb = workboard(), judge = passes(wb)) => {
+  loadWorkboardForOwner.mockImplementation(judge);
+  return runChatTurn({ user: { _id: 'user-1' }, conversation, workboard: wb, emit, log: (l) => logs.push(l) });
+};
 
 /** 응답을 차례로 내놓는 가짜 LLM. 항목이 Error 면 그 호출에서 던진다 */
 function scriptModel(replies) {
@@ -383,5 +391,94 @@ describe('tool_result 의 failed (#1340)', () => {
     expect(events.filter(([e]) => e === 'tool_result').map(([, d]) => [d.id, d.outcome, d.failed])).toEqual([
       ['a', 'ok', true], ['b', 'ok', false], ['c', 'unknown_tool', true],
     ]);
+  });
+});
+
+// 한 턴은 모델을 여러 번 부르고 길게는 수십 분 돈다. 그사이 주인이 그룹에서 빠지거나 판 · 서버가 꺼지거나 승인이 풀리면
+// 다음 호출부터 반영한다 — 턴을 시작할 때 읽은 판과 서버로 계속 부르지 않는다 (재시도 · 대기열 · 실행의 단계와 같은 판정, #1452)
+describe('모델을 부르기 직전마다 대화 상대를 판정한다 (#1480)', () => {
+  const toolRound = { content: '', toolCalls: [call('c1', 'generate', { workboardId: 'w1' })], usage: usage(10) };
+  const answer = { content: '했어요', toolCalls: [], usage: usage(20) };
+  // 차례로 다른 값을 돌려주는 판정
+  const inTurn = (...results) => { let i = 0; return async () => { const r = results[Math.min(i, results.length - 1)]; i += 1; return r; }; };
+  const blocked = (block) => ({ workboard: null, block, owner: null });
+  const ok = (wb) => ({ workboard: wb, block: null, owner: { _id: 'user-1', isAdmin: false, groupIds: [] } });
+
+  test('부를 때마다 저장된 주인 · 대화의 판 · 실행 쓰임으로 판정하고, 판정이 모델 호출보다 먼저다', async () => {
+    const order = [];
+    const wb = workboard();
+    scriptModel([toolRound, answer]);
+    const called = openAIChatService.completeStream.getMockImplementation();
+    openAIChatService.completeStream.mockImplementation(async (...args) => { order.push('model'); return called(...args); });
+    const r = await turn(conversationDoc(), wb, async (...args) => { order.push('judge'); return passes(wb)(...args); });
+
+    expect(r.ok).toBe(true);
+    expect(order).toEqual(['judge', 'model', 'judge', 'model']);
+    // 첫 인자는 대화 문서의 주인 칸이다 — 턴을 연 요청의 사용자 값이 아니다
+    expect(loadWorkboardForOwner.mock.calls).toEqual([['user-1', 'wb', 'run'], ['user-1', 'wb', 'run']]);
+  });
+
+  test('도구 라운드 뒤에 막히면 다음 모델을 부르지 않고 고정된 안내로 끝난다 — 저장한 라운드와 등록한 작업은 남는다', async () => {
+    scriptModel([toolRound, answer]);
+    const conv = conversationDoc();
+    const r = await turn(conv, workboard(), inTurn(ok(workboard()), blocked('no_access')));
+
+    expect(openAIChatService.completeStream).toHaveBeenCalledTimes(1);
+    expect(r).toMatchObject({ ok: false, error: PARTNER_GONE_MESSAGE, jobIds: ['job-1'] });
+    expect(conv.status).toBe('failed');
+    expect(conv.error).toEqual({ message: PARTNER_GONE_MESSAGE });
+    expect(conv.messages.map((m) => m.role)).toEqual(['system', 'user', 'assistant', 'tool']);
+    expect(events[events.length - 1]).toEqual(['error', { message: PARTNER_GONE_MESSAGE, jobIds: ['job-1'] }]);
+    // 막힌 이유는 로그에만 — 대화에 남는 말은 이유마다 다르지 않다
+    expect(logs.some((l) => /partner blocked conversation=conv block=no_access savedRounds=1/.test(l))).toBe(true);
+  });
+
+  test.each(['missing', 'no_access', 'inactive', 'server_missing', 'server_inactive'])('첫 호출 전에 막히면(%s) 모델을 부르지 않는다 — 사용자 메시지만 남는다', async (block) => {
+    scriptModel([answer]);
+    const conv = conversationDoc();
+    const r = await turn(conv, workboard(), inTurn(blocked(block)));
+    expect(openAIChatService.completeStream).not.toHaveBeenCalled();
+    expect(r).toMatchObject({ ok: false, error: PARTNER_GONE_MESSAGE });
+    expect(conv.messages.map((m) => m.role)).toEqual(['system', 'user']);
+    expect(conv.error).toEqual({ message: PARTNER_GONE_MESSAGE });
+  });
+
+  test('판정은 통과해도 채팅 상대로 쓸 수 없게 바뀐 판(서버 종류 · 출력 종류)이면 막는다', async () => {
+    for (const changed of [
+      workboard({ serverId: { isActive: true, serverType: 'ComfyUI', serverUrl: 'http://comfy.invalid', configuration: {} } }),
+      workboard({ outputFormat: 'image' }),
+    ]) {
+      jest.clearAllMocks();
+      logs = [];
+      scriptModel([answer]);
+      const r = await turn(conversationDoc(), workboard(), inTurn(ok(changed)));
+      expect(openAIChatService.completeStream).not.toHaveBeenCalled();
+      expect(r.error).toBe(PARTNER_GONE_MESSAGE);
+      expect(logs.some((l) => /block=not_chat_capable/.test(l))).toBe(true);
+    }
+  });
+
+  test('서버의 주소 · 키 · 제한 시간과 판의 추가 파라미터는 그 호출의 판정이 읽은 문서에서 읽는다', async () => {
+    const first = workboard({ llmExtraParams: { temperature: 1 } });
+    const later = workboard({
+      llmExtraParams: { temperature: 0.2 },
+      serverId: { isActive: true, serverType: 'OpenAI Compatible', serverUrl: 'http://llm-moved.invalid', configuration: { apiKey: 'enc2', timeout: 999 } },
+    });
+    scriptModel([toolRound, answer]);
+    await turn(conversationDoc(), first, inTurn(ok(first), ok(later)));
+
+    const [[url1, key1, , opts1], [url2, key2, , opts2]] = openAIChatService.completeStream.mock.calls;
+    expect([url1, key1, opts1.timeout, opts1.extraParams]).toEqual(['http://llm.invalid', 'dec:enc', 1234, { temperature: 1 }]);
+    expect([url2, key2, opts2.timeout, opts2.extraParams]).toEqual(['http://llm-moved.invalid', 'dec:enc2', 999, { temperature: 0.2 }]);
+    expect(opts2.model).toBe('conv-model'); // 모델은 대화의 것 그대로
+  });
+
+  test('판정 조회가 실패해도 턴은 실패로 기록되고 던지지 않는다', async () => {
+    scriptModel([answer]);
+    const conv = conversationDoc();
+    const r = await turn(conv, workboard(), async () => { throw new Error('db down'); });
+    expect(r.ok).toBe(false);
+    expect(conv.status).toBe('failed');
+    expect(openAIChatService.completeStream).not.toHaveBeenCalled();
   });
 });
