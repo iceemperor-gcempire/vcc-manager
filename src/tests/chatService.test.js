@@ -497,6 +497,20 @@ describe('턴의 기한 · 넘겨받기 · 중간 실패 (#1397)', () => {
     expect(conversation.error.message).toMatch(/30분 넘게/);
   });
 
+  test('대화 상대 판정을 기다리는 사이에 기한이 지나면 모델을 부르지 않는다 (#1480)', async () => {
+    jest.useFakeTimers();
+    scriptModel([{ content: '', toolCalls: [call('c1', 'find_workboards')], usage: usage(1) }, { content: '끝', toolCalls: [], usage: usage(1) }]);
+    const wb = workboard();
+    let n = 0;
+    // 둘째 판정(둘째 모델 호출 직전)이 기한을 넘겨서야 돌아온다
+    const slow = async () => { n += 1; if (n === 2) await jest.advanceTimersByTimeAsync(TURN_HEARTBEAT_MAX_MS + 1000); return passes(wb)(); };
+    const conversation = conversationDoc();
+    const result = await turn(conversation, wb, slow);
+    expect(result.ok).toBe(false);
+    expect(openAIChatService.completeStream).toHaveBeenCalledTimes(1);
+    expect(conversation.error.message).toMatch(/30분 넘게/);
+  });
+
   test('턴 표를 도구와 갱신 시각 찍기에 넘긴다', async () => {
     jest.useFakeTimers();
     let release;

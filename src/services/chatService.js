@@ -292,14 +292,17 @@ async function runChatTurn({ user, conversation, workboard, turnToken, emit = ()
       // 부르기 직전마다 대화 상대를 판정하고, 서버의 주소 · 키는 그 판정이 읽은 문서에서 읽는다 (#1480).
       // 막히면 던진다 — 루프는 모델 호출의 실패로 받아 멈추고, 그때까지 저장한 라운드는 남는다
       callModel: async (msgs, offered) => {
-        if (turnDeadline - Date.now() <= 0) throw new Error(`응답이 ${Math.round(TURN_HEARTBEAT_MAX_MS / 60000)}분 넘게 이어져 중단했습니다.`);
+        const overDeadline = () => new Error(`응답이 ${Math.round(TURN_HEARTBEAT_MAX_MS / 60000)}분 넘게 이어져 중단했습니다.`);
+        if (turnDeadline - Date.now() <= 0) throw overDeadline();
         const now = await judgePartner();
         if (now.block) {
           log(`[chat] partner blocked conversation=${val(conversation._id)} block=${val(now.block)} savedRounds=${val(savedRounds)}`);
           throw new ChatTurnStoppedError(now.block);
         }
+        // 판정 조회를 기다리는 사이에 기한이 지났을 수 있다 — 지났으면 부르지 않는다
+        const remaining = turnDeadline - Date.now();
+        if (remaining <= 0) throw overDeadline();
         const current = now.workboard.serverId;
-        const remaining = Math.max(turnDeadline - Date.now(), 1);
         return chatModelService(current).completeStream(
           current.serverUrl,
           serverApiKey(current),
