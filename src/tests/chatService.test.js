@@ -515,4 +515,23 @@ describe('모델을 부르기 직전마다 대화 상대를 판정한다 (#1480)
     loadWorkboardForOwner.mockRejectedValueOnce(new Error('db down'));
     expect(await partnerNow()).toEqual({ workboard: null, block: 'check_failed', owner: null, checkFailed: true });
   });
+
+  test('도구에서 한 번 막히면 그 턴은 막힌 채다 — 같은 라운드의 다음 도구도, 다음 모델 호출도 다시 묻지 않는다', async () => {
+    // 모델이 한 응답에 도구 둘을 부른다. 첫 도구가 판정할 때 조회가 한 번 실패하고, 그 뒤의 조회는 다시 통과할 수 있는 상황
+    const seen = [];
+    const asksPartner = async () => { seen.push(await createChatTools.mock.calls[0][0].partnerNow()); return { ok: true }; };
+    handlers = { first: jest.fn(asksPartner), second: jest.fn(asksPartner) };
+    createChatTools.mockImplementation(() => ({ tools: [{ name: 'first' }, { name: 'second' }], handlers, state: toolState }));
+    scriptModel([{ content: '', toolCalls: [call('a', 'first'), call('b', 'second')], usage: usage(1) }, answer]);
+    let n = 0;
+    const flaky = async () => { n += 1; if (n === 2) throw new Error('blip'); return ok(workboard()); };
+    const conv = conversationDoc();
+    const r = await turn(conv, workboard(), flaky);
+
+    expect(n).toBe(2); // 첫 모델 호출 전 한 번 + 첫 도구 한 번 — 둘째 도구와 다음 모델 호출은 묻지 않았다
+    expect(seen.map((j) => j.block)).toEqual(['check_failed', 'check_failed']);
+    expect(openAIChatService.completeStream).toHaveBeenCalledTimes(1);
+    expect(r.error).toBe(TURN_STOP_TEXT.check_failed);
+    expect(conv.messages.map((m) => m.role)).toEqual(['system', 'user', 'assistant', 'tool', 'tool']);
+  });
 });

@@ -190,6 +190,7 @@ function createChatTools({ user, conversation, partnerNow, onJob, deadlineAt = I
   const NO_ACCOUNT = { error: '계정을 쓸 수 없습니다.' };
   const PARTNER_GONE = { error: '대화 상대 작업판을 더는 쓸 수 없어 이 대화를 이어갈 수 없습니다.' };
   const CHECK_FAILED = { error: '지금은 대화 상대 작업판을 확인할 수 없습니다. 사용자에게 잠시 뒤 다시 요청해 달라고 알리세요.' };
+  const BOARD_CHECK_FAILED = { error: '지금은 이 작업판을 확인할 수 없습니다. 사용자에게 잠시 뒤 다시 요청해 달라고 알리세요.' };
 
   /**
    * 이 턴이 아직 이어질 수 있는가 — 대화 상대의 판정. owner 는 그 판정에 쓴 바로 그 사용자 값이다 (판 찾기의 조건이 이 값을 쓴다).
@@ -212,7 +213,15 @@ function createChatTools({ user, conversation, partnerNow, onJob, deadlineAt = I
     if (!isObjectId(workboardId)) return { error: 'workboardId 가 올바르지 않습니다. find_workboards 가 준 id 를 쓰세요.' };
     const turn = await turnOwner();
     if (turn.error) return turn.error;
-    const { workboard: wb, block, owner } = await loadWorkboardForOwner(conversation.userId, workboardId, 'run');
+    let judged;
+    try {
+      judged = await loadWorkboardForOwner(conversation.userId, workboardId, 'run');
+    } catch (e) {
+      // 조회 오류의 글은 도구 결과(대화에 저장되고 모델에 다시 실린다)에 싣지 않는다 — 로그에만
+      log(`[chatTools] 작업판 판정 조회 실패 conversation=${val(conversation._id)}: ${errorMessage(e)}`);
+      return BOARD_CHECK_FAILED;
+    }
+    const { workboard: wb, block, owner } = judged;
     if (!owner) return NO_ACCOUNT;
     // 없는 판과 권한 없는 판을 같은 말로 답한다 — id 로 판의 존재를 캐지 못하게.
     // 서버가 꺼진 판도 못 쓴다 — find_workboards 는 이미 거르지만 예전에 받은 id 로 바로 부를 수 있다 (#1340)

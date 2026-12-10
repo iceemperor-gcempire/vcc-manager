@@ -196,7 +196,15 @@ async function runChatTurn({ user, conversation, workboard, emit = () => {}, log
   const model = conversation.model || defaultModelOf(workboard);
   // 이 턴은 시작할 때 판정한 판의 서버로 돈다 — 판이 다른 서버로 옮겨지면 다음 호출에서 막힌다
   const turnServerId = (workboard.serverId && workboard.serverId._id) || null;
-  const judgePartner = () => partnerNow(conversation, turnServerId, log);
+  // 한 번 막힌 판정은 그 턴이 끝날 때까지 막힌 채로 둔다 — 같은 라운드의 다음 도구도, 다음 모델 호출도 다시 묻지 않는다.
+  // 잠깐의 조회 실패나 그사이 되돌린 설정이 막힌 뒤의 도구 · 호출을 통과시키지 않게 한다
+  let stopped = null;
+  const judgePartner = async () => {
+    if (stopped) return stopped;
+    const judged = await partnerNow(conversation, turnServerId, log);
+    if (judged.block) stopped = judged;
+    return judged;
+  };
   const { tools, handlers, state } = createChatTools({
     user,
     conversation,

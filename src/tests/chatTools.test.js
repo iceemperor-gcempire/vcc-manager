@@ -405,6 +405,16 @@ describe('병합 전 전체 리뷰 반영 (#1340)', () => {
     expect(Workboard.find).toHaveBeenCalledWith({ allowedGroupIds: { $in: [OTHER] }, isActive: { $ne: false }, outputFormat: 'image' });
   });
 
+  test('판을 여는 판정의 조회가 실패하면 고정된 안내 — 조회 오류의 글은 도구 결과에 싣지 않고 로그에만', async () => {
+    Workboard.findById.mockImplementation(() => { throw new Error('mongo-internal:27017 down'); });
+    const tools = make();
+    for (const r of [await tools.handlers.get_workboard({ workboardId: id('a') }), await tools.handlers.generate({ workboardId: id('a'), prompt: 'p' })]) {
+      expect(r).toEqual({ error: '지금은 이 작업판을 확인할 수 없습니다. 사용자에게 잠시 뒤 다시 요청해 달라고 알리세요.' });
+    }
+    expect(logs.filter((l) => /작업판 판정 조회 실패 .*mongo-internal/.test(l))).toHaveLength(2);
+    notRegistered();
+  });
+
   test('대화 상대의 판정 없이는 도구를 만들지 않는다', () => {
     expect(() => createChatTools({ user, conversation, log: () => {} })).toThrow(/partnerNow/);
   });
