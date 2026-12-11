@@ -2,6 +2,7 @@
 //
 // 작업 입력 · 대화 메시지에는 첨부한 미디어의 id 와 그때의 주소가 함께 적혀 있다. 그 주소는 그리는 데 쓰지 않는다 —
 // 화면이 그리는 주소는 서버가 지금 읽어 준 미디어 문서의 것이다 (GET /api/images/attachments).
+// 예외: 채팅 화면이 보낸 직후, 첫 답이 오기 전에 그리는 미리보기 (hooks/useAttachedMedia.js 의 primeAttachedMedia, #1483).
 // 그 조회는 생성 요청이 첨부의 주인을 확인하는 것과 같은 범위에서 찾는다 — 폼에 되살린 첨부는 그 범위에서 찾은 것이다.
 import { imageAPI } from '../services/api';
 import { ATTACHMENT_FIELD_TYPES } from '../templates/capabilities';

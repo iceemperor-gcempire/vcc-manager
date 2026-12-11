@@ -44,7 +44,7 @@ describe('말풍선의 첨부 이미지 — 적힌 id 로 지금 읽은 이미�
     expect(document.body.innerHTML).not.toContain('STORED-');
   });
 
-  test('읽어 오기 전에는 첨부를 그리지 않는다 — 본문은 그대로 보인다', async () => {
+  test('읽어 오기 전에는 첨부를 그리지 않는다 (미리보기를 넣어 두지 않았을 때 — #1483) — 본문은 그대로 보인다', async () => {
     let answer;
     imageAPI.getAttachments.mockImplementation(() => new Promise((resolve) => { answer = resolve; }));
     renderBubble({ attachments: [stored(A)] });
