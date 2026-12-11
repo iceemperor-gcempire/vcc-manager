@@ -368,7 +368,7 @@ export default function Chat() {
         onClose: () => (opened ? finish() : handlers.onError(new Error('응답 없이 연결이 닫혔습니다.'))),
         onError: (err) => {
           // 서버가 거절했으면(4xx) 보낸 첨부의 미리보기를 걷는다 — 화면을 떠났어도. 같은 이미지를 그리는 다른 화면에 남기지 않는다 (#1483).
-          // 409 도 걷는다: 저장되지 않았거나(다른 턴이 도는 중), 앞선 같은 전송이 저장했으면 그 줄이 조회로 그린다
+          // 409(다른 턴이 도는 중 · 로그인이 바뀜)도 걷는다 — 앞선 시도가 저장했더라도 그 줄은 조회로 그린다 (미리보기만 없다)
           if (!opened && !settled && err.status >= 400 && err.status < 500) dropPrimedAttachedMedia(queryClient, primed);
           if (!mounted.current || settled) return; // 이미 끝난 턴 뒤의 읽기 오류는 알리지 않는다
           if (!opened) {

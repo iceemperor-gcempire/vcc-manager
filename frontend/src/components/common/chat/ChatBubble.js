@@ -21,7 +21,8 @@ const MARKDOWN_SX = {
 };
 
 // 메시지의 첨부 이미지 (#1419) — 메시지에 적힌 id 로 지금 읽은 이미지를 그린다. 메시지에 함께 적힌 주소는 그리지 않는다.
-// 읽어 오지 못한 이미지(지워졌다 · 내가 첨부할 수 있는 것이 아니다)는 그리지 않는다
+// 읽어 오지 못한 이미지(지워졌다 · 내가 첨부할 수 있는 것이 아니다)는 그리지 않는다.
+// 첫 답이 오기 전에는 채팅 화면이 보내며 넣어 둔 미리보기를 그릴 수 있다 (useAttachedMedia.js 의 primeAttachedMedia, #1483)
 function BubbleAttachments({ attachments }) {
   const ids = attachments.map((a) => a?.imageId).filter(Boolean).map(String);
   const media = useAttachedMedia('image', ids);
