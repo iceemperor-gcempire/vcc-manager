@@ -168,7 +168,8 @@ function computeGeminiImageCost(model, usage) {
 // - input_long · output_long · long_threshold: 입력이 threshold 를 넘는 호출에 쓰는 단가 (긴 입력 구간)
 // - then: [{ from: 'YYYY-MM-DD', … }] (하나면 객체로도) — 그날(UTC)부터 바뀌는 단가. 요금 페이지가 날짜를 미리 알린 모델에만 있다.
 //   바뀐 단가는 그 단계에 적힌 것이 전부다 — 긴 입력 구간이 없는 단계로 바뀌면 긴 입력 구간도 없어진다
-// - 캐시된 입력 · Batch/Flex/Fast 등급 · 오디오 입력 단가는 계산에 쓰지 않는다 (usage 에 그 구분이 없다) — 추정치다
+// - input_cached(_long): 캐시에서 읽은 입력의 단가. usage 가 캐시된 토큰 수(cachedTokens)를 알려 줄 때만 쓴다 (지금은 Gemini 채팅, #1406)
+// - Batch/Flex/Fast 등급 · 오디오 입력 단가는 계산에 쓰지 않는다 (usage 에 그 구분이 없다) — 추정치다
 //
 // OpenAI: https://developers.openai.com/api/docs/pricing
 const OPENAI_LONG = 272_000;
@@ -215,29 +216,29 @@ const OPENAI_TEXT_PRICING = {
 const GEMINI_LONG = 200_000;
 const GEMINI_TEXT_PRICING = {
   // gemini-4 family
-  'gemini-4-carbon': { input: 2.00, output: 10.00, then: { from: '2026-12-01', input: 4.00, output: 20.00 } },
-  'gemini-4-argon': { input: 2.00, output: 10.00, then: { from: '2026-12-01', input: 4.00, output: 20.00 } },
-  'gemini-4-neon': { input: 3.00, output: 15.00 },
-  'gemini-4-hydrogen': { input: 1.50, output: 7.50 },
+  'gemini-4-carbon': { input: 2.00, input_cached: 0.10, output: 10.00, then: { from: '2026-12-01', input: 4.00, input_cached: 0.20, output: 20.00 } },
+  'gemini-4-argon': { input: 2.00, input_cached: 0.10, output: 10.00, then: { from: '2026-12-01', input: 4.00, input_cached: 0.20, output: 20.00 } },
+  'gemini-4-neon': { input: 3.00, input_cached: 0.15, output: 15.00 },
+  'gemini-4-hydrogen': { input: 1.50, input_cached: 0.075, output: 7.50 },
   // gemini-3 family
-  'gemini-3.8-flash': { input: 0.75, output: 3.75, then: { from: '2027-01-01', input: 1.50, output: 7.50 } },
-  'gemini-3.6-flash': { input: 0.75, output: 3.75, then: { from: '2027-01-01', input: 1.50, output: 7.50 } },
-  'gemini-3.5-flash-lite': { input: 0.30, output: 2.50 },
-  'gemini-3.1-pro-preview': { input: 2.00, output: 12.00, input_long: 4.00, output_long: 18.00, long_threshold: GEMINI_LONG },
-  'gemini-3.1-pro-preview-customtools': { input: 2.00, output: 12.00, input_long: 4.00, output_long: 18.00, long_threshold: GEMINI_LONG },
-  'gemini-3.1-flash-lite': { input: 0.25, output: 1.50 },
-  'gemini-3-flash-preview': { input: 0.50, output: 3.00 },
+  'gemini-3.8-flash': { input: 0.75, input_cached: 0.075, output: 3.75, then: { from: '2027-01-01', input: 1.50, input_cached: 0.15, output: 7.50 } },
+  'gemini-3.6-flash': { input: 0.75, input_cached: 0.075, output: 3.75, then: { from: '2027-01-01', input: 1.50, input_cached: 0.15, output: 7.50 } },
+  'gemini-3.5-flash-lite': { input: 0.30, input_cached: 0.03, output: 2.50 },
+  'gemini-3.1-pro-preview': { input: 2.00, input_cached: 0.20, output: 12.00, input_long: 4.00, input_cached_long: 0.40, output_long: 18.00, long_threshold: GEMINI_LONG },
+  'gemini-3.1-pro-preview-customtools': { input: 2.00, input_cached: 0.20, output: 12.00, input_long: 4.00, input_cached_long: 0.40, output_long: 18.00, long_threshold: GEMINI_LONG },
+  'gemini-3.1-flash-lite': { input: 0.25, input_cached: 0.025, output: 1.50 },
+  'gemini-3-flash-preview': { input: 0.50, input_cached: 0.05, output: 3.00 },
   // 요금 페이지에서 빠졌다 — 이 이름으로 등록해 둔 판의 계산을 위해 남긴다
   'gemini-3.1-flash-lite-preview': { input: 0.25, output: 1.50 },
   // gemini-2.5 family
   // 2026-12-01 부터 2.5 pro 는 gemini-3.8-flash 로, 2.5 flash 는 gemini-3.5-flash-lite 로 넘겨지고 넘겨받은 모델의 요율로 청구된다
   // (요금 · 지원 종료 페이지). 3.8 flash 는 2027-01-01 에 한 번 더 바뀐다
   'gemini-2.5-pro': {
-    input: 1.25, output: 10.00, input_long: 2.50, output_long: 15.00, long_threshold: GEMINI_LONG,
-    then: [{ from: '2026-12-01', input: 0.75, output: 3.75 }, { from: '2027-01-01', input: 1.50, output: 7.50 }],
+    input: 1.25, input_cached: 0.125, output: 10.00, input_long: 2.50, input_cached_long: 0.25, output_long: 15.00, long_threshold: GEMINI_LONG,
+    then: [{ from: '2026-12-01', input: 0.75, input_cached: 0.075, output: 3.75 }, { from: '2027-01-01', input: 1.50, input_cached: 0.15, output: 7.50 }],
   },
-  'gemini-2.5-flash': { input: 0.30, output: 2.50, then: { from: '2026-12-01', input: 0.30, output: 2.50 } },
-  'gemini-2.5-flash-lite': { input: 0.10, output: 0.40 },
+  'gemini-2.5-flash': { input: 0.30, input_cached: 0.03, output: 2.50, then: { from: '2026-12-01', input: 0.30, input_cached: 0.03, output: 2.50 } },
+  'gemini-2.5-flash-lite': { input: 0.10, input_cached: 0.01, output: 0.40 },
 };
 
 /**
@@ -258,7 +259,8 @@ function ratesAt(rates, now = new Date()) {
 
 /**
  * 텍스트 응답 usage → 비용 추정 (#377). 표에 없는 모델은 null — 추정하지 않는다.
- * normalized usage 에는 캐시된 입력의 구분이 없어 입력 전체를 표준 입력 단가로 계산한다.
+ * usage.cachedTokens(입력 가운데 캐시에서 읽은 것)가 있고 그 모델의 캐시 단가를 알면 그만큼은 캐시 단가로 계산한다.
+ * 없으면 입력 전체를 표준 입력 단가로 계산한다.
  * 입력이 긴 입력 구간(long_threshold)을 넘으면 입력 · 출력 모두 long_* 단가.
  * @param {Object} table 단가표
  * @param {string} model
@@ -280,7 +282,10 @@ function computeTextCost(table, model, usage, now = new Date()) {
   const inputRate = longTier ? rates.input_long : rates.input;
   const outputRate = longTier ? rates.output_long : rates.output;
 
-  const costInput = input * inputRate * PER_TOKEN;
+  // 캐시에서 읽은 입력 — 입력보다 많을 수는 없다. 캐시 단가를 모르는 모델은 표준 단가로 둔다 (낮춰 잡지 않는다)
+  const cachedRate = longTier ? rates.input_cached_long : rates.input_cached;
+  const cached = typeof cachedRate === 'number' ? Math.min(Math.max(Number(usage.cachedTokens) || 0, 0), input) : 0;
+  const costInput = ((input - cached) * inputRate + cached * (cachedRate || 0)) * PER_TOKEN;
   const costOutput = output * outputRate * PER_TOKEN;
   const amount = +(costInput + costOutput).toFixed(6);
 
@@ -292,6 +297,7 @@ function computeTextCost(table, model, usage, now = new Date()) {
       input: +costInput.toFixed(6),
       output: +costOutput.toFixed(6),
       tier: longTier ? 'long' : 'standard',
+      ...(cached > 0 ? { cachedTokens: cached } : {}),
     },
   };
 }

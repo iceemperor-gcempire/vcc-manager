@@ -22,12 +22,15 @@ const conversationMessageSchema = new mongoose.Schema({
   // assistant 메시지: 모델이 요청한 도구 호출 목록 (arguments 는 JSON 문자열 그대로)
   // tool 메시지: 어느 호출의 결과인지(toolCallId)와 도구 이름. 결과 본문은 content
   // ⚠️ assistant(toolCalls) 와 그 id 전부의 tool 메시지는 한 묶음으로 저장한다 — 짝이 깨지면 다음 호출을 LLM 서버가 거절한다
+  // 모델이 이 답 앞에 한 생각 (#1406) — Gemini Interactions API 가 주는 생각 단계를 받은 그대로 둔다
+  // ({ type: 'thought', signature, … }). 뜻을 알 수 없는 암호화된 값이고, 다음 요청에 그대로 돌려보낸다 — 고치지 않는다
+  thoughts: { type: [mongoose.Schema.Types.Mixed], default: undefined },
   toolCalls: {
     type: [new mongoose.Schema({
       id: { type: String, required: true },
       name: { type: String, required: true },
       arguments: { type: String, default: '{}' },
-      // Gemini 가 호출과 함께 준 서명 (#769) — 뜻을 알 수 없는 값이고, 다음 요청에 그대로 돌려보내야 한다 (없으면 거절된다)
+      // 옛 generateContent 경로가 호출과 함께 저장한 서명 (#769). #1406 뒤로는 쓰지도 읽지도 않는다 — 옛 대화의 값이 저장할 때 떨어지지 않게 칸만 둔다
       thoughtSignature: String,
     }, { _id: false })],
     default: undefined,
@@ -47,6 +50,9 @@ const conversationMessageSchema = new mongoose.Schema({
     default: Date.now,
   },
 }, { _id: false });
+// 생각 단계는 API 응답에 싣지 않는다 (#1406) — 화면이 쓰지 않는 암호화된 값이고, 메시지마다 수백~수천 자다.
+// lean() 으로 읽은 객체는 이 변환을 거치지 않는다 — 그쪽은 utils/conversationView 의 withoutThoughts 로 뺀다
+conversationMessageSchema.set('toJSON', { transform: (doc, ret) => { delete ret.thoughts; return ret; } });
 
 const conversationJobSchema = new mongoose.Schema({
   userId: {
@@ -119,6 +125,8 @@ const conversationJobSchema = new mongoose.Schema({
     promptTokens: Number,
     completionTokens: Number,
     totalTokens: Number,
+    // 입력(promptTokens) 가운데 캐시에서 읽은 것 (#1406) — 알려 주는 서버의 대화에만 쌓인다
+    cachedTokens: Number,
   },
   costEstimate: {
     amount: Number,

@@ -500,7 +500,7 @@ describe('attachBoards 를 부르는 자리', () => {
       ],
       'src/routes/conversations.js': [
         'get /my — label [workboardId] ← items.map(toConversationListItem)',
-        'get /:id — label [workboardId] ← item',
+        'get /:id — label [workboardId] ← withoutThoughts(item)', // 생각 단계를 뗀 뒤에 붙인다 (#1406)
       ],
       // 줄마다의 원본(작업 · 대화)에 적힌 판 — 줄을 감싼 값 안의 칸이다
       'src/routes/history.js': ['get / — label [item.workboardId] ← data.items'],
@@ -519,7 +519,7 @@ describe('attachBoards 를 부르는 자리', () => {
       ],
       'src/routes/projects.js': [
         'get /:id/jobs — label [workboardId] ← jobs',
-        'get /:id/conversations — label [workboardId] ← items',
+        'get /:id/conversations — label [workboardId] ← items.map(withoutThoughts)', // 생각 단계를 뗀 뒤에 붙인다 (#1406)
       ],
       'src/routes/sequenceRuns.js': [
         'get / — label [steps.workboardId] ← runs',

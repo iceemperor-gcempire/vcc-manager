@@ -5,7 +5,7 @@ jest.mock('../models/ConversationJob', () => ({ updateOne: jest.fn(async () => (
 jest.mock('../services/historyService', () => ({ refresh: jest.fn(async () => {}) }));
 jest.mock('../services/openAIChatService', () => ({ completeStream: jest.fn() }));
 jest.mock('../services/openAIResponsesService', () => ({ completeStream: jest.fn() }));
-jest.mock('../services/geminiService', () => ({ completeStream: jest.fn() }));
+jest.mock('../services/geminiInteractionsService', () => ({ completeStream: jest.fn() }));
 jest.mock('../services/chatTools', () => ({ createChatTools: jest.fn() }));
 jest.mock('../utils/visionImages', () => ({ loadVisionImages: jest.fn(async (ids) => ids.map((i) => ({ imageId: i, url: `/uploads/${i}`, base64: `b64-${i}`, mimeType: 'image/jpeg' }))) }));
 jest.mock('../utils/secretCrypto', () => ({ decryptSecret: (v) => (v ? `dec:${v}` : v) }));
@@ -15,7 +15,7 @@ jest.mock('../services/workboardUse', () => ({ loadWorkboardForOwner: jest.fn() 
 const openAIChatService = require('../services/openAIChatService');
 const { loadWorkboardForOwner } = require('../services/workboardUse');
 const openAIResponsesService = require('../services/openAIResponsesService');
-const geminiService = require('../services/geminiService');
+const geminiService = require('../services/geminiInteractionsService');
 const { createChatTools } = require('../services/chatTools');
 const { loadVisionImages } = require('../utils/visionImages');
 const {
@@ -108,12 +108,14 @@ describe('서버 종류별 호출 경로 (#1293)', () => {
     expect(conversation.messages.map((m) => m.role)).toEqual(['system', 'user', 'assistant', 'tool', 'assistant']);
   });
 
-  test('Gemini 서버는 generateContent 로 — 받은 서명을 저장하고 다음 호출에 그대로 싣는다 (#769)', async () => {
+  test('Gemini 서버는 Interactions API 로 — 받은 생각 단계를 대화에 저장하고 다음 호출에 그대로 싣는다 (#1406)', async () => {
     const gemini = workboard({ serverId: { isActive: true, serverType: 'Gemini', serverUrl: 'https://gemini.invalid', configuration: { apiKey: 'enc' } } });
+    const T1 = { type: 'thought', signature: 'SIG-A' };
+    const T2 = { type: 'thought', signature: 'SIG-B', summary: [{ type: 'text', text: '요약' }] };
     const seen = [];
     geminiService.completeStream
-      .mockImplementationOnce(async (url, key, msgs) => { seen.push(JSON.parse(JSON.stringify(msgs))); return { content: '', toolCalls: [{ ...call('call_1', 'find_workboards'), thoughtSignature: 'SIG-A' }, call('call_2', 'find_workboards')], usage: usage(10) }; })
-      .mockImplementationOnce(async (url, key, msgs, opts, onDelta) => { seen.push(JSON.parse(JSON.stringify(msgs))); onDelta('했어요'); return { content: '했어요', toolCalls: [], usage: { promptTokens: 1000, completionTokens: 2000, totalTokens: 3000 } }; });
+      .mockImplementationOnce(async (url, key, msgs) => { seen.push(JSON.parse(JSON.stringify(msgs))); return { content: '', toolCalls: [call('call_1', 'find_workboards'), call('call_2', 'find_workboards')], thoughts: [T1], usage: usage(10) }; })
+      .mockImplementationOnce(async (url, key, msgs, opts, onDelta) => { seen.push(JSON.parse(JSON.stringify(msgs))); onDelta('했어요'); return { content: '했어요', toolCalls: [], thoughts: [T2], usage: { promptTokens: 1000, completionTokens: 2000, totalTokens: 3000 } }; });
     const conversation = conversationDoc();
     conversation.model = 'gemini-3.1-flash-lite';
 
@@ -125,12 +127,22 @@ describe('서버 종류별 호출 경로 (#1293)', () => {
     const [url, key, , opts] = geminiService.completeStream.mock.calls[0];
     expect([url, key]).toEqual(['https://gemini.invalid', 'dec:enc']);
     expect(opts).toEqual(expect.objectContaining({ model: 'gemini-3.1-flash-lite', extraParams: { temperature: 1 } }));
-    // 저장된 호출에 서명이 남고 (서명이 없던 호출에는 생기지 않는다), 두 번째 호출이 그것을 받는다
-    expect(conversation.messages[2].toolCalls).toEqual([{ ...call('call_1', 'find_workboards'), thoughtSignature: 'SIG-A' }, call('call_2', 'find_workboards')]);
-    expect(seen[1][2].toolCalls).toEqual(conversation.messages[2].toolCalls);
+    // 도구를 부른 답의 생각은 그 메시지에, 최종 답의 생각은 최종 답에 저장된다 — 받은 그대로
+    expect(conversation.messages[2]).toMatchObject({ role: 'assistant', thoughts: [T1] });
+    expect(conversation.messages[2].toolCalls.map((c) => c.id)).toEqual(['call_1', 'call_2']);
+    expect(conversation.messages[conversation.messages.length - 1]).toMatchObject({ role: 'assistant', content: '했어요', thoughts: [T2] });
+    // 같은 턴의 다음 호출이 앞 호출의 생각을 받는다
+    expect(seen[1][2].thoughts).toEqual([T1]);
     // 비용은 Gemini 요금표로 (입력 1000 · 출력 2000 토큰은 마지막 호출의 것만이 아니라 합산)
     expect(conversation.costEstimate).toEqual(expect.objectContaining({ currency: 'USD' }));
     expect(conversation.costEstimate.amount).toBeGreaterThan(0);
+  });
+
+  test('생각을 주지 않는 서버의 답에는 생각 칸을 만들지 않는다', async () => {
+    scriptModel([{ content: '', toolCalls: [call('c1', 'find_workboards')], usage: usage(1) }, { content: '끝', toolCalls: [], usage: usage(1) }]);
+    const conversation = conversationDoc();
+    expect((await turn(conversation)).ok).toBe(true);
+    expect(conversation.messages.filter((m) => m.role === 'assistant').every((m) => !('thoughts' in m))).toBe(true);
   });
 
   test('비용은 호출마다 계산해 더한다 — 입력이 길면 단가가 오르는 모델에서 턴 합계로 계산하면 구간이 틀린다', async () => {
@@ -146,12 +158,17 @@ describe('서버 종류별 호출 경로 (#1293)', () => {
     expect(conversation.usage.promptTokens).toBe(240000);
   });
 
-  test('저장된 Gemini 대화를 다시 읽어도 서명이 실린다', async () => {
+  test('저장된 대화를 다시 읽어도 생각 단계가 실린다 — 옛 경로가 호출에 저장한 서명은 싣지 않는다', async () => {
+    const T = { type: 'thought', signature: 'SIG' };
     const out = await toModelMessages({ userId: 'user-1', messages: [
       { role: 'user', content: 'hi' },
-      { role: 'assistant', content: '', toolCalls: [{ id: 'c1', name: 'generate', arguments: '{}', thoughtSignature: 'SIG' }, { id: 'c2', name: 'get_job', arguments: '{}' }] },
+      { role: 'assistant', content: '', thoughts: [T], toolCalls: [{ id: 'c1', name: 'generate', arguments: '{}', thoughtSignature: 'OLD' }, { id: 'c2', name: 'get_job', arguments: '{}' }] },
+      { role: 'tool', toolCallId: 'c1', name: 'generate', content: '{}' },
+      { role: 'assistant', content: '네', thoughts: [] },
     ] }, { vision: false });
-    expect(out[1].toolCalls).toEqual([{ id: 'c1', name: 'generate', arguments: '{}', thoughtSignature: 'SIG' }, { id: 'c2', name: 'get_job', arguments: '{}' }]);
+    expect(out[1].thoughts).toEqual([T]);
+    expect(out[1].toolCalls).toEqual([{ id: 'c1', name: 'generate', arguments: '{}' }, { id: 'c2', name: 'get_job', arguments: '{}' }]);
+    expect('thoughts' in out[3]).toBe(false);
   });
 
   test('호환 서버는 Chat Completions 그대로', async () => {

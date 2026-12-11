@@ -29,6 +29,8 @@ const addUsage = (a, b) => ({
   promptTokens: (a.promptTokens || 0) + (b?.promptTokens || 0),
   completionTokens: (a.completionTokens || 0) + (b?.completionTokens || 0),
   totalTokens: (a.totalTokens || 0) + (b?.totalTokens || 0),
+  // 입력 가운데 캐시에서 읽은 것 (할인 대상) — 알려 주는 서버의 것만 싣는다
+  ...((a.cachedTokens || 0) + (b?.cachedTokens || 0) > 0 ? { cachedTokens: (a.cachedTokens || 0) + (b?.cachedTokens || 0) } : {}),
 });
 
 // 도구 결과를 모델에게 줄 문자열로. 문자열은 그대로, 나머지는 JSON.
@@ -145,6 +147,8 @@ async function runToolLoop({
     if (asked.length > calls.length) log(`[llmToolLoop] 한 응답의 도구 호출 ${val(asked.length)}개 중 ${val(calls.length)}개만 받는다 (상한 ${val(maxCallsPerRound)})`);
 
     const assistant = { role: 'assistant', content: reply?.content || '' };
+    // 모델이 이 답 앞에 한 생각 (Gemini) — 받은 그대로 메시지에 실어, 저장되고 다음 호출에 돌려보내지게 한다
+    if (Array.isArray(reply?.thoughts) && reply.thoughts.length > 0) assistant.thoughts = reply.thoughts;
     if (calls.length > 0) assistant.toolCalls = calls.map(({ oversized, ...c }) => c);
     working.push(assistant);
     newMessages.push(assistant);
@@ -152,7 +156,7 @@ async function runToolLoop({
     if (calls.length === 0) {
       // 0건이어도 남긴다 — "도구를 안 불렀다"와 "루프가 안 돌았다"가 로그에서 갈려야 한다
       log(`[llmToolLoop] done rounds=${val(rounds)} toolCalls=${val(toolCallCount)} ok=${val(outcomes.ok)} unknownTool=${val(outcomes.unknown_tool)} badArguments=${val(outcomes.bad_arguments)} handlerError=${val(outcomes.handler_error)} limitReached=${val(limitReached)}`);
-      return { content: assistant.content, newMessages, usage, usages, rounds, toolCalls: toolCallCount, limitReached };
+      return { content: assistant.content, thoughts: assistant.thoughts, newMessages, usage, usages, rounds, toolCalls: toolCallCount, limitReached };
     }
 
     rounds += 1;

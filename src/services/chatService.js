@@ -11,7 +11,7 @@ const { isTurnInProgress, STALE_TURN_MS } = require('../utils/conversationView')
 const ConversationJob = require('../models/ConversationJob');
 const openAIChatService = require('./openAIChatService');
 const openAIResponsesService = require('./openAIResponsesService');
-const geminiService = require('./geminiService');
+const geminiInteractionsService = require('./geminiInteractionsService');
 const { runToolLoop } = require('./llmToolLoop');
 const { createChatTools } = require('./chatTools');
 const { loadVisionImages } = require('../utils/visionImages');
@@ -27,12 +27,12 @@ const { loadWorkboardForOwner } = require('./workboardUse');
  * 서버 종류별 호출 경로 (#1293). 모두 같은 내부 형식을 주고받는다 — 여기 있는 종류가 곧 채팅 상대가 될 수 있는 서버 종류다.
  * - OpenAI 공식 서버는 Responses API — 일부 모델(gpt-6.2-sol 등)이 Chat Completions 에서 function tools 를 거부한다
  * - 호환 서버는 Chat Completions — 가장 널리 지원되는 방식이다 (#769)
- * - Gemini 는 generateContent (#769)
+ * - Gemini 는 Interactions API (#1406) — 모델의 생각 단계를 대화에 저장했다가 돌려보낸다
  */
 const CHAT_MODEL_SERVICES = Object.freeze({
   'OpenAI': { service: openAIResponsesService, computeCost: textCostFor('OpenAI') },
   'OpenAI Compatible': { service: openAIChatService, computeCost: textCostFor('OpenAI Compatible') },
-  'Gemini': { service: geminiService, computeCost: textCostFor('Gemini') },
+  'Gemini': { service: geminiInteractionsService, computeCost: textCostFor('Gemini') },
 });
 const CHAT_SERVER_TYPES = Object.freeze(Object.keys(CHAT_MODEL_SERVICES));
 const chatModelService = (server) => CHAT_MODEL_SERVICES[server.serverType].service;
@@ -112,9 +112,10 @@ async function toModelMessages(conversation, { vision }) {
   return Promise.all(conversation.messages.map(async (m, i) => {
     const out = { role: m.role, content: m.content || '' };
     if (m.role === 'assistant' && Array.isArray(m.toolCalls) && m.toolCalls.length > 0) {
-      // thoughtSignature 는 Gemini 가 준 서명 — 받은 그대로 돌려보내야 한다 (#769)
-      out.toolCalls = m.toolCalls.map((c) => ({ id: c.id, name: c.name, arguments: c.arguments, ...(c.thoughtSignature ? { thoughtSignature: c.thoughtSignature } : {}) }));
+      out.toolCalls = m.toolCalls.map((c) => ({ id: c.id, name: c.name, arguments: c.arguments }));
     }
+    // 모델의 생각 단계 (#1406) — 받은 그대로 돌려보낸다. 쓰는 것은 Gemini 경로뿐이고 다른 서버 경로는 이 칸을 읽지 않는다
+    if (m.role === 'assistant' && Array.isArray(m.thoughts) && m.thoughts.length > 0) out.thoughts = m.thoughts;
     if (m.role === 'tool') {
       out.toolCallId = m.toolCallId;
       out.name = m.name;
@@ -340,7 +341,7 @@ async function runChatTurn({ user, conversation, workboard, turnToken, emit = ()
   }
   if (!(await owns())) return lostResult();
 
-  conversation.messages.push(...stamp([{ role: 'assistant', content: result.content }]));
+  conversation.messages.push(...stamp([{ role: 'assistant', content: result.content, ...(Array.isArray(result.thoughts) && result.thoughts.length > 0 ? { thoughts: result.thoughts } : {}) }]));
   addTurnUsage(conversation, server, model, result.usage, result.usages);
   conversation.status = 'completed';
   conversation.error = undefined;
@@ -386,6 +387,7 @@ function addTurnUsage(conversation, server, model, usage, usages) {
     promptTokens: (prev.promptTokens || 0) + (u.promptTokens || 0),
     completionTokens: (prev.completionTokens || 0) + (u.completionTokens || 0),
     totalTokens: (prev.totalTokens || 0) + (u.totalTokens || 0),
+    ...((prev.cachedTokens || 0) + (u.cachedTokens || 0) > 0 ? { cachedTokens: (prev.cachedTokens || 0) + (u.cachedTokens || 0) } : {}),
   };
   const { computeCost } = CHAT_MODEL_SERVICES[server.serverType];
   const costs = (Array.isArray(usages) && usages.length > 0 ? usages : [u]).map((one) => computeCost(model, one)).filter(Boolean);

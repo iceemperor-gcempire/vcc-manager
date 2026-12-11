@@ -155,7 +155,8 @@ describe('인증 값을 실은 요청은 다른 주소로 넘어가지 않는다
       'services/openAIResponsesService.js': 1,
       'services/gptImageService.js': 1,
       'services/dIceAllService.js': 1,
-      'services/geminiService.js': 3,
+      'services/geminiService.js': 2,
+      'services/geminiInteractionsService.js': 1, // 채팅의 Gemini 경로 (#1406)
       'services/modelMetadataService.js': 3,
       'services/loraMetadataService.js': 1,
       'models/Server.js': 1,
@@ -177,6 +178,7 @@ describe('인증 값을 실은 요청은 다른 주소로 넘어가지 않는다
     expect(where).toEqual([
       'src/models/Server.js',
       'src/services/dIceAllService.js',
+      'src/services/geminiInteractionsService.js',
       'src/services/geminiService.js',
       'src/services/gptImageService.js',
       'src/services/loraMetadataService.js',
@@ -227,7 +229,7 @@ describe('outboundGuard — 인증 값을 실은 요청은 어디서 보내든 �
   test('서버가 시작할 때와, 인증 값을 보내는 모듈이 스스로 불러 둔다 (소스 확인)', () => {
     const fsg = require('fs'); const pathg = require('path');
     const has = (rel) => /require\('(\.\.?\/)+utils\/outboundGuard'\)/.test(fsg.readFileSync(pathg.join(__dirname, '..', rel), 'utf8'));
-    for (const rel of ['server.js', 'models/Server.js', 'services/comfyUIService.js', 'services/openAIChatService.js', 'services/openAIResponsesService.js', 'services/gptImageService.js', 'services/geminiService.js', 'services/dIceAllService.js', 'services/modelMetadataService.js', 'services/loraMetadataService.js']) {
+    for (const rel of ['server.js', 'models/Server.js', 'services/comfyUIService.js', 'services/openAIChatService.js', 'services/openAIResponsesService.js', 'services/gptImageService.js', 'services/geminiService.js', 'services/geminiInteractionsService.js', 'services/dIceAllService.js', 'services/modelMetadataService.js', 'services/loraMetadataService.js']) {
       expect([rel, has(rel)]).toEqual([rel, true]);
     }
   });

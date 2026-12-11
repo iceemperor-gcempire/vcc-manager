@@ -1,3 +1,4 @@
+const { withoutThoughts } = require('../utils/conversationView');
 const express = require('express');
 const { internalErrorMessage } = require('../utils/internalError');
 const { logError, val } = require('../utils/logError');
@@ -589,8 +590,8 @@ router.get('/:id/conversations', requireAuth, async (req, res) => {
     res.json({
       success: true,
       data: {
-        // 대화에 적힌 판은 요청한 사람의 판정으로 붙인다 (#1437)
-        conversations: await attachBoards(req.user, items, 'label', ['workboardId']),
+        // 모델의 생각 단계는 응답에 싣지 않고 (#1406), 대화에 적힌 판은 요청한 사람의 판정으로 붙인다 (#1437)
+        conversations: await attachBoards(req.user, items.map(withoutThoughts), 'label', ['workboardId']),
         pagination: {
           current: parseInt(page),
           pages: Math.ceil(total / parseInt(limit)),

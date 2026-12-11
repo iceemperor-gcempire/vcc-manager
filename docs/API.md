@@ -368,7 +368,7 @@ VCC Manager 의 REST API 엔드포인트 목록. 모든 요청의 기본 URL 은
 | `DELETE` | `/chat/sessions/:id` | 대화 삭제. 만든 작업은 남고 연결만 끊긴다. 응답 중이면 409 | Yes |
 | `POST` | `/chat/messages` | 메시지 보내기 — 응답은 SSE (아래) | Yes |
 
-대화 상대가 될 수 있는 판: 켜져 있는 텍스트 작업판 중 서버 종류가 `OpenAI`·`OpenAI Compatible`·`Gemini` 이고, 기본 모델이 정해졌거나 모델 선택 칸이 있는 것(`canChooseModel`). `OpenAI` 서버는 `/v1/responses`, `OpenAI Compatible` 서버는 `/v1/chat/completions`, `Gemini` 서버는 `streamGenerateContent` 로 부른다 — 호환 서버는 Chat Completions 의 도구 호출(`tools`)을 지원해야 한다. Gemini 대화의 assistant 메시지 `toolCalls` 항목에는 `thoughtSignature`(Gemini 가 준 서명, 뜻 없는 문자열)가 함께 올 수 있다.
+대화 상대가 될 수 있는 판: 켜져 있는 텍스트 작업판 중 서버 종류가 `OpenAI`·`OpenAI Compatible`·`Gemini` 이고, 기본 모델이 정해졌거나 모델 선택 칸이 있는 것(`canChooseModel`). `OpenAI` 서버는 `/v1/responses`, `OpenAI Compatible` 서버는 `/v1/chat/completions`, `Gemini` 서버는 Interactions API(`/v1beta/interactions`)로 부른다 — 호환 서버는 Chat Completions 의 도구 호출(`tools`)을 지원해야 한다. Gemini 는 대화를 서버에 남기지 않는 방식(`store: false`)으로 부르고, 대화 기록은 매번 이쪽에서 다시 보낸다. Gemini 대화의 assistant 메시지에는 `thoughts`(모델이 그 답 앞에 한 생각 — 암호화된 값이라 읽을 수 없고, 다음 요청에 그대로 돌려보낸다)가 함께 올 수 있다. 텍스트 작업판의 추가 파라미터 가운데 Interactions 가 아는 것(`temperature` · `topP` · `topK` · `maxOutputTokens` · `stopSequences` · `seed` · 생각 수준)만 채팅에 적용된다.
 
 MCP 전용 키(`vccm_`)로는 쓸 수 없다 (허용 목록에 없음).
 
