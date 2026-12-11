@@ -11,6 +11,7 @@ import { chatAPI } from '../services/api';
 import { streamChatMessage } from '../services/streamChat';
 import { useAuth } from '../contexts/AuthContext';
 import { usePersistedState } from '../hooks/usePersistedState';
+import { primeAttachedMedia, dropPrimedAttachedMedia } from '../hooks/useAttachedMedia';
 import { useConfirm } from '../components/common/ConfirmDialog';
 import EmptyState from '../components/common/EmptyState';
 import { attachedBoardName } from '../utils/workboardResponseText';
@@ -322,6 +323,9 @@ export default function Chat() {
     const liveKey = newRequestId(); // 이 전송의 턴을 가리키는 화면 안의 키 — 정리할 때 자기 것만 걷는다
     const finish = () => { if (!settled) { settled = true; settle(sid, liveKey); } };
 
+    // 내 말풍선은 첨부를 id 로 다시 읽어 그린다 (#1419). 그 조회의 첫 답이 오기 전에도 그림이 보이게, 붙여 둘 때 받은
+    // 주소를 그 자리에 미리보기로 넣어 둔다 (#1483) — 보낸 직후의 줄도 저장본의 줄도 같은 자리를 읽는다
+    const primed = primeAttachedMedia(queryClient, 'image', attachments.map((a) => ({ id: a.imageId, url: a.url })));
     setLives((all) => addLive(all, liveKey, {
       sessionId,
       base: toChatRows(session?.messages),
@@ -363,6 +367,9 @@ export default function Chat() {
         // done 없이 끊긴 경우에도 저장본으로 돌아간다. 이벤트를 하나도 못 받고 닫혔으면 열지 못한 것과 같이 다룬다
         onClose: () => (opened ? finish() : handlers.onError(new Error('응답 없이 연결이 닫혔습니다.'))),
         onError: (err) => {
+          // 서버가 거절했으면(4xx) 보낸 첨부의 미리보기를 걷는다 — 화면을 떠났어도. 같은 이미지를 그리는 다른 화면에 남기지 않는다 (#1483).
+          // 409 도 걷는다: 저장되지 않았거나(다른 턴이 도는 중), 앞선 같은 전송이 저장했으면 그 줄이 조회로 그린다
+          if (!opened && !settled && err.status >= 400 && err.status < 500) dropPrimedAttachedMedia(queryClient, primed);
           if (!mounted.current || settled) return; // 이미 끝난 턴 뒤의 읽기 오류는 알리지 않는다
           if (!opened) {
             // 스트림을 열지 못했다. 서버가 거절했으면(err.status: 검증 실패·이미 응답 중 등) 저장되지 않았다.
