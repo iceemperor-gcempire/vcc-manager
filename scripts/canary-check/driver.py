@@ -131,7 +131,8 @@ for st, kn in (('OpenAI', 'KEY_OPENAI'), ('OpenAI Compatible', 'KEY_COMPAT'), ('
     sid = dig(r, 'data', 'server', '_id') or dig(r, 'data', '_id'); assert sid, ('no server', st, c); servers[st] = sid
 # E. 작업판
 boards = {}
-for st, fmt, tpl in (('OpenAI Compatible', 'text', 'OpenAI Compatible-text'), ('Gemini', 'text', 'Gemini-text'), ('OpenAI', 'image', 'OpenAI-image'), ('Gemini', 'image', 'Gemini-image')):
+CHAT_BOARDS = ('OpenAI-text', 'OpenAI Compatible-text', 'Gemini-text')
+for st, fmt, tpl in (('OpenAI Compatible', 'text', 'OpenAI Compatible-text'), ('Gemini', 'text', 'Gemini-text'), ('OpenAI', 'text', 'OpenAI-text'), ('OpenAI', 'image', 'OpenAI-image'), ('Gemini', 'image', 'Gemini-image')):
     t = json.load(open(os.path.join(REPO, 'frontend/src/templates', tpl + '.json'))); t.pop('_template', None)
     for f in t['additionalInputFields']:
         if f['name'] == 'base_model' and tpl != 'OpenAI-image': f['defaultValue'] = 'canary-model'
@@ -179,6 +180,23 @@ for m in ('ok', 'e401', 'e500', 'garbage'):
         st = wait_job(jid, 'jobstatus-' + m) if jid else 'nojob'
         results.append(('image', tpl, m, c, st))
         if not jid and m == 'ok': print('image submit failed', tpl, c)
+# H. 채팅 — 세 종류 서버의 텍스트 판으로 대화한다 (OpenAI 는 Responses, Gemini 는 Interactions, OpenAI Compatible 은 chat/completions).
+# 정상 · 401 · 500 · HTML · 200 으로 연 스트림 안의 오류. 실패한 대화도 저장되니, 저장된 대화와 목록을 응답으로 남긴다
+chat_seen = []; chat_sessions = []
+for m in ('ok', 'e401', 'e500', 'garbage', 'sse_error'):
+    mode(m)
+    for tpl in CHAT_BOARDS:
+        bid, t = boards[tpl]
+        if not bid: continue
+        c, r, _ = api('POST', '/chat/messages', {'workboardId': bid, 'text': 'hello ' + M['PROMPT_TEXT'], 'requestId': 'canary' + secrets.token_hex(8)}, label='chat-%s' % m, timeout=120)
+        chat_seen.append((tpl, m, c, last_event(r)))
+        for name, data in sse_events(r):
+            if name == 'session':
+                try: chat_sessions.append(json.loads(data)['sessionId'])
+                except Exception: pass
+mode('ok')
+api('GET', '/chat/sessions?limit=50', label='chat-list')
+for cs in chat_sessions: api('GET', '/chat/sessions/' + cs, label='chat-get')
 # G. 비밀번호 재설정 (메일 성공·실패)
 mode('ok'); api('POST', '/auth/forgot-password', {'email': 'canary-admin@example.com'}, auth=None, label='forgot-ok')
 mode('smtpfail'); api('POST', '/auth/forgot-password', {'email': 'canary-user@example.com'}, auth=None, label='forgot-smtpfail')
@@ -272,8 +290,14 @@ failed_text = sum(1 for r in results if r[0] == 'text' and r[2] != 'ok' and r[4]
 done_image = sum(1 for r in results if r[0] == 'image' and r[2] == 'ok' and r[4] == 'completed')
 failed_image = sum(1 for r in results if r[0] == 'image' and r[2] != 'ok' and r[4] == 'failed')
 mcp_calls = sum(1 for m, outcome in mcp_seen if outcome == ('ok' if m == 'ok' else 'tool-error'))
+ok_chat = sum(1 for _, m, c, ended in chat_seen if m == 'ok' and c == 200 and ended == 'done')
+failed_chat = sum(1 for _, m, c, ended in chat_seen if m != 'ok' and c == 200 and ended == 'error')
+print('chat', chat_seen)
 problems = []
-if len(boards) != 4 or not all(b[0] for b in boards.values()): problems.append('작업판 4개를 만들지 못했다')
+if len(boards) != 5 or not all(b[0] for b in boards.values()): problems.append('작업판 5개를 만들지 못했다')
+if ok_chat != 3: problems.append('정상 채팅 %d/3' % ok_chat)
+if failed_chat != 12: problems.append('실패 채팅 %d/12' % failed_chat)
+if len(chat_sessions) != 15: problems.append('저장된 대화 %d/15' % len(chat_sessions))
 if ok_text != 2: problems.append('정상 텍스트 작업 %d/2' % ok_text)
 if failed_text != 6: problems.append('실패 텍스트 작업 %d/6' % failed_text)
 if done_image != 2: problems.append('정상 이미지 작업 %d/2' % done_image)

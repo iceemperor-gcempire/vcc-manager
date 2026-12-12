@@ -1,4 +1,5 @@
 // 가짜 provider(HTTP 9000) + 가짜 메일 서버(SMTP 2525). 오류 모드에서는 받은 헤더·주소·본문을 오류 본문에 그대로 되돌린다.
+// 'sse_error' 모드는 스트림 요청에만 걸린다 — 200 으로 연 스트림 안의 오류 이벤트에 같은 값을 담는다.
 const http = require('http'); const net = require('net'); const fs = require('fs');
 let mode = 'ok';
 process.on('uncaughtException', (e) => console.log('stub error ' + e.message));
@@ -13,10 +14,32 @@ http.createServer((req, res) => {
     if (mode === 'e500') return json(500, { error: { message: 'upstream exploded: ' + echo, status: 'INTERNAL' } });
     if (mode === 'garbage') { res.writeHead(200, { 'content-type': 'text/html' }); return res.end('<html><body>proxy error ' + echo + '</body></html>'); }
     const u = req.url.split('?')[0];
+    // 스트림 응답 — 'sse_error' 방식이면 HTTP 200 으로 연 스트림 안에서 받은 값을 오류 문구에 담아 되돌린다
+    const sse = (events) => { res.writeHead(200, { 'content-type': 'text/event-stream' }); for (const e of events) res.write('data: ' + JSON.stringify(e) + '\n\n'); res.end(); };
+    const streamFail = mode === 'sse_error';
+    // OpenAI Responses (채팅 — OpenAI 서버)
+    if (u === '/v1/responses') {
+      if (streamFail) return sse([{ type: 'response.output_text.delta', delta: 'partial ' }, { type: 'error', message: 'stream failed: ' + echo }]);
+      return sse([
+        { type: 'response.output_text.delta', delta: 'stub answer' },
+        { type: 'response.completed', response: { status: 'completed', output: [{ type: 'message', content: [{ type: 'output_text', text: 'stub answer' }] }], usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 } } },
+      ]);
+    }
+    // Gemini Interactions (채팅 — Gemini 서버)
+    if (u === '/v1beta/interactions') {
+      const start = [{ event_type: 'step.start', index: 0, step: { type: 'model_output' } }];
+      if (streamFail) return sse([...start, { event_type: 'step.delta', index: 0, delta: { type: 'text', text: 'partial ' } }, { event_type: 'error', error: { message: 'stream failed: ' + echo, code: 500 } }]);
+      return sse([...start,
+        { event_type: 'step.delta', index: 0, delta: { type: 'text', text: 'stub answer' } },
+        { event_type: 'step.stop', index: 0 },
+        { event_type: 'interaction.completed', interaction: { status: 'completed', usage: { total_input_tokens: 1, total_output_tokens: 1, total_tokens: 2 } } },
+      ]);
+    }
     if (u === '/v1/models') return json(200, { object: 'list', data: [{ id: 'canary-model', object: 'model' }] });
     if (u === '/v1beta/models') return json(200, { models: [{ name: 'models/canary-model', displayName: 'canary', supportedGenerationMethods: ['generateContent'] }] });
     if (u === '/v1/chat/completions') {
       let p = {}; try { p = JSON.parse(body); } catch {}
+      if (p.stream && streamFail) return sse([{ choices: [{ delta: { content: 'partial ' } }] }, { error: { message: 'stream failed: ' + echo } }]);
       if (p.stream) {
         res.writeHead(200, { 'content-type': 'text/event-stream' });
         res.write('data: ' + JSON.stringify({ choices: [{ delta: { content: 'stub answer' } }] }) + '\n\n');
