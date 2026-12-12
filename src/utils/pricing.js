@@ -3,8 +3,8 @@
 // 단가는 \$/1M tokens 단위. 갱신 시 PRICING_VERSION 도 함께 올려야 과거 저장된
 // 추정치가 \"어느 시점의 단가로 계산됐는지\" 추적 가능.
 
-// 가격표는 2026-11-30 기준 (텍스트 모델 단가를 현행 모델로 갱신, #1395). 출처: https://developers.openai.com/api/docs/pricing
-const PRICING_VERSION = '2026-11-30';
+// 가격표는 2026-12-12 기준 (텍스트 요금표에 정한 모델만 남기고 gpt-6.3-astra 를 더함, #1488). 출처: https://developers.openai.com/api/docs/pricing
+const PRICING_VERSION = '2026-12-12';
 
 // 단위: USD per 1,000,000 tokens
 const OPENAI_IMAGE_PRICING = {
@@ -165,6 +165,10 @@ function computeGeminiImageCost(model, usage) {
 // 텍스트(chat) 모델 단가 — 2026-11-30 에 공식 요금 페이지에서 확인 (#1395). 표준(Standard) 등급만 싣는다.
 // 단위: USD per 1M tokens.
 //
+// 표에 싣는 모델은 정한 것뿐이다 (2026-12-12, #1488): Gemini 는 gemini-4 계열, GPT 는 gpt-6.3-astra · gpt-6.2-astra ·
+// gpt-6.2-sol · gpt-6-luna. 그 밖에 dev 에 원래 있던 9개(gpt-5.5 · gpt-5.4 계열, gemini-3.1 셋)는 사용자에게 다시 묻는 중이라 그대로 둔다.
+// 표에 없는 모델은 비용을 추정하지 않는다. 목록은 pricingText.test.js 가 고정한다
+//
 // - input_long · output_long · long_threshold: 입력이 threshold 를 넘는 호출에 쓰는 단가 (긴 입력 구간)
 // - then: [{ from: 'YYYY-MM-DD', … }] (하나면 객체로도) — 그날(UTC)부터 바뀌는 단가. 요금 페이지가 날짜를 미리 알린 모델에만 있다.
 //   바뀐 단가는 그 단계에 적힌 것이 전부다 — 긴 입력 구간이 없는 단계로 바뀌면 긴 입력 구간도 없어진다
@@ -176,18 +180,12 @@ const OPENAI_LONG = 272_000;
 const openaiLong = (input, output) => ({ input_long: input, output_long: output, long_threshold: OPENAI_LONG });
 const OPENAI_TEXT_PRICING = {
   // gpt-6 family
+  // gpt-6.3-astra: 2026-12-12 에 요금 페이지에서 확인 (#1488). 같은 날 gpt-6.2-astra · gpt-6.2-sol · gpt-6-luna 의 단가도 이 표와 같았다
+  'gpt-6.3-astra': { input: 8.00, input_cached: 0.40, output: 40.00, ...openaiLong(16.00, 60.00) },
   'gpt-6.2-astra': { input: 8.00, input_cached: 0.40, output: 40.00, ...openaiLong(16.00, 60.00) },
   'gpt-6.2-sol': { input: 2.00, input_cached: 0.10, output: 10.00, ...openaiLong(4.00, 15.00) },
-  'gpt-6.1-sol': { input: 2.00, input_cached: 0.10, output: 10.00, ...openaiLong(4.00, 15.00) },
-  'gpt-6.1-terra': { input: 1.00, input_cached: 0.05, output: 5.00, ...openaiLong(2.00, 7.50) },
-  'gpt-6-astra': { input: 10.00, input_cached: 1.00, output: 50.00, ...openaiLong(20.00, 75.00) },
-  'gpt-6-sol': { input: 2.00, input_cached: 0.20, output: 10.00, ...openaiLong(4.00, 15.00) },
   'gpt-6-luna': { input: 0.10, input_cached: 0.01, output: 0.50, ...openaiLong(0.20, 0.75) },
-  // gpt-5.6 family
-  // gpt-5.6-sol: 요금 페이지가 2026-11-30 까지의 프로모션가라고 알리지만 그 뒤의 단가는 적혀 있지 않다 — 12월에 다시 확인한다 (#1397)
-  'gpt-5.6-sol': { input: 4.00, input_cached: 0.40, output: 20.00, ...openaiLong(8.00, 30.00) },
-  'gpt-5.6-terra': { input: 2.00, input_cached: 0.20, output: 12.00, ...openaiLong(4.00, 18.00) },
-  'gpt-5.6-luna': { input: 0.20, input_cached: 0.02, output: 1.20, ...openaiLong(0.40, 1.80) },
+  // 아래 여섯(gpt-5.5 · gpt-5.4 계열)은 dev 에 원래 있던 것이다 — 남길지 사용자에게 다시 묻는 중 (#1488)
   // gpt-5.5 family
   'gpt-5.5': { input: 5.00, input_cached: 0.50, output: 30.00, ...openaiLong(10.00, 45.00) },
   'gpt-5.5-pro': { input: 30.00, output: 180.00, ...openaiLong(60.00, 270.00) },
@@ -196,20 +194,6 @@ const OPENAI_TEXT_PRICING = {
   'gpt-5.4-pro': { input: 30.00, output: 180.00, ...openaiLong(60.00, 270.00) },
   'gpt-5.4-mini': { input: 0.75, input_cached: 0.075, output: 4.50 },
   'gpt-5.4-nano': { input: 0.20, input_cached: 0.02, output: 1.25 },
-  // 그 앞 세대 — 요금 페이지에 아직 있는 것
-  'gpt-5.2': { input: 1.75, input_cached: 0.175, output: 14.00 },
-  'gpt-5.2-pro': { input: 21.00, output: 168.00 },
-  'gpt-5.1': { input: 1.25, input_cached: 0.125, output: 10.00 },
-  'gpt-5': { input: 1.25, input_cached: 0.125, output: 10.00 },
-  'gpt-5-mini': { input: 0.25, input_cached: 0.025, output: 2.00 },
-  'gpt-5-nano': { input: 0.05, input_cached: 0.005, output: 0.40 },
-  'gpt-5-pro': { input: 15.00, output: 120.00 },
-  'gpt-4.1': { input: 2.00, input_cached: 0.50, output: 8.00 },
-  'gpt-4.1-mini': { input: 0.40, input_cached: 0.10, output: 1.60 },
-  'gpt-4o': { input: 2.50, input_cached: 1.25, output: 10.00 },
-  'gpt-4o-mini': { input: 0.15, input_cached: 0.075, output: 0.60 },
-  'o3': { input: 2.00, input_cached: 0.50, output: 8.00 },
-  'o3-pro': { input: 20.00, output: 80.00 },
 };
 
 // Gemini: https://ai.google.dev/gemini-api/docs/pricing (유료 등급). 출력 단가는 생각 토큰을 포함한다.
@@ -220,25 +204,11 @@ const GEMINI_TEXT_PRICING = {
   'gemini-4-argon': { input: 2.00, input_cached: 0.10, output: 10.00, then: { from: '2026-12-01', input: 4.00, input_cached: 0.20, output: 20.00 } },
   'gemini-4-neon': { input: 3.00, input_cached: 0.15, output: 15.00 },
   'gemini-4-hydrogen': { input: 1.50, input_cached: 0.075, output: 7.50 },
-  // gemini-3 family
-  'gemini-3.8-flash': { input: 0.75, input_cached: 0.075, output: 3.75, then: { from: '2027-01-01', input: 1.50, input_cached: 0.15, output: 7.50 } },
-  'gemini-3.6-flash': { input: 0.75, input_cached: 0.075, output: 3.75, then: { from: '2027-01-01', input: 1.50, input_cached: 0.15, output: 7.50 } },
-  'gemini-3.5-flash-lite': { input: 0.30, input_cached: 0.03, output: 2.50 },
+  // dev 에 원래 있던 셋 — 남길지 사용자에게 다시 묻는 중 (#1488)
   'gemini-3.1-pro-preview': { input: 2.00, input_cached: 0.20, output: 12.00, input_long: 4.00, input_cached_long: 0.40, output_long: 18.00, long_threshold: GEMINI_LONG },
-  'gemini-3.1-pro-preview-customtools': { input: 2.00, input_cached: 0.20, output: 12.00, input_long: 4.00, input_cached_long: 0.40, output_long: 18.00, long_threshold: GEMINI_LONG },
   'gemini-3.1-flash-lite': { input: 0.25, input_cached: 0.025, output: 1.50 },
-  'gemini-3-flash-preview': { input: 0.50, input_cached: 0.05, output: 3.00 },
   // 요금 페이지에서 빠졌다 — 이 이름으로 등록해 둔 판의 계산을 위해 남긴다
   'gemini-3.1-flash-lite-preview': { input: 0.25, output: 1.50 },
-  // gemini-2.5 family
-  // 2026-12-01 부터 2.5 pro 는 gemini-3.8-flash 로, 2.5 flash 는 gemini-3.5-flash-lite 로 넘겨지고 넘겨받은 모델의 요율로 청구된다
-  // (요금 · 지원 종료 페이지). 3.8 flash 는 2027-01-01 에 한 번 더 바뀐다
-  'gemini-2.5-pro': {
-    input: 1.25, input_cached: 0.125, output: 10.00, input_long: 2.50, input_cached_long: 0.25, output_long: 15.00, long_threshold: GEMINI_LONG,
-    then: [{ from: '2026-12-01', input: 0.75, input_cached: 0.075, output: 3.75 }, { from: '2027-01-01', input: 1.50, input_cached: 0.15, output: 7.50 }],
-  },
-  'gemini-2.5-flash': { input: 0.30, input_cached: 0.03, output: 2.50, then: { from: '2026-12-01', input: 0.30, input_cached: 0.03, output: 2.50 } },
-  'gemini-2.5-flash-lite': { input: 0.10, input_cached: 0.01, output: 0.40 },
 };
 
 /**
