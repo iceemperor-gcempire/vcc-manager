@@ -13,7 +13,11 @@ jest.mock('../middleware/auth', () => ({
   requireAuth: (req, res, next) => { req.user = mockCurrentUser; next(); },
   userHasWorkboardAccess: () => true,
   userHasProjectAccess: () => true,
+  // 재시도는 작업 주인을 지금 읽어 판정한다 (#1452) — 계정 상태를 묻는 함수는 실물을 쓴다
+  accountCanAct: jest.requireActual('../middleware/auth').accountCanAct,
 }));
+// 재시도의 판정이 읽는 작업 주인 (#1452). 연결 없는 실제 모델로 읽으면 기한까지 기다린다
+jest.mock('../models/User', () => ({ findById: jest.fn() }));
 jest.mock('../services/queueService', () => ({
   addImageGenerationJob: jest.fn(async () => ({ _id: 'job-new', status: 'pending', progress: 0, createdAt: new Date() })),
   getQueueStats: jest.fn(),
@@ -42,19 +46,32 @@ jest.mock('../models/mediaModels', () => {
 });
 
 const Workboard = require('../models/Workboard');
+const User = require('../models/User');
 const ServerLoraCache = require('../models/ServerLoraCache');
 const ImageGenerationJob = require('../models/ImageGenerationJob');
 const { addImageGenerationJob } = require('../services/queueService');
 
 const wb = {
-  _id: 'wb-1',
+  _id: 'b1b1b1b1b1b1b1b1b1b1b1b1',
   isActive: true,
   outputFormat: 'image',
   serverId: 'srv-1',
   allowedLoraFolders: ['style/openmoss/'],
   additionalInputFields: [],
 };
-const wbQuery = (doc) => ({ lean: async () => doc, then: (resolve, reject) => Promise.resolve(doc).then(resolve, reject) });
+// 실행 판정은 서버를 붙여 읽는다 (#1431) — 판에 서버 문서가 없으면(식별자만 있거나 적지 않았으면) 켜진 서버를 붙여 준다
+const withServer = (doc) => (doc && typeof doc.serverId !== 'object'
+  ? { ...doc, serverId: { _id: doc.serverId || 'srv-1', isActive: true } }
+  : doc);
+const wbQuery = (doc) => ({
+  populate: async () => withServer(doc),
+  lean: async () => doc,
+  then: (resolve, reject) => Promise.resolve(doc).then(resolve, reject),
+});
+// 재시도의 판정이 지금 읽는 작업 주인 (#1452) — 켜져 있고 승인된 계정이다. 접근 그룹은 위의 접근 대역이 늘 통과시킨다
+const ownerQuery = (id) => ({
+  select: async () => ({ _id: id, isAdmin: false, groupIds: [], isActive: true, approvalStatus: 'approved' }),
+});
 const LORAS = [
   'style\\ZImage\\AnimeLora3.safetensors',
   'style\\openmoss\\MOSS-Image-Anime-LoRA-ComfyUI.safetensors',
@@ -75,13 +92,14 @@ beforeEach(() => {
   logSpy = jest.spyOn(console, 'log').mockImplementation(() => {});
   mockCurrentUser = { _id: 'user-1', isAdmin: false };
   Workboard.findById.mockImplementation(() => wbQuery(wb));
+  User.findById.mockImplementation(ownerQuery);
   ServerLoraCache.findOne.mockReturnValue({
     select: () => ({ lean: async () => ({ loraModels: LORAS.map((filename) => ({ filename })) }) }),
   });
 });
 afterEach(() => logSpy.mockRestore());
 
-const generate = (prompt) => request(app).post('/api/jobs/generate').send({ workboardId: 'wb-1', prompt });
+const generate = (prompt) => request(app).post('/api/jobs/generate').send({ workboardId: 'b1b1b1b1b1b1b1b1b1b1b1b1', prompt });
 
 describe('POST /api/jobs/generate — LoRA 폴더 (#1099)', () => {
   test('폴더 밖 LoRA 태그 → 400, 허용 폴더를 알려 주고 작업을 만들지 않는다', async () => {
@@ -109,7 +127,7 @@ describe('POST /api/jobs/:id/retry — LoRA 폴더 (#1099)', () => {
   const failedJob = (inputData) => ({
     _id: 'job-1',
     userId: 'user-1',
-    workboardId: 'wb-1',
+    workboardId: 'b1b1b1b1b1b1b1b1b1b1b1b1',
     status: 'failed',
     inputData,
     canRetry: () => true,
@@ -143,7 +161,7 @@ describe('LoRA 선택 칸 값 — 폴더 (#1157)', () => {
   beforeEach(() => { Workboard.findById.mockImplementation(() => wbQuery(fieldWb)); });
 
   const generateWith = (style_lora) => request(app).post('/api/jobs/generate')
-    .send({ workboardId: 'wb-1', prompt: 'x', additionalParams: { style_lora } });
+    .send({ workboardId: 'b1b1b1b1b1b1b1b1b1b1b1b1', prompt: 'x', additionalParams: { style_lora } });
 
   test('폴더 밖 칸 값 → 400, 작업을 만들지 않는다', async () => {
     const res = await generateWith(REF);
@@ -161,7 +179,7 @@ describe('LoRA 선택 칸 값 — 폴더 (#1157)', () => {
 
   test('나중에 바뀐 폴더 밖의 예전 작업은 재시도로도 통과하지 않는다', async () => {
     const job = {
-      _id: 'job-2', userId: 'user-1', workboardId: 'wb-1', status: 'failed',
+      _id: 'job-2', userId: 'user-1', workboardId: 'b1b1b1b1b1b1b1b1b1b1b1b1', status: 'failed',
       inputData: { prompt: 'x', additionalParams: { style_lora: REF } },
       canRetry: () => true, incrementRetry: jest.fn(async () => {}),
     };

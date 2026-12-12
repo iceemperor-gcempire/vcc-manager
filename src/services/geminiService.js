@@ -1,4 +1,6 @@
 const axios = require('axios');
+require('../utils/outboundGuard');
+const { NO_REDIRECT } = require('../utils/outsideText');
 
 const DEFAULT_SERVER_URL = 'https://generativelanguage.googleapis.com';
 
@@ -78,10 +80,12 @@ const generateImage = async (serverUrl, apiKey, prompt, options = {}) => {
       generationConfig
     },
     {
-      params: { key: apiKey },
+      // 키는 주소(쿼리)가 아니라 헤더로 보낸다 — 주소는 접근 로그 · 프록시 로그 · 오류 객체에 남는다
       headers: {
-        'Content-Type': 'application/json'
+        'Content-Type': 'application/json',
+        'x-goog-api-key': apiKey
       },
+      ...NO_REDIRECT,
       timeout: options.timeout || 300000,
       signal: options.signal
     }
@@ -151,8 +155,8 @@ const complete = async (serverUrl, apiKey, messages, options = {}) => {
     `${resolvedServerUrl}/v1beta/models/${model}:generateContent`,
     { contents, generationConfig },
     {
-      params: { key: apiKey },
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
+      ...NO_REDIRECT,
       timeout: options.timeout || 60000,
     }
   );
@@ -169,12 +173,15 @@ const complete = async (serverUrl, apiKey, messages, options = {}) => {
 
   const usage = {
     promptTokens: response.data?.usageMetadata?.promptTokenCount || 0,
-    completionTokens: response.data?.usageMetadata?.candidatesTokenCount || 0,
+    // 생각 토큰은 출력으로 과금된다 — 출력에 더한다 (스트리밍 경로와 같다)
+    completionTokens: (response.data?.usageMetadata?.candidatesTokenCount || 0) + (response.data?.usageMetadata?.thoughtsTokenCount || 0),
     totalTokens: response.data?.usageMetadata?.totalTokenCount || 0,
   };
 
   return { content, usage, model };
 };
+
+// 채팅의 스트리밍 · 도구 호출은 geminiInteractionsService 에 있다 (#1406). 여기는 이미지 생성과 단건 텍스트 호출만 남는다
 
 module.exports = {
   generateImage,

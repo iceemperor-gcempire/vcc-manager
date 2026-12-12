@@ -200,12 +200,12 @@ const MEASURE = `(() => {
 const HIDE_DIALOGS = `(() => { const d = document.querySelectorAll('.MuiDialog-root'); d.forEach((x) => x.remove());
   document.body.style.overflow = ''; document.body.style.paddingRight = ''; return d.length; })()`;
 
-const LOGGED_IN = '/(?:^|; )token=/.test(document.cookie)';
+// 로그인 쿠키는 스크립트가 읽지 못한다 (#1417) — 로그인돼 있는지는 서버에 묻는다 (evaluateAsync 로 실행)
+const LOGGED_IN = `async () => (await fetch('/api/auth/me', { credentials: 'same-origin', headers: { 'X-VCC-Request': '1' } })).status === 200`;
 
-// 견본 ID — 로그인 쿠키의 토큰으로 API 를 부른다 (evaluateAsync 로 실행하는 async 함수 소스)
+// 견본 ID — 로그인 쿠키가 같은 출처의 요청에 실린다 (evaluateAsync 로 실행하는 async 함수 소스)
 const SAMPLES = `async () => {
-  const token = decodeURIComponent(document.cookie.match(/(?:^|; )token=([^;]+)/)[1]);
-  const get = async (p) => { const r = await fetch('/api' + p, { headers: { Authorization: 'Bearer ' + token } }); return r.ok ? r.json() : null; };
+  const get = async (p) => { const r = await fetch('/api' + p, { credentials: 'same-origin', headers: { 'X-VCC-Request': '1' } }); return r.ok ? r.json() : null; };
   const wb = await get('/workboards?limit=50'), pj = await get('/projects?limit=1');
   const boards = (wb && ((wb.data && wb.data.workboards) || wb.workboards)) || [];
   const projects = (pj && ((pj.data && pj.data.projects) || pj.projects)) || [];
@@ -249,7 +249,7 @@ async function main() {
   fs.mkdirSync(outDir, { recursive: true });
 
   const first = await waitVisible(cdp, opt.app, 15000);
-  const loggedIn = await first.evaluate(LOGGED_IN);
+  const loggedIn = await first.evaluateAsync(LOGGED_IN);
   if (!opt.public && !loggedIn) throw new Error('로그인 상태가 아닙니다 — 시뮬레이터에서 로그인하거나 dev-login-cookie.js 로 쿠키를 심은 뒤 돌리세요');
   if (opt.public && loggedIn) throw new Error('로그인 상태입니다 — --public 은 로그아웃한 뒤 돌리세요');
   const samples = opt.public ? {} : await first.evaluateAsync(SAMPLES);
@@ -259,11 +259,12 @@ async function main() {
   for (const r of appRoutes()) {
     const row = { route: r.path };
     results.push(row);
-    if (opt.only.length && !opt.only.includes(r.path)) { row.status = 'skipped'; row.note = '인자로 고른 화면이 아님'; continue; }
+    if (opt.only.length && !opt.only.includes(r.path) && !opt.only.includes(r.path.replace(/\/:[^/]+\?/g, ''))) { row.status = 'skipped'; row.note = '인자로 고른 화면이 아님'; continue; }
     if (r.public !== opt.public) { row.status = 'skipped'; row.note = r.public ? '로그인 전 화면 (--public 으로)' : '로그인 뒤 화면 (--public 없이)'; continue; }
     if (r.alias) { row.status = 'skipped'; row.note = `이동 주소 → ${r.alias}`; continue; }
     if (NOT_MEASURABLE[r.path]) { row.status = 'skipped'; row.note = NOT_MEASURABLE[r.path]; continue; }
-    let target = r.path;
+    // 생략할 수 있는 조각(`/chat/:id?`)은 뺀 주소로 잰다 — 견본이 없어도 그 화면의 기본 모습을 볼 수 있다
+    let target = r.path.replace(/\/:[^/]+\?/g, '');
     if (target.includes(':')) {
       const key = PARAM_SAMPLES[r.path];
       if (!key) { row.status = 'unmeasured'; row.note = '견본 ID 규칙 없음 — layout-check.js 의 PARAM_SAMPLES 에 추가'; continue; }

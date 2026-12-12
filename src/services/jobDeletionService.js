@@ -1,7 +1,7 @@
 // 작업 삭제 공통 로직 (#902). DELETE /jobs/:id 와 POST /jobs/bulk-delete 가 같은 규칙을 쓴다.
 //
 // - 라우트는 먼저 claimPendingForDeletion 으로 대기 중인 작업을 취소로 잡는다 (#1325, #1333)
-// - 참조 이미지의 referencedBy 에서 이 작업을 뺀다
+// - 참조 이미지에 적어 둔 "이 작업이 참조함" 기록을 거둔다 (attachmentOwnership — 이 작업의 기록이 적힌 문서에만 손댄다)
 // - deleteContent=true 면 결과 이미지·영상·오디오의 파일과 레코드를 지우고, 아니면 jobId 만 끊는다
 //   (히스토리 삭제 시 콘텐츠 보존 — GeneratedImage/Video/Audio 의 jobId 가 required:false 인 이유)
 // - 마지막에 작업 레코드 삭제
@@ -9,7 +9,6 @@
 // 예전 단건 라우트는 오디오를 빠뜨려 오디오 작업을 지우면 GeneratedAudio.jobId 가 사라진 작업을
 // 가리킨 채 남았다. 여기로 모으면서 세 종류를 같은 방식으로 다룬다.
 
-const UploadedImage = require('../models/UploadedImage');
 const GeneratedImage = require('../models/GeneratedImage');
 const GeneratedVideo = require('../models/GeneratedVideo');
 const GeneratedAudio = require('../models/GeneratedAudio');
@@ -17,6 +16,8 @@ const ImageGenerationJob = require('../models/ImageGenerationJob');
 const { deleteFile } = require('../utils/fileUpload');
 const { deleteMediaFilesFor } = require('./mediaFileCleanup');
 const { decrementTagCounts } = require('../utils/tagUsage');
+const { errorMessage, val } = require('../utils/logError');
+const { releaseReferenceImages } = require('./attachmentOwnership');
 
 const CONTENT_KINDS = [
   { field: 'resultImages', Model: GeneratedImage, label: 'image', countKey: 'deletedImagesCount' },
@@ -75,12 +76,12 @@ async function claimPendingForDeletion(job) {
         queue = `error: ${error.message}`;
       }
     }
-    console.log(`🗑️  대기 중인 작업 ${job._id} 삭제 — 취소로 잡음 (대기열: ${queue}, 중단 신호: ${aborted})`);
+    console.log(`🗑️  대기 중인 작업 ${val(job._id)} 삭제 — 취소로 잡음 (대기열: ${val(queue)}, 중단 신호: ${val(aborted)})`);
     return { ok: true, job };
   }
 
   const fresh = await ImageGenerationJob.findById(job._id).populate('resultImages').populate('resultVideos').populate('resultAudios');
-  console.log(`🗑️  대기 중이던 작업 ${job._id} — 그 사이 상태가 바뀌었다: ${fresh ? fresh.status : '기록 없음'}`);
+  console.log(`🗑️  대기 중이던 작업 ${val(job._id)} — 그 사이 상태가 바뀌었다: ${val(fresh ? fresh.status : '기록 없음')}`);
   if (!fresh) return { ok: false, status: 404, reason: 'Job not found' };
   if (fresh.status === 'pending' || fresh.status === 'processing') return BUSY;
   return { ok: true, job: fresh };
@@ -155,7 +156,7 @@ async function discardJobResults(jobId, saved = {}, { userId, now = Date.now() }
       .map((d) => ({ tags: [...new Set((d.tags || []).map(String))] })));
   }
   const kept = requested - deleted;
-  console.log(`🧹 취소 · 삭제된 작업 ${jobId} 가 저장해 버린 결과: 요청 ${requested} → 삭제 ${deleted} · 남김 ${kept}${kept ? ' (이 작업의 것이 아니거나, 오래됐거나, 사용자가 손댄 것)' : ''}`);
+  console.log(`🧹 취소 · 삭제된 작업 ${val(jobId)} 가 저장해 버린 결과: 요청 ${val(requested)} → 삭제 ${val(deleted)} · 남김 ${val(kept)}${val(kept ? ' (이 작업의 것이 아니거나, 오래됐거나, 사용자가 손댄 것)' : '')}`);
   return { deleted, kept };
 }
 
@@ -181,16 +182,18 @@ async function deleteFinishedJobRecords(jobIds, { userId } = {}) {
   if (!ids.length || !userId) return { deleted: 0, kept: 0 };
   const result = await ImageGenerationJob.deleteMany({ _id: { $in: ids }, userId, status: { $in: FINISHED_STATUSES } });
   const deleted = result?.deletedCount || 0;
+  // 지워진 작업의 히스토리 줄을 거둔다 — 남긴 작업(진행 중 · 남의 것)의 줄은 그대로다 (#1348)
+  if (deleted) await require('./historyService').forget('ImageGenerationJob', ids);
   // 지워지지 않은 것 가운데 이 사용자의 진행 중인 작업 = 남긴 작업 (이미 없던 기록 · 남의 작업은 세지 않는다)
   let kept = 0;
   if (deleted < ids.length) {
     try {
       kept = await ImageGenerationJob.countDocuments({ _id: { $in: ids }, userId, status: { $nin: FINISHED_STATUSES } });
     } catch (error) {
-      console.error(`⚠️ 남긴 작업 수를 세지 못했다: ${error.message}`);
+      console.error(`⚠️ 남긴 작업 수를 세지 못했다: ${errorMessage(error)}`);
     }
   }
-  console.log(`🗑️  콘텐츠에 딸린 작업 기록: 요청 ${ids.length} → 삭제 ${deleted} · 진행 중이라 남김 ${kept}`);
+  console.log(`🗑️  콘텐츠에 딸린 작업 기록: 요청 ${val(ids.length)} → 삭제 ${val(deleted)} · 진행 중이라 남김 ${val(kept)}`);
   return { deleted, kept };
 }
 
@@ -209,7 +212,7 @@ async function cancelActiveJobsOf(userId) {
   const active = await ImageGenerationJob.find({ userId, status: { $in: ['pending', 'processing'] } }).select('_id queueJobId').lean();
   const result = { found: active.length, cancelled: 0, failed: 0 };
   if (!active.length) {
-    console.log(`🛑 사용자 ${userId} 의 진행 중인 작업 0건 — 취소할 것이 없다`);
+    console.log(`🛑 사용자 ${val(userId)} 의 진행 중인 작업 0건 — 취소할 것이 없다`);
     return result;
   }
   // queueService 는 무거운 모듈이라 쓸 때 불러온다
@@ -227,7 +230,7 @@ async function cancelActiveJobsOf(userId) {
       if (job.queueJobId) toDequeue.push(job);
     } catch (error) {
       result.failed += 1;
-      console.error(`⚠️ 작업 ${job._id} 취소 실패: ${error.message}`);
+      console.error(`⚠️ 작업 ${val(job._id)} 취소 실패: ${errorMessage(error)}`);
     }
   }
 
@@ -237,9 +240,9 @@ async function cancelActiveJobsOf(userId) {
     const timedOut = new Promise((resolve) => { timer = setTimeout(() => resolve('timeout'), QUEUE_CLEANUP_TIMEOUT_MS); timer.unref?.(); });
     const all = Promise.allSettled(toDequeue.map((job) => cancelQueueJob(job.queueJobId, { expectedJobId: job._id })));
     const outcome = await Promise.race([all, timedOut]).finally(() => clearTimeout(timer));
-    if (outcome === 'timeout') console.warn(`⚠️ 대기열 정리가 ${QUEUE_CLEANUP_TIMEOUT_MS}ms 안에 끝나지 않았다 (${toDequeue.length}건) — 취소 상태는 이미 기록됐다`);
+    if (outcome === 'timeout') console.warn(`⚠️ 대기열 정리가 ${val(QUEUE_CLEANUP_TIMEOUT_MS)}ms 안에 끝나지 않았다 (${val(toDequeue.length)}건) — 취소 상태는 이미 기록됐다`);
   }
-  console.log(`🛑 사용자 ${userId} 의 진행 중인 작업: 찾음 ${result.found} · 취소 ${result.cancelled} · 그 사이 끝남 ${result.found - result.cancelled - result.failed} · 실패 ${result.failed}`);
+  console.log(`🛑 사용자 ${val(userId)} 의 진행 중인 작업: 찾음 ${val(result.found)} · 취소 ${val(result.cancelled)} · 그 사이 끝남 ${val(result.found - result.cancelled - result.failed)} · 실패 ${val(result.failed)}`);
   return result;
 }
 
@@ -249,17 +252,9 @@ async function cancelActiveJobsOf(userId) {
  * @returns {Promise<{deletedImagesCount:number, deletedVideosCount:number, deletedAudiosCount:number}>}
  */
 async function deleteJobRecord(job, { deleteContent = false } = {}) {
-  // 참조 이미지 연결 해제
-  const refs = (job.inputData && job.inputData.referenceImages) || [];
-  for (const refImg of refs) {
-    if (!refImg || !refImg.imageId) continue;
-    await UploadedImage.findByIdAndUpdate(refImg.imageId, { $pull: { referencedBy: { jobId: job._id } } });
-    const updated = await UploadedImage.findById(refImg.imageId);
-    if (updated) {
-      updated.isReferenced = (updated.referencedBy || []).length > 0;
-      await updated.save();
-    }
-  }
+  // 참조 이미지에 적어 둔 기록을 거둔다 — 입력의 id 로 미디어 문서를 여기서 직접 찾거나 고치지 않는다 (#1422).
+  // 실패하면 던진다: 기록을 남긴 채 작업만 지우지 않는다
+  await releaseReferenceImages(job);
 
   const counts = { deletedImagesCount: 0, deletedVideosCount: 0, deletedAudiosCount: 0 };
   for (const kind of CONTENT_KINDS) {
@@ -272,7 +267,7 @@ async function deleteJobRecord(job, { deleteContent = false } = {}) {
           if (item.path) await deleteFile(item.path);
         } catch (fileError) {
           // 파일이 이미 없어도 레코드는 지운다 — 고아 레코드가 남는 쪽이 더 나쁘다
-          console.error(`⚠️  ${kind.label} 파일 삭제 실패 ${id}: ${fileError.message}`);
+          console.error(`⚠️  ${val(kind.label)} 파일 삭제 실패 ${val(id)}: ${errorMessage(fileError)}`);
         }
         await kind.Model.findByIdAndDelete(id);
         counts[kind.countKey]++;
@@ -283,6 +278,7 @@ async function deleteJobRecord(job, { deleteContent = false } = {}) {
   }
 
   await ImageGenerationJob.findByIdAndDelete(job._id);
+  await require('./historyService').forget('ImageGenerationJob', [job._id]);
   return counts;
 }
 

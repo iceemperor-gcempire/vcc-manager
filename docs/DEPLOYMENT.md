@@ -24,7 +24,8 @@ cp .env.example .env
 # (선택) .env 진단 — 누락 변수 / 빈 시크릿 점검. 구버전 .env 업그레이드에 유용
 npm run env:doctor
 #   누락 키 자동 추가(기존 값 보존, .env.bak 백업): node scripts/env-doctor.js --fix
-#   빈 시크릿 자동 생성:                              node scripts/env-doctor.js --fix --generate-secrets
+#   서버가 요구하는 값 만들기 (JWT_SECRET · BACKUP_ENCRYPTION_KEY 가 비어 있거나 예시 값 그대로면 새로 만든다):
+#                                                    node scripts/env-doctor.js --fix --generate-secrets
 #   프로덕션 .env.production 점검:                     node scripts/env-doctor.js --prod
 
 # 2. 컨테이너 실행
@@ -128,7 +129,7 @@ MONGODB_URI=mongodb://localhost:27017/vcc-manager
 # Google OAuth
 GOOGLE_CLIENT_ID=your_google_client_id
 GOOGLE_CLIENT_SECRET=your_google_client_secret
-GOOGLE_CALLBACK_URL=http://localhost:3136/auth/google/callback
+GOOGLE_CALLBACK_URL=http://localhost:3136/api/auth/google/callback
 
 # JWT
 JWT_SECRET=your_jwt_secret_key
@@ -167,7 +168,7 @@ REDIS_PASSWORD=secure_redis_password_here
 # Google OAuth (프로덕션)
 GOOGLE_CLIENT_ID=production_google_client_id
 GOOGLE_CLIENT_SECRET=production_google_client_secret
-GOOGLE_CALLBACK_URL=https://yourdomain.com/auth/google/callback
+GOOGLE_CALLBACK_URL=https://yourdomain.com/api/auth/google/callback
 
 # 보안 키 (32자 이상)
 JWT_SECRET=production_jwt_secret_min_32_chars
@@ -384,6 +385,12 @@ docker-compose up -d --build
 
 # 특정 서비스만 재시작
 docker-compose restart
+```
+
+**작업 히스토리 기록은 서버가 스스로 맞춘다.** 작업 히스토리 목록은 따로 둔 기록에서 읽는데, 이 기록은 처음 올린 버전의 첫 시작 때 기존 작업에서 한 번 만들어지고(기존 작업이 많으면 그만큼 첫 시작이 늦어진다), 그 뒤로는 작업을 만들고 지울 때 함께 바뀐다. 백업에는 들어가지 않으며 DB 를 복원하면 끝날 때 다시 만들어진다 (복원 로그의 `히스토리 맞추기 (전체 다시 쓰기)` 줄 — 파일만 복원할 때는 돌지 않는다). 그 단계가 실패했거나 다른 맞추기와 겹쳐 돌지 못했으면 복원은 끝나되 탭 건수가 어긋날 수 있고, 다음 서버 시작 때 다시 쓴다. 시작할 때마다 전체를 다시 훑지는 않는다(최근 7일치만 확인).
+
+- **옛 버전으로 되돌렸다가 다시 올린 경우**에는 그 사이 옛 버전에서 지운 작업의 기록이 남아 탭 건수가 실제보다 많게 보일 수 있다. 관리자 > 무결성의 **작업 히스토리 다시 맞추기**를 한 번 누른다 (몇 번 눌러도 결과는 같다).
+- **백엔드는 한 DB 에 하나만 띄운다.** 시작할 때 멈춘 작업 · 백업 · 복원 기록을 정리하므로, 같은 DB 에 두 번째 백엔드를 띄우면 첫 번째가 진행 중이던 것을 "중단됨"으로 바꾼다.
 
 ### 4. 작업판 갱신 (저장소 export → 인스턴스, #886)
 

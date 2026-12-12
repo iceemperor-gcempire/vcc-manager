@@ -1,10 +1,12 @@
 const express = require('express');
+const { internalErrorMessage } = require('../utils/internalError');
 const { requireAuth } = require('../middleware/auth');
 const Tag = require('../models/Tag');
 const GeneratedImage = require('../models/GeneratedImage');
 const UploadedImage = require('../models/UploadedImage');
 const PromptData = require('../models/PromptData');
 const { escapeRegex } = require('../utils/escapeRegex');
+const { logError } = require('../utils/logError');
 const router = express.Router();
 
 // Builtin (well-known name) 태그 조회 / 자동 생성 헬퍼 (#400 — flag-free).
@@ -26,6 +28,7 @@ const { BUILTIN_TAG_NAMES, BUILTIN_TAG_META } = require('../constants/builtinTag
 const { validateBody, tagCreateSchema, tagUpdateSchema } = require('../utils/validation');
 const { isBuiltinTagName } = require('../services/deletionGuards');
 const { removeTagFromOwnedItems } = require('../services/tagCleanup');
+const { promptDataShown } = require('../services/mediaById');
 
 // 세계관 역할 태그 (#396) — 이제는 단순히 name="세계관" 인 태그 조회/생성 (#400 일반화)
 router.get('/worldview', requireAuth, async (req, res) => {
@@ -34,8 +37,8 @@ router.get('/worldview', requireAuth, async (req, res) => {
     const tag = await ensureBuiltinTag(req.user._id, BUILTIN_TAG_NAMES.WORLDVIEW, meta.color);
     res.json({ tag });
   } catch (error) {
-    console.error('Worldview tag fetch error:', error);
-    res.status(500).json({ message: error.message });
+    logError(`Worldview tag fetch error:`, error);
+    res.status(500).json({ message: internalErrorMessage(error) });
   }
 });
 
@@ -46,8 +49,8 @@ router.get('/system-prompt', requireAuth, async (req, res) => {
     const tag = await ensureBuiltinTag(req.user._id, BUILTIN_TAG_NAMES.SYSTEM_PROMPT, meta.color);
     res.json({ tag });
   } catch (error) {
-    console.error('System prompt tag fetch error:', error);
-    res.status(500).json({ message: error.message });
+    logError(`System prompt tag fetch error:`, error);
+    res.status(500).json({ message: internalErrorMessage(error) });
   }
 });
 
@@ -59,8 +62,8 @@ router.get('/by-name/:name', requireAuth, async (req, res) => {
     const tag = await ensureBuiltinTag(req.user._id, name);
     res.json({ tag });
   } catch (error) {
-    console.error('Tag by-name fetch error:', error);
-    res.status(500).json({ message: error.message });
+    logError(`Tag by-name fetch error:`, error);
+    res.status(500).json({ message: internalErrorMessage(error) });
   }
 });
 
@@ -79,7 +82,7 @@ router.get('/', requireAuth, async (req, res) => {
     
     res.json({ tags });
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    res.status(500).json({ message: internalErrorMessage(error) });
   }
 });
 
@@ -181,7 +184,7 @@ router.delete('/:id', requireAuth, async (req, res) => {
     
     res.json({ message: 'Tag deleted and removed from all items' });
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    res.status(500).json({ message: internalErrorMessage(error) });
   }
 });
 
@@ -219,11 +222,11 @@ router.get('/search', requireAuth, async (req, res) => {
       results: {
         generatedImages,
         uploadedImages,
-        promptData
+        promptData: await promptDataShown(req.user._id, promptData)
       }
     });
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    res.status(500).json({ message: internalErrorMessage(error) });
   }
 });
 
@@ -237,7 +240,7 @@ router.get('/my', requireAuth, async (req, res) => {
     
     res.json({ tags, totalTags });
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    res.status(500).json({ message: internalErrorMessage(error) });
   }
 });
 

@@ -1,3 +1,4 @@
+const mongoose = require('mongoose');
 const Queue = require('bull');
 const Redis = require('redis');
 const path = require('path');
@@ -16,49 +17,49 @@ const ImageGenerationJob = require('../models/ImageGenerationJob');
 const GeneratedImage = require('../models/GeneratedImage');
 const GeneratedVideo = require('../models/GeneratedVideo');
 const GeneratedAudio = require('../models/GeneratedAudio');
-const UploadedImage = require('../models/UploadedImage');
-const UploadedVideo = require('../models/UploadedVideo');
-const UploadedAudio = require('../models/UploadedAudio');
-const { DEFAULT_IMAGE_SIZE, getFieldValueByRole, getImageSizeValue, getModelValue, getNegativePromptValue } = require('../utils/customFieldHelpers');
-const { FIELD_ROLES, WELL_KNOWN_FIELD_NAME_TO_ROLE } = require('../constants/fieldRoles');
-const { decryptSecret } = require('../utils/secretCrypto');
+const { DEFAULT_IMAGE_SIZE } = require('../utils/customFieldHelpers');
+const { jobValuesOf, plain, isBlank } = require('./jobFieldValues');
+const { resolveJobConnection, specServerId } = require('./jobConnection');
+const { writeRunSpec, storedInputOf, storedSpecOf } = require('./jobRun');
+const {
+  ANY_OWNER, attachmentIdsOf, loadAttachmentDoc, carriesRetiredReferenceInput, RetiredInputError, AttachmentUnreadableError, AttachmentUploadError,
+  findUnusableAttachments, findStoredAttachmentMismatch, resolveAttachmentOwners, AttachmentRefusedError,
+} = require('./attachmentOwnership');
+const { jsonErrorPlace } = require('../utils/outsideText');
+const { describeConnectionTarget, parseRedisUrl } = require('../utils/connectionTarget');
+const { errorMessage, logError, logFields, val } = require('../utils/logError');
+const { resultExtension } = require('../utils/resultFormats');
+const { usableTagIdsForUserId } = require('./tagAccess');
+const { loadWorkboardForQueue, loadWorkboardForOwner, describeBlock } = require('./workboardUse');
+const { RecheckBlockedError } = require('./recheckOnUse');
+const { incrementTagCounts } = require('../utils/tagUsage');
 
 let imageGenerationQueue;
 let redisClient;
 
-// JSON 문자열에서 안전하게 사용할 수 있도록 값을 이스케이핑하는 함수
-const escapeForJsonString = (value) => {
-  if (typeof value === 'string') {
-    // JSON 문자열에서 안전하게 사용할 수 있도록 특수문자 이스케이핑
-    return value
-      .replace(/\\/g, '\\\\')  // 역슬래시
-      .replace(/"/g, '\\"')    // 큰따옴표
-      .replace(/\n/g, '\\n')   // 줄바꿈
-      .replace(/\r/g, '\\r')   // 캐리지 리턴
-      .replace(/\t/g, '\\t');  // 탭
-  }
-  return value;
-};
+// 글을 JSON 문자열의 따옴표 안에 넣을 수 있게 바꾼다 (#1460) — `JSON.stringify` 가 만든 글에서 양쪽 따옴표를 뗀 것이다
+const escapeForJsonString = (value) => (typeof value === 'string' ? JSON.stringify(value).slice(1, -1) : value);
 
 const initializeQueues = async () => {
   try {
     // Parse Redis URL or use default
     const redisUrl = process.env.REDIS_URL || 'redis://localhost:6379';
-    console.log('Connecting to Redis:', redisUrl);
+    // 주소를 그대로 찍지 않는다 — 비밀번호가 주소 안에 있다 (#1400)
+    console.log(`Connecting to Redis: ${val(describeConnectionTarget(redisUrl))}`);
     
-    const redisUrlParsed = new URL(redisUrl);
-    
+    // 읽지 못하는 주소면 주소를 담지 않은 오류가 난다 — 아래 catch 와 서버 시작 로그가 오류를 그대로 찍는다 (#1400)
+    const parsed = parseRedisUrl(redisUrl);
     const redisConfig = {
-      host: redisUrlParsed.hostname,
-      port: parseInt(redisUrlParsed.port) || 6379,
-      password: redisUrlParsed.password || process.env.REDIS_PASSWORD || undefined
+      host: parsed.host,
+      port: parsed.port,
+      password: parsed.password || process.env.REDIS_PASSWORD || undefined
     };
 
-    console.log('Redis config for Bull queue:', { 
-      host: redisConfig.host, 
-      port: redisConfig.port, 
-      hasPassword: !!redisConfig.password 
-    });
+    console.log(`Redis config for Bull queue: ${logFields({
+      host: redisConfig.host,
+      port: redisConfig.port,
+      hasPassword: !!redisConfig.password
+    })}`);
 
     redisClient = Redis.createClient({
       url: redisUrl,
@@ -90,32 +91,32 @@ const initializeQueues = async () => {
     try {
       await require('./jobReconcileService').failInterruptedOnStartup({ inspect: inspectQueueJob, discard: discardQueueJob });
     } catch (reconcileError) {
-      console.error('시작 시 작업 정리 실패:', reconcileError.message);
+      console.error(`시작 시 작업 정리 실패: ${errorMessage(reconcileError)}`);
     }
 
     imageGenerationQueue.process('generateImage', 5, processImageGeneration);
 
     imageGenerationQueue.on('waiting', (jobId) => {
-      console.log(`Job ${jobId} is waiting`);
+      console.log(`Job ${val(jobId)} is waiting`);
     });
 
     // 상태는 여기서 쓰지 않는다 — 워커가 생성을 시작하기 전에 직접 processing 으로 바꾼다 (claimStart, #1333).
     // 이 이벤트는 워커 함수와 따로 돌아서, 여기서 쓰면 "기록은 pending 인데 생성은 시작된" 틈이 생긴다
     imageGenerationQueue.on('active', (job) => {
-      console.log(`Job ${job.id} started processing`);
+      console.log(`Job ${val(job.id)} started processing`);
     });
 
     imageGenerationQueue.on('completed', async (job, result) => {
       // 취소된 잡은 체크포인트가 빈 결과를 반환 — 상태를 덮어쓰지 않음 (#521)
       if (result?.cancelled) {
-        console.log(`🚫 Job ${job.id} finished as cancelled — keeping cancelled status`);
+        console.log(`🚫 Job ${val(job.id)} finished as cancelled — keeping cancelled status`);
         return;
       }
-      console.log(`Job ${job.id} completed successfully`);
-      console.log(`ComfyUI result:`, JSON.stringify(result, null, 2));
-      console.log(`Result images count: ${result?.images?.length || 0}`);
-      console.log(`Result videos count: ${result?.videos?.length || 0}`);
-      console.log(`Result audios count: ${result?.audios?.length || 0}`);
+      console.log(`Job ${val(job.id)} completed successfully`);
+      console.log(`ComfyUI result keys: ${val(Object.keys(result || {}).join(', '))}`);
+      console.log(`Result images count: ${val(result?.images?.length || 0)}`);
+      console.log(`Result videos count: ${val(result?.videos?.length || 0)}`);
+      console.log(`Result audios count: ${val(result?.audios?.length || 0)}`);
       await updateJobStatus(job.data.jobId, 'completed', {
         startedAt: bullStartedAt(job),
         resultImages: result.images,
@@ -130,17 +131,18 @@ const initializeQueues = async () => {
         onRefused: async (currentStatus) => {
           if (currentStatus !== 'cancelled' && currentStatus !== null) return;
           const { discardJobResults } = require('./jobDeletionService');
+          // 결과물의 주인은 워커가 결과와 함께 돌려준 값이다 — 대기열 항목의 데이터에는 작업의 식별자만 있고, 지워진 작업은 문서도 없다 (#1422)
           await discardJobResults(
             job.data.jobId,
             { images: result.images, videos: result.videos, audios: result.audios },
-            { userId: job.data.inputData?.userId }
+            { userId: result.userId }
           );
         },
       });
     });
 
     imageGenerationQueue.on('failed', async (job, err) => {
-      console.error(`Job ${job.id} failed:`, err);
+      logError(`Job ${val(job.id)} failed:`, err);
       await updateJobStatus(job.data.jobId, 'failed', { 
         startedAt: bullStartedAt(job),
         error: { 
@@ -156,7 +158,7 @@ const initializeQueues = async () => {
 
     console.log('Job queue initialized successfully');
   } catch (error) {
-    console.error('Failed to initialize queues:', error);
+    logError(`Failed to initialize queues:`, error);
     throw error;
   }
 };
@@ -183,21 +185,24 @@ const resolveServiceKey = (workboardData) => {
   return { key: `${serverType}:${outputFormat}`, serverType, outputFormat };
 };
 
-async function handleGeminiImage({ workboardData, inputData, job, signal }) {
+async function handleGeminiImage({ workboardData, inputData, job, signal, attachmentOwners }) {
   const geminiImages = await loadImageInputs(
     workboardData.additionalInputFields || [],
-    inputData
+    inputData,
+    attachmentOwners
   );
   job.progress(20);
 
+  // 모델 서버에 넘기는 인자는 판의 칸 값이다 (#1435) — 판에 없는 이름으로 적힌 값은 읽지 않는다
+  const values = jobValuesOf(workboardData, inputData);
   const result = await geminiService.generateImage(
     workboardData.serverUrl,
     workboardData.apiKey,   // 키는 서버 설정에 at-rest 암호화 저장 (#594). env 폴백 제거 (#813)
     buildGeminiPrompt(inputData, workboardData),
     {
-      model: getModelValue(workboardData, inputData),
-      aspectRatio: deriveAspectRatio(extractOptionValue(getImageSizeValue(workboardData, inputData))),   // 빠지면 판 기본값 (#1221)
-      resolution: extractOptionValue(inputData.additionalParams?.resolution),
+      model: values.model,
+      aspectRatio: deriveAspectRatio(plain(values.imageSize)),   // 빠지면 판 기본값 (#1221)
+      resolution: plain(values.of('resolution')),
       images: geminiImages,
       timeout: workboardData.timeout,
       signal,
@@ -230,14 +235,16 @@ async function handleGeminiImage({ workboardData, inputData, job, signal }) {
 
 // d-ice-all 게이트웨이 (Codex ImageGen 경유, 구독 과금) — usage/비용 추정 없음 (#747)
 async function handleDIceAllImage({ workboardData, inputData, job, signal }) {
+  // 모델 서버에 넘기는 인자는 판의 칸 값이다 (#1435) — 장 수(`n`)도 판에 그 칸이 있을 때만 읽는다
+  const values = jobValuesOf(workboardData, inputData);
   const result = await dIceAllService.generateImage(
     workboardData.serverUrl,
     workboardData.apiKey,
     buildGeminiPrompt(inputData, workboardData),
     {
-      model: getModelValue(workboardData, inputData),
-      size: extractOptionValue(getImageSizeValue(workboardData, inputData)),   // 빠지면 판 기본값 (#1221)
-      n: extractOptionValue(inputData.additionalParams?.n || inputData.n) || 1,
+      model: values.model,
+      size: plain(values.imageSize),   // 빠지면 판 기본값 (#1221)
+      n: plain(values.of('n')) || 1,
       timeout: workboardData.timeout,
       signal,
     }
@@ -256,35 +263,34 @@ async function handleOpenAIImage({ workboardData, inputData, job, signal }) {
   // 호출부가 빠뜨린 칸은 판의 기본값으로 채운다 (#1142). 웹 화면은 모든 칸을 보내지만 API·MCP 는 빠뜨릴 수 있고,
   // 그러면 GIF 판이 png 로, 프레임 크기 대신 1024x1024 로 요청됐다. ComfyUI 경로도 빠진 칸에 판 기본값을 쓴다
   // 빈 문자열은 "일부러 비움" 으로 보고 채우지 않는다 — SVG 작성 모델을 꺼진 계정에서 비워 보내는 경로가 있다
-  const fieldDefault = (name) => (workboardData.additionalInputFields || []).find((f) => f.name === name)?.defaultValue;
-  const paramOrDefault = (name, value) => (value === undefined || value === null ? fieldDefault(name) : value);
+  //
+  // 모델 서버에 넘기는 인자는 판의 칸 값이다 (#1435) — 칸마다 값 하나를 읽는 곳에서 읽는다. 판에 그 이름의 칸이 없으면
+  // 인자를 넘기지 않는다 (그 이름으로 적어 보낸 값은 읽지 않는다 — 장 수 `n` 도 같다)
+  const values = jobValuesOf(workboardData, inputData);
+  // null 로 보낸 칸은 판의 기본값으로 읽는다. `blankToo` — 빈 글로 부를 수 없는 인자(품질 · 출력 형식)는 빈 글도 기본값이다
+  const param = (name, { blankToo = false } = {}) => {
+    const value = values.of(name);
+    return (value === null || (blankToo && isBlank(value))) ? values.field(name)?.defaultValue : value;
+  };
 
   const result = await gptImageService.generateImage(
     workboardData.serverUrl,
     workboardData.apiKey,   // 위와 동일 (#813)
     buildGeminiPrompt(inputData, workboardData),
     {
-      model: getModelValue(workboardData, inputData),
-      size: extractOptionValue(paramOrDefault('image_size', getFieldValueByRole(workboardData, inputData, FIELD_ROLES.IMAGE_SIZE))),
-      quality: extractOptionValue(paramOrDefault('quality',
-        inputData.additionalParams?.quality || inputData.quality
-      )),
-      n: extractOptionValue(
-        inputData.additionalParams?.n || inputData.n
-      ) || 1,
-      // 필드명은 snake_case(output_format)가 작업판 관례이고 camelCase 는 구 호출부 — 둘 다 받는다 (#943)
-      outputFormat: extractOptionValue(paramOrDefault('output_format',
-        inputData.additionalParams?.output_format
-        || inputData.additionalParams?.outputFormat
-        || inputData.outputFormat
-      )) || 'png',
-      background: extractOptionValue(paramOrDefault('background', inputData.additionalParams?.background)),
-      outputCompression: extractOptionValue(paramOrDefault('output_compression', inputData.additionalParams?.output_compression)),
+      model: values.model,
+      size: plain(values.imageSize),
+      quality: plain(param('quality', { blankToo: true })),
+      n: plain(values.of('n')) || 1,
+      // 칸 이름은 snake_case(output_format)가 작업판 관례이고 camelCase 는 구 호출부 — 칸 값을 읽는 곳이 둘 다 받는다 (#943)
+      outputFormat: plain(param('output_format', { blankToo: true })) || 'png',
+      background: plain(param('background')),
+      outputCompression: plain(param('output_compression')),
       // GPT Image 2.6 (#1132) — 2.6 판에만 있는 필드라 다른 판에서는 비어 있다
-      complexity: extractOptionValue(paramOrDefault('complexity', inputData.additionalParams?.complexity)),
-      frameCount: extractOptionValue(paramOrDefault('frame_count', inputData.additionalParams?.frame_count)),
-      frameDurationMs: extractOptionValue(paramOrDefault('frame_duration_ms', inputData.additionalParams?.frame_duration_ms)),
-      svgModel: extractOptionValue(paramOrDefault('svg_model', inputData.additionalParams?.svg_model)),
+      complexity: plain(param('complexity')),
+      frameCount: plain(param('frame_count')),
+      frameDurationMs: plain(param('frame_duration_ms')),
+      svgModel: plain(param('svg_model')),
       timeout: workboardData.timeout,
       signal,
     }
@@ -319,7 +325,7 @@ async function handleOpenAIImage({ workboardData, inputData, job, signal }) {
   };
 }
 
-async function handleComfyUIWorkflow({ workboardData, inputData, job, jobId, signal }) {
+async function handleComfyUIWorkflow({ workboardData, inputData, job, jobId, signal, attachmentOwners }) {
   // 미첨부 시 입력 슬롯이 통째로 제거되는 필드 (#771 `_vcc.omitInputsUnless`).
   // 이 필드들은 흰 PNG 를 올려도 모델에 도달하지 않으므로 업로드 자체를 건너뛴다 (#786).
   const omitConditionedFields = new Set(getOmitConditionedFieldNames(workboardData.workflowData));
@@ -328,19 +334,22 @@ async function handleComfyUIWorkflow({ workboardData, inputData, job, jobId, sig
     workboardData.serverUrl,
     workboardData.additionalInputFields || [],
     inputData,
+    attachmentOwners,
     omitConditionedFields
   );
   // 비디오 필드도 같은 필드명→ComfyUI 파일명 맵에 합류 (#753)
   const uploadedVideoMap = await uploadVideoFieldsToComfyUI(
     workboardData.serverUrl,
     workboardData.additionalInputFields || [],
-    inputData
+    inputData,
+    attachmentOwners
   );
   // 오디오 필드도 동일 (#772)
   const uploadedAudioMap = await uploadAudioFieldsToComfyUI(
     workboardData.serverUrl,
     workboardData.additionalInputFields || [],
-    inputData
+    inputData,
+    attachmentOwners
   );
   Object.assign(uploadedImageMap, uploadedVideoMap, uploadedAudioMap);
   job.progress(15);
@@ -355,13 +364,17 @@ async function handleComfyUIWorkflow({ workboardData, inputData, job, jobId, sig
       uploadedImageMap
     ));
   } catch (injectError) {
-    const resolvedString = injectError.resolvedWorkflowString || workboardData.workflowData;
-    try {
-      await ImageGenerationJob.findByIdAndUpdate(jobId, {
-        resolvedWorkflowData: resolvedString,
-      });
-    } catch (saveError) {
-      console.error(`⚠️ Failed to save workflow data for job ${jobId}:`, saveError.message);
+    // 입력을 채워 만든 글이 있으면(JSON 으로 읽히지 않아 실패했다) 그것을 남긴다 — 어디서 읽히지 않았는지 작업 상세에서 본다.
+    // 만든 글이 없으면 아무것도 적지 않는다 — 만든 것이 없는 작업에 판의 본문을 "요청한 워크플로"로 남기지 않는다 (#1437).
+    // 이 칸은 작업 주인의 응답에 실리고, 만든 글에는 판의 워크플로가 들어 있다 (채울 자리가 없는 본문이면 본문과 같다)
+    if (typeof injectError.resolvedWorkflowString === 'string') {
+      try {
+        await ImageGenerationJob.findByIdAndUpdate(jobId, {
+          resolvedWorkflowData: injectError.resolvedWorkflowString,
+        });
+      } catch (saveError) {
+        console.error(`⚠️ Failed to save workflow data for job ${val(jobId)}: ${errorMessage(saveError)}`);
+      }
     }
     throw injectError;
   }
@@ -372,12 +385,12 @@ async function handleComfyUIWorkflow({ workboardData, inputData, job, jobId, sig
       resolvedWorkflowData: JSON.stringify(workflowJson),
     });
   } catch (saveError) {
-    console.error(`⚠️ Failed to save resolved workflow data for job ${jobId}:`, saveError.message);
+    console.error(`⚠️ Failed to save resolved workflow data for job ${val(jobId)}: ${errorMessage(saveError)}`);
   }
 
-  console.log(`🚀 Submitting workflow to ComfyUI for job ${jobId} with seed: ${actualSeed}`);
-  console.log(`🔗 ComfyUI Server URL: ${workboardData.serverUrl}`);
-  console.log(`📝 Workflow JSON preview:`, JSON.stringify(workflowJson).substring(0, 200) + '...');
+  console.log(`🚀 Submitting workflow to ComfyUI for job ${val(jobId)} with seed: ${val(actualSeed)}`);
+  console.log(`🔗 ComfyUI Server: ${val(describeConnectionTarget(workboardData.serverUrl))}`);
+  console.log(`📝 Workflow nodes: ${val(Object.keys(workflowJson || {}).length)}`);
 
   const result = await comfyUIService.submitWorkflow(
     workboardData.serverUrl,
@@ -388,14 +401,14 @@ async function handleComfyUIWorkflow({ workboardData, inputData, job, jobId, sig
   );
   job.progress(90);
 
-  console.log(`✅ ComfyUI workflow completed for job ${jobId}`);
-  console.log(`📊 ComfyUI result:`, {
+  console.log(`✅ ComfyUI workflow completed for job ${val(jobId)}`);
+  console.log(`📊 ComfyUI result: ${logFields({
     hasImages: !!result.images,
     imageCount: result.images?.length || 0,
     hasVideos: !!result.videos,
     videoCount: result.videos?.length || 0,
-    resultKeys: Object.keys(result),
-  });
+    resultKeys: Object.keys(result).join(','),
+  })}`);
 
   return { ...result, seed: actualSeed };
 }
@@ -410,7 +423,7 @@ const abortActiveJob = (jobId) => {
   const aborter = activeJobAborters.get(String(jobId));
   if (aborter) {
     aborter.abort();
-    console.log(`🚫 Job ${jobId} — in-flight HTTP request aborted`);
+    console.log(`🚫 Job ${val(jobId)} — in-flight HTTP request aborted`);
     return true;
   }
   return false;
@@ -418,12 +431,13 @@ const abortActiveJob = (jobId) => {
 
 /**
  * 워커가 생성을 시작해도 되는지 작업 기록에서 승인받는다 (#1333).
- * @returns {Promise<{ ok: true } | { ok: false, reason: string }>}
+ * 승인되면 그 갱신이 돌려준 작업 문서를 함께 준다 — 워커는 실행할 것을 그 문서에서 읽는다 (#1422)
+ * @returns {Promise<{ ok: true, job: object } | { ok: false, reason: string }>}
  *   조회가 실패하면 던진다 (작업은 실패로 끝난다)
  */
 const claimStart = async (jobId) => {
   const started = await ImageGenerationJob.transitionStatus(jobId, 'processing');
-  if (started) return { ok: true };
+  if (started) return { ok: true, job: started };
   const current = await ImageGenerationJob.findById(jobId).select('status').lean();
   if (!current) return { ok: false, reason: '기록 없음(지워짐)' };
   // 이미 processing — 하다 만 작업을 대기열이 다시 넘긴 것이다 (백엔드가 죽었거나 잠금이 풀렸다).
@@ -440,18 +454,19 @@ const claimStart = async (jobId) => {
 // 취소 · 삭제 여부 확인 — worker 체크포인트용 (#521, #1325). 지워진 작업도 멈춘다
 const isJobCancelled = async (jobId) => {
   const reason = await jobStopReason(jobId);
-  if (reason === 'deleted') console.log(`🗑️  Job ${jobId} 는 지워진 작업 — 생성 · 저장을 하지 않는다`);
+  if (reason === 'deleted') console.log(`🗑️  Job ${val(jobId)} 는 지워진 작업 — 생성 · 저장을 하지 않는다`);
   return !!reason;
 };
 
 const processImageGeneration = async (job) => {
-  const { jobId, workboardData, inputData } = job.data;
+  // 대기열에서 읽는 것은 작업의 식별자 하나다 (#1422) — 실행할 것(입력 · 판의 사본 · 허용 소유자)은 아래에서 작업 문서에서 읽는다
+  const { jobId } = job.data;
 
   // 같은 작업을 이 프로세스가 지금 돌리고 있는데 대기열이 한 번 더 넘겼다 (잠금만 풀린 경우).
   // 살아 있는 실행이 끝까지 하게 두고, 이 호출은 아무것도 건드리지 않고 끝낸다 — 작업을 실패로 바꾸지도,
   // 살아 있는 실행의 중단 핸들을 덮어쓰지도 않는다 (#1338)
   if (activeJobAborters.has(String(jobId))) {
-    console.warn(`⚠️ Job ${jobId} — 이미 이 프로세스가 실행 중인데 대기열이 다시 넘겼다. 이 호출은 건너뛴다`);
+    console.warn(`⚠️ Job ${val(jobId)} — 이미 이 프로세스가 실행 중인데 대기열이 다시 넘겼다. 이 호출은 건너뛴다`);
     return { cancelled: true };
   }
 
@@ -468,9 +483,34 @@ const processImageGeneration = async (job) => {
     // 멈출 때는 throw 하지 않는다 — 취소 · 삭제는 실패가 아닌 정상 종료다 (#521)
     const start = await claimStart(jobId);
     if (!start.ok) {
-      console.log(`🚫 Job ${jobId} — 시작하지 않는다 (${start.reason})`);
+      console.log(`🚫 Job ${val(jobId)} — 시작하지 않는다 (${val(start.reason)})`);
       return { cancelled: true };
     }
+
+    // 실행할 입력은 방금 시작을 승인받은 그 작업 문서의 것이다 (#1422) — 재시도 · 계속하기 · 작업 상세가 읽는 값과 같은 문서다
+    const inputData = storedInputOf(start.job);
+
+    // 없어진 입력 (#1422, v5) 에 값이 실린 작업은 돌리지 않는다 — 그 칸을 없애기 전에 대기열에 들어간 작업이다.
+    // 예전에는 그 이미지를 모델에 보냈으므로, 읽지 않고 돌리면 이미지가 빠진 결과가 나온다 (유료 API 면 과금도 된다).
+    // 실패로 끝내고, 사유에 대신 쓸 자리를 남긴다. 실행 명세를 읽기 전에 본다 — 그런 작업에는 명세도 없고, 다시 시도해도 이 안내에서 멈춘다
+    if (carriesRetiredReferenceInput(inputData)) throw new RetiredInputError();
+
+    // 넣을 때 적어 둔 판의 사본과 허용 소유자 (#1422). 명세가 없거나 객체를 적은 글로 읽히지 않는 문서는 돌리지 않고, 다시 시도하라는
+    // 안내를 사유로 실패로 끝낸다 — 이 구조를 넣기 전에 대기열에 들어간 작업의 문서가 그렇다 (대기열 항목에 실려 있는 값으로 돌리지 않는다)
+    const { workboardData: queued, attachmentOwnerIds } = storedSpecOf(start.job);
+
+    // 꺼낸 작업의 다시 확인 (#1452) — 넣은 뒤에 사정이 바뀌었을 수 있다 (주인이 접근 그룹에서 빠졌다 · 판이나 서버가 꺼졌다 ·
+    // 판이 다른 서버로 옮겨졌다 · 계정의 승인이 풀렸다). 작업 주인이 **지금** 이 판을 실행할 수 있는지를 판정 파일에 묻는다:
+    // 주인은 판정 파일이 지금 읽고, 판의 지금 서버가 이 작업이 나갈 서버(명세에 적힌 식별자)여야 한다. 처리기까지 가는 작업은
+    // 어느 길로 들어왔든 (생성 · 재시도 · 실행의 단계 · 채팅 도구 · 재시작 뒤 남아 있던 대기 작업) 이 줄을 지난다.
+    // 판정에는 판의 식별자와 판정에 쓰는 칸, 서버의 식별자와 활성 칸만 읽는다 — 실행은 넣을 때 적어 둔 사본으로 한다.
+    // 막히면 서버의 주소 · 키를 읽기 전에 멈추고, 고정된 안내를 사유로 작업을 실패로 끝낸다.
+    const { block } = await loadWorkboardForOwner(start.job.userId, start.job.workboardId, 'run', { fields: '_id', serverFields: '_id', onServer: specServerId(queued) });
+    console.log(`[recheck] job ${val(jobId)} 꺼낸 뒤의 판정: ${val(block || 'ok')}`);
+    if (block) throw new RecheckBlockedError(block);
+
+    // 서버 종류 · 주소 · 키는 적어 두지 않는다 — 지금 서버 문서에서 함께 읽어 이 실행 동안만 들고 있는다 (#1411)
+    const workboardData = { ...queued, ...(await resolveJobConnection(queued)) };
 
     const { key, serverType, outputFormat } = resolveServiceKey(workboardData);
     const handler = SERVICE_MAP[key];
@@ -479,13 +519,17 @@ const processImageGeneration = async (job) => {
         `지원하지 않는 서비스 조합입니다: serverType=${serverType ?? '(unknown)'}, outputFormat=${outputFormat}`
       );
     }
-    console.log(`[dispatch] job ${jobId} → ${key}`);
+    console.log(`[dispatch] job ${val(jobId)} → ${val(key)}`);
 
-    const generationResult = await handler({ workboardData, inputData, job, jobId, signal: aborter.signal });
+    // 첨부를 읽을 수 있는 소유자 — 대기열에 넣을 때 정해 작업 문서에 적어 둔 범위다 (#1422). 처리기는 파일을 읽기 직전에 이 범위로 다시 확인한다.
+    // 명세의 그 값을 대기열 입구와 같은 함수로 읽는다: 가리지 않는 범위('any')는 그대로, 목록은 식별자 꼴인 것만, 하나도 없으면 작업 주인 한 사람
+    const attachmentOwners = resolveAttachmentOwners(attachmentOwnerIds, inputData.userId);
+
+    const generationResult = await handler({ workboardData, inputData, job, jobId, signal: aborter.signal, attachmentOwners });
 
     // 취소 체크포인트 2 — 결과 저장 전. 생성은 이미 끝났지만 취소된 잡의 결과는 버린다 (#521)
     if (await isJobCancelled(jobId)) {
-      console.log(`🚫 Job ${jobId} cancelled during generation — discarding results`);
+      console.log(`🚫 Job ${val(jobId)} cancelled during generation — discarding results`);
       return { cancelled: true };
     }
 
@@ -499,7 +543,7 @@ const processImageGeneration = async (job) => {
 
     if (!hasImages && !hasVideos && !hasAudios) {
       console.error('❌ No media returned from generation backend!');
-      console.error('🔍 Full generation result for debugging:', JSON.stringify(generationResult, null, 2));
+      console.error(`🔍 Generation result keys: ${val(Object.keys(generationResult || {}).join(', '))}`);
       throw new Error('No media returned from generation backend');
     }
     
@@ -508,23 +552,26 @@ const processImageGeneration = async (job) => {
     let savedAudios = [];
     
     if (hasImages) {
-      console.log(`💾 Starting to save ${generationResult.images.length} images...`);
+      console.log(`💾 Starting to save ${val(generationResult.images.length)} images...`);
       savedImages = await saveGeneratedMedia(jobId, generationResult.images, enhancedInputData, 'image', workboardData);
-      console.log(`✅ Saved ${savedImages.length} images successfully`);
+      console.log(`✅ Saved ${val(savedImages.length)} images successfully`);
     }
 
     if (hasVideos) {
-      console.log(`🎬 Starting to save ${generationResult.videos.length} videos...`);
+      console.log(`🎬 Starting to save ${val(generationResult.videos.length)} videos...`);
       savedVideos = await saveGeneratedMedia(jobId, generationResult.videos, enhancedInputData, 'video', workboardData);
-      console.log(`✅ Saved ${savedVideos.length} videos successfully`);
+      console.log(`✅ Saved ${val(savedVideos.length)} videos successfully`);
     }
 
     if (hasAudios) {
-      console.log(`🔊 Starting to save ${generationResult.audios.length} audios...`);
+      console.log(`🔊 Starting to save ${val(generationResult.audios.length)} audios...`);
       savedAudios = await saveGeneratedMedia(jobId, generationResult.audios, enhancedInputData, 'audio', workboardData);
-      console.log(`✅ Saved ${savedAudios.length} audios successfully`);
+      console.log(`✅ Saved ${val(savedAudios.length)} audios successfully`);
     }
     
+    // 결과물을 하나도 저장하지 못했으면 끝난 것으로 적지 않는다 (#1460) — 결과물 없는 "완료"가 되지 않게
+    if (savedImages.length + savedVideos.length + savedAudios.length === 0) throw new ResultNotSavedError();
+
     job.progress(100);
 
     // handler 가 추가 제공한 정보 (usage / costEstimate 등) 보존 (#364)
@@ -532,31 +579,26 @@ const processImageGeneration = async (job) => {
       images: savedImages,
       videos: savedVideos,
       audios: savedAudios,   // #805
+      // 결과물의 주인 — 완료 기록이 거절되면(그 사이 취소 · 삭제) 완료 처리가 이 값으로 방금 저장한 결과를 거둔다 (#1337 · #1422)
+      userId: inputData.userId,
       usage: generationResult.usage,
       costEstimate: generationResult.costEstimate,
     };
   } catch (error) {
     // 취소로 인한 HTTP 중단 — 실패가 아니라 취소 종결 (Bull 재시도 방지) (#539)
     if (aborter.signal.aborted || error.code === 'ERR_CANCELED' || error.name === 'CanceledError') {
-      console.log(`🚫 Job ${jobId} — generation aborted by cancel`);
+      console.log(`🚫 Job ${val(jobId)} — generation aborted by cancel`);
       // 취소와 같은 때 난 다른 오류는 취소에 가려진다 — 진단용으로만 남긴다 (#1327)
       if (error.code !== 'ERR_CANCELED' && error.name !== 'CanceledError') {
-        console.warn(`⚠️ Job ${jobId} — 취소 시점에 다른 오류가 있었다: ${error.message}`);
+        console.warn(`⚠️ Job ${val(jobId)} — 취소 시점에 다른 오류가 있었다: ${errorMessage(error)}`);
       }
       return { cancelled: true };
     }
-    console.error(`Error processing job ${jobId}:`, error);
+    logError(`Error processing job ${val(jobId)}:`, error);
     throw error;
   } finally {
     activeJobAborters.delete(String(jobId));
   }
-};
-
-const extractOptionValue = (value) => {
-  if (value && typeof value === 'object' && value.value !== undefined) {
-    return value.value;
-  }
-  return value;
 };
 
 const deriveAspectRatio = (imageSize) => {
@@ -577,8 +619,9 @@ const deriveAspectRatio = (imageSize) => {
 };
 
 const buildGeminiPrompt = (inputData, workboard) => {
-  const prompt = getFieldValueByRole(workboard, inputData, FIELD_ROLES.PROMPT);
-  const negativePrompt = getNegativePromptValue(workboard, inputData);   // 안 보냈으면 판 기본값 (#1262)
+  const values = jobValuesOf(workboard, inputData);
+  const prompt = values.prompt;
+  const negativePrompt = values.negativePrompt;   // 안 보냈으면 판 기본값 (#1262)
   const segments = [prompt];
 
   if (negativePrompt) {
@@ -588,76 +631,40 @@ const buildGeminiPrompt = (inputData, workboard) => {
   return segments.filter(Boolean).join('\n\n');
 };
 
-const findImageDocumentById = async (imageId) => {
-  let imageDoc = await GeneratedImage.findById(imageId);
-  if (!imageDoc) {
-    imageDoc = await UploadedImage.findById(imageId);
+// 입력에 적힌 첨부 하나를 읽는다 — 워커가 첨부 파일을 읽는 곳은 이 함수 하나다 (#1427).
+// 읽어 내지 못하면 던진다: 첨부를 빼고 진행하지 않는다 (작업이 그 사유로 실패한다).
+// 문서는 attachmentOwnership 의 loadAttachmentDoc 으로만 찾는다 (#1422) — 허용된 소유자의 미디어일 때만 문서가 나온다.
+// 값에서 id 를 꺼내는 것도 그쪽 함수로만 한다 — 여기서 따로 꺼내면 확인한 것과 읽는 것이 어긋난다.
+// 읽지 못한 까닭은 로그에만 남긴다. 작업의 사유에는 어느 칸인지만 적힌다 (AttachmentUnreadableError)
+const readAttachment = async (type, id, owners, field) => {
+  let doc = null;
+  let buffer = null;
+  let reason = null;
+  try {
+    doc = await loadAttachmentDoc(type, id, owners);
+    if (!doc) reason = '쓸 수 있는 문서가 없다';
+    else buffer = await fs.promises.readFile(doc.path);
+  } catch (error) {
+    // 문서를 찾다가 실패했다 · 파일이 없다 · 경로가 없다 · 읽다가 실패했다 — 오류의 글은 로그에만 남는다
+    reason = `${doc ? '파일을 읽지 못했다' : '문서를 찾지 못했다'} (${errorMessage(error)})`;
   }
-  return imageDoc;
+  if (reason) {
+    console.warn(`⚠️ 입력에 적힌 첨부를 읽지 못했다 — ${logFields({ field: field.name, type, reason })}`);
+    throw new AttachmentUnreadableError(field.label || field.name);
+  }
+  return { doc, buffer };
 };
 
-// 비디오 참조 조회 (#753) — 업로드본 우선, 생성물(GeneratedVideo)도 참조로 재활용 가능
-const findVideoDocumentById = async (videoId) => {
-  let videoDoc = await UploadedVideo.findById(videoId);
-  if (!videoDoc) {
-    videoDoc = await GeneratedVideo.findById(videoId);
-  }
-  return videoDoc;
-};
-
-// 오디오 참조 조회 (#841) — 비디오와 같은 순서. 만든 곡(GeneratedAudio)을 R2V 참조 오디오로 재활용
-const findAudioDocumentById = async (audioId) => {
-  let audioDoc = await UploadedAudio.findById(audioId);
-  if (!audioDoc) {
-    audioDoc = await GeneratedAudio.findById(audioId);
-  }
-  return audioDoc;
-};
-
-const loadImageInput = async (imageId) => {
-  if (!imageId) return null;
-
-  const imageDoc = await findImageDocumentById(imageId);
-  if (!imageDoc?.path || !fs.existsSync(imageDoc.path)) {
-    return null;
-  }
-
-  const buffer = await fs.promises.readFile(imageDoc.path);
-  return {
-    buffer,
-    mimeType: imageDoc.mimeType,
-    filename: imageDoc.filename || path.basename(imageDoc.path)
-  };
-};
-
-const loadImageInputs = async (additionalInputFields, inputData) => {
+// 모델에 보낼 이미지는 작업판의 이미지 칸에서만 읽는다. 칸에 적힌 이미지는 모두 읽는다 — 하나라도 읽지 못하면 던진다
+const loadImageInputs = async (additionalInputFields, inputData, owners) => {
   const loadedImages = [];
-
-  // role 기반 lookup 은 workboard 전체가 필요한데 여기선 fields 만 받음 — 호환성 위해 직접 access.
-  // 모든 호출처가 inputData.referenceImages 를 사용 중이므로 fallback 만 유지.
-  if (Array.isArray(inputData.referenceImages)) {
-    for (const referenceImage of inputData.referenceImages) {
-      const loaded = await loadImageInput(referenceImage?.imageId);
-      if (loaded) {
-        loadedImages.push(loaded);
-      }
-    }
-  }
-
   const imageFields = (additionalInputFields || []).filter((field) => field.type === 'image');
   for (const field of imageFields) {
-    let fieldValue = inputData.additionalParams?.[field.name] || inputData[field.name];
-    if (!fieldValue) continue;
-
-    const values = Array.isArray(fieldValue) ? fieldValue : [fieldValue];
-    for (const entry of values) {
-      const loaded = await loadImageInput(entry?.imageId || entry);
-      if (loaded) {
-        loadedImages.push(loaded);
-      }
+    for (const imageId of attachmentIdsOf(inputData, field)) {
+      const { doc, buffer } = await readAttachment('image', imageId, owners, field);
+      loadedImages.push({ buffer, mimeType: doc.mimeType, filename: doc.filename || path.basename(doc.path) });
     }
   }
-
   return loadedImages;
 };
 
@@ -691,8 +698,26 @@ const uploadBlankWhitePngToComfyUI = async (serverUrl, cache) => {
   return uploadResult.name;
 };
 
+// 입력에 적힌 첨부 하나를 읽어 ComfyUI 에 올리고, 올라간 파일 이름을 돌려준다 (#1427) — 이미지 · 영상 · 오디오가 같은 길이다.
+// 읽지 못하면 readAttachment 가 던지고, 올리지 못하면 여기서 던진다. 올리다 난 오류의 문구는 로그에만 남긴다
+const UPLOAD_MIME_FALLBACK = { video: 'video/mp4', audio: 'audio/mpeg' };
+const uploadAttachmentToComfyUI = async (serverUrl, type, id, owners, field) => {
+  const { doc, buffer } = await readAttachment(type, id, owners, field);
+  const filename = `vcc_${field.name}_${Date.now()}_${path.basename(doc.path)}`;
+  try {
+    const uploaded = type === 'image'
+      ? await comfyUIService.uploadImage(serverUrl, buffer, filename)
+      : await comfyUIService.uploadImage(serverUrl, buffer, filename, doc.mimeType || UPLOAD_MIME_FALLBACK[type]);
+    console.log(`✅ Uploaded ${val(type)} for field "${val(field.name)}": ${val(uploaded.name)}`);
+    return uploaded.name;
+  } catch (error) {
+    console.error(`❌ 첨부를 모델 서버에 올리지 못했다 — ${logFields({ field: field.name, type })} ${errorMessage(error)}`);
+    throw new AttachmentUploadError(field.label || field.name);
+  }
+};
+
 // 이미지 타입 필드들을 ComfyUI에 업로드하고 파일명 맵 반환
-const uploadImageFieldsToComfyUI = async (serverUrl, additionalInputFields, inputData, omitConditionedFields = new Set()) => {
+const uploadImageFieldsToComfyUI = async (serverUrl, additionalInputFields, inputData, owners, omitConditionedFields = new Set()) => {
   const uploadedImageMap = {};
   const blankCache = {};
 
@@ -705,14 +730,8 @@ const uploadImageFieldsToComfyUI = async (serverUrl, additionalInputFields, inpu
 
   for (const field of imageFields) {
     const fieldName = field.name;
-    let fieldValue = inputData.additionalParams?.[fieldName] || inputData[fieldName];
-
-    // 배열인 경우 첫 번째 이미지만 사용 (단일 이미지 필드)
-    if (Array.isArray(fieldValue)) {
-      fieldValue = fieldValue.length > 0 ? fieldValue[0] : null;
-    }
-
-    const imageId = fieldValue ? (fieldValue.imageId || fieldValue) : null;
+    // 여러 개가 와도 첫 번째 이미지만 사용 (단일 이미지 필드)
+    const [imageId] = attachmentIdsOf(inputData, field);
 
     // 미첨부 / imageId 부재 시 흰색 1024x1024 PNG 자동 주입 (#230)
     if (!imageId) {
@@ -722,50 +741,21 @@ const uploadImageFieldsToComfyUI = async (serverUrl, additionalInputFields, inpu
       // 맵에 넣지 않으면 치환 단계가 '' 로 채우고, 고아가 된 그 LoadImage 는 applyOmitDirectives 가
       // 요청에서 지운다 (#1102 — 남겨 두면 ComfyUI 캐시 검사가 input 폴더를 열려다 경고를 낸다).
       if (omitConditionedFields.has(fieldName)) {
-        console.log(`⏭️ 조건부 생략 필드 "${fieldName}" 미첨부 — 흰 PNG 업로드 생략 (#786)`);
+        console.log(`⏭️ 조건부 생략 필드 "${val(fieldName)}" 미첨부 — 흰 PNG 업로드 생략 (#786)`);
         continue;
       }
       try {
         const blankName = await uploadBlankWhitePngToComfyUI(serverUrl, blankCache);
         uploadedImageMap[fieldName] = blankName;
-        console.log(`🔳 Image field "${fieldName}" empty, injected blank white PNG: ${blankName}`);
+        console.log(`🔳 Image field "${val(fieldName)}" empty, injected blank white PNG: ${val(blankName)}`);
       } catch (error) {
-        console.error(`❌ Failed to inject blank PNG for field "${fieldName}":`, error.message);
+        console.error(`❌ Failed to inject blank PNG for field "${val(fieldName)}": ${errorMessage(error)}`);
       }
       continue;
     }
 
-    try {
-      console.log(`🔍 Looking up image for field "${fieldName}": ${imageId}`);
-
-      // 이미지 정보 조회 (GeneratedImage 또는 UploadedImage)
-      const imageDoc = await findImageDocumentById(imageId);
-
-      if (!imageDoc) {
-        console.warn(`⚠️ Image not found for field "${fieldName}": ${imageId}`);
-        continue;
-      }
-
-      // 이미지 파일 읽기
-      const imagePath = imageDoc.path;
-      if (!fs.existsSync(imagePath)) {
-        console.warn(`⚠️ Image file not found: ${imagePath}`);
-        continue;
-      }
-
-      const imageBuffer = await fs.promises.readFile(imagePath);
-      const filename = `vcc_${fieldName}_${Date.now()}_${path.basename(imagePath)}`;
-
-      // ComfyUI에 업로드
-      const uploadResult = await comfyUIService.uploadImage(serverUrl, imageBuffer, filename);
-
-      // 업로드된 파일명 저장
-      uploadedImageMap[fieldName] = uploadResult.name;
-      console.log(`✅ Uploaded image for field "${fieldName}": ${uploadResult.name}`);
-
-    } catch (error) {
-      console.error(`❌ Failed to upload image for field "${fieldName}":`, error.message);
-    }
+    // 칸에 이미지가 적혀 있다 — 읽어 올리지 못하면 던진다 (#1427)
+    uploadedImageMap[fieldName] = await uploadAttachmentToComfyUI(serverUrl, 'image', imageId, owners, field);
   }
 
   return uploadedImageMap;
@@ -773,48 +763,21 @@ const uploadImageFieldsToComfyUI = async (serverUrl, additionalInputFields, inpu
 
 // 비디오 타입 필드를 ComfyUI 에 업로드 (#753) — 이미지와 동일한 필드명→파일명 맵 관례.
 // 빈 필드에 대한 플레이스홀더 주입(흰 PNG 류)은 없음 — 비디오 필드는 required 로 쓰는 것을 전제.
-const uploadVideoFieldsToComfyUI = async (serverUrl, additionalInputFields, inputData) => {
+const uploadVideoFieldsToComfyUI = async (serverUrl, additionalInputFields, inputData, owners) => {
   const uploadedVideoMap = {};
 
   const videoFields = (additionalInputFields || []).filter(field => field.type === 'video');
 
   for (const field of videoFields) {
     const fieldName = field.name;
-    let fieldValue = inputData.additionalParams?.[fieldName] || inputData[fieldName];
-
-    // 배열인 경우 첫 번째 비디오만 사용 (이미지 필드와 동일 관례)
-    if (Array.isArray(fieldValue)) {
-      fieldValue = fieldValue.length > 0 ? fieldValue[0] : null;
-    }
-
-    const videoId = fieldValue ? (fieldValue.videoId || fieldValue.imageId || fieldValue) : null;
+    // 여러 개가 와도 첫 번째 비디오만 사용 (이미지 필드와 동일 관례)
+    const [videoId] = attachmentIdsOf(inputData, field);
     if (!videoId) {
-      console.warn(`⚠️ Video field "${fieldName}" has no video attached`);
+      console.warn(`⚠️ Video field "${val(fieldName)}" has no video attached`);
       continue;
     }
 
-    try {
-      const videoDoc = await findVideoDocumentById(videoId);
-      if (!videoDoc?.path || !fs.existsSync(videoDoc.path)) {
-        console.warn(`⚠️ Video not found for field "${fieldName}": ${videoId}`);
-        continue;
-      }
-
-      const videoBuffer = await fs.promises.readFile(videoDoc.path);
-      const filename = `vcc_${fieldName}_${Date.now()}_${path.basename(videoDoc.path)}`;
-
-      const uploadResult = await comfyUIService.uploadImage(
-        serverUrl,
-        videoBuffer,
-        filename,
-        videoDoc.mimeType || 'video/mp4'
-      );
-
-      uploadedVideoMap[fieldName] = uploadResult.name;
-      console.log(`✅ Uploaded video for field "${fieldName}": ${uploadResult.name}`);
-    } catch (error) {
-      console.error(`❌ Failed to upload video for field "${fieldName}":`, error.message);
-    }
+    uploadedVideoMap[fieldName] = await uploadAttachmentToComfyUI(serverUrl, 'video', videoId, owners, field);
   }
 
   return uploadedVideoMap;
@@ -824,48 +787,21 @@ const uploadVideoFieldsToComfyUI = async (serverUrl, additionalInputFields, inpu
 // ComfyUI `/upload/image` 는 input 디렉토리에 저장하는 범용 엔드포인트라 오디오도 같은 경로를 쓴다.
 // 미첨부 시 대체 파일 주입은 없다 — 빈 오디오를 넣으면 모델이 무음을 참조로 인식하므로,
 // 미첨부는 `_vcc.omitInputsUnless` (#771) 로 입력 키를 제거하는 것이 올바른 처리다.
-const uploadAudioFieldsToComfyUI = async (serverUrl, additionalInputFields, inputData) => {
+const uploadAudioFieldsToComfyUI = async (serverUrl, additionalInputFields, inputData, owners) => {
   const uploadedAudioMap = {};
 
   const audioFields = (additionalInputFields || []).filter(field => field.type === 'audio');
 
   for (const field of audioFields) {
     const fieldName = field.name;
-    let fieldValue = inputData.additionalParams?.[fieldName] || inputData[fieldName];
-
-    // 배열인 경우 첫 번째 오디오만 사용 (이미지·비디오 필드와 동일 관례)
-    if (Array.isArray(fieldValue)) {
-      fieldValue = fieldValue.length > 0 ? fieldValue[0] : null;
-    }
-
-    const audioId = fieldValue ? (fieldValue.audioId || fieldValue.imageId || fieldValue) : null;
+    // 여러 개가 와도 첫 번째 오디오만 사용 (이미지·비디오 필드와 동일 관례)
+    const [audioId] = attachmentIdsOf(inputData, field);
     if (!audioId) {
-      console.warn(`⚠️ Audio field "${fieldName}" has no audio attached`);
+      console.warn(`⚠️ Audio field "${val(fieldName)}" has no audio attached`);
       continue;
     }
 
-    try {
-      const audioDoc = await findAudioDocumentById(audioId);
-      if (!audioDoc?.path || !fs.existsSync(audioDoc.path)) {
-        console.warn(`⚠️ Audio not found for field "${fieldName}": ${audioId}`);
-        continue;
-      }
-
-      const audioBuffer = await fs.promises.readFile(audioDoc.path);
-      const filename = `vcc_${fieldName}_${Date.now()}_${path.basename(audioDoc.path)}`;
-
-      const uploadResult = await comfyUIService.uploadImage(
-        serverUrl,
-        audioBuffer,
-        filename,
-        audioDoc.mimeType || 'audio/mpeg'
-      );
-
-      uploadedAudioMap[fieldName] = uploadResult.name;
-      console.log(`✅ Uploaded audio for field "${fieldName}": ${uploadResult.name}`);
-    } catch (error) {
-      console.error(`❌ Failed to upload audio for field "${fieldName}":`, error.message);
-    }
+    uploadedAudioMap[fieldName] = await uploadAttachmentToComfyUI(serverUrl, 'audio', audioId, owners, field);
   }
 
   return uploadedAudioMap;
@@ -887,24 +823,41 @@ const generateRandomSeed = () => {
   return Math.floor(Math.random() * (Number.MAX_SAFE_INTEGER + 1));
 };
 
+/** 워크플로에 넣을 수 있는 값인가 — 글 · 유한한 수 · 참거짓 */
+const isWorkflowScalar = (value) => typeof value === 'string' || typeof value === 'boolean' || (typeof value === 'number' && Number.isFinite(value));
+
+/**
+ * 워크플로에 넣을 수 없는 형식의 값이 입력에 들어 있다 (#1460) — 작업을 실패로 끝낸다.
+ * 사유에는 어느 자리인지(자리표의 이름)만 적는다. 값은 적지 않는다
+ */
+class WorkflowValueShapeError extends Error {
+  constructor(placeholder) {
+    const name = String(placeholder).replace(/^\{\{##|##\}\}$/g, '');
+    super(`입력 값의 형식이 올바르지 않아 워크플로를 만들 수 없습니다: ${name}`);
+    this.name = 'WorkflowValueShapeError';
+    this.code = 'WORKFLOW_VALUE_SHAPE';
+  }
+}
+
 const injectInputsIntoWorkflow = async (workflowTemplate, inputData, workboard = null, uploadedImageMap = {}) => {
   console.log('🔄 Injecting inputs into workflow...');
-  console.log('📝 Input data received:', JSON.stringify(inputData, null, 2));
-  console.log('🖼️ Uploaded image map:', uploadedImageMap);
+  console.log(`📝 Input data received: keys=${val(Object.keys(inputData || {}).join(','))}`);
+  console.log(`🖼️ Uploaded image fields: ${val(Object.keys(uploadedImageMap || {}).join(', '))}`);
   
   // 값 추출 헬퍼 함수: 키-값 객체에서 값만 추출하거나 문자열 그대로 반환
   const extractValue = (field) => {
     if (typeof field === 'object' && field?.value !== undefined) {
-      console.log('🔍 Extracting value from object:', field, '-> extracted:', field.value);
       return field.value;
     }
-    console.log('🔍 Using field as-is:', field);
     return field || '';
   };
   
+  // 입력에서 읽는 값은 칸마다 값 하나를 읽는 곳(jobFieldValues, #1435)에서만 읽는다 — 사전 검사가 본 그 값이다
+  const values = jobValuesOf(workboard, inputData);
+
   // 시드 값 처리: 사용자 지정 또는 랜덤 생성
   let seedValue;
-  const seedFromRole = getFieldValueByRole(workboard, inputData, FIELD_ROLES.SEED);
+  const seedFromRole = values.seed;
   if (seedFromRole !== undefined && seedFromRole !== null && seedFromRole !== '') {
     // extractValue를 사용하여 키-값 객체에서 값 추출
     const extractedSeed = extractValue(seedFromRole);
@@ -915,24 +868,24 @@ const injectInputsIntoWorkflow = async (workflowTemplate, inputData, workboard =
       // ComfyUI는 음수 seed를 받지 않으므로 절댓값으로 변환
       if (parsedSeed < 0) {
         seedValue = Math.abs(parsedSeed);
-        console.log(`🔄 Converted negative seed ${parsedSeed} to positive ${seedValue}`);
+        console.log(`🔄 Converted negative seed ${val(parsedSeed)} to positive ${val(seedValue)}`);
       } else {
         seedValue = parsedSeed;
       }
     } else {
-      console.warn('⚠️ Invalid seed value, using random seed:', extractedSeed);
+      console.warn(`⚠️ Invalid seed value, using random seed: ${logFields({ seed: extractedSeed })}`);
       seedValue = generateRandomSeed();
     }
   } else {
     seedValue = generateRandomSeed();
   }
   
-  console.log('🎲 Processed seed value:', seedValue);
+  console.log(`🎲 Processed seed value: ${logFields({ seed: seedValue })}`);
   
   // 이미지 크기 추출 (예: "512x768" 또는 {key: "512x768", value: "512x768"}).
   // 요청에 없으면 판의 크기 칸 기본값, 그것도 없으면 1024x1024 (#1221 — 전에는 512x512 로 떨어졌다)
-  const extractedImageSize = extractValue(getImageSizeValue(workboard, inputData)) || DEFAULT_IMAGE_SIZE;
-  console.log('📐 Extracted image size:', extractedImageSize);
+  const extractedImageSize = extractValue(values.imageSize) || DEFAULT_IMAGE_SIZE;
+  console.log(`📐 Extracted image size: ${logFields({ size: extractedImageSize })}`);
 
   const [defaultWidth, defaultHeight] = DEFAULT_IMAGE_SIZE.split('x').map(Number);
   let width = defaultWidth, height = defaultHeight;
@@ -943,18 +896,18 @@ const injectInputsIntoWorkflow = async (workflowTemplate, inputData, workboard =
       height = h || defaultHeight;
     }
   } catch (error) {
-    console.warn('⚠️ Error parsing image size, using defaults:', error.message);
+    console.warn(`⚠️ Error parsing image size, using defaults: ${errorMessage(error)}`);
     width = defaultWidth;
     height = defaultHeight;
   }
-  console.log('📏 Parsed dimensions:', { width, height });
+  console.log(`📏 Parsed dimensions: ${logFields({ width, height })}`);
   
   // 유저 ID 해시 생성
   const hashedUserId = hashUserId(inputData.userId);
 
-  const promptValue = getFieldValueByRole(workboard, inputData, FIELD_ROLES.PROMPT) || '';
-  const negativePromptValue = getNegativePromptValue(workboard, inputData) || '';   // 안 보냈으면 판 기본값 (#1262)
-  const modelValue = getModelValue(workboard, inputData);
+  const promptValue = values.prompt || '';
+  const negativePromptValue = values.negativePrompt || '';   // 안 보냈으면 판 기본값 (#1262)
+  const modelValue = values.model;
 
   // placeholder 키 정의는 src/constants/workflowVariables.js 와 frontend mirror 에 등록.
   // 신규 placeholder 추가 시 세 곳 모두 갱신 필요.
@@ -968,33 +921,19 @@ const injectInputsIntoWorkflow = async (workflowTemplate, inputData, workboard =
     '{{##user_id##}}': { value: hashedUserId, type: 'string' }
   };
   
-  console.log('🔧 Built replacements object:', JSON.stringify(replacements, null, 2));
-
-  // 칸이 비었을 때 요청의 내장 칸 값 (#1174) — REST 의 top-level `aiModel`·`imageSize` 는 판의 모델 칸·크기 칸으로 받는다.
-  // 위 {{##base_model##}}·{{##width##}}/{{##height##}} 는 이미 이 값으로 채워졌다. 칸 반복이 같은 자리를 칸 기본값으로
-  // 다시 써서 보낸 모델·크기가 무시되던 것을 막는다. 칸 값이 따로 오면 위에서 그 값이 먼저 잡힌다.
-  const builtInSlotValue = (field) => {
-    if (field.type === 'baseModel') return modelValue;
-    if (WELL_KNOWN_FIELD_NAME_TO_ROLE[field.name] === FIELD_ROLES.IMAGE_SIZE) {
-      return getFieldValueByRole(workboard, inputData, FIELD_ROLES.IMAGE_SIZE);
-    }
-    return undefined;
-  };
+  console.log(`🔧 Built replacements: ${val(Object.keys(replacements || {}).length)}개`);
 
   // 추가 입력 필드들의 커스톰 형식 문자열 처리
   if (workboard && workboard.additionalInputFields) {
     workboard.additionalInputFields.forEach(field => {
       const fieldName = field.name;
       const formatString = field.formatString || `{{##${fieldName}##}}`;
-      
-      // additionalParams에서 필드 값 추출
-      let rawValue;
-      if (inputData.additionalParams && inputData.additionalParams[fieldName] !== undefined) {
-        rawValue = inputData.additionalParams[fieldName];
-      } else {
-        rawValue = inputData[fieldName] || builtInSlotValue(field) || field.defaultValue || '';
-      }
-      
+
+      // 칸의 값 — 칸에 보낸 값, 없으면 짝인 내장 입력(모델 칸 ← aiModel, 크기 칸 ← imageSize, #1174), 없으면 판 기본값.
+      // 순서는 jobFieldValues 한 곳에 있다. 위 {{##base_model##}} · {{##width##}}/{{##height##}} 도 같은 값으로 채워졌다
+      let rawValue = values.of(fieldName);
+      if (rawValue === undefined) rawValue = '';
+
       // 키-값 객체에서 값 추출
       let value = extractValue(rawValue);
       // 선택 칸에 숫자 0 을 보내면 위에서 빈 값으로 바뀐다 — 선택지 "0" 으로 넣는다 (#1163).
@@ -1008,36 +947,37 @@ const injectInputsIntoWorkflow = async (workflowTemplate, inputData, workboard =
           value = parseFloat(value) || 0;
           break;
         case 'boolean':
-          value = Boolean(value);
+          // 스위치가 켜졌는지는 값을 읽는 곳이 답한다 — 스위치를 보는 사전 검사(무음 영상)와 같은 답이다
+          value = values.switchOn(fieldName);
           break;
         case 'image':
           // 이미지 필드는 업로드된 파일명 사용
           if (uploadedImageMap[fieldName]) {
             value = uploadedImageMap[fieldName];
-            console.log(`🖼️ Using uploaded image for field "${fieldName}": ${value}`);
+            console.log(`🖼️ Using uploaded image for field "${val(fieldName)}": ${val(value)}`);
           } else {
             value = '';
-            console.log(`⚠️ No uploaded image found for field "${fieldName}"`);
+            console.log(`⚠️ No uploaded image found for field "${val(fieldName)}"`);
           }
           break;
         case 'video':
           // 비디오 필드도 ComfyUI 에 업로드된 파일명 사용 (#753) — VHS LoadVideo 등에서 소비
           if (uploadedImageMap[fieldName]) {
             value = uploadedImageMap[fieldName];
-            console.log(`🎬 Using uploaded video for field "${fieldName}": ${value}`);
+            console.log(`🎬 Using uploaded video for field "${val(fieldName)}": ${val(value)}`);
           } else {
             value = '';
-            console.log(`⚠️ No uploaded video found for field "${fieldName}"`);
+            console.log(`⚠️ No uploaded video found for field "${val(fieldName)}"`);
           }
           break;
         case 'audio':
           // 오디오 필드도 ComfyUI 에 업로드된 파일명 사용 (#772) — LoadAudio 등에서 소비
           if (uploadedImageMap[fieldName]) {
             value = uploadedImageMap[fieldName];
-            console.log(`🔊 Using uploaded audio for field "${fieldName}": ${value}`);
+            console.log(`🔊 Using uploaded audio for field "${val(fieldName)}": ${val(value)}`);
           } else {
             value = '';
-            console.log(`⚠️ No uploaded audio found for field "${fieldName}"`);
+            console.log(`⚠️ No uploaded audio found for field "${val(fieldName)}"`);
           }
           break;
         case 'string':
@@ -1065,6 +1005,12 @@ const injectInputsIntoWorkflow = async (workflowTemplate, inputData, workboard =
     });
   }
   
+  // 워크플로에 넣는 값은 글 · 수 · 참거짓뿐이다 (#1460). 자리표가 값 전체인 자리에는 값이 그대로 들어가므로,
+  // 목록이나 객체가 들어가면 ComfyUI 는 그것을 노드의 연결 · 구조로 읽는다. 그런 값이 든 작업은 워크플로를 만들지 않고 실패로 끝낸다
+  for (const [placeholder, { value }] of Object.entries(replacements)) {
+    if (!isWorkflowScalar(value)) throw new WorkflowValueShapeError(placeholder);
+  }
+
   // JSON 객체로 파싱 후 재귀적으로 치환
   try {
     const workflowObj = JSON.parse(workflowTemplate);
@@ -1074,16 +1020,13 @@ const injectInputsIntoWorkflow = async (workflowTemplate, inputData, workboard =
     // fallback(문자열 치환) 경로에서는 JSON 구조가 없어 지원하지 않는다.
     const { workflow: prunedObj, omitted, bypassed, pruned } = applyOmitDirectives(replacedObj);
     if (omitted.length > 0) {
-      console.log(`✂️ 조건부 입력 생략 (${omitted.length}개):`,
-        omitted.map((o) => `#${o.node}.${o.input}`).join(', '));
+      console.log(`✂️ 조건부 입력 생략 (${val(omitted.length)}개): ${val(omitted.map((o) => `#${o.node}.${o.input}`).join(', '))}`);
     }
     if (bypassed && bypassed.length > 0) {
-      console.log(`⏭️ 조건부 노드 우회 (${bypassed.length}개):`,
-        bypassed.map((b) => `#${b.node} ${b.classType}`).join(', '));
+      console.log(`⏭️ 조건부 노드 우회 (${val(bypassed.length)}개): ${val(bypassed.map((b) => `#${b.node} ${b.classType}`).join(', '))}`);
     }
     if (pruned && pruned.length > 0) {
-      console.log(`🧹 끊긴 상류 노드 제거 (${pruned.length}개):`,
-        pruned.map((p) => `#${p.node} ${p.classType}`).join(', '));
+      console.log(`🧹 끊긴 상류 노드 제거 (${val(pruned.length)}개): ${val(pruned.map((p) => `#${p.node} ${p.classType}`).join(', '))}`);
     }
 
     return {
@@ -1091,7 +1034,7 @@ const injectInputsIntoWorkflow = async (workflowTemplate, inputData, workboard =
       actualSeed: seedValue
     };
   } catch (error) {
-    console.error('Error parsing workflow template as JSON:', error);
+    logError(`Error parsing workflow template as JSON:`, error);
     // fallback: 기존 문자열 치환 방식
     try {
       const fallbackResult = fallbackStringReplacement(workflowTemplate, replacements);
@@ -1139,7 +1082,7 @@ const replaceInObject = (obj, replacements, seedValue = null) => {
     Object.keys(obj).forEach(key => {
       // seed 키를 발견하면 자동으로 생성된 seedValue로 치환
       if (key === 'seed' && seedValue !== null && typeof obj[key] === 'number') {
-        console.log(`🎲 Auto-replacing hardcoded seed ${obj[key]} with generated seed ${seedValue}`);
+        console.log(`🎲 Auto-replacing hardcoded seed ${val(obj[key])} with generated seed ${val(seedValue)}`);
         result[key] = seedValue;
       } else {
         result[key] = replaceInObject(obj[key], replacements, seedValue);
@@ -1158,97 +1101,100 @@ const fallbackStringReplacement = (workflowTemplate, replacements) => {
     const { value } = replacements[key];
     // JSON 문자열에서 안전하게 사용할 수 있도록 값을 이스케이핑
     const escapedValue = escapeForJsonString(value);
-    workflowString = workflowString.replace(new RegExp(key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'g'), escapedValue);
+    // 함수 꼴로 넣는다 — 넣는 글에 든 `$&` · `$'` 같은 글자가 치환 무늬로 읽히지 않게 (위의 객체 치환과 같다)
+    workflowString = workflowString.replace(new RegExp(key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'g'), () => String(escapedValue));
 
     if (value !== escapedValue) {
-      console.log(`🔧 Auto-escaped backslashes in value: "${value}" → "${escapedValue}"`);
+      console.log(`🔧 Auto-escaped backslashes in value: ${logFields({ key, length: String(value).length, escapedLength: escapedValue.length })}`);
     }
   });
 
   try {
     return JSON.parse(workflowString);
   } catch (parseError) {
-    const error = new Error(`Workflow JSON parse failed: ${parseError.message}`);
+    // JSON.parse 의 문구에는 읽던 원문(프롬프트가 든 워크플로)의 조각이 들어간다 — 위치만 남긴다
+    const place = jsonErrorPlace(parseError);
+    const error = new Error(`Workflow JSON parse failed${place ? ` (${place})` : ''}`);
     error.resolvedWorkflowString = workflowString;
     throw error;
   }
 };
 
-const getExtensionFromMimeType = (mimeType) => {
-  const mimeToExt = {
-    'image/png': 'png',
-    'image/jpeg': 'jpg',
-    'image/webp': 'webp',
-    'image/gif': 'gif',
-    'image/svg+xml': 'svg', // GPT Image 2.6 SVG 출력 (#1132)
-    'image/bmp': 'bmp',
-    'image/tiff': 'tiff',
-    'image/apng': 'apng',
-    'video/mp4': 'mp4',
-    'video/webm': 'webm',
-    'video/quicktime': 'mov',
-    'video/x-msvideo': 'avi',
-    'video/x-matroska': 'mkv',
-    // 오디오 (#805) — SaveAudioAdvanced 는 flac / mp3 / opus 를 낸다
-    'audio/flac': 'flac',
-    'audio/wav': 'wav',
-    'audio/mpeg': 'mp3',
-    'audio/ogg': 'ogg',
-    'audio/opus': 'opus',
-    'audio/mp4': 'm4a',
-    'audio/aac': 'aac'
-  };
-  // 모르는 MIME 은 null 을 돌려준다 — 호출부가 원본 파일명 확장자로 넘어갈 수 있도록.
-  // 예전에는 'bin' 을 돌려줬는데, truthy 라서 호출부의 `||` 폴백이 죽어 있었다 (#805 에서 발견).
-  return mimeToExt[mimeType] || null;
-};
+/** 생성은 끝났는데 결과물을 하나도 저장하지 못했다 (#1460) — 작업을 실패로 끝낸다. 까닭은 결과물마다 로그에 남는다 */
+class ResultNotSavedError extends Error {
+  constructor() {
+    super('생성은 끝났지만 결과물을 저장하지 못했습니다. 다시 시도해 주세요');
+    this.name = 'ResultNotSavedError';
+    this.code = 'RESULT_NOT_SAVED';
+  }
+}
 
 const saveGeneratedMedia = async (jobId, mediaItems, inputData, mediaType, workboard = null) => {
   const typeLabel = { video: 'videos', audio: 'audios' }[mediaType] || 'images';
-  console.log(`🖼️ Starting to save ${mediaItems?.length || 0} generated ${typeLabel} for job ${jobId}`);
-  console.log('📊 Media data:', mediaItems);
-  console.log('📋 Input data for saving:', inputData);
+  console.log(`🖼️ Starting to save ${val(mediaItems?.length || 0)} generated ${val(typeLabel)} for job ${val(jobId)}`);
+  console.log(`📊 Media items: ${val(Array.isArray(mediaItems) ? mediaItems.length : 0)}`);
+  console.log(`📋 Input data for saving: keys=${val(Object.keys(inputData || {}).join(','))}`);
   
   if (!mediaItems || mediaItems.length === 0) {
-    console.warn(`⚠️ No ${typeLabel} received from ComfyUI to save!`);
+    console.warn(`⚠️ No ${val(typeLabel)} received from ComfyUI to save!`);
     return [];
   }
   
   const savedItems = [];
   const subDir = GENERATED_MEDIA_DIRS[mediaType] || GENERATED_MEDIA_DIRS.image;
+
+  // 결과물에 적는 생성 값 — 실행기가 쓴 그 값이다 (#1435)
+  const values = jobValuesOf(workboard, inputData);
+
+  // 결과물에 다는 태그는 쓰기 직전에 작업 주인 기준으로 다시 푼다 (#1428) — 대기열에서 기다리는 사이 태그가 지워지거나
+  // 프로젝트 공유가 풀렸을 수 있다. 풀지 못하면 태그 없이 저장한다 (결과물을 잃지 않는다)
+  let mediaTags = [];
+  try {
+    mediaTags = await usableTagIdsForUserId(inputData.userId, inputData.tags, 'job result');
+  } catch (tagError) {
+    console.error(`결과물 태그를 풀지 못해 태그 없이 저장한다: ${errorMessage(tagError)}`);
+  }
   
   for (let i = 0; i < mediaItems.length; i++) {
+    // 이 결과물을 저장하며 디스크에 만든 파일 — 문서를 저장하지 못하면 지운다 (#1460 — 문서 없는 파일이 남지 않게)
+    const written = [];
     try {
       const itemData = mediaItems[i];
-      console.log(`🔍 Processing ${mediaType} ${i+1}:`, {
+      console.log(`🔍 Processing ${val(mediaType)} ${val(i+1)}: ${logFields({
         hasBuffer: !!itemData.buffer,
         bufferSize: itemData.buffer?.length || 0,
         filename: itemData.filename,
         mimeType: itemData.mimeType,
         mediaType: itemData.mediaType,
-        itemDataKeys: Object.keys(itemData)
-      });
+        itemDataKeys: Object.keys(itemData).join(',')
+      })}`);
       
       if (!itemData.buffer) {
-        console.error(`❌ ${mediaType} ${i+1} has no buffer data!`);
+        console.error(`❌ ${val(mediaType)} ${val(i+1)} has no buffer data!`);
         continue;
       }
       
-      const ext = getExtensionFromMimeType(itemData.mimeType) || itemData.filename?.split('.').pop()
-        || ({ video: 'mp4', audio: 'flac' }[mediaType] || 'png');
+      // 저장하는 파일의 확장자는 정해 둔 표에서만 고른다 (#1460 — utils/resultFormats). 모델 서버가 알려 준 파일 이름은 쓰지 않는다.
+      // 표에 없는 형식의 결과물은 저장하지 않는다
+      const ext = resultExtension(itemData.mimeType, mediaType);
+      if (!ext) {
+        console.warn(`⚠️ 형식을 알 수 없는 결과물은 저장하지 않는다 — ${logFields({ mediaType, index: i + 1, mimeType: itemData.mimeType })}`);
+        continue;
+      }
       // 작업을 여러 개 함께 처리하므로 시각 · 순번만으로는 이름이 겹칠 수 있다. 겹치면 두 결과가 한 파일을
       // 나눠 갖고, 하나를 지울 때 다른 하나의 파일도 사라진다 — 무작위 조각을 붙인다 (#1314)
       const filename = `generated_${Date.now()}_${i}_${crypto.randomBytes(4).toString('hex')}.${ext}`;
       const targetDir = path.join(process.env.UPLOAD_PATH || './uploads', subDir);
       
       await fs.promises.mkdir(targetDir, { recursive: true });
-      console.log(`📁 Directory ensured: ${targetDir}`);
+      console.log(`📁 Directory ensured: ${val(targetDir)}`);
       
       const filePath = path.join(targetDir, filename);
       
-      console.log(`💾 Saving ${mediaType} ${i+1}/${mediaItems.length} to ${filePath}`);
+      console.log(`💾 Saving ${val(mediaType)} ${val(i+1)}/${val(mediaItems.length)} to ${val(filePath)}`);
+      written.push(filePath);
       await fs.promises.writeFile(filePath, itemData.buffer);
-      console.log(`✅ Successfully wrote file to disk: ${filePath}`);
+      console.log(`✅ Successfully wrote file to disk: ${val(filePath)}`);
       
       let metadata = {
         format: ext
@@ -1263,9 +1209,9 @@ const saveGeneratedMedia = async (jobId, mediaItems, inputData, mediaType, workb
             height: sharpMeta.height,
             format: sharpMeta.format || ext
           };
-          console.log(`${mediaType} ${i+1} metadata: ${metadata.width}x${metadata.height} ${metadata.format}`);
+          console.log(`${val(mediaType)} ${val(i+1)} metadata: ${val(metadata.width)}x${val(metadata.height)} ${val(metadata.format)}`);
         } catch (metadataError) {
-          console.warn(`Failed to extract metadata for ${mediaType} ${i+1}:`, metadataError.message);
+          console.warn(`Failed to extract metadata for ${val(mediaType)} ${val(i+1)}: ${errorMessage(metadataError)}`);
           if (itemData.width && itemData.height) {
             metadata.width = itemData.width;
             metadata.height = itemData.height;
@@ -1284,9 +1230,9 @@ const saveGeneratedMedia = async (jobId, mediaItems, inputData, mediaType, workb
         try {
           const { probeAudioMetadata } = require('../utils/audioUpload');
           metadata = await probeAudioMetadata(filePath);
-          console.log(`audio ${i + 1} metadata:`, JSON.stringify(metadata));
+          console.log(`audio ${val(i + 1)} metadata: ${logFields({ duration: metadata?.duration, format: metadata?.format, sampleRate: metadata?.sampleRate, channels: metadata?.channels })}`);
         } catch (audioMetaError) {
-          console.warn(`Failed to extract audio metadata for ${i + 1}:`, audioMetaError.message);
+          console.warn(`Failed to extract audio metadata for ${val(i + 1)}: ${errorMessage(audioMetaError)}`);
         }
       }
 
@@ -1297,9 +1243,9 @@ const saveGeneratedMedia = async (jobId, mediaItems, inputData, mediaType, workb
           const { probeVideoMetadata } = require('../utils/videoUpload');
           const probed = await probeVideoMetadata(filePath);
           metadata = { ...metadata, ...probed };
-          console.log(`video ${i + 1} metadata:`, JSON.stringify(metadata));
+          console.log(`video ${val(i + 1)} metadata: ${logFields({ duration: metadata?.duration, width: metadata?.width, height: metadata?.height, frameRate: metadata?.frameRate, hasAudio: metadata?.hasAudio })}`);
         } catch (videoMetaError) {
-          console.warn(`Failed to extract video metadata for ${i + 1}:`, videoMetaError.message);
+          console.warn(`Failed to extract video metadata for ${val(i + 1)}: ${errorMessage(videoMetaError)}`);
         }
       }
 
@@ -1308,15 +1254,14 @@ const saveGeneratedMedia = async (jobId, mediaItems, inputData, mediaType, workb
         try {
           const { generateVideoThumbnail, thumbnailPathFor } = require('../utils/videoThumbnail');
           const thumbPath = thumbnailPathFor(filePath);
+          written.push(thumbPath);
           await generateVideoThumbnail(filePath, thumbPath);
           thumbnailUrl = `/uploads/${subDir}/${path.basename(thumbPath)}`;
-          console.log(`🖼️ 동영상 썸네일 생성: ${thumbnailUrl}`);
+          console.log(`🖼️ 동영상 썸네일 생성: ${val(thumbnailUrl)}`);
         } catch (thumbErr) {
-          console.warn('동영상 썸네일 생성 실패 (프리뷰는 <video> 첫 프레임으로 fallback):', thumbErr.message);
+          console.warn(`동영상 썸네일 생성 실패 (프리뷰는 <video> 첫 프레임으로 fallback): ${errorMessage(thumbErr)}`);
         }
       }
-
-      const mediaTags = inputData.tags || [];
 
       const generatedData = {
         filename,
@@ -1332,19 +1277,20 @@ const saveGeneratedMedia = async (jobId, mediaItems, inputData, mediaType, workb
         metadata,
         tags: mediaTags,
         generationParams: {
-          prompt: getFieldValueByRole(workboard, inputData, FIELD_ROLES.PROMPT),
-          negativePrompt: getNegativePromptValue(workboard, inputData),
-          model: getModelValue(workboard, inputData),
-          seed: getFieldValueByRole(workboard, inputData, FIELD_ROLES.SEED),
-          imageSize: getFieldValueByRole(workboard, inputData, FIELD_ROLES.IMAGE_SIZE),
-          stylePreset: getFieldValueByRole(workboard, inputData, FIELD_ROLES.STYLE_PRESET),
-          upscaleMethod: getFieldValueByRole(workboard, inputData, FIELD_ROLES.UPSCALE_METHOD),
-          referenceImageMethod: getFieldValueByRole(workboard, inputData, FIELD_ROLES.REFERENCE_IMAGE_METHOD),
+          prompt: values.prompt,
+          negativePrompt: values.negativePrompt,
+          model: values.model,
+          seed: values.seed,
+          imageSize: values.imageSize,
+          stylePreset: values.stylePreset,
+          upscaleMethod: values.upscaleMethod,
+          referenceImageMethod: values.referenceImageMethod,
+          // 받은 칸 값의 기록이다 — 판에 없는 이름으로 적힌 값도 적힌 그대로 남는다 (실행기는 읽지 않는다)
           additionalParams: inputData.additionalParams
         }
       };
       
-      console.log(`💾 Creating Generated${mediaType === 'video' ? 'Video' : 'Image'} with data:`, JSON.stringify(generatedData, null, 2));
+      console.log(`💾 Creating Generated${val(mediaType === 'video' ? 'Video' : 'Image')}: ${logFields({ filename: generatedData?.filename, size: generatedData?.size, jobId: generatedData?.jobId })}`);
       
       let savedItem;
       if (mediaType === 'video') {
@@ -1357,30 +1303,32 @@ const saveGeneratedMedia = async (jobId, mediaItems, inputData, mediaType, workb
       
       console.log(`📝 Saving to database...`);
       await savedItem.save();
-      
+      // 문서를 저장했다 — 이 뒤로는 이 결과물의 파일을 지우지 않는다 (아래 catch 가 지우는 것은 문서 없는 파일뿐이다)
+      written.length = 0;
+
       savedItems.push(savedItem._id);
-      console.log(`✅ Successfully saved ${mediaType} ${savedItem._id} to database`);
+      console.log(`✅ Successfully saved ${val(mediaType)} ${val(savedItem._id)} to database`);
     } catch (error) {
-      console.error(`Error saving ${mediaType} ${i+1}:`, error);
+      logError(`Error saving ${val(mediaType)} ${val(i+1)}:`, error);
+      for (const file of written) {
+        await fs.promises.unlink(file).catch((unlinkError) => {
+          if (unlinkError.code !== 'ENOENT') console.warn(`저장하지 못한 결과물의 파일을 지우지 못했다: ${errorMessage(unlinkError)}`);
+        });
+      }
     }
   }
   
   // 태그 usageCount 증가 (미디어가 실제로 저장된 경우에만)
-  const mediaTags = inputData.tags || [];
   if (savedItems.length > 0 && mediaTags.length > 0) {
     try {
-      const Tag = require('../models/Tag');
-      await Tag.updateMany(
-        { _id: { $in: mediaTags } },
-        { $inc: { usageCount: savedItems.length } }
-      );
-      console.log(`📊 Incremented usageCount by ${savedItems.length} for ${mediaTags.length} tags`);
+      await incrementTagCounts(mediaTags, savedItems.length);
+      console.log(`📊 Incremented usageCount by ${val(savedItems.length)} for ${val(mediaTags.length)} tags`);
     } catch (tagError) {
-      console.error('Failed to update tag usage counts:', tagError.message);
+      console.error(`Failed to update tag usage counts: ${errorMessage(tagError)}`);
     }
   }
 
-  console.log(`Completed saving ${savedItems.length} ${typeLabel} for job ${jobId}`);
+  console.log(`Completed saving ${val(savedItems.length)} ${val(typeLabel)} for job ${val(jobId)}`);
   return savedItems;
 };
 
@@ -1393,12 +1341,12 @@ const updateJobStatus = async (jobId, status, data = {}, { onRefused } = {}) => 
     const updated = await ImageGenerationJob.transitionStatus(jobId, status, data);
     if (!updated) {
       const current = await ImageGenerationJob.findById(jobId).select('status').lean();
-      console.log(`↩️  Job ${jobId} 상태를 ${status} 로 바꾸지 않았다 — 지금 상태: ${current ? current.status : '기록 없음(지워짐)'}`);
+      console.log(`↩️  Job ${val(jobId)} 상태를 ${val(status)} 로 바꾸지 않았다 — 지금 상태: ${val(current ? current.status : '기록 없음(지워짐)')}`);
       if (onRefused) await onRefused(current ? current.status : null);
     }
     return updated;
   } catch (error) {
-    console.error(`Error updating job status for ${jobId}:`, error);
+    logError(`Error updating job status for ${val(jobId)}:`, error);
     return null;
   }
 };
@@ -1412,49 +1360,69 @@ const updateJobProgress = async (jobId, progress) => {
       { $set: { progress } }
     );
   } catch (error) {
-    console.error(`Error updating job progress for ${jobId}:`, error);
+    logError(`Error updating job progress for ${val(jobId)}:`, error);
   }
 };
 
 // marker — 작업이 속한 상위 실행 표시 ({ sequenceRunId }, #952). 일반 히스토리 제외에 쓰인다.
+// { conversationId } 는 채팅 대화에서 만든 작업 (#1342) — 등록과 함께 적어, 등록 직후 서버가 내려가도 대화가 그 작업을 찾는다.
 const addImageGenerationJob = async (userId, workboardId, inputData, marker = {}) => {
   try {
-    const Workboard = require('../models/Workboard');
-    const workboard = await Workboard.findById(workboardId).populate('serverId');
-    
-    if (!workboard || !workboard.isActive) {
-      throw new Error('Workboard not found or inactive');
+    // 대기열에 넣기 직전의 판정 (#1431) — 판이 있고 켜져 있으며, 연결된 서버가 있고 켜져 있어야 한다. 작업을 만드는 길이 여럿이라
+    // (생성 · 재시도 · 파이프라인 · 작업 절차 · 채팅 도구) 모두가 지나는 이 자리에서 본다. 접근 그룹은 여기서 보지 않는다 — 넣는 쪽의 일이다.
+    // 아래에서 작업에 적는 판의 식별자는 받은 값(workboardId)이 아니라 **여기서 읽은 문서의 `_id`** 다 — 판정한 판과 적히는 판이 같다
+    const { workboard, block } = await loadWorkboardForQueue(workboardId);
+    if (block) throw new Error(describeBlock(block));
+
+    // 없어진 입력 (#1422, v5) 에 값이 실린 입력은 어느 길로 왔든 받지 않는다 — 작업 기록을 만들기 전, 첨부를 확인하기 전에 본다.
+    // 길마다 먼저 보고 오지만(생성 요청 · 재시도 · 단계) 모두가 지나는 이 자리에서 한 번 더 본다: 새 길이 그 칸에 값을 실어 와도 여기서 멈춘다
+    if (carriesRetiredReferenceInput(inputData)) throw new RetiredInputError();
+
+    // 첨부를 쓸 수 있는 소유자 (#1422). 작업을 만드는 길이 여럿이라(생성 · 재시도 · 파이프라인 · 작업 절차 · 채팅 도구) 각자 확인하고 오지만,
+    // 모두가 지나는 이 자리에서 **작업으로 만들 그 입력으로** 한 번 더 확인한다 — 확인을 빠뜨린 길이 생겨도 허용 범위 밖의 미디어가 실행되지 않는다.
+    // 호출하는 쪽이 범위를 정해 주지 않으면 작업 주인 한 사람이다. 가리지 않는 범위('any' — 관리자가 넣는 작업)면 이 확인을 하지 않는다
+    const attachmentOwners = resolveAttachmentOwners(marker.attachmentOwnerIds, userId);
+    if (attachmentOwners !== ANY_OWNER) {
+      const unusable = await findUnusableAttachments({ workboard, inputData, ownerIds: attachmentOwners, label: 'enqueue' });
+      if (unusable.length > 0) throw new AttachmentRefusedError(unusable);
     }
+
+    // 스키마로 바꿔 본 값과 견준다 (#1422). 작업 입력은 저장될 때 스키마에 맞춰 꼴이 바뀌고, 워커 · 재시도 · 계속하기는 그 저장된 값을 읽는다.
+    // 꼴마다 규칙을 두지 않고, 받은 값과 실제 스키마로 바꿔 본 값에서 읽히는 첨부가 다르면 받지 않는다 — 스키마가 꼴을 바꾸는 입력
+    // (저장되지 않는 최상위 칸에 적힌 첨부)을 걸러 내는 문이다. 견주는 것은 그 두 값이다: 아래에서 태그 칸을 덮어 저장하고 저장 형식을 지나
+    // 다시 읽어 온 문서는 여기서 만들지 않는다 (attachmentOwnership.findStoredAttachmentMismatch). 소유가 아니라 꼴의 문제라 관리자가 넣는 작업도 같다
+    const storedInputData = require('./historyService').storedFormOf(ImageGenerationJob, { userId, workboardId: workboard._id, inputData }).inputData;
+    const mismatched = findStoredAttachmentMismatch({ workboard, inputData, storedInputData, label: 'enqueue-shape' });
+    if (mismatched.length > 0) throw new AttachmentRefusedError(mismatched);
+
+    // 달 수 있는 태그만 싣는다 (#1428) — 작업 주인 기준이다 (재시도는 누가 누르든 주인). 작업 문서에 이 값을 쓰고,
+    // 결과물을 저장할 때 한 번 더 푼다. 받은 입력(inputData)은 고치지 않는다 — 위의 첨부 확인이 받은 값 그대로를 본다
+    const usableTags = await usableTagIdsForUserId(userId, inputData.tags, 'enqueue');
     
-    const job = new ImageGenerationJob({
-      userId,
-      workboardId,
-      inputData,
-      workflowData: workboard.workflowData,
-      ...(marker.sequenceRunId ? { sequenceRunId: marker.sequenceRunId } : {})
-    });
     // 대기열 항목의 id 를 작업 id 로 정해 **등록 전에** 적어 둔다 (#1333).
     // 등록한 뒤에 받아 적으면, 그 사이 워커가 가져간 작업을 "대기열 번호 없는 대기 작업"으로 보고 지울 수 있다
-    job.queueJobId = job._id.toString();
-
-    await job.save();
+    const jobId = new mongoose.Types.ObjectId();
+    // 히스토리 줄을 먼저 쓰고 작업을 저장한다 (#1348). 종류는 작업판의 출력 종류다
+    const job = await require('./historyService').create(ImageGenerationJob, {
+      _id: jobId,
+      userId,
+      workboardId: workboard._id,
+      inputData,
+      // 입력의 태그 칸만 풀어 낸 값으로 덮는다 (#1428)
+      'inputData.tags': usableTags,
+      // 워커가 읽을 판의 사본 — 워크플로 본문과, 그 밖의 것(입력 칸 정의 · 출력 종류 · 서버의 식별자)을 적은 실행 명세다 (#1422).
+      // 허용 소유자도 명세에 적는다: 워커가 첨부 파일을 읽기 직전에 이 범위로 다시 확인한다. 입력(inputData)과 따로 둔다 — 입력은 사용자가 보낸 것이다
+      workflowData: workboard.workflowData,
+      runSpec: writeRunSpec(workboard, attachmentOwners),
+      queueJobId: jobId.toString(),
+      ...(marker.sequenceRunId ? { sequenceRunId: marker.sequenceRunId } : {}),
+      ...(marker.conversationId ? { conversationId: marker.conversationId } : {})
+    }, { outputFormat: workboard.outputFormat, workboardName: workboard.name });
     
     try {
+    // 대기열에는 작업의 식별자만 싣는다 (#1422) — 실행할 것은 워커가 위에서 저장한 작업 문서에서 읽는다
     await imageGenerationQueue.add('generateImage', {
-      jobId: job._id.toString(),
-      workboardData: {
-        serverType: workboard.serverId?.serverType,
-        outputFormat: workboard.outputFormat,
-        serverUrl: workboard.serverUrl,
-        apiKey: decryptSecret(workboard.serverId?.configuration?.apiKey), // at-rest 복호화 (#594)
-        timeout: workboard.serverId?.configuration?.timeout,
-        workflowData: workboard.workflowData,
-        additionalInputFields: workboard.additionalInputFields
-      },
-      inputData: {
-        ...inputData,
-        userId
-      }
+      jobId: job._id.toString()
     }, {
       priority: inputData.priority || 0,
       jobId: job.queueJobId
@@ -1465,7 +1433,7 @@ const addImageGenerationJob = async (userId, workboardId, inputData, marker = {}
       try {
         await require('./jobReconcileService').markInterrupted(job._id, '작업을 대기열에 넣지 못했습니다. 다시 시도해 주세요');
       } catch (markError) {
-        console.error(`⚠️ 대기열 등록 실패 뒤 작업 ${job._id} 를 실패로 바꾸지 못했다: ${markError.message}`);
+        console.error(`⚠️ 대기열 등록 실패 뒤 작업 ${val(job._id)} 를 실패로 바꾸지 못했다: ${errorMessage(markError)}`);
       }
       throw enqueueError;
     }
@@ -1474,7 +1442,7 @@ const addImageGenerationJob = async (userId, workboardId, inputData, marker = {}
     
     return job;
   } catch (error) {
-    console.error('Error adding image generation job:', error);
+    logError(`Error adding image generation job:`, error);
     throw error;
   }
 };
@@ -1508,7 +1476,7 @@ const getQueueStats = async () => {
       delayed: delayed.length
     };
   } catch (error) {
-    console.error('Error getting queue stats:', error);
+    logError(`Error getting queue stats:`, error);
     // Return empty stats instead of null to prevent frontend errors
     return {
       waiting: 0,
@@ -1536,18 +1504,18 @@ const cancelQueueJob = async (queueJobId, { expectedJobId } = {}) => {
       return { removed: false, state: null };
     }
     if (expectedJobId && String(queueJob.data?.jobId) !== String(expectedJobId)) {
-      console.warn(`⚠️ Queue job ${queueJobId} 는 다른 작업(${queueJob.data?.jobId})의 것 — 빼지 않는다 (요청 작업 ${expectedJobId})`);
+      console.warn(`⚠️ Queue job ${val(queueJobId)} 는 다른 작업(${val(queueJob.data?.jobId)})의 것 — 빼지 않는다 (요청 작업 ${val(expectedJobId)})`);
       return { removed: false, state: 'mismatch' };
     }
     const state = await queueJob.getState();
     if (['waiting', 'delayed', 'paused'].includes(state)) {
       await queueJob.remove();
-      console.log(`🚫 Queue job ${queueJobId} removed (state: ${state})`);
+      console.log(`🚫 Queue job ${val(queueJobId)} removed (state: ${val(state)})`);
       return { removed: true, state };
     }
     return { removed: false, state };
   } catch (error) {
-    console.error(`Error removing queue job ${queueJobId}:`, error.message);
+    console.error(`Error removing queue job ${val(queueJobId)}: ${errorMessage(error)}`);
     return { removed: false, state: 'error' };
   }
 };
@@ -1563,7 +1531,7 @@ const inspectQueueJob = async (queueJobId, { expectedJobId } = {}) => {
     if (expectedJobId && String(queueJob.data?.jobId) !== String(expectedJobId)) return null;
     return await queueJob.getState();
   } catch (error) {
-    console.error(`Error inspecting queue job ${queueJobId}:`, error.message);
+    console.error(`Error inspecting queue job ${val(queueJobId)}: ${errorMessage(error)}`);
     return 'error';
   }
 };
@@ -1579,7 +1547,7 @@ const discardQueueJob = async (queueJobId, { expectedJobId } = {}) => {
     await queueJob.remove();
     return true;
   } catch (error) {
-    console.warn(`⚠️ Queue job ${queueJobId} 를 치우지 못했다: ${error.message}`);
+    console.warn(`⚠️ Queue job ${val(queueJobId)} 를 치우지 못했다: ${errorMessage(error)}`);
     return false;
   }
 };
@@ -1600,7 +1568,7 @@ const clearImageGenerationQueue = async () => {
     console.log('🧹 image generation 큐 정리 완료 (복원 후)');
     return { cleared: true };
   } catch (error) {
-    console.error('image generation 큐 정리 실패:', error.message);
+    console.error(`image generation 큐 정리 실패: ${errorMessage(error)}`);
     return { cleared: false, error: error.message };
   }
 };
@@ -1617,6 +1585,9 @@ module.exports = {
   abortActiveJob,
   claimStart, // 테스트용 (#1333)
   processImageGeneration, // 테스트용 (#1333)
+  // 테스트용 (#1422) — 워커가 첨부 파일을 읽는 자리. 허용된 소유자의 미디어만 읽는지 본다
+  attachmentReaders: { loadImageInputs, uploadImageFieldsToComfyUI, uploadVideoFieldsToComfyUI, uploadAudioFieldsToComfyUI },
+  saveGeneratedMedia, // 테스트용 (#1428) — 결과물에 다는 태그를 쓰기 직전에 다시 푸는지 본다
   closeQueues,
   clearImageGenerationQueue,
   imageGenerationQueue

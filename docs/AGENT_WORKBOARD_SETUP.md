@@ -89,7 +89,7 @@ vcc -X PUT "$VCC_BASE_URL/api/servers/<serverId>" -d '{ "serverUrl": "http://192
 
 ```bash
 vcc -X POST "$VCC_BASE_URL/api/servers/<serverId>/models/sync" -d '{}'      # 시작 (백그라운드)
-vcc "$VCC_BASE_URL/api/servers/<serverId>/models/status"                   # data.status 가 running 이 아닐 때까지
+vcc "$VCC_BASE_URL/api/servers/<serverId>/models/status"                   # data.status 가 fetching 이 아닐 때까지 (끝나면 completed)
 vcc "$VCC_BASE_URL/api/servers/<serverId>/models?detailed=true&limit=200"  # data.models[].filename 이 모델 ID
 ```
 

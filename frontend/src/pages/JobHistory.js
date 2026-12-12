@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect, useRef } from 'react';
 import {
   Box,
   Paper,
@@ -45,13 +45,12 @@ import {
   Notes,
   CheckBox as CheckBoxIcon,
 } from '@mui/icons-material';
-import { useInfiniteQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import { useInfiniteQuery, useQuery, useMutation, useQueryClient, keepPreviousData } from '@tanstack/react-query';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import toast from 'react-hot-toast';
 import {
   jobAPI,
-  conversationAPI,
-  dashboardAPI,
+  historyAPI,
   workboardAPI,
   promptDataAPI,
   userAPI,
@@ -69,10 +68,13 @@ import EmptyState from '../components/common/EmptyState';
 import { MONO } from '../theme';
 import { relativeTime } from '../utils/relativeTime';
 import { formatDuration } from '../utils/formatDuration';   // #879
+import { attachedBoardName, attachedBoardShown } from '../utils/workboardResponseText';
 import JobMemoDialog from '../components/common/JobMemoDialog';   // #879
 import { buildHistorySubtitle, canContinueHistoryItem, MEDIA_ITEM_TYPES } from '../utils/historyItems';
-import { isSelectable, selectableIds, toggleId, toggleAll, pruneSelection } from '../utils/historySelection';   // #902
-import { mergeHistory, nextPageOf, collectPages, pollIntervalFor, HISTORY_PAGE_SIZE } from '../utils/historyMerge';
+import { isSelectable, selectableIds, selectionKey, pickSelected, toggleId, toggleAll, pruneSelection } from '../utils/historySelection';   // #902
+import {
+  HISTORY_SEARCH_DELAY_MS, HISTORY_QUERY_MAX, segmentOf, historyListParams, historyCountParams, nextBeforeOf, collectEntries, pollIntervalFor,
+} from '../utils/historyFeed';
 import {
   buildWorkboardPickerContinue,
   storeContinueJobData,
@@ -129,18 +131,19 @@ function projectFromTags(tags = []) {
 }
 
 // ---- 정규화 -------------------------------------------------------------
-function jobToItem(job) {
+function jobToItem(job, mediaType) {
   // 오디오 (#805) — 썸네일이 없어 type 을 따로 둔다
   const isAudio = (job.resultAudios?.length || 0) > 0;
   const isVideo = (job.resultVideos?.length || 0) > 0;
-  const type = isAudio ? 'audio' : isVideo ? 'video' : 'image';
+  // 종류는 서버가 정한 것(작업판의 출력 종류)을 쓴다 — 결과물로 보면 실패한 영상 작업이 이미지가 된다 (#1348)
+  const type = mediaType || (isAudio ? 'audio' : isVideo ? 'video' : 'image');
   const results = isAudio ? job.resultAudios : isVideo ? job.resultVideos : job.resultImages;
   return {
     id: job._id,
     kind: 'job',
     type,
     time: new Date(job.createdAt),
-    title: job.workboardId?.name || (isAudio ? '오디오 생성' : isVideo ? '영상 생성' : '이미지 생성'),
+    title: attachedBoardName(job.workboardId, type === 'audio' ? '오디오 생성' : type === 'video' ? '영상 생성' : '이미지 생성'),
     projectName: projectFromTags(job.inputData?.tags),
     model: extractModel(job.inputData?.aiModel),
     res: extractSize(job),
@@ -164,13 +167,18 @@ function convToItem(conv) {
     kind: 'conv',
     type: 'text',
     time: new Date(conv.createdAt),
-    title: conv.workboardId?.name || '텍스트 생성',
+    // 채팅 화면의 대화(#1288)는 대화 제목으로 보인다
+    title: (conv.kind === 'chat' && conv.title) || attachedBoardName(conv.workboardId, '텍스트 생성'),
+    isChat: conv.kind === 'chat',
     projectName: '',
     model: conv.model || '',
     tokens: conv.usage?.totalTokens,
     preview: lastA?.content || '',
     status: mapStatus(conv.status),
-    workboardId: conv.workboardId?._id || null,
+    // 이어가기에 쓸 판 — 표시가 실린 판만이다. 지금 접근할 수 없는 판은 식별자만 붙어 오고, 그 판으로는 잇지 못한다 (#1437).
+    // 채팅 화면의 대화도 같다 (#1444): 이어가기는 채팅 화면으로 가지만, 대화 상대 판을 쓸 수 없으면 서버가 새 메시지를 받지 않는다.
+    // 판에 접근할 수 없거나 판이 지워진 대화는 "전문 보기"로 연다
+    workboardId: (attachedBoardShown(conv.workboardId) && conv.workboardId?._id) || null,
     raw: conv,
   };
 }
@@ -191,6 +199,36 @@ function runToItem(run) {
   };
 }
 
+/** 작업 절차 실행 — 파이프라인 실행과 같은 줄 모양으로 (#1348) */
+function sequenceRunToItem(run) {
+  return {
+    id: run._id,
+    kind: 'seqrun',
+    type: 'pipeline',
+    time: new Date(run.createdAt),
+    title: run.sequenceName || '작업 절차',
+    projectName: run.targetProjectName || '',
+    stepStatuses: run.stepStatuses || [],
+    progress: run.progress,
+    input: run.initialPrompt,
+    status: mapStatus(run.status),
+    raw: run,
+  };
+}
+
+/** 통합 목록의 항목을 화면 항목으로. 모르는 종류는 버린다. 목록에서의 시각은 서버가 정한 자리(채팅은 마지막으로 쓴 시각)다 */
+function entryToItem(entry) {
+  const item = entry.kind === 'generation' ? jobToItem(entry.item, entry.mediaType)
+    : (entry.kind === 'conversation' || entry.kind === 'chat') ? convToItem(entry.item)
+    : entry.kind === 'pipelineRun' ? runToItem(entry.item)
+    : entry.kind === 'sequenceRun' ? sequenceRunToItem(entry.item)
+    : null;
+  if (!item) return null;
+  if (entry.occurredAt) item.time = new Date(entry.occurredAt);
+  item.historyKind = entry.kind; // 서버의 종류 — 일괄 삭제 때 그대로 보낸다 (#1378)
+  return item;
+}
+
 // ---- 좌측 비주얼 --------------------------------------------------------
 function RowVisual({ item }) {
   const size = 56;
@@ -203,16 +241,16 @@ function RowVisual({ item }) {
             bgcolor: 'grey.100', display: 'grid', placeItems: 'center',
           }}
         >
-          {item.type === 'audio' ? (
+          {item.isAudio ? (
             // 오디오는 썸네일이 없다 (#805) — 음표로 표시하고 클릭 시 재생 다이얼로그
             <MusicNote fontSize="small" sx={{ color: 'grey.500' }} />
-          ) : item.type === 'video' && item.videoThumb ? (
+          ) : item.isVideo && item.videoThumb ? (
             // 동영상 썸네일(첫 프레임 jpg) 우선 — 빠름 (#672)
             <Box component="img" src={item.videoThumb} alt="" loading="lazy"
               sx={{ width: '100%', height: '100%', objectFit: 'cover' }} />
           ) : item.thumb ? (
             // 썸네일 없으면: 동영상은 <video> 첫 프레임 fallback (#669), 이미지는 <img>
-            item.type === 'video' ? (
+            item.isVideo ? (
               <Box component="video" src={`${item.thumb}#t=0.1`} muted playsInline preload="metadata"
                 sx={{ width: '100%', height: '100%', objectFit: 'cover' }} />
             ) : (
@@ -223,7 +261,7 @@ function RowVisual({ item }) {
             <Subject fontSize="small" sx={{ color: 'grey.500' }} />
           )}
         </Box>
-        {item.type === 'video' && (
+        {item.isVideo && (
           <Box sx={{ position: 'absolute', inset: 0, display: 'grid', placeItems: 'center', color: 'common.white', filter: 'drop-shadow(0 1px 2px rgba(0,0,0,0.5))' }}>
             <PlayArrow />
           </Box>
@@ -233,7 +271,7 @@ function RowVisual({ item }) {
             ×{item.count}
           </Box>
         )}
-        {item.type === 'video' && item.duration != null && (
+        {item.isVideo && item.duration != null && (
           <Box sx={{ position: 'absolute', bottom: 3, right: 3, fontSize: 9, fontFamily: MONO, color: 'common.white', bgcolor: 'rgba(0,0,0,0.55)', px: 0.5, borderRadius: 0.5 }}>
             {Math.round(item.duration)}초
           </Box>
@@ -292,7 +330,7 @@ function HistoryRow({ item, onOpenMedia, onMenu, onMemo, onContinue, onCross, on
   const selectable = selectMode && isSelectable(item);
   const clickable = MEDIA_ITEM_TYPES.includes(item.type);
   // 선택 모드에선 행 클릭이 선택 토글 (#902) — 미디어 열기는 체크박스 밖 더블클릭 대신 모드 해제 후
-  const handleClick = selectable ? () => onToggleSelect(item.id) : (clickable && !selectMode ? () => onOpenMedia(item) : undefined);
+  const handleClick = selectable ? () => onToggleSelect(item) : (clickable && !selectMode ? () => onOpenMedia(item) : undefined);
 
   return (
     <Paper
@@ -313,7 +351,7 @@ function HistoryRow({ item, onOpenMedia, onMenu, onMemo, onContinue, onCross, on
             size="small"
             checked={selected}
             disabled={!selectable}
-            onChange={() => onToggleSelect(item.id)}
+            onChange={() => onToggleSelect(item)}
             onClick={(e) => e.stopPropagation()}
             inputProps={{ 'aria-label': `${item.title} 선택` }}
             sx={{ p: 0.5, mt: 1.5 }}
@@ -401,7 +439,7 @@ function HistoryRow({ item, onOpenMedia, onMenu, onMemo, onContinue, onCross, on
               ⏱ {formatDuration(item.elapsedMs)}
             </Typography>
           )}
-          {item.type === 'pipeline' && item.projectId && (
+          {item.type === 'pipeline' && (item.projectId || item.kind === 'seqrun') && (
             <Typography component="button" onClick={() => onPipelineDetail(item)}
               sx={{ fontSize: 12, color: 'primary.main', fontWeight: 500, border: 0, bgcolor: 'transparent', cursor: 'pointer', p: 0 }}>
               상세 →
@@ -444,7 +482,7 @@ function HistoryRow({ item, onOpenMedia, onMenu, onMemo, onContinue, onCross, on
 function HistoryCard({ item, onOpenMedia, onMenu, onMemo, onContinue, onCross, onTextContinue, onTextDetail, onTextDelete, onPipelineDetail, selectMode = false, selected = false, onToggleSelect }) {
   const selectable = selectMode && isSelectable(item);
   const clickable = MEDIA_ITEM_TYPES.includes(item.type);
-  const handleClick = selectable ? () => onToggleSelect(item.id) : (clickable && !selectMode ? () => onOpenMedia(item) : undefined);
+  const handleClick = selectable ? () => onToggleSelect(item) : (clickable && !selectMode ? () => onOpenMedia(item) : undefined);
   return (
     <Paper
       variant="outlined"
@@ -461,17 +499,17 @@ function HistoryCard({ item, onOpenMedia, onMenu, onMemo, onContinue, onCross, o
       <Box sx={{ position: 'relative', aspectRatio: '4 / 3', bgcolor: 'grey.100', display: 'grid', placeItems: 'center', overflow: 'hidden' }}>
         {selectMode && (
           <Box sx={{ position: 'absolute', top: 4, right: 4, zIndex: 1, bgcolor: 'background.paper', borderRadius: 1 }} onClick={(e) => e.stopPropagation()}>
-            <Checkbox size="small" checked={selected} disabled={!selectable} onChange={() => onToggleSelect(item.id)}
+            <Checkbox size="small" checked={selected} disabled={!selectable} onChange={() => onToggleSelect(item)}
               inputProps={{ 'aria-label': `${item.title} 선택` }} sx={{ p: 0.5 }} />
           </Box>
         )}
-        {item.type === 'audio' ? (
+        {item.isAudio ? (
           <MusicNote sx={{ fontSize: 40, color: 'grey.500' }} />
-        ) : item.type === 'video' && item.videoThumb ? (
+        ) : item.isVideo && item.videoThumb ? (
           <Box component="img" src={item.videoThumb} alt="" loading="lazy"
             sx={{ width: '100%', height: '100%', objectFit: 'cover' }} />
         ) : MEDIA_ITEM_TYPES.includes(item.type) && item.thumb ? (
-          item.type === 'video' ? (
+          item.isVideo ? (
             <Box component="video" src={`${item.thumb}#t=0.1`} muted playsInline preload="metadata"
               sx={{ width: '100%', height: '100%', objectFit: 'cover' }} />
           ) : (
@@ -493,7 +531,7 @@ function HistoryCard({ item, onOpenMedia, onMenu, onMemo, onContinue, onCross, o
         ) : (
           <Subject sx={{ color: 'grey.400' }} />
         )}
-        {item.type === 'video' && (
+        {item.isVideo && (
           <Box sx={{ position: 'absolute', inset: 0, display: 'grid', placeItems: 'center', color: 'common.white', filter: 'drop-shadow(0 1px 2px rgba(0,0,0,0.5))', pointerEvents: 'none' }}>
             <PlayArrow sx={{ fontSize: 40 }} />
           </Box>
@@ -543,7 +581,7 @@ function HistoryCard({ item, onOpenMedia, onMenu, onMemo, onContinue, onCross, o
               )}
             </>
           )}
-          {item.type === 'pipeline' && item.projectId && (
+          {item.type === 'pipeline' && (item.projectId || item.kind === 'seqrun') && (
             <Button variant="text" onClick={() => onPipelineDetail(item)}>상세 →</Button>
           )}
         </Box>
@@ -570,60 +608,48 @@ function JobHistory() {
   const setSeg = (v) => setParam('seg', v === 'all' ? '' : v);
   const setSearch = (v) => setParam('q', v);
 
-  // 데이터 — 세 기록을 따로, 페이지 단위로 이어 받는다 (#1317)
-  const pickJobs = (r) => r?.data?.jobs;
-  const pickConvs = (r) => r?.data?.data?.conversations;
-  const pickRuns = (r) => r?.data?.data?.runs;
-  // poll: 주기적으로 다시 읽을 기록이면 목록을 꺼내는 함수를 준다 (여러 페이지를 펼쳤을 때는 진행 중인 것이 있을 때만 돈다)
-  const pager = (key, fetchPage, pickPagination, pollList) => ({
-    queryKey: [key],
-    queryFn: ({ pageParam }) => fetchPage({ limit: HISTORY_PAGE_SIZE, page: pageParam }),
-    initialPageParam: 1,
-    getNextPageParam: (lastPage) => nextPageOf(pickPagination(lastPage)),
-    ...(pollList ? { refetchInterval: (query) => pollIntervalFor(query.state.data, pollList, config.monitoring.recentJobsInterval) } : {}),
+  // 검색어는 다 치고 나서 보낸다 — 글자마다 요청하지 않는다
+  const [searchSent, setSearchSent] = useState(search);
+  useEffect(() => {
+    const timer = setTimeout(() => setSearchSent(search), HISTORY_SEARCH_DELAY_MS);
+    return () => clearTimeout(timer);
+  }, [search]);
+
+  // 데이터 — 서버가 한 목록으로 준다 (#1348). 종류 · 검색은 서버가 거르고, 마지막 항목의 위치로 이어 받는다
+  const view = { seg: segmentOf(seg), q: searchSent };
+  const historyQ = useInfiniteQuery({
+    queryKey: ['history', 'list', view.seg, view.q.trim()],
+    queryFn: ({ pageParam }) => historyAPI.list(historyListParams({ ...view, before: pageParam })),
+    initialPageParam: null,
+    getNextPageParam: nextBeforeOf,
+    // 탭 · 검색어를 바꾸는 동안 앞의 목록을 그대로 둔다 (빈 화면이 깜빡이지 않게)
+    placeholderData: keepPreviousData,
+    refetchInterval: (query) => pollIntervalFor(query.state.data, config.monitoring.recentJobsInterval),
   });
-  const jobsQ = useInfiniteQuery(pager('historyJobs', jobAPI.getMy, (r) => r?.data?.pagination, pickJobs));
-  const convsQ = useInfiniteQuery(pager('historyConvs', conversationAPI.getMy, (r) => r?.data?.data?.pagination));
-  const runsQ = useInfiniteQuery(pager('historyRuns', dashboardAPI.getAllPipelineRuns, (r) => r?.data?.data?.pagination, pickRuns));
+  const countsQ = useQuery({
+    queryKey: ['history', 'counts', view.q.trim()],
+    queryFn: () => historyAPI.counts(historyCountParams(view)),
+    placeholderData: keepPreviousData,
+    refetchInterval: config.monitoring.queueStatusInterval,
+  });
 
-  const loading = jobsQ.isLoading || convsQ.isLoading || runsQ.isLoading;
-  const loadingMore = jobsQ.isFetchingNextPage || convsQ.isFetchingNextPage || runsQ.isFetchingNextPage;
+  const loading = historyQ.isLoading;
+  const loadingMore = historyQ.isFetchingNextPage;
+  const hasMore = !!historyQ.hasNextPage;
+  // 탭 · 검색어를 바꿔 새 목록을 기다리는 중 — 보이는 것은 **앞의 조건의** 목록이다.
+  // 이 동안에는 고르기 · 지우기를 열지 않는다: 화면에 보이는 것과 지금 조건이 다르다 (#1314)
+  const settling = historyQ.isPlaceholderData || search.trim() !== searchSent.trim();
 
-  // 세 기록을 따로 받아 오므로, 모두 빠짐없이 받아진 구간까지만 보여 준다.
-  // 그냥 합치면 드문드문한 기록(대화)의 옛 항목이 최근 작업 사이에 끼고, 더 불러올 때마다 목록이 다시 섞인다
-  const { items, hasMore, loadNext } = useMemo(() => mergeHistory([
-    { items: collectPages(jobsQ.data?.pages, pickJobs).map(jobToItem), hasMore: !!jobsQ.hasNextPage },
-    { items: collectPages(convsQ.data?.pages, pickConvs).map(convToItem), hasMore: !!convsQ.hasNextPage },
-    { items: collectPages(runsQ.data?.pages, pickRuns).map(runToItem), hasMore: !!runsQ.hasNextPage },
-  ]), [jobsQ.data, convsQ.data, runsQ.data, jobsQ.hasNextPage, convsQ.hasNextPage, runsQ.hasNextPage]);
+  const items = useMemo(() => collectEntries(historyQ.data?.pages).map(entryToItem).filter(Boolean), [historyQ.data]);
 
-  // 가장 덜 내려간 기록만 한 페이지 더 받는다 (mergeHistory 에 넘긴 순서와 같다)
-  const loadMore = () => {
-    [jobsQ, convsQ, runsQ].forEach((q, i) => {
-      // 돌고 있는 다시 읽기를 끊지 않는다 — 끊으면 그 사이 바뀐 상태를 놓친다
-      if (loadNext[i] && q.hasNextPage && !q.isFetchingNextPage) q.fetchNextPage({ cancelRefetch: false });
-    });
-  };
+  // 돌고 있는 다시 읽기를 끊지 않는다 — 끊으면 그 사이 바뀐 상태를 놓친다
+  const loadMore = () => { if (hasMore && !historyQ.isFetching) historyQ.fetchNextPage({ cancelRefetch: false }); };
 
-  const counts = useMemo(() => ({
-    all: items.length,
-    pipeline: items.filter((i) => i.type === 'pipeline').length,
-    image: items.filter((i) => i.type === 'image').length,
-    video: items.filter((i) => i.type === 'video').length,
-    audio: items.filter((i) => i.type === 'audio').length,   // #818
-    text: items.filter((i) => i.type === 'text').length,
-  }), [items]);
+  // 탭의 수는 받아 온 구간이 아니라 실제 건수다
+  const counts = countsQ.data?.data?.data?.counts || {};
 
-  const visible = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    return items
-      .filter((i) => seg === 'all' || i.type === seg)
-      .filter((i) => {
-        if (!q) return true;
-        return [i.title, i.projectName, i.model, i.preview, i.input, i.memo]
-          .filter(Boolean).join(' ').toLowerCase().includes(q);
-      });
-  }, [items, seg, search]);
+  // 종류 · 검색은 서버가 걸렀다 — 받은 것이 곧 보이는 것이다
+  const visible = items;
 
   // ---- 메뉴 / 다이얼로그 상태 ----
   const [menuAnchor, setMenuAnchor] = useState(null);
@@ -642,6 +668,10 @@ function JobHistory() {
 
   // 목록이 바뀌면 사라진 항목을 선택에서 뺀다 (#902)
   React.useEffect(() => { setSelected((prev) => pruneSelection(prev, visible)); }, [visible]);
+  // 탭 · 검색어를 바꾸면 고른 것을 버린다 — 앞의 조건에서 고른 것을 새 조건의 목록에서 지우지 않는다
+  React.useEffect(() => { setSelectMode(false); setSelected(new Set()); }, [seg, search]);
+  // 열려 있던 행 메뉴도 닫는다 — 앞의 조건의 항목에 대한 메뉴다
+  React.useEffect(() => { setMenuAnchor(null); setMenuJob(null); }, [seg, search]);
   // ESC 로 선택 모드 종료
   React.useEffect(() => {
     if (!selectMode) return undefined;
@@ -656,7 +686,14 @@ function JobHistory() {
   // ---- mutations ----
   // 재시도/취소/삭제는 프로젝트 상세 패널(JobHistoryPanel)과 동작을 공유한다 (#728).
   // 예전에는 각자 구현이라 이 화면에만 재시도가 빠져 있었다.
-  const jobActions = useJobActions({ invalidateKeys: ['historyJobs', 'historyConvs'] });
+  // 삭제 확인창을 연 때와 누른 때의 조건이 같은지 견줄 값 — 화면을 떠났으면 null (#1348)
+  const viewRef = useRef('');
+  // 목록 불러오기에 실패한 것도 화면이 바뀐 것이다 — 확인창을 연 뒤 목록이 오류로 바뀌면 지우지 않는다 (#1388)
+  // 실패한 횟수도 넣는다 — 확인창이 떠 있는 사이 실패했다가 다시 불러온 목록은 확인창을 열 때의 목록이 아니다
+  viewRef.current = `${seg}|${search}|${historyQ.isError ? 'error' : 'ok'}|${historyQ.errorUpdateCount || 0}`;
+  const mountedRef = useRef(true);
+  useEffect(() => { mountedRef.current = true; return () => { mountedRef.current = false; }; }, []);
+  const jobActions = useJobActions({ invalidateKeys: ['history'], viewStamp: () => (mountedRef.current ? viewRef.current : null) });
   const { continueSameWorkboard, continueCrossWorkboard } = useContinueJob();   // #808
   const savePromptMutation = useMutation({ mutationFn: promptDataAPI.create,
     onSuccess: () => { toast.success('프롬프트 데이터가 저장되었습니다'); setSaveJob(null); },
@@ -684,20 +721,26 @@ function JobHistory() {
     }
   };
 
-  const handleDelete = (job) => { closeMenu(); jobActions.remove(job); };
+  // 새 조건의 목록을 기다리는 동안에는 지우지 않는다 — 화면에 보이는 것은 앞의 조건의 목록이다
+  const handleDelete = (job) => { closeMenu(); if (!settling) jobActions.remove(job); };
   const handleMemo = (job) => { closeMenu(); setMemoJob(job); };
   const exitSelectMode = () => { setSelectMode(false); setSelected(new Set()); };
-  const handleToggleSelect = (id) => setSelected((prev) => toggleId(prev, id));
+  const handleToggleSelect = (item) => setSelected((prev) => toggleId(prev, selectionKey(item)));
   const handleToggleAll = () => setSelected((prev) => toggleAll(prev, visible));
   const handleBulkDelete = async () => {
-    const picked = visible.filter((i) => selected.has(i.id));
-    // 작업과 대화는 삭제 API 가 다르다 — 갈라서 넘기고 확인은 한 번만 받는다 (#1188)
-    const jobs = picked.filter((i) => i.kind === 'job').map((i) => i.raw);
-    const convs = picked.filter((i) => i.kind === 'conv').map((i) => i.raw);
-    const done = await jobActions.removeMany(jobs, convs);
+    // 보이는 목록이 지금 조건의 것이 아니거나, 불러오기에 실패해 목록 대신 오류가 떠 있으면 지우지 않는다
+    if (settling || historyQ.isError) return;
+    const picked = pickSelected(selected, visible);
+    // 종류가 섞여도 한 번에 넘긴다 — 서버의 일괄 삭제가 종류마다 맞는 규칙으로 지운다 (#1378)
+    const done = await jobActions.removeMany(picked.map((i) => ({ kind: i.historyKind, id: i.id, raw: i.raw })));
     if (done) exitSelectMode();
   };
-  const handleTextDelete = (item) => jobActions.removeConversation(item.raw);
+  // 대화 한 줄의 삭제도 종류를 함께 보낸다 (#1390) — 대화 삭제 API 는 id 만 받고 프롬프트 대화 · 채팅을 다 지울 수 있어,
+  // 확인창이 떠 있는 사이 같은 id 가 다른 종류로 바뀌면 확인한 것과 다른 것이 지워진다. 일괄 삭제는 서버가 종류를 견준다
+  const handleTextDelete = (item) => {
+    if (settling || historyQ.isError) return;
+    jobActions.removeMany([{ kind: item.historyKind, id: item.id, raw: item.raw }]);
+  };
   const selectableCount = selectableIds(visible).length;
   const handleMemoSave = async (memo) => { await jobActions.saveMemo(memoJob, memo); setMemoJob(null); };
   const handleRetry = (job) => { closeMenu(); jobActions.retry(job); };
@@ -713,8 +756,14 @@ function JobHistory() {
   };
 
   const handleTextContinue = (item) => {
+    // 채팅 화면의 대화는 채팅 화면에서 잇는다 — 도구 메시지가 섞여 있어 텍스트 판의 대화 화면으로는 못 잇는다 (#1288)
+    if (item.isChat) { navigate(`/chat/${item.id}`); return; }
     navigate(`/prompt-generate/${item.workboardId}?conversationId=${item.id}`);
   };
+  // 채팅 대화의 상세도 채팅 화면이다 — 도구 호출·만든 작업을 거기서만 제대로 보여 준다
+  // 파이프라인 실행은 그 프로젝트에서, 작업 절차 실행은 작업 절차 화면에서 본다
+  const openRunDetail = (it) => navigate(it.kind === 'seqrun' ? `/sequences?tab=runs&run=${it.id}` : `/projects/${it.projectId}`);
+  const handleTextDetail = (item) => (item.isChat ? navigate(`/chat/${item.id}`) : setTextDetail(item));
 
   return (
     <Box>
@@ -728,8 +777,9 @@ function JobHistory() {
         <TextField
           placeholder="히스토리 검색…"
           value={search}
-          onChange={(e) => setSearch(e.target.value)}
+          onChange={(e) => setSearch(e.target.value.slice(0, HISTORY_QUERY_MAX))}
           sx={{ maxWidth: { sm: 360 }, width: '100%', flex: { sm: 1 } }}
+          inputProps={{ maxLength: HISTORY_QUERY_MAX, 'aria-label': '히스토리 검색' }}
           InputProps={{ startAdornment: <InputAdornment position="start"><Search fontSize="small" /></InputAdornment> }}
         />
         {/* 멀티셀렉트 (#902) */}
@@ -744,13 +794,13 @@ function JobHistory() {
               sx={{ p: 0.5 }}
             />
             <Typography variant="body2" sx={{ color: 'text.secondary', fontFamily: MONO }}>{selected.size}/{selectableCount}</Typography>
-            <Button variant="contained" color="error" startIcon={<Delete />} disabled={selected.size === 0 || jobActions.isPending} onClick={handleBulkDelete}>
+            <Button variant="contained" color="error" startIcon={<Delete />} disabled={selected.size === 0 || jobActions.isPending || settling || historyQ.isError} onClick={handleBulkDelete}>
               선택 삭제{selected.size > 0 ? ` (${selected.size})` : ''}
             </Button>
             <Button onClick={exitSelectMode}>취소</Button>
           </Box>
         ) : (
-          <Button startIcon={<CheckBoxIcon />} onClick={() => setSelectMode(true)} sx={{ ml: { sm: 'auto' } }}>
+          <Button startIcon={<CheckBoxIcon />} onClick={() => setSelectMode(true)} disabled={settling} sx={{ ml: { sm: 'auto' } }}>
             선택
           </Button>
         )}
@@ -762,7 +812,7 @@ function JobHistory() {
 
       {/* 세그먼트 — 언더라인 탭 (목업 28, #548) */}
       <SegmentTabs
-        value={seg}
+        value={segmentOf(seg)}
         onChange={setSeg}
         items={[
           { value: 'all', label: '전체', count: counts.all },
@@ -774,9 +824,14 @@ function JobHistory() {
         ]}
       />
 
-      {/* 피드 */}
+      {/* 피드 — 새 조건의 목록을 기다리는 동안에는 흐리게 두고 누르지 못하게 한다 */}
+      {/* inert: 마우스뿐 아니라 키보드 포커스 · 입력도 막는다 (pointerEvents 는 마우스만 막는다) */}
+      <Box aria-busy={settling} inert={settling ? '' : undefined} sx={settling ? { opacity: 0.5, pointerEvents: 'none' } : undefined}>
       {loading && items.length === 0 ? (
         <Box display="flex" justifyContent="center" mt={8}><CircularProgress /></Box>
+      ) : historyQ.isError ? (
+        // 불러오지 못한 것을 "없음"으로 보여 주지 않는다
+        <EmptyState description="작업 기록을 불러오지 못했습니다. 잠시 뒤 다시 시도해 주세요." />
       ) : visible.length === 0 ? (
         <EmptyState description={search ? '검색 결과가 없습니다.' : '아직 작업 기록이 없습니다.'} />
       ) : viewMode === 'grid' ? (
@@ -786,7 +841,7 @@ function JobHistory() {
               key={`${item.kind}-${item.id}`}
               item={item}
               selectMode={selectMode}
-              selected={selected.has(item.id)}
+              selected={selected.has(selectionKey(item))}
               onToggleSelect={handleToggleSelect}
               onOpenMedia={openMedia}
               onMenu={handleMenu}
@@ -794,9 +849,9 @@ function JobHistory() {
               onContinue={handleContinue}
               onCross={(job) => setCrossJob(job)}
               onTextContinue={handleTextContinue}
-              onTextDetail={(it) => setTextDetail(it)}
+              onTextDetail={handleTextDetail}
               onTextDelete={handleTextDelete}
-              onPipelineDetail={(it) => navigate(`/projects/${it.projectId}`)}
+              onPipelineDetail={openRunDetail}
             />
           ))}
         </Box>
@@ -807,7 +862,7 @@ function JobHistory() {
               key={`${item.kind}-${item.id}`}
               item={item}
               selectMode={selectMode}
-              selected={selected.has(item.id)}
+              selected={selected.has(selectionKey(item))}
               onToggleSelect={handleToggleSelect}
               onOpenMedia={openMedia}
               onMenu={handleMenu}
@@ -815,18 +870,20 @@ function JobHistory() {
               onContinue={handleContinue}
               onCross={(job) => setCrossJob(job)}
               onTextContinue={handleTextContinue}
-              onTextDetail={(it) => setTextDetail(it)}
+              onTextDetail={handleTextDetail}
               onTextDelete={handleTextDelete}
-              onPipelineDetail={(it) => navigate(`/projects/${it.projectId}`)}
+              onPipelineDetail={openRunDetail}
             />
           ))}
         </Stack>
       )}
+      </Box>
 
       {/* 더 보기 */}
-      {!loading && hasMore && (
+      {!loading && hasMore && !settling && (
         <Box sx={{ display: 'flex', justifyContent: 'center', mt: 3 }}>
-          <Button variant="outlined" onClick={loadMore} disabled={loadingMore}>{loadingMore ? '불러오는 중…' : '더 보기'}</Button>
+          {/* 다시 읽는 중에는 누르지 못하게 한다 — 그 요청에 묻혀 다음 쪽을 받지 않는다 */}
+          <Button variant="outlined" onClick={loadMore} disabled={loadingMore || historyQ.isFetching}>{loadingMore ? '불러오는 중…' : '더 보기'}</Button>
         </Box>
       )}
 

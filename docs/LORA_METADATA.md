@@ -164,9 +164,10 @@ Rate limit 초과 시 자동으로 5초 대기 후 최대 2회 재시도합니�
 
 | 메서드 | 경로 | 설명 | 권한 |
 |--------|------|------|------|
-| GET | `/api/servers/:id/loras` | LoRA 목록 조회 | 인증 |
-| POST | `/api/servers/:id/loras/sync` | LoRA 동기화 시작 | 관리자 |
-| GET | `/api/servers/:id/loras/status` | 동기화 상태 조회 | 인증 |
+| GET | `/api/servers/:id/loras` | LoRA 목록 조회 (ComfyUI 서버만) — 일반 사용자는 그 서버에 연결된, 열 수 있는 작업판의 `workboardId` 를 함께 보낸다 (판 없이 읽는 것은 관리자만) | 인증 |
+| POST | `/api/servers/:id/loras/sync` | LoRA 동기화 시작 — 본문의 `forceRefresh` 를 받는다. 응답은 `{ success, message }` | 관리자 |
+| GET | `/api/servers/:id/loras/status` | 동기화 상태 조회 — 관리자와, 그 서버에 연결된 작업판을 열 수 있는 사용자. 실패 사유의 원문은 관리자에게만 싣는다 | 인증 |
+| POST | `/api/workboards/:id/lora-models/refresh` | 작업판에 연결된 서버의 LoRA 동기화 시작 (위 서버 동기화가 시작하는 것과 같은 동기화). 열 수 있는 판이어야 하고, 응답은 `{ message, serverId, serverName }` | 관리자 |
 
 ### ComfyUI 커스텀 노드 API
 

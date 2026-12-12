@@ -1,10 +1,94 @@
 const axios = require('axios');
+
+// 모델 서버에서 받아 오는 결과 파일 하나의 크기 상한 (#1409) — 파일을 메모리에 통째로 받으므로 끝없이 받지 않는다
+const RESULT_FILE_MAX_BYTES = 1024 * 1024 * 1024; // 1GB
+require('../utils/outboundGuard');
 const WebSocket = require('ws');
 const { v4: uuidv4 } = require('uuid');
+const { errorMessage, logError, logFields, val } = require('../utils/logError');
+const { outsideText, sentSecrets } = require('../utils/outsideText');
+const { describeConnectionTarget } = require('../utils/connectionTarget');
+
+// ComfyUI 가 작업을 거절하며 돌려준 본문에서 진단에 쓸 것만 고른다 (#1410).
+// 본문의 글(입력 값 · 선택지 목록 · 예외 문구)은 옮기지 않는다 — 이 요약은 로그와 작업 기록, 사용자 화면까지 간다.
+// 그래서 응답이 준 글을 그대로 쓰지 않고, **우리가 아는 것과 맞춰 본 것만** 적는다:
+//   - 오류 종류: ComfyUI 가 쓰는 종류 이름 목록에 있는 것만 (그 밖은 other)
+//   - 노드: 우리가 보낸 워크플로에 있는 번호만. 노드 종류와 "어느 노드에서 이어졌는지"는 응답이 아니라 보낸 워크플로에서 읽는다
+//   - 입력 이름: 보낸 워크플로의 그 노드에 있는 이름. 빠진 필수 입력은 보낸 것에 없으니, 그 종류의 오류에서만
+//     짧은 식별자 꼴(영문 · 숫자 · 밑줄 64자)일 때 적는다 — 노드의 입력 정의를 여기서는 알 수 없어서 두는 유일한 예외다
+const COMFY_ERROR_TYPES = new Set([
+  'prompt_no_outputs', 'prompt_outputs_failed_validation', 'invalid_prompt', 'missing_node_type',
+  'required_input_missing', 'bad_linked_input', 'return_type_mismatch', 'exception_during_inner_validation',
+  'invalid_input_type', 'invalid_dynamic_input', 'value_smaller_than_min', 'value_bigger_than_max', 'value_not_in_list',
+  'custom_validation_failed', 'exception_during_validation', 'dependency_cycle',
+]);
+const MAX_SUMMARY_NODES = 10;
+const MAX_SUMMARY_ERRORS = 5;
+const MAX_SUMMARY_NAME = 80;
+const MAX_SUMMARY_TEXT = 1500;   // 오류 문구의 길이 제한(2,000자) 안에 들어가게
+
+function summarizeComfyError(data, workflow) {
+  try {
+    if (!data || typeof data !== 'object' || Array.isArray(data)) return '';
+    const sent = workflow && typeof workflow === 'object' ? workflow : {};
+    const has = (obj, key) => typeof key === 'string' && Object.prototype.hasOwnProperty.call(obj, key);
+    /** 우리 워크플로에서 읽은 이름도 한 줄 · 짧게만 적는다 */
+    const name = (value) => (typeof value === 'string' && /^[^\u0000-\u001f\u007f-\u009f\u2028\u2029]{1,80}$/.test(value) ? value : value === undefined ? '' : `(이름 ${MAX_SUMMARY_NAME}자 초과)`);
+    const typeOf = (value) => (typeof value === 'string' && COMFY_ERROR_TYPES.has(value) ? value : 'other');
+    const keyOf = (id) => (typeof id === 'number' ? String(id) : id);
+    /** 보낸 워크플로에 있는 노드만 `node 번호 종류` 로 */
+    const nodeText = (id) => {
+      const key = keyOf(id);
+      if (!has(sent, key) || name(key) !== key) return null;
+      const classType = sent[key] && typeof sent[key].class_type === 'string' ? name(sent[key].class_type) : '';
+      return `node ${key}${classType ? ` ${classType}` : ''}`;
+    };
+    const inputsOf = (id) => (has(sent, keyOf(id)) && sent[keyOf(id)] && typeof sent[keyOf(id)].inputs === 'object' && sent[keyOf(id)].inputs) || {};
+    const inputText = (id, type, input) => {
+      if (typeof input !== 'string') return null;
+      if (has(inputsOf(id), input)) return name(input) || null;
+      return type === 'required_input_missing' && /^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(input) ? input : null;
+    };
+    /** 그 입력이 어느 노드에서 이어졌는지 — 보낸 워크플로의 연결([노드 번호, 출력 번호])에서 읽는다 */
+    const linkedText = (id, input) => {
+      const link = typeof input === 'string' && has(inputsOf(id), input) ? inputsOf(id)[input] : null;
+      return Array.isArray(link) && link.length === 2 ? nodeText(link[0]) : null;
+    };
+
+    const parts = [];
+    const top = data.error && typeof data.error === 'object' ? data.error : null;
+    if (top) {
+      const where = top.extra_info && typeof top.extra_info === 'object' ? nodeText(top.extra_info.node_id) : null;
+      parts.push(`type=${typeOf(top.type)}${where ? ` (${where})` : ''}`);
+    }
+    const nodeErrors = data.node_errors && typeof data.node_errors === 'object' && !Array.isArray(data.node_errors) ? Object.keys(data.node_errors) : [];
+    const known = nodeErrors.filter((nodeId) => nodeText(nodeId));
+    for (const nodeId of known.slice(0, MAX_SUMMARY_NODES)) {
+      const info = data.node_errors[nodeId];
+      const errors = info && Array.isArray(info.errors) ? info.errors : [];
+      const items = errors.slice(0, MAX_SUMMARY_ERRORS).map((e) => {
+        const type = typeOf(e && e.type);
+        const extra = e && e.extra_info && typeof e.extra_info === 'object' ? e.extra_info : {};
+        const input = inputText(nodeId, type, extra.input_name);
+        const linked = input ? linkedText(nodeId, input) : null;
+        return `${type}${input ? `:${input}` : ''}${linked ? ` ← ${linked}` : ''}`;
+      });
+      if (errors.length > MAX_SUMMARY_ERRORS) items.push(`…(${errors.length}건 중 ${MAX_SUMMARY_ERRORS}건)`);
+      const outputs = info && Array.isArray(info.dependent_outputs) ? info.dependent_outputs.map(nodeText).filter(Boolean).slice(0, 3) : [];
+      parts.push(`${nodeText(nodeId)}${items.length ? ` [${items.join(', ')}]` : ''}${outputs.length ? ` → ${outputs.join(', ')}` : ''}`);
+    }
+    if (known.length > MAX_SUMMARY_NODES) parts.push(`…(노드 ${known.length}개 중 ${MAX_SUMMARY_NODES}개)`);
+    if (nodeErrors.length > known.length) parts.push(`보낸 워크플로에 없는 노드 ${nodeErrors.length - known.length}개`);
+    const text = parts.join(' · ');
+    return text.length > MAX_SUMMARY_TEXT ? `${text.slice(0, MAX_SUMMARY_TEXT)}…(${text.length}자)` : text;
+  } catch {
+    return '';
+  }
+}
 
 const getMediaTypeFromFilename = (filename) => {
   const ext = filename.toLowerCase().split('.').pop();
-  const imageExts = ['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp', 'tiff'];
+  const imageExts = ['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp', 'tiff', 'tif'];
   const videoExts = ['mp4', 'webm', 'mov', 'avi', 'mkv'];
   const animatedExts = ['gif', 'webp', 'apng'];
   const audioExts = ['flac', 'wav', 'mp3', 'ogg', 'opus', 'm4a', 'aac'];   // #805
@@ -26,6 +110,7 @@ const getMimeType = (filename) => {
     'gif': 'image/gif',
     'bmp': 'image/bmp',
     'tiff': 'image/tiff',
+    'tif': 'image/tiff',
     'apng': 'image/apng',
     'mp4': 'video/mp4',
     'webm': 'video/webm',
@@ -94,30 +179,29 @@ const processHistoryResult = async (serverUrl, history) => {
           orderedNodeIds.push(id);
         }
       }
-      console.log(`📋 Found ${outputNodeIds.length} output nodes (execution order preserved)`);
+      console.log(`📋 Found ${val(outputNodeIds.length)} output nodes (execution order preserved)`);
     } else {
       orderedNodeIds = outputNodeIds;
-      console.log(`📋 Found ${outputNodeIds.length} output nodes (default key order)`);
+      console.log(`📋 Found ${val(outputNodeIds.length)} output nodes (default key order)`);
     }
 
     for (const nodeId of orderedNodeIds) {
       const nodeOutput = history.outputs[nodeId];
-      console.log(`🔍 Node ${nodeId} output:`, nodeOutput);
+      console.log(`🔍 Node ${val(nodeId)} output keys: ${val(Object.keys(nodeOutput || {}).join(', '))}`);
       
       if (nodeOutput.images) {
-        console.log(`🖼️ Node ${nodeId} has ${nodeOutput.images.length} images`);
+        console.log(`🖼️ Node ${val(nodeId)} has ${val(nodeOutput.images.length)} images`);
         
         for (const imageInfo of nodeOutput.images) {
-          console.log(`⬇️ Downloading media:`, imageInfo);
+          console.log(`⬇️ Downloading media: ${logFields({ filename: imageInfo?.filename, subfolder: imageInfo?.subfolder, type: imageInfo?.type })}`);
           
           const mediaUrl = `${serverUrl}/view?filename=${imageInfo.filename}&subfolder=${imageInfo.subfolder || ''}&type=${imageInfo.type || 'output'}`;
-          console.log(`🔗 Media URL: ${mediaUrl}`);
           
-          const mediaResponse = await axios.get(mediaUrl, { responseType: 'arraybuffer' });
+          const mediaResponse = await axios.get(mediaUrl, { responseType: 'arraybuffer', maxContentLength: RESULT_FILE_MAX_BYTES });
           const mediaType = getMediaTypeFromFilename(imageInfo.filename);
           const mimeType = getMimeType(imageInfo.filename);
           
-          console.log(`✅ Downloaded ${mediaType}: ${imageInfo.filename}, size: ${mediaResponse.data.byteLength} bytes, mime: ${mimeType}`);
+          console.log(`✅ Downloaded ${val(mediaType)}: ${val(imageInfo.filename)}, size: ${val(mediaResponse.data.byteLength)} bytes, mime: ${val(mimeType)}`);
           
           const mediaData = {
             buffer: Buffer.from(mediaResponse.data),
@@ -137,19 +221,18 @@ const processHistoryResult = async (serverUrl, history) => {
       }
       
       if (nodeOutput.gifs) {
-        console.log(`🎬 Node ${nodeId} has ${nodeOutput.gifs.length} gifs/videos`);
+        console.log(`🎬 Node ${val(nodeId)} has ${val(nodeOutput.gifs.length)} gifs/videos`);
         
         for (const gifInfo of nodeOutput.gifs) {
-          console.log(`⬇️ Downloading gif/video:`, gifInfo);
+          console.log(`⬇️ Downloading gif/video: ${logFields({ filename: gifInfo?.filename, subfolder: gifInfo?.subfolder, type: gifInfo?.type })}`);
           
           const mediaUrl = `${serverUrl}/view?filename=${gifInfo.filename}&subfolder=${gifInfo.subfolder || ''}&type=${gifInfo.type || 'output'}`;
-          console.log(`🔗 Media URL: ${mediaUrl}`);
           
-          const mediaResponse = await axios.get(mediaUrl, { responseType: 'arraybuffer' });
+          const mediaResponse = await axios.get(mediaUrl, { responseType: 'arraybuffer', maxContentLength: RESULT_FILE_MAX_BYTES });
           const mediaType = getMediaTypeFromFilename(gifInfo.filename);
           const mimeType = getMimeType(gifInfo.filename);
           
-          console.log(`✅ Downloaded ${mediaType}: ${gifInfo.filename}, size: ${mediaResponse.data.byteLength} bytes, mime: ${mimeType}`);
+          console.log(`✅ Downloaded ${val(mediaType)}: ${val(gifInfo.filename)}, size: ${val(mediaResponse.data.byteLength)} bytes, mime: ${val(mimeType)}`);
           
           const mediaData = {
             buffer: Buffer.from(mediaResponse.data),
@@ -171,14 +254,14 @@ const processHistoryResult = async (serverUrl, history) => {
       // 오디오 출력 (#805) — SaveAudio / SaveAudioMP3 / SaveAudioOpus 는
       // `audio` 키로 [{filename, subfolder, type}] 을 돌려준다 (width/height 없음).
       if (nodeOutput.audio) {
-        console.log(`🔊 Node ${nodeId} has ${nodeOutput.audio.length} audio outputs`);
+        console.log(`🔊 Node ${val(nodeId)} has ${val(nodeOutput.audio.length)} audio outputs`);
 
         for (const audioInfo of nodeOutput.audio) {
           const mediaUrl = `${serverUrl}/view?filename=${encodeURIComponent(audioInfo.filename)}&subfolder=${encodeURIComponent(audioInfo.subfolder || '')}&type=${audioInfo.type || 'output'}`;
-          const mediaResponse = await axios.get(mediaUrl, { responseType: 'arraybuffer' });
+          const mediaResponse = await axios.get(mediaUrl, { responseType: 'arraybuffer', maxContentLength: RESULT_FILE_MAX_BYTES });
           const mimeType = getMimeType(audioInfo.filename);
 
-          console.log(`✅ Downloaded audio: ${audioInfo.filename}, size: ${mediaResponse.data.byteLength} bytes, mime: ${mimeType}`);
+          console.log(`✅ Downloaded audio: ${val(audioInfo.filename)}, size: ${val(mediaResponse.data.byteLength)} bytes, mime: ${val(mimeType)}`);
 
           audios.push({
             buffer: Buffer.from(mediaResponse.data),
@@ -190,14 +273,14 @@ const processHistoryResult = async (serverUrl, history) => {
       }
 
       if (!nodeOutput.images && !nodeOutput.gifs && !nodeOutput.audio) {
-        console.log(`ℹ️ Node ${nodeId} has no images, gifs or audio`);
+        console.log(`ℹ️ Node ${val(nodeId)} has no images, gifs or audio`);
       }
     }
   } else {
     console.warn('⚠️ No outputs in history');
   }
   
-  console.log(`🎉 Successfully processed ${images.length} images, ${videos.length} videos, ${audios.length} audios`);
+  console.log(`🎉 Successfully processed ${val(images.length)} images, ${val(videos.length)} videos, ${val(audios.length)} audios`);
   return { images, videos, audios };
 };
 
@@ -231,7 +314,7 @@ const cancelPrompt = async (serverUrl, promptId) => {
   } catch (error) {
     const status = error.response?.status;
     if (status !== 404 && status !== 405) {
-      console.error(`⚠️ ComfyUI 취소 요청 실패 (prompt ${promptId}): ${error.message}`);
+      console.error(`⚠️ ComfyUI 취소 요청 실패 (prompt ${val(promptId)}): ${errorMessage(error)}`);
       return { action: 'none', reason: 'unreachable' };
     }
   }
@@ -240,7 +323,7 @@ const cancelPrompt = async (serverUrl, promptId) => {
     await axios.post(`${serverUrl}/queue`, { delete: [promptId] }, opts);
     return { action: 'dequeue-requested', reason: 'no-job-cancel-api' };
   } catch (error) {
-    console.error(`⚠️ ComfyUI 대기열 삭제 실패 (prompt ${promptId}): ${error.message}`);
+    console.error(`⚠️ ComfyUI 대기열 삭제 실패 (prompt ${val(promptId)}): ${errorMessage(error)}`);
     return { action: 'none', reason: 'unreachable' };
   }
 };
@@ -257,20 +340,20 @@ const CANCEL_RETRY_AFTER_LOST_SUBMIT_MS = 5000;
  * - 응답이 끊기면 접수됐는지 알 수 없다. 우리가 보낸 id 로 취소하고, 취소할 것이 없었다면 잠시 뒤 한 번 더 본다
  */
 const cancelAfterSubmitSettles = (serverUrl, submitting, requestedPromptId) => {
-  const log = (id, outcome, note) => console.log(
-    `🚫 Prompt ${id} cancelled while submitting${note} — ComfyUI: ${outcome.action}${outcome.reason ? ` (${outcome.reason})` : ''}`
+  const reportCancel = (id, outcome, note) => console.log(
+    `🚫 Prompt ${val(id)} cancelled while submitting${val(note)} — ComfyUI: ${val(outcome.action)}${val(outcome.reason ? ` (${outcome.reason})` : '')}`
   );
   return submitting.then(
     async (response) => {
       const id = response?.data?.prompt_id;
-      log(id, await cancelPrompt(serverUrl, id), '');
+      reportCancel(id, await cancelPrompt(serverUrl, id), '');
     },
     async () => {
       const first = await cancelPrompt(serverUrl, requestedPromptId);
-      log(requestedPromptId, first, ' (submit response lost)');
+      reportCancel(requestedPromptId, first, ' (submit response lost)');
       if (first.reason !== 'not-in-queue') return;
       await new Promise((resolve) => { const t = setTimeout(resolve, CANCEL_RETRY_AFTER_LOST_SUBMIT_MS); t.unref?.(); });
-      log(requestedPromptId, await cancelPrompt(serverUrl, requestedPromptId), ' (retry)');
+      reportCancel(requestedPromptId, await cancelPrompt(serverUrl, requestedPromptId), ' (retry)');
     }
   );
 };
@@ -281,10 +364,13 @@ const cancelAfterSubmitSettles = (serverUrl, submitting, requestedPromptId) => {
  */
 const submitWorkflow = async (serverUrl, workflowJson, progressCallback, executionTimeout = 300000, { signal } = {}) => {
   const clientId = uuidv4();
+  const wsUrl = `${serverUrl.replace('http', 'ws')}/ws?clientId=${clientId}`;
+  // 소켓 오류 문구에 주소가 통째로 실려 올 수 있다 — 주소와 그 안의 사용자 정보를 가릴 값으로 넘긴다
+  const connectionSecrets = [serverUrl, wsUrl, ...sentSecrets(serverUrl)];
   if (signal?.aborted) throw cancelledError();
 
-  console.log(`🔗 ComfyUI Service: Connecting to ${serverUrl}`);
-  console.log(`🆔 Client ID: ${clientId}`);
+  console.log(`🔗 ComfyUI Service: Connecting to ${val(describeConnectionTarget(serverUrl))}`);
+  console.log(`🆔 Client ID: ${val(clientId)}`);
 
   let ws = null;
   let handedOff = false;   // 대기 단계로 넘어가면 소켓 정리는 그쪽이 맡는다
@@ -292,7 +378,7 @@ const submitWorkflow = async (serverUrl, workflowJson, progressCallback, executi
     // 1. WebSocket을 먼저 연결 (ComfyUI 공식 패턴: connect → prompt 순서)
     //    캐시 히트나 빠른 모델의 경우 POST 직후 완료 메시지가 발생하므로
     //    반드시 WebSocket이 먼저 준비되어야 메시지를 놓치지 않음
-    ws = new WebSocket(`${serverUrl.replace('http', 'ws')}/ws?clientId=${clientId}`);
+    ws = new WebSocket(wsUrl);
 
     // WebSocket 연결 대기 — 그 사이 취소되면 바로 끝낸다 (#1327)
     await new Promise((resolve, reject) => {
@@ -311,7 +397,7 @@ const submitWorkflow = async (serverUrl, workflowJson, progressCallback, executi
         console.log(`WebSocket connected to ComfyUI`);
         done(resolve);
       });
-      ws.on('error', (error) => done(reject, new Error(`WebSocket connection error: ${error.message}`)));
+      ws.on('error', (error) => done(reject, new Error(`WebSocket connection error: ${outsideText(error?.message, { secrets: connectionSecrets })}`)));
     });
     if (signal?.aborted) throw cancelledError();
 
@@ -358,8 +444,8 @@ const submitWorkflow = async (serverUrl, workflowJson, progressCallback, executi
     }
 
     const promptId = promptResponse.data.prompt_id;
-    console.log(`✅ Workflow submitted successfully, Prompt ID: ${promptId}`);
-    console.log(`📊 Prompt response:`, promptResponse.data);
+    console.log(`✅ Workflow submitted successfully, Prompt ID: ${val(promptId)}`);
+    console.log(`📊 Prompt response: ${logFields({ prompt_id: promptResponse.data?.prompt_id, number: promptResponse.data?.number })}`);
     handedOff = true;
 
     // 3. WebSocket으로 완료 대기
@@ -421,7 +507,7 @@ const submitWorkflow = async (serverUrl, workflowJson, progressCallback, executi
         if (settled) return true;   // 조회하는 사이 끝났으면 (취소 등) 결과를 받지 않는다
         if (!history) return false;
         if (history.status?.status_str === 'error') {
-          safeReject(new Error(`ComfyUI execution error: ${extractHistoryError(history) || 'Unknown error'}`));
+          safeReject(new Error(`ComfyUI execution error: ${outsideText(extractHistoryError(history), { secrets: connectionSecrets }) || 'Unknown error'}`));
           return true;
         }
         const result = await processHistoryResult(serverUrl, history);
@@ -437,7 +523,7 @@ const submitWorkflow = async (serverUrl, workflowJson, progressCallback, executi
           // 먼저 취소로 끝낸다 — ComfyUI 응답을 기다리는 사이 다른 신호(오류 · 완료)가 결말을 바꾸지 못하게
           safeReject(cancelledError());
           cancelPrompt(serverUrl, promptId).then((outcome) => {
-            console.log(`🚫 Prompt ${promptId} cancelled by user — ComfyUI: ${outcome.action}${outcome.reason ? ` (${outcome.reason})` : ''}`);
+            console.log(`🚫 Prompt ${val(promptId)} cancelled by user — ComfyUI: ${val(outcome.action)}${val(outcome.reason ? ` (${outcome.reason})` : '')}`);
           });
         };
         if (signal.aborted) onAbort();
@@ -455,7 +541,7 @@ const submitWorkflow = async (serverUrl, workflowJson, progressCallback, executi
             if (await tryCompleteFromHistory()) return;
             if (await isInComfyQueue()) {
               livenessFailures = 0;
-              console.log(`⏳ Prompt ${promptId} still in ComfyUI queue after ${timeoutSec}s — extending wait (#755)`);
+              console.log(`⏳ Prompt ${val(promptId)} still in ComfyUI queue after ${val(timeoutSec)}s — extending wait (#755)`);
               armLivenessTimer();
               return;
             }
@@ -463,10 +549,10 @@ const submitWorkflow = async (serverUrl, workflowJson, progressCallback, executi
           } catch (checkError) {
             livenessFailures += 1;
             if (livenessFailures >= 3) {
-              safeReject(new Error(`Workflow execution timeout (${timeoutSec}s) — ComfyUI unreachable during liveness check: ${checkError.message}`));
+              safeReject(new Error(`Workflow execution timeout (${timeoutSec}s) — ComfyUI unreachable during liveness check: ${outsideText(checkError.message, { secrets: sentSecrets(serverUrl) })}`));
               return;
             }
-            console.warn(`⚠️ Liveness check failed (${livenessFailures}/3): ${checkError.message} — retrying`);
+            console.warn(`⚠️ Liveness check failed (${val(livenessFailures)}/3): ${errorMessage(checkError)} — retrying`);
             armLivenessTimer();
           }
         }, executionTimeout);
@@ -476,7 +562,7 @@ const submitWorkflow = async (serverUrl, workflowJson, progressCallback, executi
       // WS 가 끊겨도 실패시키지 않고 history/queue 폴링으로 재매칭 (#755)
       const startPolling = (reason) => {
         if (settled || pollTimer) return;
-        console.log(`🔁 ${reason} — switching to history polling for prompt ${promptId} (#755)`);
+        console.log(`🔁 ${val(reason)} — switching to history polling for prompt ${val(promptId)} (#755)`);
         pollTimer = setInterval(async () => {
           if (settled) return;
           try {
@@ -488,7 +574,7 @@ const submitWorkflow = async (serverUrl, workflowJson, progressCallback, executi
               }
             }
           } catch (pollError) {
-            console.warn(`⚠️ Polling check failed: ${pollError.message}`);
+            console.warn(`⚠️ Polling check failed: ${errorMessage(pollError)}`);
           }
         }, 10000);
       };
@@ -509,7 +595,7 @@ const submitWorkflow = async (serverUrl, workflowJson, progressCallback, executi
 
           if (message.type === 'executing' && message.data.prompt_id === promptId && message.data.node === null) {
             try {
-              console.log(`📚 Fetching history for prompt ${promptId}...`);
+              console.log(`📚 Fetching history for prompt ${val(promptId)}...`);
               if (!(await tryCompleteFromHistory())) {
                 // 히스토리 반영 직전 race — 폴링으로 마저 수거
                 startPolling('History not ready at completion signal');
@@ -520,22 +606,23 @@ const submitWorkflow = async (serverUrl, workflowJson, progressCallback, executi
           }
 
           if (message.type === 'execution_error' && message.data.prompt_id === promptId) {
-            safeReject(new Error(`ComfyUI execution error: ${message.data.exception_message || 'Unknown error'}`));
+            safeReject(new Error(`ComfyUI execution error: ${outsideText(message.data.exception_message, { secrets: connectionSecrets }) || 'Unknown error'}`));
           }
         } catch (parseError) {
-          console.error('Error parsing WebSocket message:', parseError);
+          // 읽지 못한 메시지의 원문은 오류 문구에 실려 온다 — 종류만 남긴다
+          console.error(`Error parsing WebSocket message: ${logFields({ kind: parseError?.name, length: data?.length })}`);
         }
       });
 
       ws.on('error', (error) => {
         if (settled) return;
-        startPolling(`WebSocket error: ${error.message}`);
+        startPolling(`WebSocket error: ${outsideText(error?.message, { secrets: connectionSecrets })}`);
       });
 
       ws.on('close', (code, reason) => {
         if (settled) return;
         if (code !== 1000) {
-          startPolling(`WebSocket closed unexpectedly: ${code} ${reason}`);
+          startPolling(`WebSocket closed unexpectedly: ${Number.isInteger(code) ? code : '?'} ${outsideText(String(reason || ''), { secrets: connectionSecrets, max: 120 })}`);
         }
       });
     });
@@ -543,12 +630,11 @@ const submitWorkflow = async (serverUrl, workflowJson, progressCallback, executi
     // 대기 단계로 넘어가기 전에 끝났으면 소켓을 여기서 닫는다
     if (!handedOff && ws) { try { ws.close(); } catch (_) { /* already closed */ } }
     if (error.code === 'ERR_CANCELED' && signal?.aborted) throw error;   // 취소는 제출 실패가 아니다 (#1327)
-    // ComfyUI 응답 본문 로깅 — 400 등 에러 시 root cause (validation 메시지 / node mismatch 등) 보존
-    const respBody = error.response?.data ? JSON.stringify(error.response.data).substring(0, 1500) : '';
-    if (respBody) {
-      console.error('❌ ComfyUI 응답 본문:', respBody);
-    }
-    throw new Error(`Failed to submit workflow: ${error.message}${respBody ? ` | body: ${respBody}` : ''}`);
+    // 400 등의 원인(검증 종류 · 어느 노드의 어느 입력인지)은 남기되, 응답 본문을 통째로 옮기지 않는다 (#1410)
+    const cause = summarizeComfyError(error.response?.data, workflowJson);
+    const failure = new Error(`Failed to submit workflow: ${errorMessage(error)}${cause ? ` | ${cause}` : ''}`);
+    if (cause) logError('❌ ComfyUI 가 작업을 거절했다:', failure);
+    throw failure;
   }
 };
 
@@ -576,7 +662,7 @@ const getObjectInfo = async (serverUrl) => {
     });
     return response.data;
   } catch (error) {
-    throw new Error(`Failed to get object info: ${error.message}`);
+    throw new Error(`Failed to get object info: ${outsideText(error.message, { secrets: sentSecrets(serverUrl) })}`);
   }
 };
 
@@ -678,7 +764,7 @@ const interruptExecution = async (serverUrl) => {
     await axios.post(`${serverUrl}/interrupt`);
     return true;
   } catch (error) {
-    console.error('Failed to interrupt execution:', error);
+    logError(`Failed to interrupt execution:`, error);
     return false;
   }
 };
@@ -688,7 +774,7 @@ const getQueue = async (serverUrl) => {
     const response = await axios.get(`${serverUrl}/queue`);
     return response.data;
   } catch (error) {
-    throw new Error(`Failed to get queue: ${error.message}`);
+    throw new Error(`Failed to get queue: ${outsideText(error.message, { secrets: sentSecrets(serverUrl) })}`);
   }
 };
 
@@ -704,7 +790,7 @@ const getLoraModels = async (serverUrl) => {
     
     return [];
   } catch (error) {
-    throw new Error(`Failed to get LoRA models: ${error.message}`);
+    throw new Error(`Failed to get LoRA models: ${outsideText(error.message, { secrets: sentSecrets(serverUrl) })}`);
   }
 };
 
@@ -720,7 +806,7 @@ const getCheckpointModels = async (serverUrl) => {
 
     return [];
   } catch (error) {
-    throw new Error(`Failed to get checkpoint models: ${error.message}`);
+    throw new Error(`Failed to get checkpoint models: ${outsideText(error.message, { secrets: sentSecrets(serverUrl) })}`);
   }
 };
 
@@ -737,7 +823,7 @@ const uploadImage = async (serverUrl, imageBuffer, filename, contentType = 'imag
     });
     form.append('overwrite', 'true');
 
-    console.log(`📤 Uploading file to ComfyUI: ${filename} (${contentType})`);
+    console.log(`📤 Uploading file to ComfyUI: ${val(filename)} (${val(contentType)})`);
 
     const response = await axios.post(`${serverUrl}/upload/image`, form, {
       headers: {
@@ -747,7 +833,7 @@ const uploadImage = async (serverUrl, imageBuffer, filename, contentType = 'imag
       timeout: contentType.startsWith('video/') ? 120000 : 30000
     });
     
-    console.log(`✅ Image uploaded successfully:`, response.data);
+    console.log(`✅ Image uploaded successfully: ${logFields({ name: response.data?.name, subfolder: response.data?.subfolder, type: response.data?.type })}`);
     
     return {
       success: true,
@@ -756,12 +842,13 @@ const uploadImage = async (serverUrl, imageBuffer, filename, contentType = 'imag
       type: response.data.type || 'input'
     };
   } catch (error) {
-    console.error(`❌ Failed to upload image to ComfyUI:`, error.message);
-    throw new Error(`Failed to upload image to ComfyUI: ${error.message}`);
+    console.error(`❌ Failed to upload image to ComfyUI: ${errorMessage(error)}`);
+    throw new Error(`Failed to upload image to ComfyUI: ${outsideText(error.message, { secrets: sentSecrets(serverUrl) })}`);
   }
 };
 
 module.exports = {
+  summarizeComfyError,
   submitWorkflow,
   managerV4Available,
   managerQueueInstall,

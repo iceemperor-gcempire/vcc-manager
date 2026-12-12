@@ -2,6 +2,7 @@ const express = require('express');
 const path = require('path');
 const { verifySignature, verifyBackupSignature } = require('../utils/signedUrl');
 const backupService = require('../services/backupService');
+const { opensInline } = require('../utils/resultFormats');
 
 const router = express.Router();
 const UPLOAD_ROOT = process.env.UPLOAD_PATH || './uploads';
@@ -88,6 +89,13 @@ router.get('/*', (req, res) => {
   // <img> 로 보여 줄 때는 이 헤더와 무관하게 그대로 그려진다
   if (path.extname(filePath).toLowerCase() === '.svg') {
     res.set('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; sandbox");
+    res.set('X-Content-Type-Options', 'nosniff');
+  }
+  // 이미지 · 영상 · 오디오로 정해 둔 확장자가 아닌 파일은 브라우저가 문서로 열지 않게 한다 (#1460):
+  // 내려받기로 답하고, 그래도 열렸을 때 스크립트가 돌지 않게 샌드박스로 묶는다. 전에 저장된 파일에도 같다
+  if (!opensInline(filePath)) {
+    res.attachment(path.basename(filePath));
+    res.set('Content-Security-Policy', "default-src 'none'; sandbox");
     res.set('X-Content-Type-Options', 'nosniff');
   }
   res.sendFile(absolutePath, (err) => {

@@ -45,6 +45,7 @@ VCC Manager 의 백엔드 / 프론트엔드 / MCP 서버 구조와 핵심 모듈
 | Gemini | `src/services/geminiService.js` | 이미지 + 텍스트 생성 (v1.7.0 / v1.8.2) |
 | GPT Image | `src/services/gptImageService.js` | OpenAI 이미지 생성 (`gpt-image-2` 포함, v1.7.3) |
 | Signed URL | `src/utils/signedUrl.js` + `src/routes/files.js` | HMAC 기반 미디어 접근 제어 (v1.4.0) |
+| 응답의 미디어 주소 | `src/utils/mediaAddress.js` + `src/services/mediaById.js` | 응답 본문을 만드는 동안 미디어 문서의 주소 칸에 서명 · id 로 적힌 미디어를 풀어 싣기 (#1419) |
 | 백업/복원 | `src/services/backupService.js` / `src/services/restoreService.js` | 시스템 백업 (v1.2.4) |
 | 마이그레이션 | `src/migrations/` | Mongoose 일회성 스크립트 |
 | 단위 테스트 | `src/tests/` | Jest (signedUrl, escapeRegex, queueService 등) |

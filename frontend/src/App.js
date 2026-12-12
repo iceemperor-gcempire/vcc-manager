@@ -49,6 +49,7 @@ import {
   SequenceManagementPage
 } from './pages/admin';
 import Sequences from './pages/Sequences';
+import Chat from './pages/Chat';
 import AuthCallback from './pages/AuthCallback';
 
 export const queryClient = new QueryClient({
@@ -87,6 +88,8 @@ function App() {
                 <Route path="/login" element={<Login />} />
                 <Route path="/signup" element={<Signup />} />
                 <Route path="/forgot-password" element={<ForgotPassword />} />
+                {/* 토큰은 주소의 조각(#token=…)으로 온다 (#1402). 토큰이 경로에 든 옛 링크는 받지 않고 다시 요청하라고 안내한다 */}
+                <Route path="/reset-password" element={<ResetPassword />} />
                 <Route path="/reset-password/:token" element={<ResetPassword />} />
                 <Route path="/auth/callback" element={<AuthCallback />} />
                 <Route
@@ -166,6 +169,8 @@ function MainLayout() {
             <Route path="/images" element={<Navigate to="/content" replace />} />
             <Route path="/jobs" element={<JobHistory />} />
             <Route path="/sequences" element={<Sequences />} />
+            {/* 채팅 (#1288) — /chat 은 새 대화, /chat/:id 는 지난 대화. 한 라우트라 대화를 열어도 화면 상태가 유지된다 */}
+            <Route path="/chat/:id?" element={<Chat />} />
             <Route path="/prompt-data" element={<PromptDataList />} />
             <Route path="/projects" element={<ProjectList />} />
             <Route path="/projects/:id" element={<ProjectDetail />} />

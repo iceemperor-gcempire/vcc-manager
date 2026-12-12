@@ -42,18 +42,19 @@ src/
     steps: 28,
     cfg: 8,
     sampler: "euler",
-    scheduler: "simple"
+    scheduler: "simple",
+    start_image: [{ imageId: "이미지 ID" }] // 작업판의 이미지 칸 — 칸 이름으로 넣는다
   },
-  referenceImages: [], // 참조 이미지 배열
   // ... 기타 파라미터
 }
 ```
 
 ### 처리 과정
-1. **입력 검증**: 필수 필드 확인 (`workboardId`, `prompt`, `aiModel`)
-2. **참조 이미지 검증**: 업로드된 이미지 권한 확인
-3. **작업 데이터 준비**: `inputData` 객체 생성
-4. **큐 작업 추가**: `addImageGenerationJob()` 호출
+1. **입력 검증**: `workboardId` · `prompt` 확인 (워크플로가 프롬프트를 쓰지 않는 판은 비워도 된다), 작업판을 쓸 수 있는지 판정
+2. **작업 데이터 준비**: `inputData` 객체 생성
+3. **첨부 확인**: 그 객체의 첨부 칸에 적힌 이미지 · 영상 · 오디오가 요청한 사용자의 것인지 확인 (관리자의 요청은 소유자를 가리지 않는다)
+4. **모델 확인**: 판에 모델 칸이 있으면 모델이 지정됐는지 확인
+5. **큐 작업 추가**: `addImageGenerationJob()` 호출
 
 ## 🔧 2. 작업 큐 처리 (`queueService.js`)
 
@@ -61,11 +62,13 @@ src/
 ```javascript
 const addImageGenerationJob = async (userId, workboardId, inputData) => {
   // 1. Workboard 조회 및 검증
-  // 2. ImageGenerationJob 생성
-  // 3. Bull Queue에 작업 추가
+  // 2. ImageGenerationJob 생성 — 입력과, 그때의 작업판의 워크플로 본문 · 실행 명세(runSpec)를 적는다
+  // 3. Bull Queue에 작업 추가 — 대기열 항목에는 작업의 식별자만 싣는다
   // 4. 사용량 통계 업데이트
 }
 ```
+
+워커(`processImageGeneration`)는 대기열 항목의 식별자로 시작을 승인받고, 그때 돌려받은 작업 문서에서 입력과 작업판의 사본(워크플로 본문 · 입력 칸 정의 · 출력 종류)을 읽는다 (`src/services/jobRun.js`). 워커는 작업판 문서를 다시 읽지 않는다 — 대기 중인 작업은 넣을 때 적어 둔 사본으로 실행된다. 서버의 종류 · 주소 · 키는 실행하는 자리에서 서버 문서에서 읽는다.
 
 ### 2.2 워크플로우 데이터 주입
 ```javascript

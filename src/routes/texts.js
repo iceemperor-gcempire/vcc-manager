@@ -1,10 +1,15 @@
 const express = require('express');
+const { internalErrorMessage } = require('../utils/internalError');
 const { requireAuth, requireAdmin, userHasProjectAccess } = require('../middleware/auth');
 const UploadedText = require('../models/UploadedText');
 const Project = require('../models/Project');
 const GeneratedText = require('../models/GeneratedText');
 const ConversationJob = require('../models/ConversationJob');
 const { findUploadedTextUsers, describeUsers } = require('../services/deletionGuards');
+const { logError, val } = require('../utils/logError');
+const { usableTagIds, resolveTagChangeForUserId, TagShapeError } = require('../services/tagAccess');
+const { loadWorkboard } = require('../services/workboardUse');
+const { attachBoards } = require('../services/attachedBoards');
 const { MAX_CONTENT_LENGTH } = UploadedText;
 
 const router = express.Router();
@@ -86,8 +91,8 @@ router.get('/uploaded', requireAuth, async (req, res) => {
       },
     });
   } catch (error) {
-    console.error('UploadedText list error:', error);
-    res.status(500).json({ message: error.message });
+    logError(`UploadedText list error:`, error);
+    res.status(500).json({ message: internalErrorMessage(error) });
   }
 });
 
@@ -102,8 +107,8 @@ router.get('/uploaded/:id', requireAuth, async (req, res) => {
     }
     res.json({ success: true, data: item });
   } catch (error) {
-    console.error('UploadedText get error:', error);
-    res.status(500).json({ message: error.message });
+    logError(`UploadedText get error:`, error);
+    res.status(500).json({ message: internalErrorMessage(error) });
   }
 });
 
@@ -120,12 +125,14 @@ router.post('/uploaded', requireAuth, async (req, res) => {
       userId: req.user._id,
       title: typeof title === 'string' ? title.trim() : '',
       content,
-      tags: Array.isArray(tags) ? tags : [],
+      // 달 수 있는 태그만 단다 (#1428)
+      tags: await usableTagIds(req.user, tags, 'uploaded text'),
     });
     res.status(201).json({ success: true, data: item });
   } catch (error) {
-    console.error('UploadedText create error:', error);
-    res.status(500).json({ message: error.message });
+    if (error instanceof TagShapeError) return res.status(400).json({ message: error.message });
+    logError(`UploadedText create error:`, error);
+    res.status(500).json({ message: internalErrorMessage(error) });
   }
 });
 
@@ -145,13 +152,15 @@ router.patch('/uploaded/:id', requireAuth, async (req, res) => {
       }
       item.content = content;
     }
-    if (Array.isArray(tags)) item.tags = tags;
+    // 새로 다는 태그만 확인하고, 풀려 나온 값만 문서에 쓴다 (#1428). 문서 주인 기준이다 — 관리자가 남의 문서를 고칠 수 있다
+    if (Array.isArray(tags)) item.tags = (await resolveTagChangeForUserId(item.userId, item.tags, tags, 'uploaded text tags')).next;
     await item.save();
     const populated = await item.populate('tags', 'name color isProjectTag');
     res.json({ success: true, data: populated });
   } catch (error) {
-    console.error('UploadedText update error:', error);
-    res.status(500).json({ message: error.message });
+    if (error instanceof TagShapeError) return res.status(400).json({ message: error.message });
+    logError(`UploadedText update error:`, error);
+    res.status(500).json({ message: internalErrorMessage(error) });
   }
 });
 
@@ -173,8 +182,8 @@ router.delete('/uploaded/:id', requireAuth, async (req, res) => {
     await item.deleteOne();
     res.json({ success: true });
   } catch (error) {
-    console.error('UploadedText delete error:', error);
-    res.status(500).json({ message: error.message });
+    logError(`UploadedText delete error:`, error);
+    res.status(500).json({ message: internalErrorMessage(error) });
   }
 });
 
@@ -194,20 +203,20 @@ router.get('/generated', requireAuth, async (req, res) => {
         .skip(skip)
         .limit(limit)
         .populate('tags', 'name color isProjectTag')
-        .populate('workboardId', 'name workboardType outputFormat')
         .lean(),
       GeneratedText.countDocuments(filter),
     ]);
     res.json({
       success: true,
       data: {
-        items,
+        // 글에 적힌 판은 요청한 사람의 판정으로 붙인다 (#1437) — 공유 프로젝트 주인의 글이 섞여 있을 수 있다
+        items: await attachBoards(req.user, items, 'label', ['workboardId']),
         pagination: { current: page, pages: Math.ceil(total / limit), total },
       },
     });
   } catch (error) {
-    console.error('GeneratedText list error:', error);
-    res.status(500).json({ message: error.message });
+    logError(`GeneratedText list error:`, error);
+    res.status(500).json({ message: internalErrorMessage(error) });
   }
 });
 
@@ -215,18 +224,29 @@ router.get('/generated/:id', requireAuth, async (req, res) => {
   try {
     const item = await GeneratedText.findById(req.params.id)
       .populate('tags', 'name color isProjectTag')
-      .populate('workboardId', 'name workboardType outputFormat')
       .lean();
     if (!item) return res.status(404).json({ message: '찾을 수 없습니다.' });
     if (String(item.userId) !== String(req.user._id) && !req.user.isAdmin) {
       return res.status(403).json({ message: '접근 권한이 없습니다.' });
     }
-    res.json({ success: true, data: item });
+    res.json({ success: true, data: await attachBoards(req.user, item, 'label', ['workboardId']) });
   } catch (error) {
-    console.error('GeneratedText get error:', error);
-    res.status(500).json({ message: error.message });
+    logError(`GeneratedText get error:`, error);
+    res.status(500).json({ message: internalErrorMessage(error) });
   }
 });
+
+// 저장하는 글에 적는 작업판 (#1431) — 요청이 고른 판은 적어도 되는지 판정하고, 판정이 읽은 문서의 식별자를 적는다.
+// 적을 수 없는 판(없다 · 접근할 수 없다 · 식별자 꼴이 아니다)은 적지 않는다 — 글은 그대로 저장한다
+async function referableWorkboardId(user, raw) {
+  if (raw === undefined || raw === null || raw === '') return undefined;
+  const { workboard, block } = await loadWorkboard(user, raw, 'reference', { fields: '_id', lean: true });
+  if (block) {
+    console.log(`📝 저장하는 글의 작업판 참조를 뺐다 — ${val(block)}`);
+    return undefined;
+  }
+  return workboard._id;
+}
 
 // 대화 메시지를 명시적으로 저장 → GeneratedText 생성.
 // body: { conversationJobId, messageIndex } 또는 { content, model, ... } 직접 지정.
@@ -244,6 +264,8 @@ router.post('/generated', requireAuth, async (req, res) => {
       const msg = conv.messages?.[messageIndex];
       if (!msg) return res.status(400).json({ message: '메시지 인덱스가 유효하지 않습니다.' });
       if (msg.role !== 'assistant') return res.status(400).json({ message: 'assistant 메시지만 저장할 수 있습니다.' });
+      // 도구 호출만 있는 assistant 메시지(채팅 대화, #1282)는 본문이 비어 있다 — 빈 텍스트를 만들지 않는다
+      if (!msg.content || !String(msg.content).trim()) return res.status(400).json({ message: '내용이 없는 메시지는 저장할 수 없습니다.' });
       content = msg.content;
       model = conv.model;
       workboardId = conv.workboardId;
@@ -254,7 +276,7 @@ router.post('/generated', requireAuth, async (req, res) => {
     } else if (typeof req.body.content === 'string' && req.body.content.trim()) {
       content = req.body.content;
       model = req.body.model;
-      workboardId = req.body.workboardId;
+      workboardId = await referableWorkboardId(req.user, req.body.workboardId);
       sourcePrompt = req.body.sourcePrompt;
     } else {
       return res.status(400).json({ message: 'conversationJobId+messageIndex 또는 content 가 필요합니다.' });
@@ -268,12 +290,14 @@ router.post('/generated', requireAuth, async (req, res) => {
       model,
       workboardId: workboardId || undefined,
       sourcePrompt,
-      tags: Array.isArray(tags) ? tags : [],
+      // 달 수 있는 태그만 단다 (#1428)
+      tags: await usableTagIds(req.user, tags, 'generated text'),
     });
     res.status(201).json({ success: true, data: item });
   } catch (error) {
-    console.error('GeneratedText create error:', error);
-    res.status(500).json({ message: error.message });
+    if (error instanceof TagShapeError) return res.status(400).json({ message: error.message });
+    logError(`GeneratedText create error:`, error);
+    res.status(500).json({ message: internalErrorMessage(error) });
   }
 });
 
@@ -285,13 +309,15 @@ router.patch('/generated/:id', requireAuth, async (req, res) => {
       return res.status(403).json({ message: '수정 권한이 없습니다.' });
     }
     const { tags } = req.body;
-    if (Array.isArray(tags)) item.tags = tags;
+    // 새로 다는 태그만 확인하고, 풀려 나온 값만 문서에 쓴다 (#1428). 문서 주인 기준이다 — 관리자가 남의 문서를 고칠 수 있다
+    if (Array.isArray(tags)) item.tags = (await resolveTagChangeForUserId(item.userId, item.tags, tags, 'generated text tags')).next;
     await item.save();
     const populated = await item.populate('tags', 'name color isProjectTag');
     res.json({ success: true, data: populated });
   } catch (error) {
-    console.error('GeneratedText update error:', error);
-    res.status(500).json({ message: error.message });
+    if (error instanceof TagShapeError) return res.status(400).json({ message: error.message });
+    logError(`GeneratedText update error:`, error);
+    res.status(500).json({ message: internalErrorMessage(error) });
   }
 });
 
@@ -305,8 +331,8 @@ router.delete('/generated/:id', requireAuth, async (req, res) => {
     await item.deleteOne();
     res.json({ success: true });
   } catch (error) {
-    console.error('GeneratedText delete error:', error);
-    res.status(500).json({ message: error.message });
+    logError(`GeneratedText delete error:`, error);
+    res.status(500).json({ message: internalErrorMessage(error) });
   }
 });
 

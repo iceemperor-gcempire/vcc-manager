@@ -6,6 +6,8 @@
  */
 
 // 유지보수 상태 관리
+const { val } = require('../utils/logError');
+
 let backupInProgress = false;
 let currentBackupJobId = null;
 let restoreInProgress = false;
@@ -17,14 +19,14 @@ let currentRestoreJobId = null;
 function startBackupLock(jobId) {
   backupInProgress = true;
   currentBackupJobId = jobId;
-  console.log(`🔒 백업 잠금 시작: ${jobId}`);
+  console.log(`🔒 백업 잠금 시작: ${val(jobId)}`);
 }
 
 /**
  * 백업 종료
  */
 function endBackupLock() {
-  console.log(`🔓 백업 잠금 해제: ${currentBackupJobId}`);
+  console.log(`🔓 백업 잠금 해제: ${val(currentBackupJobId)}`);
   backupInProgress = false;
   currentBackupJobId = null;
 }
@@ -35,14 +37,14 @@ function endBackupLock() {
 function startRestoreLock(jobId) {
   restoreInProgress = true;
   currentRestoreJobId = jobId;
-  console.log(`🔒 복원 잠금 시작: ${jobId}`);
+  console.log(`🔒 복원 잠금 시작: ${val(jobId)}`);
 }
 
 /**
  * 복원 종료 (#589)
  */
 function endRestoreLock() {
-  console.log(`🔓 복원 잠금 해제: ${currentRestoreJobId}`);
+  console.log(`🔓 복원 잠금 해제: ${val(currentRestoreJobId)}`);
   restoreInProgress = false;
   currentRestoreJobId = null;
 }
@@ -95,6 +97,12 @@ function blockDuringBackup(req, res, next) {
   // 로그인/로그아웃은 유지보수 중에도 허용 (관리자 진입 경로).
   // signup / 비밀번호 재설정은 User 컬렉션 쓰기라 차단 유지.
   if (req.path === '/auth/signin' || req.path === '/auth/logout') {
+    return next();
+  }
+
+  // 재설정 토큰 검증은 읽기다 — 토큰을 주소에 싣지 않으려고 POST 로 받을 뿐이다 (#1402).
+  // 막으면 유효한 링크가 유지보수 동안 "만료"로 보인다. 실제 비밀번호 저장(/auth/reset-password)은 계속 막는다
+  if (req.path === '/auth/verify-reset-token') {
     return next();
   }
 

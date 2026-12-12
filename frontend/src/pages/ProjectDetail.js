@@ -62,6 +62,7 @@ import { downloadBlob } from '../utils/download';
 import { useAuth } from '../contexts/AuthContext';
 import { useConfirm } from '../components/common/ConfirmDialog';
 import { keptJobsNote, describeBulkDeleteResult, RUNNING_JOB_KEPT_HINT } from '../utils/bulkDeleteByFilter';
+import { storeContinueJobData } from '../utils/continueJob';
 
 // 이미지/비디오 편집 다이얼로그
 function ImageEditDialog({ image, open, onClose, isVideo = false, projectId }) {
@@ -486,14 +487,14 @@ function PromptDataTab({ projectId }) {
   const handleWorkboardSelect = (workboard) => {
     if (selectedPromptData) {
       // 프롬프트 데이터로 새로 생성 — 히스토리 계속하기가 아니라 base_model 복원 대상이 없다 (#792)
-      localStorage.setItem('continueJobData', JSON.stringify({
+      storeContinueJobData({
         workboardId: workboard._id,
         inputData: {
           prompt: selectedPromptData.prompt,
           negativePrompt: selectedPromptData.negativePrompt,
           seed: selectedPromptData.seed
         }
-      }));
+      });
       promptDataAPI.use(selectedPromptData._id);
       navigate(`/generate/${workboard._id}?projectId=${projectId}`);
     }

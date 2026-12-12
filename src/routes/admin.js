@@ -9,6 +9,7 @@ const ApiKey = require('../models/ApiKey');
 const { escapeRegex } = require('../utils/escapeRegex');
 const { deleteUserAndContent } = require('../services/userDeletionService');
 const { GENERATED_MEDIA_MODELS_BY_TYPE } = require('../models/mediaModels');
+const { logError } = require('../utils/logError');
 const router = express.Router();
 
 router.get('/users', requireAdmin, async (req, res) => {
@@ -29,8 +30,9 @@ router.get('/users', requireAdmin, async (req, res) => {
       filter.approvalStatus = approvalStatus;
     }
     
+    // 비밀번호 해시 · 재설정 토큰 해시는 관리자에게도 내보내지 않는다 (#1402)
     const users = await User.find(filter)
-      .select('-googleId')
+      .select(User.SAFE_SELECT)
       .populate('approvedBy', 'nickname email')
       .sort({ createdAt: -1 })
       .skip(skip)
@@ -98,7 +100,7 @@ router.post('/users/:id/reject', requireAdmin, async (req, res) => {
       return res.status(400).json({ message: 'User is already rejected' });
     }
     
-    await user.reject(req.user._id);
+    await user.reject(req.user._id);   // 거절과 같은 쓰기에서 그 계정의 로그인 토큰을 끊는다 (#1413)
     await user.populate('approvedBy', 'nickname email');
     
     res.json({ 
@@ -131,9 +133,9 @@ router.delete('/users/:id', requireAdmin, requireNonApiKeyAuth, async (req, res)
     }
     
     // 개인 콘텐츠 cascade 삭제 — 단일 헬퍼로 통합 (영상/대화/텍스트 등 누락 방지, #660)
-    await deleteUserAndContent(userId);
+    const { filesNotDeleted } = await deleteUserAndContent(userId);
 
-    res.json({ message: 'User deleted successfully' });
+    res.json({ message: 'User deleted successfully', filesNotDeleted });
   } catch (error) {
     res.status(error.status || 500).json({ message: error.message });
   }
@@ -324,7 +326,7 @@ router.get('/integrity', requireAdmin, async (req, res) => {
       data: { owners, danglingJobRefs, danglingGroupRefs, files, checkedAt: new Date() }
     });
   } catch (error) {
-    console.error('Integrity check error:', error);
+    logError(`Integrity check error:`, error);
     res.status(500).json({ success: false, message: '정합성 점검에 실패했습니다.' });
   }
 });
@@ -337,7 +339,7 @@ router.post('/integrity/cleanup-owner-orphans', requireAdmin, requireNonApiKeyAu
     const result = await integrityService.cleanupOwnerOrphans({ apply });
     res.json({ success: true, data: result });
   } catch (error) {
-    console.error('Integrity cleanup error:', error);
+    logError(`Integrity cleanup error:`, error);
     res.status(500).json({ success: false, message: 'orphan 정제에 실패했습니다.' });
   }
 });
@@ -351,8 +353,23 @@ router.post('/integrity/cleanup-orphan-files', requireAdmin, requireNonApiKeyAut
     const result = await integrityService.cleanupOrphanFiles({ apply });
     res.json({ success: true, data: result });
   } catch (error) {
-    console.error('Orphan file cleanup error:', error);
+    logError(`Orphan file cleanup error:`, error);
     res.status(500).json({ success: false, message: '고아 파일 정제에 실패했습니다.' });
+  }
+});
+
+// 작업 히스토리 다시 맞추기 (#1348) — 히스토리 기록을 원본(작업 · 대화 · 실행)에 맞춘다: 빠진 기록을 만들고,
+// 원본 없는 기록을 지운다. 원본은 건드리지 않고 몇 번 돌려도 같다. 서버는 켤 때마다 전체를 훑지 않으므로,
+// 드물게 빠진 기록이 있을 때 여기서 수동으로 돌린다. 기록이 많으면 수십 초 걸린다
+router.post('/integrity/rebuild-history', requireAdmin, async (req, res) => {
+  try {
+    // 있는 기록도 원본대로 다시 쓴다 — 검색용 글이 어긋난 기록까지 고친다
+    const { results, complete } = await require('../services/historyService').rebuild({ full: true });
+    res.json({ success: true, data: { results, complete } });
+  } catch (error) {
+    if (error.status === 409) return res.status(409).json({ success: false, message: error.message });
+    logError(`History rebuild error:`, error);
+    res.status(500).json({ success: false, message: '히스토리를 다시 맞추지 못했습니다.' });
   }
 });
 
