@@ -6,6 +6,7 @@ import ToneChip from '../common/ToneChip';
 import ImageViewerDialog from '../common/ImageViewerDialog';
 import VideoViewerDialog from '../common/VideoViewerDialog';
 import { isJobActive, jobResults } from '../../utils/chatView';
+import { attachedBoardName } from '../../utils/workboardResponseText';
 
 const STATUS = {
   pending: { tone: 'info', label: '대기 중' },
@@ -24,7 +25,7 @@ function JobCard({ job, onAttach, canAttach, onView }) {
     <Box sx={{ border: 1, borderColor: 'divider', borderRadius: 2, p: 3, bgcolor: 'background.paper' }}>
       <Box sx={{ display: 'flex', alignItems: 'center', gap: 2, mb: 1 }}>
         <Typography noWrap sx={{ fontSize: 13, fontWeight: 700, flex: 1, minWidth: 0 }}>
-          {job.workboardId?.name || '작업판'}
+          {attachedBoardName(job.workboardId, '작업판')}
         </Typography>
         <ToneChip tone={status.tone} label={status.label} />
       </Box>

@@ -3,7 +3,7 @@ const { internalErrorMessage } = require('../utils/internalError');
 const { requireAuth, requireAdmin } = require('../middleware/auth');
 const ConversationJob = require('../models/ConversationJob');
 const { excludeSequenceStepJobs } = require('../utils/historyFilters');
-const { toConversationListItem } = require('../utils/conversationView');
+const { toConversationListItem, withoutThoughts } = require('../utils/conversationView');
 
 const { deleteConversationById } = require('../services/historyDeletion');
 const { withConversationListFields } = require('../services/historyItems');
@@ -89,7 +89,8 @@ router.get('/:id', requireAuth, async (req, res) => {
     if (!req.user.isAdmin && String(item.userId) !== String(req.user._id)) {
       return res.status(403).json({ message: '접근 권한이 없습니다.' });
     }
-    res.json({ success: true, data: await attachBoards(req.user, item, 'label', ['workboardId']) });
+    // 모델의 생각 단계는 응답에 싣지 않고 (#1406), 대화에 적힌 판은 요청한 사람의 판정으로 붙인다 (#1437)
+    res.json({ success: true, data: await attachBoards(req.user, withoutThoughts(item), 'label', ['workboardId']) });
   } catch (error) {
     logError(`Conversation get error:`, error);
     res.status(500).json({ message: internalErrorMessage(error) });

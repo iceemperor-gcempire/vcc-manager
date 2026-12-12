@@ -1,6 +1,6 @@
 const axios = require('axios');
 require('../utils/outboundGuard');
-const { StringDecoder } = require('string_decoder');
+const { readSSEData } = require('../utils/sseStream');
 const { NO_REDIRECT, outsideText, sentSecrets } = require('../utils/outsideText');
 
 const extractValue = (input) => {
@@ -173,7 +173,9 @@ async function readErrorMessage(err, timeoutMs = ERROR_BODY_TIMEOUT_MS) {
       if (size > MAX_ERROR_BODY_BYTES) break;
       chunks.push(buf);
     }
-    const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    // 스트림 요청의 오류를 배열로 감싸 주는 서버가 있다 (Gemini)
+    const parsed = Array.isArray(body) ? body[0] : body;
     return parsed?.error?.message || (typeof parsed?.error === 'string' ? parsed.error : undefined);
   } catch (_) {
     return undefined;
@@ -185,9 +187,8 @@ async function readErrorMessage(err, timeoutMs = ERROR_BODY_TIMEOUT_MS) {
 // 스트리밍 버전 — `stream: true` 로 /v1/chat/completions 호출 후 토큰 delta 를 onToken 으로 흘려보낸다.
 // 첫 토큰이 즉시 나가므로 Cloudflare 등 앞단 프록시의 TTFB 타임아웃(예: 100초)을 회피한다 (#490).
 // 반환값은 비스트리밍 complete() 와 동일한 { content, usage } — 호출자가 누적/비용 계산에 사용.
-/** 스트림 조각 사이의 침묵 기한 · 스트림 전체 기한 */
-const STREAM_IDLE_TIMEOUT_MS = 5 * 60 * 1000;
-const STREAM_TOTAL_TIMEOUT_MS = 30 * 60 * 1000;
+/** 도구 호출을 믿어도 되는 종료 사유 — 그 밖의 사유로 끝난 응답의 도구 호출은 실행하지 않는다 */
+const NORMAL_FINISH = new Set(['stop', 'tool_calls', 'function_call']);
 
 const completeStream = async (serverUrl, apiKey, messages, options = {}, onToken) => {
   const resolvedServerUrl = (serverUrl || '').replace(/\/+$/, '');
@@ -238,46 +239,30 @@ const completeStream = async (serverUrl, apiKey, messages, options = {}, onToken
 
   let content = '';
   let usage = null;
-  let buffer = '';
   // 스트림의 tool_calls 는 index 별 조각으로 온다 (#769) — id·name 은 첫 조각에, arguments 는 나뉘어서.
   // 모은 순서(slot)대로 둔다. 도구를 안 준 호출에서는 모으지 않는다 (complete 와 같은 이유).
   const toolCallParts = new Map();
   const slotOfIndex = new Map();
   const wantsTools = Array.isArray(options.tools) && options.tools.length > 0;
 
-  // 청크 경계가 글자 중간(한글은 3바이트)에 올 수 있다 — 디코더가 남은 바이트를 다음 청크와 합친다 (#1293)
-  const decoder = new StringDecoder('utf8');
-  const stream = response.data;
-  // axios 의 timeout 은 응답 머리까지만 본다. 조각 사이의 침묵과 전체 길이에 기한을 둔다 — 연결만 붙들고 있는 서버가
-  // 턴을 영영 잡아 두지 못하게 (#1340)
-  const idleMs = options.streamIdleTimeout || STREAM_IDLE_TIMEOUT_MS;
-  const totalMs = options.streamTotalTimeout || STREAM_TOTAL_TIMEOUT_MS;
   let finishReason = null;
-  await new Promise((resolve, reject) => {
-    let settled = false;
-    let idle = null;
-    let total = null;
-    const finish = (err, { destroy = false } = {}) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(idle);
-      clearTimeout(total);
-      if ((err || destroy) && typeof stream.destroy === 'function') stream.destroy();
-      if (err) reject(err); else resolve();
-    };
-    const arm = () => {
-      clearTimeout(idle);
-      idle = setTimeout(() => finish(new Error(`LLM 서버가 ${Math.round(idleMs / 1000)}초 동안 응답을 보내지 않아 중단했습니다.`)), idleMs);
-    };
-    total = setTimeout(() => finish(new Error(`LLM 응답이 ${Math.round(totalMs / 60000)}분 넘게 이어져 중단했습니다.`)), totalMs);
-    arm();
-    const onLine = (line) => {
-      if (!line || !line.startsWith('data:')) return false;
-      const data = line.slice(5).trim();
+  let streamError = null;
+  // 줄 읽기 · 침묵/전체 기한 · 콜백 예외 처리는 utils/sseStream 에 있다
+  const ended = await readSSEData(response.data, {
+    idleMs: options.streamIdleTimeout || undefined,
+    totalMs: options.streamTotalTimeout || undefined,
+    // 응답을 받던 중의 전송 오류 — 문구를 그대로 올리지 않는다
+    transportError: (err) => new Error(`OpenAI: 응답을 받다가 끊겼습니다 (${outsideText(err?.message, { secrets: sentSecrets(resolvedServerUrl, apiKey), max: 200 })})`),
+    onData: (data) => {
       // 끝 표시를 받았으면 연결이 닫히기를 기다리지 않는다 — 그 뒤로도 연결을 열어 두는 서버가 있다
       if (data === '[DONE]') return true;
       let json;
       try { json = JSON.parse(data); } catch { return false; }
+      // HTTP 는 200 이어도 스트림 안에서 오류가 올 수 있다 — 앞서 받은 글을 답으로 돌려주지 않는다
+      if (json && json.error) {
+        streamError = (typeof json.error === 'string' ? json.error : json.error.message) || '응답 생성에 실패했습니다.';
+        return true;
+      }
       const choice = json.choices?.[0];
       const delta = choice?.delta?.content;
       if (typeof delta === 'string' && delta) {
@@ -304,29 +289,16 @@ const completeStream = async (serverUrl, apiKey, messages, options = {}, onToken
       }
       if (json.usage) usage = json.usage;
       return false;
-    };
-    stream.on('data', (chunk) => {
-      if (settled) return;
-      arm();
-      // 이 콜백에서 새는 예외는 Promise 로 가지 않고 프로세스의 uncaughtException 으로 간다 (서버가 내려간다) —
-      // 여기서 잡아 이 호출의 실패로 돌린다 (#1340)
-      try {
-        buffer += typeof chunk === 'string' ? chunk : decoder.write(chunk);
-        let nl;
-        // SSE 는 줄 단위(`data: {...}`) — 청크 경계에서 잘린 줄은 buffer 에 남겨 다음 청크와 합친다.
-        while ((nl = buffer.indexOf('\n')) !== -1) {
-          const line = buffer.slice(0, nl).trim();
-          buffer = buffer.slice(nl + 1);
-          if (onLine(line)) { finish(null, { destroy: true }); return; }
-        }
-      } catch (e) {
-        finish(e);
-      }
-    });
-    stream.on('end', () => finish());
-    // 응답을 받던 중의 전송 오류 — 문구를 그대로 올리지 않는다
-    stream.on('error', (err) => finish(new Error(`OpenAI: 응답을 받다가 끊겼습니다 (${outsideText(err?.message, { secrets: sentSecrets(resolvedServerUrl, apiKey), max: 200 })})`)));
+    },
   });
+
+  // 스트림 안에서 온 오류 문구도 밖에서 온 글이다 — 보낸 인증 값을 가리고 길이를 줄여 싣는다
+  if (streamError) throw new Error(`LLM 서버가 응답 도중 오류를 보냈습니다: ${outsideText(String(streamError), { secrets: sentSecrets(resolvedServerUrl, apiKey), max: 300 })}`);
+  // 끝 표시도 정상 종료도 없이 연결만 닫혔다 — 받다 만 응답이다. 도구 호출을 실행하거나 잘린 글을 답으로 저장하지 않는다
+  if (ended === 'close') throw new Error('LLM 서버와의 연결이 응답 도중 끊겼습니다.');
+  // 본문은 정상으로 끝났는데 끝 표시([DONE])도 종료 사유도 없다 — 중간의 프록시가 잘라 낸 응답도 이렇게 보인다.
+  // 글만 온 응답은 그대로 받는다 (끝 표시를 안 보내는 호환 서버가 있다). 도구 호출은 온전한지 알 수 없으니 실행하지 않는다
+  if (ended === 'end' && !finishReason && toolCallParts.size > 0) throw new Error('LLM 서버의 응답이 끝 표시 없이 끝났습니다. 도구 호출을 실행하지 않았습니다.');
 
   const normalizedUsage = usage
     ? {
@@ -341,9 +313,14 @@ const completeStream = async (serverUrl, apiKey, messages, options = {}, onToken
     .filter(([, c]) => c.name)
     .map(([idx, c]) => ({ id: c.id || `call_${idx}`, name: c.name, arguments: c.arguments || '{}' }));
 
-  // 출력 한도에서 끊긴 응답의 도구 호출은 실행하지 않는다 — 여러 호출 중 앞의 것만 온전히 왔을 수 있다 (Responses 경로와 같다)
-  if (finishReason === 'length' && toolCalls.length > 0) {
-    if (!content.trim()) throw new Error('LLM 응답이 출력 한도에서 끊겼습니다. 작업판의 최대 출력 토큰을 늘리거나 요청을 나눠 보세요.');
+  // 정상으로 끝나지 않은 응답(출력 한도 · 정책 차단 등)의 도구 호출은 실행하지 않는다 — 여러 호출 중 앞의 것만 온전히 왔거나,
+  // 막힌 응답의 조각일 수 있다 (Responses · Gemini 경로와 같다). 종료 사유가 없는 것은 위에서 따로 본다
+  if (finishReason && !NORMAL_FINISH.has(finishReason) && toolCalls.length > 0) {
+    if (!content.trim()) {
+      throw new Error(finishReason === 'length'
+        ? 'LLM 응답이 출력 한도에서 끊겼습니다. 작업판의 최대 출력 토큰을 늘리거나 요청을 나눠 보세요.'
+        : `LLM 응답이 정상으로 끝나지 않았습니다 (사유: ${outsideText(String(finishReason), { secrets: sentSecrets(resolvedServerUrl, apiKey), max: 60 })}). 도구 호출을 실행하지 않았습니다.`);
+    }
     return { content, toolCalls: [], usage: normalizedUsage };
   }
 

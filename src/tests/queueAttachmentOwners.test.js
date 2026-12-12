@@ -242,6 +242,16 @@ describe('넣을 때 — 작업으로 만들 그 입력으로 다시 확인한�
     expect(await workerOwners()).toEqual([ME, PROJECT_OWNER]);
   });
 
+  // 채팅 도구가 만든 작업 (#1342) — 등록 직후 서버가 내려가도 대화가 그 작업을 찾도록, 만든 뒤에 따로 쓰지 않는다
+  test('호출하는 쪽이 넘긴 대화 연결(conversationId)은 작업을 만들 때 함께 적힌다 — 넘기지 않으면 적히지 않는다', async () => {
+    const CONV = 'd4'.repeat(12);
+    await enqueue({ prompt: 'p' }, { conversationId: CONV, attachmentOwnerIds: [ME] });
+    expect(String(ImageGenerationJob.created[0].conversationId)).toBe(CONV);
+    ImageGenerationJob.created.length = 0;
+    await enqueue({ prompt: 'p' }, { attachmentOwnerIds: [ME] });
+    expect(ImageGenerationJob.created[0].conversationId).toBeUndefined();
+  });
+
   test("관리자가 넣는 작업('any')은 가리지 않고, 그 표시가 그대로 적혀 워커에게 간다", async () => {
     await enqueue({ prompt: 'p', additionalParams: { ref_video: { imageId: THEIRS.video } } }, { attachmentOwnerIds: ANY_OWNER });
     expect(JSON.parse(ImageGenerationJob.storedRow(ImageGenerationJob.created[0]._id).runSpec).attachmentOwnerIds).toBe(ANY_OWNER);

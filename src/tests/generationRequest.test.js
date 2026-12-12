@@ -115,6 +115,15 @@ describe('submitGenerationRequest — 통과', () => {
     expect(inputData).toMatchObject({ prompt: '고양이', negativePrompt: 'blurry', additionalParams: {}, tags: [] });
   });
 
+  test('호출자가 준 marker 에서는 conversationId 만 작업 등록에 넘긴다 — 요청 본문의 같은 이름은 표시가 되지 않는다 (#1342)', async () => {
+    // 허용 소유자는 호출자가 정하지 못한다 — marker 에 넣어도 여기서 정한 값이 간다
+    await submitGenerationRequest({ user, body: { workboardId: WB, prompt: 'p', conversationId: 'from-body' }, marker: { conversationId: 'conv-1', attachmentOwnerIds: 'any', other: 'x' } });
+    expect(addImageGenerationJob.mock.calls[0][3]).toEqual({ conversationId: 'conv-1', attachmentOwnerIds: ['user-1'] });
+    await submitGenerationRequest({ user, body: { workboardId: WB, prompt: 'p', conversationId: 'from-body', marker: { conversationId: 'x' } } });
+    expect(addImageGenerationJob.mock.calls[1][3]).toEqual({ attachmentOwnerIds: ['user-1'] });
+    expect(addImageGenerationJob.mock.calls[1][2].conversationId).toBeUndefined();
+  });
+
   // #1422 — 검사하는 값과 실행되는 값이 따로면 검사한 것과 다른 것이 실행된다. 대기열에 넣을 입력을 한 번 만들고 모두가 그 객체를 읽는다
   test('소유 확인 · 사전 검사 · 대기열이 같은 객체 하나와 같은 허용 소유자를 받는다', async () => {
     await submitGenerationRequest({

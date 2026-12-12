@@ -18,7 +18,6 @@
  *
  * 맨 아래의 소스 검사는 화면이 이 규칙을 지나쳐 읽는 자리를 막는다 — 붙어 온 판의 이름을 직접 읽는 식, 작업판의 상세를 청하는 자리,
  * 실행 상세의 이어 가기. **못 보는 것**: 글자를 견주는 검사다 (이름을 다른 변수에 옮겨 담아 읽는 것 · 계산한 이름은 보지 못한다).
- * 채팅 탭의 화면(components/chat · pages/Chat.js)은 다른 작업 줄기에서 고치는 중이라 이 검사가 줄을 고정하지 않는다.
  */
 import { describe, it, expect } from 'vitest';
 import fs from 'node:fs';
@@ -199,8 +198,7 @@ describe('소스 검사 — 화면이 붙어 온 판을 읽는 자리', () => {
   };
   walk(root);
   const rel = (file) => path.relative(root, file).split(path.sep).join('/');
-  const isChat = (file) => rel(file).startsWith('components/chat/') || rel(file) === 'pages/Chat.js';
-  const sources = files.filter((file) => !isChat(file)).map((file) => [rel(file), fs.readFileSync(file, 'utf8')]);
+  const sources = files.map((file) => [rel(file), fs.readFileSync(file, 'utf8')]);
 
   it('검사할 파일을 찾았다', () => { expect(sources.length).toBeGreaterThan(150); });
 

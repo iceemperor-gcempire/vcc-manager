@@ -5,7 +5,7 @@
  * 줄에서 `attachBoards` 로 붙인다 (src/services/attachedBoards.js — 요청한 사용자의 적기 판정). 조회에서 붙여 읽은 판은
  * 판정을 지나지 않는다. 여기서 소스를 읽어 고정하는 것:
  *   1. 작업판을 가리키는 칸 — 스키마에서 읽는다. 새 칸이 생기면 응답에 어떻게 싣는지 정해야 지난다
- *   2. 그 칸을 붙여 읽는 자리 — 관리자 전용 라우트와 채팅 탭의 파일뿐이다
+ *   2. 그 칸을 붙여 읽는 자리 — 관리자 전용 라우트뿐이다
  *   3. `attachBoards` 를 부르는 자리 — 응답을 싣는 줄에서, 처리기가 받은 요청의 사용자(`req.user`)로, 꼴과 경로를 글로 적어
  *   4. 붙여 읽기는 이 검사가 끝까지 읽는 꼴로 적는다 — `populate('칸', '고른 칸')` · `populate({ path, select, populate })` 와 그 목록.
  *      **끝까지 읽지 못한 호출을 읽은 것으로 치지 않는다**: 경로를 읽지 못한 자리, 읽지 않는 선택지 · 인자(`options` · `model` ·
@@ -43,7 +43,8 @@
  *   - 기록에 저장해 둔 글(대화가 그때 모델에 보낸 글 · 작업이 실제로 보낸 워크플로)은 붙여 읽는 것이 아니다 — 이 검사가 보지 않고,
  *     attachedBoardsRecords.test.js 가 무엇이 실리는지 적어 둔다
  *
- * **채팅 탭의 파일**(CHAT_FILES)은 다른 작업 줄기에서 고치는 중이다. 줄을 고정하지 않고 그런 자리가 있는 파일만 적는다.
+ * **채팅 탭의 파일**(CHAT_FILES)은 다른 작업 줄기에서 고치는 중이라, 붙여 읽는 자리의 표에서는 줄을 고정하지 않고 그런 자리가 있는
+ * 파일만 적는다. 판을 붙여 읽는 자리는 채팅 탭에도 없고(#1444), `attachBoards` 를 부르는 자리는 다른 파일과 같이 줄까지 적는다.
  *
  * 여기는 **새 자리가 생겼을 때 알리는 곳**이다. 깨지면 표에 한 줄 더하기 전에 **그 판이 판정을 지나 실리는지**부터 본다 —
  * 일반 사용자에게 닿는 응답이면 표가 아니라 코드를 고친다 (조회에서 붙이지 않고 `attachBoards` 로).
@@ -467,8 +468,8 @@ describe('판을 붙여 읽는 자리', () => {
     });
   });
 
-  test('채팅 탭의 파일 — 줄을 고정하지 않고 파일만 적는다', () => {
-    expect(found.chat).toEqual(['src/routes/chat.js']);
+  test('채팅 탭의 파일에도 없다 — 대화와 그 작업의 판은 싣는 줄에서 붙인다 (#1444)', () => {
+    expect(found.chat).toEqual([]);
   });
 });
 
@@ -490,9 +491,16 @@ describe('attachBoards 를 부르는 자리', () => {
   test('부르는 자리는 정해져 있다 — 길 · 꼴 · 경로 · 붙일 값', () => {
     // 줄이 생기면: 그 길의 응답 본문 테스트를 attachedBoardsRoutes.test.js · attachedBoardsRecords.test.js 에 더한다
     expect(table).toEqual({
+      // 채팅 대화 목록 · 한 건(대화와 그 대화에서 만든 작업) (#1444)
+      'src/routes/chat.js': [
+        'get /sessions — label [workboardId] ← sessions',
+        'get /sessions/:id — label [workboardId] ← conversation',
+        'get /sessions/:id — label [workboardId] ← jobs',
+        'get /sessions/:id/jobs — label [workboardId] ← jobs',
+      ],
       'src/routes/conversations.js': [
         'get /my — label [workboardId] ← items.map(toConversationListItem)',
-        'get /:id — label [workboardId] ← item',
+        'get /:id — label [workboardId] ← withoutThoughts(item)', // 생각 단계를 뗀 뒤에 붙인다 (#1406)
       ],
       // 줄마다의 원본(작업 · 대화)에 적힌 판 — 줄을 감싼 값 안의 칸이다
       'src/routes/history.js': ['get / — label [item.workboardId] ← data.items'],
@@ -511,7 +519,7 @@ describe('attachBoards 를 부르는 자리', () => {
       ],
       'src/routes/projects.js': [
         'get /:id/jobs — label [workboardId] ← jobs',
-        'get /:id/conversations — label [workboardId] ← items',
+        'get /:id/conversations — label [workboardId] ← items.map(withoutThoughts)', // 생각 단계를 뗀 뒤에 붙인다 (#1406)
       ],
       'src/routes/sequenceRuns.js': [
         'get / — label [steps.workboardId] ← runs',
@@ -676,7 +684,8 @@ describe('서버 · 사용자 · 가이드 · 그룹을 붙여 읽는 자리', (
       // 실행 판정 — 작업을 실행하는 쪽이 서버 문서(주소 · 저장된 키 · 설정)를 읽는다. 응답에 싣는 값이 아니다
       'src/services/workboardUse.js': ['(라우트 밖) — serverId 통째로'],
     });
-    expect(found.chat).toEqual(['src/routes/chat.js', 'src/services/chatTools.js']);
+    // 채팅의 메시지 보내기는 판정 파일의 실행 판정으로 읽는다 (#1480). 판 찾기 도구는 서버의 종류 · 켜짐으로 고르고 준비 검사에 서버를 넘긴다
+    expect(found.chat).toEqual(['src/services/chatTools.js']);
   });
 
   test('관리자 전용이 아닌 자리에서 사용자 문서를 붙이는 곳은 정해져 있다', () => {

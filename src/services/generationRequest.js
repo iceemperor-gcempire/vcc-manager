@@ -45,10 +45,11 @@ class GenerationRequestError extends Error {
  * @param {Object} args
  * @param {Object} args.user 요청자 (권한·첨부 소유 판정의 기준)
  * @param {Object} args.body `POST /api/jobs/generate` 의 요청 본문과 같은 꼴
+ * @param {Object} [args.marker] 작업 문서에 함께 적을 표시 — 요청 본문에서 받지 않는다 (호출자가 정한다). 채팅 도구의 { conversationId }
  * @returns {Promise<Object>} 등록된 작업 문서
  * @throws {GenerationRequestError} 검증 실패 (status 400/403/404)
  */
-async function submitGenerationRequest({ user, body }) {
+async function submitGenerationRequest({ user, body, marker }) {
   const {
     workboardId,
     prompt: rawPrompt,
@@ -198,10 +199,12 @@ async function submitGenerationRequest({ user, body }) {
 
   console.log(`📦 Prepared inputData for job creation: keys=${val(Object.keys(queued || {}).join(','))}`);
 
+  // 호출자가 정한 표시(채팅 도구의 대화 연결)는 conversationId 만 옮긴다 (#1342) — 그 밖의 값, 특히 허용 소유자는 호출자가 정하지 못한다
+  const chatLink = marker && marker.conversationId ? { conversationId: marker.conversationId } : {};
   // 허용 소유자도 함께 넘긴다 (#1422) — 대기열에 넣는 자리와 워커가 같은 범위로 다시 확인한다
   let job;
   try {
-    job = await addImageGenerationJob(user._id, wb._id, queued, { attachmentOwnerIds: attachmentOwners });
+    job = await addImageGenerationJob(user._id, wb._id, queued, { ...chatLink, attachmentOwnerIds: attachmentOwners });
   } catch (error) {
     // 대기열에 넣는 자리의 첨부 거절도 검증 실패다 (위의 확인 뒤에 첨부가 지워진 경우 등) — 호출자(라우트 · 채팅 도구)가 검증 실패로 다루게 한다
     if (error instanceof AttachmentRefusedError) {

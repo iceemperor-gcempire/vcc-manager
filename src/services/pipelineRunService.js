@@ -16,7 +16,7 @@ const { userHasSequenceAccess, userHasProjectAccess } = require('../middleware/a
 const { serverApiKey } = require('../utils/serverSecrets');
 const { parseRedisUrl } = require('../utils/connectionTarget');
 const { FIELD_ROLES } = require('../constants/fieldRoles');
-const { computeOpenAITextCost, computeGeminiTextCost } = require('../utils/pricing');
+const { textCostFor } = require('../utils/pricing');
 const { errorMessage, val } = require('../utils/logError');
 const { createProjectDocSource, createSequenceDocSource } = require('./containerDocAccess');
 const { usableTagIdsForUserId } = require('./tagAccess');
@@ -250,7 +250,7 @@ async function callTextWorkboard({ userId, run, textWorkboard, inputData, defini
 
   conversation.messages.push({ role: 'assistant', content: result, createdAt: new Date() });
   conversation.usage = usage;
-  const computeCost = server.serverType === 'Gemini' ? computeGeminiTextCost : computeOpenAITextCost;
+  const computeCost = textCostFor(server.serverType);
   const turnCost = computeCost(resolvedModel, usage);
   if (turnCost) conversation.costEstimate = turnCost;
   conversation.status = 'completed';

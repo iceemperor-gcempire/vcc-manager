@@ -165,6 +165,7 @@ VCC Manager 의 REST API 엔드포인트 목록. 모든 요청의 기본 URL 은
 - **이름표가 붙는 자리**
   - 작업의 `workboardId`: `GET /jobs/my` · `GET /jobs/:id` · `GET /projects/:id/jobs`
   - 대화의 `workboardId`: `GET /conversations/my` · `GET /conversations/:id` · `GET /projects/:id/conversations`
+  - 채팅 대화의 `workboardId`: `GET /chat/sessions` 의 `sessions[].workboardId` · `GET /chat/sessions/:id` 의 `session.workboardId`. 그 대화에서 만든 작업: `GET /chat/sessions/:id` · `GET /chat/sessions/:id/jobs` 의 `jobs[].workboardId`
   - 저장한 글의 `workboardId`: `GET /texts/generated` · `GET /texts/generated/:id`
   - 히스토리 줄의 `item.workboardId`: `GET /history`. 실행 기록의 줄은 요약이고(`stepStatuses` 등) 단계의 판을 싣지 않는다
   - 실행 기록 단계의 `steps[].workboardId`: `GET /projects/:projectId/pipeline-runs` · `GET /projects/:projectId/pipeline-runs/:runId` · `GET /sequence-runs` · `GET /sequence-runs/:runId`
@@ -231,7 +232,7 @@ VCC Manager 의 REST API 엔드포인트 목록. 모든 요청의 기본 URL 은
 | `GET` | `/jobs/queue/stats` | 큐 상태 조회 | Yes |
 
 **작업 응답의 작업판과 워크플로** (#1437)
-- 작업을 읽는 응답(`GET /jobs/my` · `GET /jobs/:id` · `GET /projects/:id/jobs` · `GET /history`)의 `workboardId` 자리에는 요청한 사용자가 지금 접근할 수 있는 판의 이름표가 붙어 온다 — 접근할 수 없는 판은 `{ _id }`, 지워진 판은 `null` 이다 (작업판 절의 "다른 문서에 붙어 오는 작업판"). 생성물 한 건 조회에 붙어 오는 작업(`jobId`)의 `workboardId` 는 저장된 식별자다
+- 작업을 읽는 응답(`GET /jobs/my` · `GET /jobs/:id` · `GET /projects/:id/jobs` · `GET /history` · 채팅 대화의 작업 `GET /chat/sessions/:id` 의 `jobs[]`)의 `workboardId` 자리에는 요청한 사용자가 지금 접근할 수 있는 판의 이름표가 붙어 온다 — 접근할 수 없는 판은 `{ _id }`, 지워진 판은 `null` 이다 (작업판 절의 "다른 문서에 붙어 오는 작업판"). 생성물 한 건 조회에 붙어 오는 작업(`jobId`)의 `workboardId` 는 저장된 식별자다
 - 작업을 만들 때 적어 둔 **판의 워크플로 본문**(`workflowData`)과 **실행 명세**(`runSpec` — 워커가 읽는 값: 그때의 판의 입력 칸 정의 · 출력 종류 · 서버의 식별자, 첨부를 읽을 수 있는 소유자 범위)는 작업의 응답에 싣지 않는다 — 작업 스키마가 응답으로 나갈 꼴에서 빼고, 관리자의 응답과 생성물 한 건 조회에 붙어 오는 작업(`jobId`)에서도 같다. 백업 파일에는 들어 있다 (백업의 서명 링크 발급 `POST /admin/backup/:id/signed-url` 과 내려받기 `GET /admin/backup/download/:id` 는 관리자의 로그인 세션에서만 된다)
 - **입력을 채워 만든 워크플로**(`resolvedWorkflowData`)는 판의 워크플로에 그 작업의 입력을 채운 것이다. 적는 자리는 둘이다 — ComfyUI 에 보내기 직전(만든 워크플로), 채운 글이 JSON 으로 읽히지 않아 실패했을 때(그 글). 이 칸이 없는 작업도 있다. **이 칸을 읽으면 판의 워크플로를 읽게 된다.** 이 칸을 싣는 응답: 작업 한 건 조회(`GET /jobs/:id` — 작업 주인과 관리자가 읽는다), 생성물 한 건 조회의 `jobId`(`GET /images/generated/:id` · `/images/videos/:id` · `/images/audios/:id` — 그 생성물의 주인과 관리자가 읽는다), 관리자의 작업 목록(`GET /admin/jobs`). `GET /jobs/my` · `GET /projects/:id/jobs` · `GET /history` 의 작업에는 두 워크플로 칸이 없다
 
@@ -359,14 +360,15 @@ VCC Manager 의 REST API 엔드포인트 목록. 모든 요청의 기본 URL 은
 
 | Method | Endpoint | Description | Auth |
 |:---:|---|---|:---:|
-| `GET` | `/chat/workboards` | 대화 상대로 쓸 수 있는 텍스트 작업판 (사용량 순). `textWorkboards` 는 접근 가능한 켜진 텍스트 판 전체 수 | Yes |
-| `GET` | `/chat/sessions` | 내 채팅 대화 목록 (최근에 쓴 순, 메시지 제외) — `page`, `limit`(기본 30, 최대 100). 항목마다 `turnInProgress` | Yes |
-| `GET` | `/chat/sessions/:id` | 대화 전체 + 이 대화에서 만든 작업(결과 미디어 포함) + `turnInProgress` | Yes |
+| `GET` | `/chat/workboards` | 대화 상대로 쓸 수 있는 텍스트 작업판 (사용량 순). `textWorkboards` 는 접근 가능한 켜진 텍스트 판 전체 수. 판마다 `model`(기본 모델, 없으면 빈 문자열) · `canChooseModel`(새 대화에서 모델을 고를 수 있는가) · `server._id` 가 온다 | Yes |
+| `GET` | `/chat/sessions` | 내 채팅 대화 목록 (최근에 쓴 순, 메시지 제외) — `limit`(기본 30, 최대 100). 이어 읽기는 `before`(앞서 받은 마지막 항목의 `updatedAt`) + `beforeId`(그 항목의 id) — `page` 도 받지만 읽는 사이 순서가 밀리면 항목이 빠질 수 있다. 응답의 `pagination.total` 은 전체 대화 수. 항목마다 `turnInProgress` 와 대화 상대 판의 이름표(`workboardId` — 접근할 수 없는 판은 `{ _id }`, 지워진 판은 `null`) | Yes |
+| `GET` | `/chat/sessions/:id` | 대화 전체 + 이 대화에서 만든 작업(결과 미디어 포함) + `turnInProgress`. 대화와 작업의 `workboardId` 는 지금 접근할 수 있는 판의 이름표로 붙어 온다 (작업판 절의 "다른 문서에 붙어 오는 작업판") | Yes |
+| `GET` | `/chat/sessions/:id/jobs` | 이 대화에서 만든 작업만 (결과 미디어 포함) — 응답을 스트림으로 받는 동안 작업 진행을 볼 때. 작업의 `workboardId` 는 위와 같이 이름표로 붙어 온다 | Yes |
 | `PATCH` | `/chat/sessions/:id` | 제목 변경 — `{ title }` 1~200자 | Yes |
 | `DELETE` | `/chat/sessions/:id` | 대화 삭제. 만든 작업은 남고 연결만 끊긴다. 응답 중이면 409 | Yes |
 | `POST` | `/chat/messages` | 메시지 보내기 — 응답은 SSE (아래) | Yes |
 
-대화 상대가 될 수 있는 판: 켜져 있는 텍스트 작업판 중 서버 종류가 `OpenAI`·`OpenAI Compatible` 이고 기본 모델이 정해진 것. `OpenAI` 서버는 `/v1/responses`, `OpenAI Compatible` 서버는 `/v1/chat/completions` 로 부른다 — 호환 서버는 Chat Completions 의 도구 호출(`tools`)을 지원해야 한다.
+대화 상대가 될 수 있는 판: 켜져 있는 텍스트 작업판 중 서버 종류가 `OpenAI`·`OpenAI Compatible`·`Gemini` 이고, 기본 모델이 정해졌거나 모델 선택 칸이 있는 것(`canChooseModel`). `OpenAI` 서버는 `/v1/responses`, `OpenAI Compatible` 서버는 `/v1/chat/completions`, `Gemini` 서버는 Interactions API(`/v1beta/interactions`)로 부른다 — 호환 서버는 Chat Completions 의 도구 호출(`tools`)을 지원해야 한다. Gemini 는 대화를 서버에 남기지 않는 방식(`store: false`)으로 부르고, 대화 기록은 매번 이쪽에서 다시 보낸다. Gemini 대화의 assistant 메시지에는 `thoughts`(모델이 그 답 앞에 한 생각 — 암호화된 값이라 읽을 수 없고, 다음 요청에 그대로 돌려보낸다)가 함께 올 수 있다. 텍스트 작업판의 추가 파라미터 가운데 Interactions 가 아는 것(`temperature` · `topP` · `topK` · `maxOutputTokens` · `stopSequences` · `seed` · 생각 수준)만 채팅에 적용된다.
 
 MCP 전용 키(`vccm_`)로는 쓸 수 없다 (허용 목록에 없음).
 
@@ -379,8 +381,9 @@ MCP 전용 키(`vccm_`)로는 쓸 수 없다 (허용 목록에 없음).
 ```
 
 - 새 대화는 `workboardId`, 이어가기는 `sessionId` 를 준다 (`sessionId` 가 있으면 판은 대화에 저장된 것을 쓴다)
+- 새 대화에는 `model` 을 줄 수 있다 (선택). 그 판의 모델 선택 목록(`GET /servers/:id/models?detailed=true&workboardId=…`)에 있는 모델 이름이어야 하고, 아니면 400 이다. 안 주면 판의 기본 모델을 쓰고, 기본 모델이 없는 판은 `model` 이 있어야 시작된다. 이어가기에서는 무시한다 — 대화의 모델은 바뀌지 않는다
 - `text` 는 필수, 20000자까지. `imageIds` 는 내가 올리거나 만든 이미지의 id, 4개까지
-- `requestId` 는 선택이다 (영문·숫자·`-`·`_` 8~64자, 보통 UUID). 응답을 받기 전에 연결이 끊겨 저장됐는지 모를 때 **같은 `requestId` 로 다시 보내면** 한 번만 받는다 — 이미 받은 요청이면 메시지를 다시 붙이지도 턴을 다시 돌리지도 않고 `session` → `duplicate` 이벤트만 보내고 닫는다. 메시지만 저장되고 턴이 죽은 요청(저장 직후 서버가 내려간 경우)이면 메시지를 다시 붙이지 않고 그 턴을 돌린다. 새 전송마다 새 값을 쓴다
+- `requestId` 는 선택이다 (영문·숫자·`-`·`_` 8~64자, 보통 UUID). 응답을 받기 전에 연결이 끊겨 저장됐는지 모를 때 **같은 `requestId` 로 다시 보내면** 한 번만 받는다 — 이미 받은 요청이면 메시지를 다시 붙이지도 턴을 다시 돌리지도 않고 `session` → `duplicate` 이벤트만 보내고 닫는다. 메시지만 저장되고 턴이 죽은 요청(저장 직후 서버가 내려간 경우)이면 메시지를 다시 붙이지 않고 그 턴을 돌린다. 다만 그 턴이 이미 생성 작업을 등록해 뒀으면 다시 돌리지 않고, 등록된 작업을 알리는 답(`job` → `token` → `done`)으로 턴을 닫는다. 새 전송마다 새 값을 쓴다
 - 스트림이 열리기 전의 거절은 보통 JSON 오류다: 400(입력·첨부, 채팅 상대로 못 쓰는 판, 이어가는 대화의 판이 없어졌거나 권한이 빠짐), 404(내 대화가 아님·없음, 새 대화의 판이 없거나 접근 불가), 409(그 대화가 아직 응답 중)
 - 스트림이 열린 뒤에는 클라이언트가 연결을 끊어도 서버는 턴을 끝까지 돌리고 저장한다. 다시 붙을 때는 `GET /chat/sessions/:id` 의 `turnInProgress` 가 false 가 될 때까지 읽는다. 응답 중인 채로 10분 넘게 갱신이 없는 대화도 false 가 되므로(서버 재시작 등으로 멈춘 턴), 답이 왔는지는 `session.status` 와 메시지로 본다
 
@@ -393,7 +396,7 @@ SSE 이벤트 (`event:` + JSON `data:`):
 | `tool_call` | `{ id, name, arguments }` | LLM 이 도구를 부름 (`find_workboards`, `get_workboard`, `generate` 등) |
 | `tool_result` | `{ id, name, outcome, failed }` | 도구 실행 끝 — `outcome` 은 `ok` / `unknown_tool` / `bad_arguments` / `handler_error`. `ok` 는 도구가 돌았다는 뜻이고, 도구가 오류를 돌려줬으면(없는 판, 값 거절 등) `failed` 가 true 다 |
 | `round` | `{ round }` | 도구 한 차례(호출과 결과)가 저장됨 |
-| `job` | `{ jobId, status, workboard: { id, name, output } }` | 생성 작업이 등록됨. 진행은 `/chat/sessions/:id` 또는 `/jobs/:id` 로 본다 |
+| `job` | `{ jobId, status, workboard: { id, name, output } }` | 생성 작업이 등록됨. 진행은 `/chat/sessions/:id/jobs` 또는 `/jobs/:id` 로 본다. 답 없이 끊긴 턴을 넘겨받아 닫을 때는 그 턴이 등록해 둔 작업을 `workboard: null` 로 알린다 — 작업판은 `/chat/sessions/:id/jobs` 의 이름표로 받는다 |
 | `duplicate` | `{ sessionId }` | 이미 받은 `requestId` — 턴을 돌리지 않았다. `GET /chat/sessions/:id` 로 저장본을 읽는다 (앞선 턴이 아직 돌고 있으면 `turnInProgress`) |
 | `done` | `{ conversationId, content, usage, jobIds, limitReached }` | 턴 끝 |
 | `error` | `{ message, jobIds? }` | 턴 실패 — 대화에 `status: 'failed'` 와 사유가 남는다. 이미 등록된 작업은 그대로 돈다. 턴 밖에서 난 오류는 `message` 만 온다 |

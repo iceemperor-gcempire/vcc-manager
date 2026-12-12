@@ -707,7 +707,7 @@ describe('소스의 구조', () => {
 
   // 워커가 읽는 칸의 이름이 나오는 세 줄 — 아래 두 테스트가 같이 쓴다
   const STORED_FORM_ROW = "넘긴다: require('./historyService').storedFormOf(ImageGenerationJob, { userId, workboardId, inputData })";
-  const CREATE_ROW = "넘긴다: require('./historyService').create(ImageGenerationJob, { _id, userId, workboardId, inputData, inputData.tags, workflowData, runSpec, queueJobId, ... }, { outputFormat, workboardName })";
+  const CREATE_ROW = "넘긴다: require('./historyService').create(ImageGenerationJob, { _id, userId, workboardId, inputData, inputData.tags, workflowData, runSpec, queueJobId, ..., ... }, { outputFormat, workboardName })";
   const TAG_PULL_ROW = "경로를 글로 적는다: ['../models/ImageGenerationJob', 'userId', 'inputData.tags']";
   const namesWorkerFields = (row) => /inputData|workflowData|runSpec/.test(row.replace(/resolvedWorkflowData/g, ''));
 
@@ -715,7 +715,8 @@ describe('소스의 구조', () => {
     const { ours, chat } = jobTable(jobModelUses);
     // 줄이 생기면: 그 쓰기가 **대기 중인 작업의 입력 · 판의 사본 · 주인**을 바꾸는지부터 본다 — 워커는 그 값으로 실행한다.
     // 바꾼다면 표가 아니라 코드를 고친다: 입력을 바꾸는 일은 대기열 입구를 다시 지나는 새 작업으로 한다
-    expect(chat).toEqual({ 'src/services/chatTools.js': ['ImageGenerationJob.updateOne'] });
+    // 채팅 도구는 작업을 만든 뒤에 쓰지 않는다 — 대화 연결(conversationId)은 대기열 입구가 작업을 만들 때 함께 적는다 (#1342)
+    expect(chat).toEqual({});
     expect(ours).toEqual({
       'src/routes/jobs.js': [
         'ImageGenerationJob.updateOne({ _id: job._id }, { $set: { memo } })',   // 메모

@@ -79,12 +79,15 @@ function postSse(path, payload, { onEvent, onError, onClose, signal } = {}) {
         return;
       }
       let message = `요청 실패 (HTTP ${res.status})`;
+      let code;
       try {
         const j = await res.json();
         message = j.message || message;
+        code = j.code;
       } catch (_) { /* JSON 아님 */ }
       const error = new Error(message);
       error.status = res.status;
+      error.code = code;
       onError?.(error);
       return;
     }

@@ -177,7 +177,9 @@ describe('허용 소유자는 서버가 정한다', () => {
     expect(callers).toEqual([RETRY, REQUEST, 'src/services/pipelineRunService.js']);
     // 세 곳 모두 범위를 정해 넘긴다: 생성은 요청자(관리자만 가리지 않음), 재시도는 작업 주인, 파이프라인 · 작업 절차는 실행 종류가 정한 범위
     expect(read(REQUEST)).toMatch(/const attachmentOwners = user\.isAdmin \? ANY_OWNER : \[user\._id\];/);
-    expect(read(REQUEST)).toMatch(/addImageGenerationJob\(user\._id, wb\._id, queued, \{ attachmentOwnerIds: attachmentOwners \}\);/);
+    // 채팅 도구가 준 대화 연결(conversationId)만 함께 간다 — 허용 소유자는 뒤에 적혀 덮이지 않는다 (#1342)
+    expect(read(REQUEST)).toMatch(/const chatLink = marker && marker\.conversationId \? \{ conversationId: marker\.conversationId \} : \{\};/);
+    expect(read(REQUEST)).toMatch(/addImageGenerationJob\(user\._id, wb\._id, queued, \{ \.\.\.chatLink, attachmentOwnerIds: attachmentOwners \}\);/);
     expect(read(RETRY)).toMatch(/const retryOwners = \[job\.userId\];/);
     expect(read(RETRY)).toMatch(/\{ attachmentOwnerIds: retryOwners \}/);
     expect(read('src/services/pipelineRunService.js')).toMatch(/addImageGenerationJob\(userId, workboard\._id, jobInput, \{ \.\.\.\(ctx\.jobMarker \|\| \{\}\), attachmentOwnerIds \}\);/);
@@ -222,7 +224,7 @@ describe('값은 하나다 — 한 요청 안에서 검사와 대기열에 넘�
       "findUnusableAttachments({ workboard: wb, inputData: queued, ownerIds: attachmentOwners, label: 'generate' })",
       'findSilentVideoViolation(wb, queued, attachmentOwners)',
       'findOrientationViolation(wb, queued, attachmentOwners)',
-      'addImageGenerationJob(user._id, wb._id, queued, { attachmentOwnerIds: attachmentOwners })',
+      'addImageGenerationJob(user._id, wb._id, queued, { ...chatLink, attachmentOwnerIds: attachmentOwners })',
     ];
     for (const call of calls) expect(`${call} × ${countOf(source, call)}`).toBe(`${call} × 1`);
     // 다른 값(요청 본문 등)으로 부르는 자리가 없다

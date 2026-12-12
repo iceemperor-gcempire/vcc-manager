@@ -1,7 +1,7 @@
 import React from 'react';
 import { describe, test, expect, vi } from 'vitest';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
-import { MemoryRouter } from 'react-router-dom';
+import { MemoryRouter, Routes, Route, useParams } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { ConfirmProvider } from '../components/common/ConfirmDialog';
 
@@ -170,6 +170,47 @@ describe('JobHistory 페이지 렌더 스모크 (#902)', () => {
     expect(screen.getByText('GPT')).toBeInTheDocument();
     expect(screen.getAllByRole('button', { name: '이어가기' })).toHaveLength(1);
     expect(screen.getByText('GPT').closest('.MuiPaper-root').textContent).toContain('이어가기');
+  });
+
+  // 채팅 화면의 대화도 같은 기준이다 (#1444, #1441 의 5번) — 이어가기는 지금 이어 갈 수 있는 대화에만 있다.
+  // 대화 상대 판에 접근할 수 없거나 판이 지워졌으면 서버가 새 메시지를 받지 않는다. 그 대화는 "전문 보기"로 연다
+  test('채팅 줄의 이어가기는 대화 상대 판의 표시가 실린 대화에만 있고, 누르면 그 대화의 채팅 화면으로 간다', async () => {
+    const { historyAPI } = await import('../services/api');
+    const at = (hour) => `2026-08-30T${hour}:00:00.000Z`;
+    const chat = (id, title, workboardId, hour) => ({ kind: 'chat', mediaType: 'text', occurredAt: at(hour), item: {
+      _id: id, kind: 'chat', title, status: 'completed', createdAt: at(hour), model: 'gpt', messages: [{ role: 'assistant', content: 'hi' }], workboardId,
+    } });
+    historyAPI.list.mockImplementationOnce(async () => ({ data: { success: true, data: { hasMore: false, nextBefore: null, items: [
+      chat('chat-ok', '이어 갈 수 있는 채팅', { _id: 'wb-2', name: 'GPT' }, '10'),
+      chat('chat-withheld', '판에 접근할 수 없는 채팅', { _id: 'wb-8' }, '09'),
+      chat('chat-gone', '판이 지워진 채팅', null, '08'),
+    ] } } }));
+    const ChatProbe = () => <div>채팅 화면 {useParams().id}</div>;
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={client}>
+        <ConfirmProvider>
+          <MemoryRouter initialEntries={['/jobs']}>
+            <Routes>
+              <Route path="/jobs" element={<JobHistory />} />
+              <Route path="/chat/:id" element={<ChatProbe />} />
+            </Routes>
+          </MemoryRouter>
+        </ConfirmProvider>
+      </QueryClientProvider>,
+    );
+    const rowOf = async (title) => (await screen.findByText(title)).closest('.MuiPaper-root');
+    const ok = await rowOf('이어 갈 수 있는 채팅');
+    const withheld = await rowOf('판에 접근할 수 없는 채팅');
+    const gone = await rowOf('판이 지워진 채팅');
+    expect(ok.textContent).toContain('이어가기');
+    expect(withheld.textContent).not.toContain('이어가기');
+    expect(gone.textContent).not.toContain('이어가기');
+    // 세 대화 모두 열어 볼 수는 있다
+    for (const row of [ok, withheld, gone]) expect(row.textContent).toContain('전문 보기');
+    expect(screen.getAllByRole('button', { name: '이어가기' })).toHaveLength(1);
+    fireEvent.click(screen.getByRole('button', { name: '이어가기' }));
+    expect(await screen.findByText('채팅 화면 chat-ok')).toBeInTheDocument();
   });
 
   test('대화 행에 삭제 버튼이 있다 (#1188)', async () => {

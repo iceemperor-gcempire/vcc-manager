@@ -9,13 +9,9 @@
 
 const axios = require('axios');
 require('../utils/outboundGuard');
-const { StringDecoder } = require('string_decoder');
+const { readSSEData } = require('../utils/sseStream');
 const { readErrorMessage } = require('./openAIChatService');
 const { NO_REDIRECT, outsideText, sentSecrets } = require('../utils/outsideText');
-
-// 스트림 조각 사이에 허용하는 침묵. 추론 모델은 첫 글이 나오기까지 오래 조용할 수 있어 넉넉히 둔다
-const STREAM_IDLE_TIMEOUT_MS = 5 * 60 * 1000;
-const STREAM_TOTAL_TIMEOUT_MS = 30 * 60 * 1000;
 
 const extractValue = (input) => (input && typeof input === 'object' && input.value !== undefined ? input.value : input);
 
@@ -188,7 +184,6 @@ const completeStream = async (serverUrl, apiKey, messages, options = {}, onToken
     throw err;
   }
 
-  let buffer = '';
   let final = null; // 완료(또는 중단)된 응답 본문
   let failure = null; // 스트림 안에서 온 오류 — HTTP 는 200 이어도 실패일 수 있다
 
@@ -211,69 +206,22 @@ const completeStream = async (serverUrl, apiKey, messages, options = {}, onToken
     }
   };
 
-  // 청크 경계가 글자 중간(한글은 3바이트)에 올 수 있다 — 디코더가 남은 바이트를 다음 청크와 합친다
-  const decoder = new StringDecoder('utf8');
-  const stream = response.data;
-  // axios 의 timeout 은 응답 머리까지만 본다. 본문이 오다 멈추면 영영 기다리게 되므로, 조각 사이의 침묵에 기한을 둔다
-  const idleMs = options.streamIdleTimeout || STREAM_IDLE_TIMEOUT_MS;
-  await new Promise((resolve, reject) => {
-    let settled = false;
-    let idle = null;
-    let total = null;
-    const finish = (err) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(idle);
-      clearTimeout(total);
-      if (err) reject(err); else resolve();
-    };
-    const arm = () => {
-      clearTimeout(idle);
-      idle = setTimeout(() => {
-        if (typeof stream.destroy === 'function') stream.destroy();
-        finish(new Error(`OpenAI: ${Math.round(idleMs / 1000)}초 동안 응답이 오지 않아 중단했습니다.`));
-      }, idleMs);
-    };
-    arm();
-    // 조각이 끊이지 않고 오면 침묵 기한은 계속 미뤄진다 — 전체 길이에도 기한을 둔다 (#1340)
-    const totalMs = options.streamTotalTimeout || STREAM_TOTAL_TIMEOUT_MS;
-    total = setTimeout(() => {
-      if (typeof stream.destroy === 'function') stream.destroy();
-      finish(new Error(`OpenAI: 응답이 ${Math.round(totalMs / 60000)}분 넘게 이어져 중단했습니다.`));
-    }, totalMs);
-    stream.on('data', (chunk) => {
-      if (settled) return;
-      arm();
-      buffer += typeof chunk === 'string' ? chunk : decoder.write(chunk);
-      let nl;
-      // SSE 는 줄 단위 — 청크 경계에서 잘린 줄은 buffer 에 남겨 다음 청크와 합친다. `event:` 줄은 안 본다
-      // (같은 종류가 data 의 type 에 있다)
-      while ((nl = buffer.indexOf('\n')) !== -1) {
-        const line = buffer.slice(0, nl).trim();
-        buffer = buffer.slice(nl + 1);
-        if (!line.startsWith('data:')) continue;
-        const data = line.slice(5).trim();
-        if (!data || data === '[DONE]') continue;
-        let json;
-        try { json = JSON.parse(data); } catch { continue; }
-        // 이 콜백에서 새는 예외는 프로세스의 uncaughtException 으로 간다 — 이 호출의 실패로 돌린다 (#1340)
-        try { handleEvent(json); } catch (e) {
-          if (typeof stream.destroy === 'function') stream.destroy();
-          finish(e);
-          return;
-        }
-        // 끝을 알리는 이벤트를 받았으면 연결이 닫히기를 기다리지 않는다
-        if (final || failure) {
-          if (typeof stream.destroy === 'function') stream.destroy();
-          finish();
-          return;
-        }
-      }
-    });
-    stream.on('end', () => finish());
-    stream.on('close', () => finish()); // 끝 이벤트 없이 닫혔으면 아래에서 "중간에 끊겼습니다"
+  // 줄 읽기 · 침묵/전체 기한 · 콜백 예외 처리는 utils/sseStream 에 있다. `event:` 줄은 안 본다 (같은 종류가 data 의 type 에 있다)
+  await readSSEData(response.data, {
+    idleMs: options.streamIdleTimeout || undefined,
+    totalMs: options.streamTotalTimeout || undefined,
+    idleError: (sec) => `OpenAI: ${sec}초 동안 응답이 오지 않아 중단했습니다.`,
+    totalError: (min) => `OpenAI: 응답이 ${min}분 넘게 이어져 중단했습니다.`,
     // 응답을 받던 중의 전송 오류 — 문구를 그대로 올리지 않는다
-    stream.on('error', (err) => finish(new Error(`OpenAI: 응답을 받다가 끊겼습니다 (${outsideText(err?.message, { secrets: sentSecrets(resolvedServerUrl, apiKey), max: 200 })})`)));
+    transportError: (err) => new Error(`OpenAI: 응답을 받다가 끊겼습니다 (${outsideText(err?.message, { secrets: sentSecrets(resolvedServerUrl, apiKey), max: 200 })})`),
+    onData: (data) => {
+      if (data === '[DONE]') return false;
+      let json;
+      try { json = JSON.parse(data); } catch { return false; }
+      handleEvent(json);
+      // 끝을 알리는 이벤트를 받았으면 연결이 닫히기를 기다리지 않는다. 끝 이벤트 없이 닫혔으면 아래에서 "중간에 끊겼습니다"
+      return !!(final || failure);
+    },
   });
 
   if (failure) throw new Error(`OpenAI: ${outsideText(failure, { secrets: sentSecrets(resolvedServerUrl, apiKey) })}`);

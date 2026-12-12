@@ -3,6 +3,7 @@
  *
  * 응답에 실리는 서명 주소는 미디어 문서의 주소 칸(`url` · `thumbnailUrl`)에서 나온 것이다. 길마다 고정한다:
  *   문서로 읽어 싣는다       GET /api/jobs/:id — 붙여 읽은 결과물(이미지 · 영상 · 오디오)
+ *                          GET /api/chat/sessions/:id — 그 대화에서 만든 작업에 붙여 읽은 결과물 (#1444)
  *   lean 으로 읽어 싣는다    GET /api/projects/:projectId/pipeline-runs/:runId · GET /api/sequence-runs/:runId —
  *                          싣는 줄에서 결과물의 경로를 적어 서명한다 (lean 으로 읽은 값은 스키마의 변환을 지나지 않는다)
  *   받은 글을 되돌려 준다     PATCH /api/jobs/:id/memo
@@ -43,6 +44,7 @@ jest.mock('../services/deletionGuards', () => ({ findUploadedTextUsers: jest.fn(
 
 const Workboard = require('../models/Workboard');
 const ImageGenerationJob = require('../models/ImageGenerationJob');
+const ConversationJob = require('../models/ConversationJob');
 const PipelineRun = require('../models/PipelineRun');
 const SequenceRun = require('../models/SequenceRun');
 const Sequence = require('../models/Sequence');
@@ -96,6 +98,7 @@ function createApp() {
   app.use('/api', signedResponses);   // 서버가 /api 에 거는 것과 같다
   /* eslint-disable global-require */
   app.use('/api/jobs', require('../routes/jobs'));
+  app.use('/api/chat', require('../routes/chat'));
   app.use('/api/projects/:projectId/pipeline-runs', require('../routes/pipelineRuns'));
   app.use('/api/sequence-runs', require('../routes/sequenceRuns'));
   /* eslint-enable global-require */
@@ -163,6 +166,60 @@ describe('GET /api/jobs/:id — 문서로 읽어 싣는 길', () => {
     // 결과물 문서가 적어 둔 입력값의 사본도 그대로다
     expect(res.body.job.resultImages[0].generationParams).toEqual(sent(image.toObject()).generationParams);
     expect(res.body.job.resultVideos[0].generationParams).toEqual(sent(video.toObject()).generationParams);
+  });
+});
+
+describe('GET /api/chat/sessions/:id — 문서로 읽어 싣는 길 (대화에서 만든 작업, #1444)', () => {
+  // 이 길은 대화와 작업에 작업판을 붙여 싣는다 (attachBoards) — 붙이는 일이 결과물 문서의 주소 서명을 떨어뜨리지 않는지 본다
+  test('작업의 결과물 문서의 주소 칸만 서명 주소다 — 대화의 글과 입력에 든 사본은 그대로다', async () => {
+    const image = resultDoc('GeneratedImage', 'generated/chat-result.png');
+    const video = resultDoc('GeneratedVideo', 'videos/chat-result.mp4');
+    const audio = resultDoc('GeneratedAudio', 'audios/chat-result.mp3');
+    const conversation = new ConversationJob({
+      userId: member._id,
+      workboardId: oid(),
+      kind: 'chat',
+      title: `제목 ${COPY}`,
+      status: 'completed',
+      messages: [{ role: 'user', content: `질문 ${COPY} ${STALE}` }, { role: 'assistant', content: `답 ${COPY}` }],
+    });
+    // 이 길의 작업 조회는 워크플로 칸 둘을 빼고 읽는다 — 견본도 그 꼴로 만든다
+    const CHAT_JOB_OUT = { workflowData: 0, resolvedWorkflowData: 0 };
+    const raw = new ImageGenerationJob({
+      userId: member._id,
+      workboardId: oid(),
+      conversationId: conversation._id,
+      status: 'completed',
+      inputData: { prompt: `프롬프트 ${COPY} ${STALE}`, additionalParams: copiedInputs() },
+    }).toObject();
+    for (const name of Object.keys(CHAT_JOB_OUT)) delete raw[name];
+    const job = ImageGenerationJob.hydrate(raw, CHAT_JOB_OUT);
+    job.resultImages = [image];
+    job.resultVideos = [video];
+    job.resultAudios = [audio];
+    jest.spyOn(ConversationJob, 'findById').mockImplementation(() => queryOf(conversation));
+    jest.spyOn(ImageGenerationJob, 'find').mockImplementation(() => queryOf([job]));
+
+    const res = await ask('get', `/api/chat/sessions/${conversation._id}`, {
+      'data.jobs[0].resultImages[0].url': image.url,
+      'data.jobs[0].resultVideos[0].url': video.url,
+      'data.jobs[0].resultVideos[0].thumbnailUrl': video.thumbnailUrl,
+      'data.jobs[0].resultAudios[0].url': audio.url,
+    });
+    expect(res.status).toBe(200);
+    // 대화의 제목 · 메시지에 적힌 주소 글은 저장된 그대로다
+    const storedChat = sent(conversation.toObject());
+    expect(res.body.data.session.title).toBe(storedChat.title);
+    expect(res.body.data.session.messages.map((m) => m.content)).toEqual(storedChat.messages.map((m) => m.content));
+    // 작업의 입력과, 결과물 문서가 적어 둔 입력값의 사본도 그대로다
+    expect(res.body.data.jobs[0].inputData).toEqual(sent(job.toObject()).inputData);
+    expect(res.body.data.jobs[0].resultImages[0].generationParams).toEqual(sent(image.toObject()).generationParams);
+    expect(res.body.data.jobs[0].resultVideos[0].generationParams).toEqual(sent(video.toObject()).generationParams);
+    expect(res.body.data.jobs[0].resultAudios[0].generationParams).toEqual(sent(audio.toObject()).generationParams);
+    expect(res.body.data.jobs[0]).not.toHaveProperty('workflowData');
+    // 이 파일은 판을 모두 지워진 판으로 둔다 — 붙은 자리는 null 이다
+    expect(res.body.data.session.workboardId).toBeNull();
+    expect(res.body.data.jobs[0].workboardId).toBeNull();
   });
 });
 

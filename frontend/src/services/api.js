@@ -167,6 +167,7 @@ export const chatAPI = {
   getWorkboards: () => api.get('/chat/workboards'),
   getSessions: (params) => api.get('/chat/sessions', { params }),
   getSession: (id) => api.get(`/chat/sessions/${id}`),
+  getSessionJobs: (id) => api.get(`/chat/sessions/${id}/jobs`),
   renameSession: (id, title) => api.patch(`/chat/sessions/${id}`, { title }),
   deleteSession: (id) => api.delete(`/chat/sessions/${id}`),
 };
