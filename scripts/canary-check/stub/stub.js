@@ -2,7 +2,8 @@
 // 'sse_error' 모드는 스트림 요청에만 걸린다 — 200 으로 연 스트림 안의 오류 이벤트에 같은 값을 담는다.
 const http = require('http'); const net = require('net'); const fs = require('fs');
 let mode = 'ok';
-// 받은 요청 수 — "응답 방식 경로" 마다. 드라이버가 흐름이 정말 여기까지 왔는지 센다 (값은 담지 않는다)
+// 받은 요청 — 드라이버가 요청마다 글에 넣은 표시(canaryreq-…)를 어느 경로에서 받았는지 센다.
+// 드라이버는 그 요청이 정말 여기까지 왔는지 본다. 표시와 경로 말고 다른 값은 담지 않는다
 const seen = {};
 process.on('uncaughtException', (e) => console.log('stub error ' + e.message));
 const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==';
@@ -12,8 +13,10 @@ http.createServer((req, res) => {
     if (req.url === '/__mode') { mode = JSON.parse(body).mode; res.end('ok'); return; }
     if (req.url === '/__seen') { res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify(seen)); return; }
     if (req.url === '/__seen_reset') { for (const k of Object.keys(seen)) delete seen[k]; res.end('ok'); return; }
-    const seenKey = mode + ' ' + req.url.split('?')[0];
-    seen[seenKey] = (seen[seenKey] || 0) + 1;
+    for (const tag of new Set(body.match(/canaryreq-[0-9a-f]{16}/g) || [])) {
+      const k = tag + ' ' + req.url.split('?')[0];
+      seen[k] = (seen[k] || 0) + 1;
+    }
     const echo = `auth=${req.headers.authorization || ''} xkey=${req.headers['x-goog-api-key'] || ''} url=${req.url} body=${body.slice(0, 4000)}`;
     const json = (code, obj) => { res.writeHead(code, { 'content-type': 'application/json' }); res.end(JSON.stringify(obj)); };
     if (mode === 'e401') return json(401, { error: { message: 'Incorrect API key provided: ' + echo, type: 'invalid_request_error', code: 'invalid_api_key' } });

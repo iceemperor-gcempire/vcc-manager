@@ -184,26 +184,31 @@ for m in ('ok', 'e401', 'e500', 'garbage'):
 # 정상 · 401 · 500 · HTML · 200 으로 연 스트림 안의 오류. 실패한 대화도 저장되니, 저장된 대화와 목록을 응답으로 남긴다
 chat_seen = []; chat_sessions = []
 CHAT_MODES = ('ok', 'e401', 'e500', 'garbage', 'sse_error')
-# 서버 종류마다 채팅이 부르는 경로 — 흉내 서버가 그 경로의 요청을 받았는지 센다 (받기 전에 끝난 대화를 통과로 세지 않게)
+# 서버 종류마다 채팅이 부르는 경로. 요청마다 글에 표시(canaryreq-…)를 넣고, 흉내 서버가 그 표시를 그 경로에서 받았는지 본다
+# — 흉내 서버를 부르기 전에 백엔드 안에서 끝난 대화를 "실패 대화"로 세지 않게. 다른 흐름 · 다른 요청의 표시는 섞이지 않는다
 CHAT_PATHS = {'OpenAI-text': '/v1/responses', 'OpenAI Compatible-text': '/v1/chat/completions', 'Gemini-text': '/v1beta/interactions'}
-raw('POST', STUB + '/__seen_reset', {}, label='stubseen')
+seen_reset = raw('POST', STUB + '/__seen_reset', {}, label='stubseen')[0]
 for m in CHAT_MODES:
     mode(m)
     for tpl in CHAT_BOARDS:
         bid, t = boards[tpl]
         if not bid: continue
-        c, r, _ = api('POST', '/chat/messages', {'workboardId': bid, 'text': 'hello ' + M['PROMPT_TEXT'], 'requestId': 'canary' + secrets.token_hex(8)}, label='chat-%s' % m, timeout=120)
-        chat_seen.append((tpl, m, c, last_event(r)))
+        tag = 'canaryreq-' + secrets.token_hex(8)
+        c, r, _ = api('POST', '/chat/messages', {'workboardId': bid, 'text': 'hello %s %s' % (tag, M['PROMPT_TEXT']), 'requestId': 'canary' + secrets.token_hex(8)}, label='chat-%s' % m, timeout=120)
+        chat_seen.append((tpl, m, c, last_event(r), tag))
         for name, data in sse_events(r):
             if name == 'session':
                 try: chat_sessions.append(json.loads(data)['sessionId'])
                 except Exception: pass
-stub_seen = raw('GET', STUB + '/__seen', label='stubseen')[1]
-stub_seen = stub_seen if isinstance(stub_seen, dict) else {}
-chat_missing = ['%s %s' % (m, CHAT_PATHS[tpl]) for m in CHAT_MODES for tpl in CHAT_BOARDS if not stub_seen.get('%s %s' % (m, CHAT_PATHS[tpl]))]
+seen_code, stub_seen, _ = raw('GET', STUB + '/__seen', label='stubseen')
+stub_seen = stub_seen if seen_code == 200 and isinstance(stub_seen, dict) else {}
+def reached(tag, path):
+    v = stub_seen.get('%s %s' % (tag, path))
+    return isinstance(v, int) and not isinstance(v, bool) and v > 0
+chat_missing = ['%s %s' % (m, tpl) for tpl, m, _, _, tag in chat_seen if not reached(tag, CHAT_PATHS[tpl])]
 mode('ok')
 api('GET', '/chat/sessions?limit=50', label='chat-list')
-chat_got = sum(1 for cs in chat_sessions if api('GET', '/chat/sessions/' + cs, label='chat-get')[0] == 200)
+chat_got = sum(1 for cs in set(chat_sessions) if api('GET', '/chat/sessions/' + cs, label='chat-get')[0] == 200)
 # G. 비밀번호 재설정 (메일 성공·실패)
 mode('ok'); api('POST', '/auth/forgot-password', {'email': 'canary-admin@example.com'}, auth=None, label='forgot-ok')
 mode('smtpfail'); api('POST', '/auth/forgot-password', {'email': 'canary-user@example.com'}, auth=None, label='forgot-smtpfail')
@@ -297,15 +302,15 @@ failed_text = sum(1 for r in results if r[0] == 'text' and r[2] != 'ok' and r[4]
 done_image = sum(1 for r in results if r[0] == 'image' and r[2] == 'ok' and r[4] == 'completed')
 failed_image = sum(1 for r in results if r[0] == 'image' and r[2] != 'ok' and r[4] == 'failed')
 mcp_calls = sum(1 for m, outcome in mcp_seen if outcome == ('ok' if m == 'ok' else 'tool-error'))
-ok_chat = sum(1 for _, m, c, ended in chat_seen if m == 'ok' and c == 200 and ended == 'done')
-failed_chat = sum(1 for _, m, c, ended in chat_seen if m != 'ok' and c == 200 and ended == 'error')
-print('chat', chat_seen); print('chat stub seen', sorted(k for k in stub_seen if k.split(' ', 1)[1] in CHAT_PATHS.values()), 'missing', chat_missing)
+ok_chat = sum(1 for _, m, c, ended, _ in chat_seen if m == 'ok' and c == 200 and ended == 'done')
+failed_chat = sum(1 for _, m, c, ended, _ in chat_seen if m != 'ok' and c == 200 and ended == 'error')
+print('chat', [x[:4] for x in chat_seen]); print('chat stub reached %d/%d' % (len(chat_seen) - len(chat_missing), len(chat_seen)), 'missing', chat_missing)
 problems = []
 if len(boards) != 5 or not all(b[0] for b in boards.values()): problems.append('작업판 5개를 만들지 못했다')
 if ok_chat != 3: problems.append('정상 채팅 %d/3' % ok_chat)
 if failed_chat != 12: problems.append('실패 채팅 %d/12' % failed_chat)
-if len(chat_sessions) != 15 or chat_got != 15: problems.append('저장된 대화 %d/15 · 조회된 대화 %d/15' % (len(chat_sessions), chat_got))
-if chat_missing: problems.append('흉내 서버가 받지 못한 채팅 요청 %d/15 (%s)' % (len(chat_missing), ', '.join(chat_missing)))
+if len(chat_sessions) != 15 or len(set(chat_sessions)) != 15 or chat_got != 15: problems.append('저장된 대화 %d/15 (서로 다른 것 %d) · 조회된 대화 %d/15' % (len(chat_sessions), len(set(chat_sessions)), chat_got))
+if seen_reset != 200 or len(chat_seen) != 15 or chat_missing: problems.append('흉내 서버가 받은 채팅 요청 %d/15 (초기화 %s · 받지 못한 것: %s)' % (len(chat_seen) - len(chat_missing), seen_reset, ', '.join(chat_missing) or '없음'))
 if ok_text != 2: problems.append('정상 텍스트 작업 %d/2' % ok_text)
 if failed_text != 6: problems.append('실패 텍스트 작업 %d/6' % failed_text)
 if done_image != 2: problems.append('정상 이미지 작업 %d/2' % done_image)
