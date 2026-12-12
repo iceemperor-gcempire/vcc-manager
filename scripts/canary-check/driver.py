@@ -198,14 +198,17 @@ for m in CHAT_MODES:
         chat_seen.append((tpl, m, c, last_event(r), tag))
         for name, data in sse_events(r):
             if name == 'session':
-                try: chat_sessions.append(json.loads(data)['sessionId'])
-                except Exception: pass
+                try: sid_ = json.loads(data).get('sessionId')
+                except Exception: sid_ = None
+                # 글 말고 다른 꼴이 오면 세지 않는다 — 아래의 개수 확인에서 모자란 것으로 드러난다
+                if isinstance(sid_, str) and sid_: chat_sessions.append(sid_)
 seen_code, stub_seen, _ = raw('GET', STUB + '/__seen', label='stubseen')
 stub_seen = stub_seen if seen_code == 200 and isinstance(stub_seen, dict) else {}
-def reached(tag, path):
-    v = stub_seen.get('%s %s' % (tag, path))
+def reached(tag, m, path):
+    # 그 요청의 표시를, 그 응답 방식일 때, 그 서버 종류의 경로에서 받았는가
+    v = stub_seen.get('%s %s %s' % (tag, m, path))
     return isinstance(v, int) and not isinstance(v, bool) and v > 0
-chat_missing = ['%s %s' % (m, tpl) for tpl, m, _, _, tag in chat_seen if not reached(tag, CHAT_PATHS[tpl])]
+chat_missing = ['%s %s' % (m, tpl) for tpl, m, _, _, tag in chat_seen if not reached(tag, m, CHAT_PATHS[tpl])]
 mode('ok')
 api('GET', '/chat/sessions?limit=50', label='chat-list')
 chat_got = sum(1 for cs in set(chat_sessions) if api('GET', '/chat/sessions/' + cs, label='chat-get')[0] == 200)
