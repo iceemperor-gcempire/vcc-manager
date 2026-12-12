@@ -183,7 +183,11 @@ for m in ('ok', 'e401', 'e500', 'garbage'):
 # H. 채팅 — 세 종류 서버의 텍스트 판으로 대화한다 (OpenAI 는 Responses, Gemini 는 Interactions, OpenAI Compatible 은 chat/completions).
 # 정상 · 401 · 500 · HTML · 200 으로 연 스트림 안의 오류. 실패한 대화도 저장되니, 저장된 대화와 목록을 응답으로 남긴다
 chat_seen = []; chat_sessions = []
-for m in ('ok', 'e401', 'e500', 'garbage', 'sse_error'):
+CHAT_MODES = ('ok', 'e401', 'e500', 'garbage', 'sse_error')
+# 서버 종류마다 채팅이 부르는 경로 — 흉내 서버가 그 경로의 요청을 받았는지 센다 (받기 전에 끝난 대화를 통과로 세지 않게)
+CHAT_PATHS = {'OpenAI-text': '/v1/responses', 'OpenAI Compatible-text': '/v1/chat/completions', 'Gemini-text': '/v1beta/interactions'}
+raw('POST', STUB + '/__seen_reset', {}, label='stubseen')
+for m in CHAT_MODES:
     mode(m)
     for tpl in CHAT_BOARDS:
         bid, t = boards[tpl]
@@ -194,9 +198,12 @@ for m in ('ok', 'e401', 'e500', 'garbage', 'sse_error'):
             if name == 'session':
                 try: chat_sessions.append(json.loads(data)['sessionId'])
                 except Exception: pass
+stub_seen = raw('GET', STUB + '/__seen', label='stubseen')[1]
+stub_seen = stub_seen if isinstance(stub_seen, dict) else {}
+chat_missing = ['%s %s' % (m, CHAT_PATHS[tpl]) for m in CHAT_MODES for tpl in CHAT_BOARDS if not stub_seen.get('%s %s' % (m, CHAT_PATHS[tpl]))]
 mode('ok')
 api('GET', '/chat/sessions?limit=50', label='chat-list')
-for cs in chat_sessions: api('GET', '/chat/sessions/' + cs, label='chat-get')
+chat_got = sum(1 for cs in chat_sessions if api('GET', '/chat/sessions/' + cs, label='chat-get')[0] == 200)
 # G. 비밀번호 재설정 (메일 성공·실패)
 mode('ok'); api('POST', '/auth/forgot-password', {'email': 'canary-admin@example.com'}, auth=None, label='forgot-ok')
 mode('smtpfail'); api('POST', '/auth/forgot-password', {'email': 'canary-user@example.com'}, auth=None, label='forgot-smtpfail')
@@ -292,12 +299,13 @@ failed_image = sum(1 for r in results if r[0] == 'image' and r[2] != 'ok' and r[
 mcp_calls = sum(1 for m, outcome in mcp_seen if outcome == ('ok' if m == 'ok' else 'tool-error'))
 ok_chat = sum(1 for _, m, c, ended in chat_seen if m == 'ok' and c == 200 and ended == 'done')
 failed_chat = sum(1 for _, m, c, ended in chat_seen if m != 'ok' and c == 200 and ended == 'error')
-print('chat', chat_seen)
+print('chat', chat_seen); print('chat stub seen', sorted(k for k in stub_seen if k.split(' ', 1)[1] in CHAT_PATHS.values()), 'missing', chat_missing)
 problems = []
 if len(boards) != 5 or not all(b[0] for b in boards.values()): problems.append('작업판 5개를 만들지 못했다')
 if ok_chat != 3: problems.append('정상 채팅 %d/3' % ok_chat)
 if failed_chat != 12: problems.append('실패 채팅 %d/12' % failed_chat)
-if len(chat_sessions) != 15: problems.append('저장된 대화 %d/15' % len(chat_sessions))
+if len(chat_sessions) != 15 or chat_got != 15: problems.append('저장된 대화 %d/15 · 조회된 대화 %d/15' % (len(chat_sessions), chat_got))
+if chat_missing: problems.append('흉내 서버가 받지 못한 채팅 요청 %d/15 (%s)' % (len(chat_missing), ', '.join(chat_missing)))
 if ok_text != 2: problems.append('정상 텍스트 작업 %d/2' % ok_text)
 if failed_text != 6: problems.append('실패 텍스트 작업 %d/6' % failed_text)
 if done_image != 2: problems.append('정상 이미지 작업 %d/2' % done_image)
