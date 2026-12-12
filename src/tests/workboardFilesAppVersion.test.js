@@ -4,7 +4,7 @@
  * major 가 다르면 동기화 도구(scripts/sync-workboards.js)는 판을 건너뛰고, 화면의 가져오기는
  * "호환되지 않을 수 있습니다" 경고를 붙인다. v5.0.0 에서 앱 major 만 올리고 판 파일은 4.x 로 두어,
  * 배포 뒤 작업판 갱신이 모두 건너뛰어졌다. 앱 major 를 올리고 판 파일을 잊으면 여기서 실패한다.
- * 판 파일을 올리기 전에 새 버전 서버에서 동기화 dry-run 으로 판마다 확인한다 (workboards/README.md "갱신 규칙").
+ * 판 파일을 올리기 전에 appVersion 만 바꾼 사본으로 새 버전 서버에서 동기화 dry-run 을 돌린다 (workboards/README.md "갱신 규칙").
  */
 const fs = require('fs');
 const path = require('path');
@@ -35,7 +35,7 @@ describe('배포용 판 파일의 appVersion (#1497)', () => {
 
   test.each(files.map((f) => [path.relative(ROOT, f), f]))('%s — 판 내보내기 파일이고 appVersion.major 가 앱 major 와 같다', (_rel, file) => {
     const data = JSON.parse(fs.readFileSync(file, 'utf8'));
-    expect(data.workboard).toBeDefined();
+    expect(data.workboard).toEqual(expect.objectContaining({ name: expect.any(String) }));
     expect(data.appVersion).toEqual({ major: expect.any(Number), minor: expect.any(Number) });
     expect(data.appVersion.major).toBe(APP_MAJOR);
   });
