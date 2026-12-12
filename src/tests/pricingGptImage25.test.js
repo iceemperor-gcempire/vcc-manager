@@ -19,7 +19,7 @@ describe('computeOpenAIImageCost — GPT-Image-2.5 (#943)', () => {
       // 출력 205토큰 × $30/1M = $0.00615, 입력 31토큰 × $5/1M = $0.000155
       expect(c.breakdown.output).toBeCloseTo(0.00615, 6);
       expect(c.breakdown.inputText).toBeCloseTo(0.000155, 6);
-      expect(c.pricingVersion).toBe('2026-11-30');
+      expect(c.pricingVersion).toBe('2026-12-12');
     }
   });
 

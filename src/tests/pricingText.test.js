@@ -126,29 +126,50 @@ describe('textCostFor', () => {
   });
 });
 
-describe('다른 모델로 넘겨지는 모델 (#1397)', () => {
-  const at = (iso) => new Date(iso);
-
-  test('넘겨진 날부터 넘겨받은 모델의 요율이다 — 앞 단가의 긴 입력 구간을 물려받지 않는다', () => {
-    const before = computeGeminiTextCost('gemini-2.5-pro', usage(300_000, 0), at('2026-11-30T12:00:00Z'));
-    const after = computeGeminiTextCost('gemini-2.5-pro', usage(300_000, 0), at('2026-12-01T00:00:00Z'));
-    expect(before.breakdown).toEqual({ input: 0.75, output: 0, tier: 'long' }); // 30만 × $2.50
-    expect(after.breakdown).toEqual({ input: 0.225, output: 0, tier: 'standard' }); // 30만 × $0.75, 긴 구간 없음
-    expect(after.pricingVersion).toBe(`${PRICING_VERSION}+2026-12-01`);
-  });
-
-  test('단계가 여럿이면 날짜가 지난 것 가운데 가장 늦은 것', () => {
-    expect(computeGeminiTextCost('gemini-2.5-pro', usage(1_000_000, 0), at('2026-12-31T23:59:59Z')).amount).toBe(0.75);
-    const later = computeGeminiTextCost('gemini-2.5-pro', usage(1_000_000, 0), at('2027-01-01T00:00:00Z'));
-    expect([later.amount, later.pricingVersion]).toEqual([1.5, `${PRICING_VERSION}+2027-01-01`]);
-  });
-});
-
 describe('ratesAt', () => {
   test('인상 전에는 지금 단가, 인상 뒤에는 바뀐 단가 — then 은 결과에 남지 않는다', () => {
     const r = { input: 1, output: 2, then: { from: '2027-01-01', input: 3, output: 4 } };
     expect(ratesAt(r, new Date('2026-12-31T23:00:00Z'))).toEqual({ input: 1, output: 2 });
     expect(ratesAt(r, new Date('2027-01-01T00:00:00Z'))).toEqual({ input: 3, output: 4, since: '2027-01-01' });
     expect(ratesAt(null)).toBeNull();
+  });
+
+  // 다른 모델로 넘겨지는 모델의 단가 (#1397) — 지금 표에는 이런 모델이 없어서 단가 객체로 고정한다 (#1488)
+  test('바뀐 단가는 그 단계에 적힌 것이 전부다 — 앞 단가의 긴 입력 구간을 물려받지 않는다', () => {
+    const r = { input: 1, output: 2, input_long: 3, output_long: 4, long_threshold: 100, then: { from: '2027-01-01', input: 5, output: 6 } };
+    expect(ratesAt(r, new Date('2027-01-01T00:00:00Z'))).toEqual({ input: 5, output: 6, since: '2027-01-01' });
+  });
+
+  test('단계가 여럿이면 날짜가 지난 것 가운데 가장 늦은 것 — 적힌 순서와 상관없다', () => {
+    const r = { input: 1, output: 2, then: [{ from: '2027-02-01', input: 7, output: 8 }, { from: '2027-01-01', input: 5, output: 6 }] };
+    expect(ratesAt(r, new Date('2027-01-31T23:59:59Z'))).toEqual({ input: 5, output: 6, since: '2027-01-01' });
+    expect(ratesAt(r, new Date('2027-02-01T00:00:00Z'))).toEqual({ input: 7, output: 8, since: '2027-02-01' });
+  });
+});
+
+describe('표에 싣는 모델 (#1488)', () => {
+  // 정한 모델: Gemini 는 gemini-4 계열, GPT 는 gpt-6.3-astra · gpt-6.2-astra · gpt-6.2-sol · gpt-6-luna (2026-12-12).
+  // 그 밖의 것은 dev 에 원래 있던 것이고 남길지 다시 묻는 중이다 — 답이 오면 이 목록과 표를 함께 고친다
+  const DEV_ORIGINAL_OPENAI = ['gpt-5.4', 'gpt-5.4-mini', 'gpt-5.4-nano', 'gpt-5.4-pro', 'gpt-5.5', 'gpt-5.5-pro'];
+  const DEV_ORIGINAL_GEMINI = ['gemini-3.1-flash-lite', 'gemini-3.1-flash-lite-preview', 'gemini-3.1-pro-preview'];
+
+  test('OpenAI 표는 정한 GPT 넷과 dev 에 원래 있던 것뿐이다', () => {
+    expect(Object.keys(OPENAI_TEXT_PRICING).sort()).toEqual(
+      ['gpt-6-luna', 'gpt-6.2-astra', 'gpt-6.2-sol', 'gpt-6.3-astra', ...DEV_ORIGINAL_OPENAI].sort(),
+    );
+  });
+
+  test('Gemini 표는 gemini-4 계열과 dev 에 원래 있던 것뿐이다', () => {
+    expect(Object.keys(GEMINI_TEXT_PRICING).sort()).toEqual(
+      ['gemini-4-argon', 'gemini-4-carbon', 'gemini-4-hydrogen', 'gemini-4-neon', ...DEV_ORIGINAL_GEMINI].sort(),
+    );
+  });
+
+  test('gpt-6.3-astra 는 2026-12-12 요금 페이지의 단가다', () => {
+    expect(OPENAI_TEXT_PRICING['gpt-6.3-astra']).toEqual({
+      input: 8, input_cached: 0.4, output: 40, input_long: 16, output_long: 60, long_threshold: 272_000,
+    });
+    expect(computeOpenAITextCost('gpt-6.3-astra', usage(100_000, 1_000_000)).breakdown).toEqual({ input: 0.8, output: 40, tier: 'standard' }); // 10만 × $8
+    expect(computeOpenAITextCost('gpt-6.3-astra', usage(300_000, 1_000_000)).breakdown).toEqual({ input: 4.8, output: 60, tier: 'long' }); // 30만 × $16, 100만 × $60
   });
 });
