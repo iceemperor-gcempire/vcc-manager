@@ -2,7 +2,7 @@
  * GPT-Image-2.5 단가 반영 (#943).
  * 스냅샷 id 로도 단가를 찾아야 한다 — 못 찾으면 비용이 조용히 null 이 된다.
  */
-const { computeOpenAIImageCost, PRICING_VERSION } = require('../utils/pricing');
+const { computeOpenAIImageCost } = require('../utils/pricing');
 
 const usage = {
   input_tokens: 31,
@@ -19,7 +19,7 @@ describe('computeOpenAIImageCost — GPT-Image-2.5 (#943)', () => {
       // 출력 205토큰 × $30/1M = $0.00615, 입력 31토큰 × $5/1M = $0.000155
       expect(c.breakdown.output).toBeCloseTo(0.00615, 6);
       expect(c.breakdown.inputText).toBeCloseTo(0.000155, 6);
-      expect(c.pricingVersion).toBe(PRICING_VERSION);
+      expect(c.pricingVersion).toBe('2026-12-12');
     }
   });
 

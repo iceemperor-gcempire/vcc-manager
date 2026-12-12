@@ -160,12 +160,16 @@ describe('표에 싣는 모델 (#1488)', () => {
   });
 
   test('Gemini 표는 gemini-4 계열과 dev 에 원래 있던 것뿐이다', () => {
-    const extra = Object.keys(GEMINI_TEXT_PRICING).filter((m) => !m.startsWith('gemini-4-')).sort();
-    expect(extra).toEqual(DEV_ORIGINAL_GEMINI);
+    expect(Object.keys(GEMINI_TEXT_PRICING).sort()).toEqual(
+      ['gemini-4-argon', 'gemini-4-carbon', 'gemini-4-hydrogen', 'gemini-4-neon', ...DEV_ORIGINAL_GEMINI].sort(),
+    );
   });
 
-  test('gpt-6.3-astra 는 요금 페이지의 단가로 계산한다', () => {
+  test('gpt-6.3-astra 는 2026-12-12 요금 페이지의 단가다', () => {
+    expect(OPENAI_TEXT_PRICING['gpt-6.3-astra']).toEqual({
+      input: 8, input_cached: 0.4, output: 40, input_long: 16, output_long: 60, long_threshold: 272_000,
+    });
     expect(computeOpenAITextCost('gpt-6.3-astra', usage(100_000, 1_000_000)).breakdown).toEqual({ input: 0.8, output: 40, tier: 'standard' }); // 10만 × $8
-    expect(computeOpenAITextCost('gpt-6.3-astra', usage(300_000, 0)).breakdown).toEqual({ input: 4.8, output: 0, tier: 'long' }); // 30만 × $16
+    expect(computeOpenAITextCost('gpt-6.3-astra', usage(300_000, 1_000_000)).breakdown).toEqual({ input: 4.8, output: 60, tier: 'long' }); // 30만 × $16, 100만 × $60
   });
 });
