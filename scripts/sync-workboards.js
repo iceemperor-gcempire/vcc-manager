@@ -68,8 +68,10 @@ async function main() {
     process.exit(1);
   }
 
-  // 버전 가드 (#934) — 서버 import 와 같은 기준: major 가 다르면 멈추고, minor 차이는 경고만 하고 진행한다.
+  // 버전 가드 (#934) — major 가 다르면 그 판을 건너뛰고, minor 차이는 경고만 하고 진행한다.
   // (작업판 필드 스키마는 minor 릴리스에서 바뀌지 않는 것이 규칙이고, 바뀌면 major 를 올린다)
+  // 서버의 가져오기는 major 가 달라도 경고만 붙이고 받는다 — 이 도구는 여러 판을 한꺼번에 덮어쓰므로 더 엄격하다.
+  // 저장소의 판 파일은 앱 major 와 같아야 한다 (workboardFilesAppVersion.test.js, #1497)
   const health = await api(opt.baseUrl, opt.apiKey, 'GET', '/health');
   const serverVersion = health.json && health.json.version;
   if (!serverVersion) {
