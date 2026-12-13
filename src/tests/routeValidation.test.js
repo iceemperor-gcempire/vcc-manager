@@ -105,7 +105,7 @@ describe('스키마 단위 — 기존 허용 본문의 동작 보존 (#698)', ()
     const { error } = serverCreateSchema.validate({
       name: 'ComfyUI-1',
       serverType: 'ComfyUI',
-      serverUrl: 'http://192.168.1.10:8188',
+      serverUrl: 'http://192.0.2.10:8188',
       configuration: { apiKey: 'k', anything: 1 },
       someFutureField: true,
     });

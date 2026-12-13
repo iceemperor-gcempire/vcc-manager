@@ -212,8 +212,8 @@ function DashboardPage({ mobile }) {
             </div>
             <div>
               {[
-                { name: "comfy-01", host: "192.168.1.51", load: 84, status: "busy" },
-                { name: "comfy-02", host: "192.168.1.52", load: 12, status: "idle" },
+                { name: "comfy-01", host: "comfy-01.example.com", load: 84, status: "busy" },
+                { name: "comfy-02", host: "comfy-02.example.com", load: 12, status: "idle" },
                 { name: "openai",   host: "api.openai.com", load: 31, status: "idle" },
                 { name: "gemini",   host: "ai.googleapis.com", load: 0,  status: "idle" },
               ].map((s, i, a) => (

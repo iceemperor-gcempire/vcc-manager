@@ -2,159 +2,111 @@
 
 ## 개요
 
-VCC Manager는 ComfyUI 서버의 LoRA 모델 목록을 조회하고, Civitai API를 통해 메타데이터(이름, 설명, 미리보기 이미지, 트리거 워드)를 가져와 표시하는 기능을 제공합니다.
+VCC Manager 는 ComfyUI 서버의 LoRA 목록을 읽고, 파일의 SHA256 해시로 Civitai 에서 메타데이터(이름, 설명, 미리보기 이미지, 트리거 워드)를 찾아 보여 줍니다. 해시는 이 저장소에 들어 있는 ComfyUI 커스텀 노드 **VCC File Hash** 가 계산합니다. 같은 노드가 베이스 모델(체크포인트 · diffusion model) 해시도 계산합니다 — [설치 가이드의 모델 / LoRA 동기화](./INSTALLATION.md#-초기-모델--lora-동기화-관리자).
 
 ## 아키텍처
 
 ```
 ┌─────────────────┐      ┌──────────────────────────┐      ┌─────────────┐
 │  VCC Manager    │ ──── │  ComfyUI Server          │      │  Civitai    │
-│  (백엔드)       │      │  + VCC LoRA Hash 노드    │      │  API        │
+│  (백엔드)       │      │  + VCC File Hash 노드    │      │  API        │
 └────────┬────────┘      └──────────────────────────┘      └──────┬──────┘
          │                         │                              │
-         │  1. /api/vcc/lora-hashes│                              │
+         │  1. /object_info/LoraLoader (LoRA 파일 목록)            │
          │ ────────────────────────>                              │
-         │     (파일명 + SHA256)   │                              │
+         │  2. /api/vcc/file-hash/loras/{filename} (파일마다 SHA256)│
+         │ ────────────────────────>                              │
          │ <────────────────────────                              │
          │                                                        │
-         │  2. /api/v1/model-versions/by-hash/{hash}              │
+         │  3. /api/v1/model-versions/by-hash/{hash}              │
          │ ───────────────────────────────────────────────────────>
          │     (메타데이터: 이름, 설명, 트리거워드, 이미지)       │
          │ <───────────────────────────────────────────────────────
          │                                                        │
-         │  3. 캐시 저장 (MongoDB)                                │
+         │  4. 서버 단위 캐시 저장 (MongoDB)                      │
          └────────────────────────────────────────────────────────┘
 ```
 
-**핵심 특징:**
-- **VCC LoRA Hash 노드**: SHA256 해시 계산만 담당 (간결한 구현)
-- **VCC Manager**: Civitai API 호출 및 메타데이터 캐시 관리
-- **외부 의존성 최소화**: 자체 커스텀 노드 사용
+- **VCC File Hash 노드**: 파일의 SHA256 해시를 계산하고, ComfyUI 의 파일 목록 캐시를 새로 읽게 한다
+- **VCC Manager**: LoRA 목록 읽기, Civitai 조회, 메타데이터 캐시
+- 이미 해시 · 메타데이터를 받아 둔 파일은 캐시를 다시 쓴다 (다시 동기화가 빠르다)
 
 ---
 
 ## ComfyUI 커스텀 노드 설치
 
-### VCC LoRA Hash 노드 설치
-
-이 프로젝트에 포함된 커스텀 노드를 ComfyUI에 설치합니다.
+이 저장소의 `tools/comfyui-vcc-file-hash` 를 ComfyUI 의 `custom_nodes` 에 둡니다.
 
 ```bash
 # 방법 1: 복사
-cp -r /path/to/vcc-manager/tools/comfyui-vcc-file-hash ComfyUI/custom_nodes/
+cp -r ./tools/comfyui-vcc-file-hash /path/to/ComfyUI/custom_nodes/
 
 # 방법 2: 심볼릭 링크 (개발 시 권장)
-ln -s /path/to/vcc-manager/tools/comfyui-vcc-file-hash ComfyUI/custom_nodes/comfyui-vcc-file-hash
+ln -s "$(pwd)/tools/comfyui-vcc-file-hash" /path/to/ComfyUI/custom_nodes/comfyui-vcc-file-hash
 ```
 
-ComfyUI를 재시작하면 다음 메시지가 표시됩니다:
+ComfyUI 를 다시 시작하면 로그에 이렇게 나옵니다.
 ```
-[VCC LoRA Hash] Loaded - API endpoint: /api/vcc/lora-hashes
+[VCC File Hash] Loaded - API endpoints:
+[VCC File Hash]   GET  /api/vcc/file-hash/ping
+[VCC File Hash]   GET  /api/vcc/file-hash/{folder_type}/{filename}
+[VCC File Hash]   POST /api/vcc/file-hash/refresh/{folder_type}
+...
 ```
 
 ### 설치 확인
 
-브라우저에서 확인:
-```
-http://localhost:8188/api/vcc/lora-hashes
-```
-
-또는 curl:
 ```bash
-curl http://localhost:8188/api/vcc/lora-hashes
+curl http://comfyui.example.com:8188/api/vcc/file-hash/ping   # ComfyUI 주소로 바꾼다
+# 응답에 "version": "3.1" 이 보이면 정상
 ```
 
-응답 예시:
-```json
-{
-  "success": true,
-  "loras": [
-    {
-      "filename": "add_detail.safetensors",
-      "relative_path": "add_detail.safetensors",
-      "sha256": "7c6bad76eb54..."
-    }
-  ],
-  "total": 5
-}
-```
+### 노드가 없을 때
 
-### 노드 미설치 시
-
-VCC LoRA Hash 노드가 설치되지 않은 경우에도 LoRA 목록은 조회할 수 있지만:
-- SHA256 해시를 계산할 수 없음
-- Civitai 메타데이터 조회 불가
-- 파일명만 표시됨
+노드가 없어도 LoRA 목록은 읽을 수 있습니다. 새 파일은 해시를 계산하지 못해 Civitai 정보를 붙이지 못하고 파일 이름만 보입니다. 이미 해시 · 메타데이터를 받아 둔 파일은 캐시를 그대로 씁니다.
 
 ---
 
-## Civitai API 키 설정 (선택사항)
+## Civitai API 키 (선택)
 
-API 키를 설정하면 더 높은 rate limit을 적용받아 많은 LoRA 파일을 빠르게 동기화할 수 있습니다.
+키가 있으면 Civitai 조회 간격이 짧아집니다 (키 없이 1초, 키가 있으면 0.2초). 요청이 너무 많다는 응답을 받으면 5초 쉬고 두 번까지 다시 시도합니다.
 
-### API 키 발급
-
+### 키 발급
 1. [Civitai](https://civitai.com) 로그인
-2. 프로필 → [Account Settings](https://civitai.com/user/account) 이동
-3. **API Keys** 섹션에서 **Add API Key** 클릭
-4. 키 이름 입력 후 생성
-5. 생성된 키 복사 (한 번만 표시됨)
+2. 프로필 → [Account Settings](https://civitai.com/user/account)
+3. **API Keys** 에서 **Add API Key**
+4. 만들어진 키를 복사 (한 번만 보입니다)
 
-### 환경변수 설정
+### 넣는 곳
+**관리자 → 모델 관리** 위쪽 공용 칸의 **Civitai API 키**에 넣고 저장합니다. 키는 암호화해 저장합니다.
 
-`.env` 파일에 추가:
-```env
-# Civitai API Configuration (Optional)
-CIVITAI_API_KEY=your_api_key_here
-```
-
-> **참고**: Civitai API 키는 VCC Manager에서 관리됩니다. ComfyUI 커스텀 노드에는 별도 설정이 필요 없습니다.
-
-### Rate Limit
-
-| 구분 | 요청 간격 |
-|------|----------|
-| API 키 없음 | 1초 (초당 1회) |
-| API 키 있음 | 더 높은 limit 적용 |
-
-Rate limit 초과 시 자동으로 5초 대기 후 최대 2회 재시도합니다.
+> 화면에 넣은 키가 없으면 백엔드는 `CIVITAI_API_KEY` 환경 변수를 읽지만, Docker Compose 구성은 이 값을 컨테이너에 넘기지 않습니다. 화면에서 넣는 것을 권합니다. ComfyUI 노드에는 따로 설정할 것이 없습니다.
 
 ---
 
 ## 사용 방법
 
-### 1. LoRA 목록 동기화 (관리자)
+### 1. LoRA 동기화 (관리자)
 
-1. 관리자 페이지 → **서버 관리** 이동
-2. ComfyUI 서버 선택
-3. **LoRA 동기화** 버튼 클릭
-4. 동기화 진행 상황 확인
+**관리자 → 모델 관리** → 서버 선택 → **LoRA** 탭 → **동기화**.
 
 동기화 과정:
-```
-1. VCC LoRA Hash 노드 확인
-2. LoRA 파일명 + SHA256 해시 조회
-3. Civitai API로 각 LoRA의 메타데이터 조회
+1. VCC File Hash 노드가 있는지 확인
+2. ComfyUI 의 LoRA 파일 목록을 읽음
+3. 파일마다 SHA256 해시를 받고, Civitai 에서 메타데이터를 찾음 (캐시에 있으면 건너뜀)
 4. 결과를 서버 단위 캐시에 저장
-```
 
-### 2. LoRA 목록 조회 (사용자)
+진행 단계: `checking_node`(노드 확인) · `fetching_list`(목록 읽기) → `fetching_metadata`(해시 · Civitai 조회) → `completed` 또는 `failed`. 파일이 없으면 `fetching_metadata` 없이 끝난다.
 
-1. 생성 페이지에서 **LoRA 추가** 버튼 클릭 — 이 칸은 워크플로에 LoRA 태그 로더(`LoraTagLoader`) 노드가 있는 작업판에만 보입니다. 태그를 읽을 노드가 없으면 넣은 태그가 LoRA 를 걸지 못하기 때문입니다
-2. LoRA 목록 모달에서:
-   - **검색**: 이름, 설명, 트리거 워드로 검색
-   - **필터**: 기본 모델별 필터링 (SDXL, SD 1.5 등)
-   - **추가**: 버튼으로 프롬프트에 LoRA 태그 삽입
-   - **트리거 워드**: 클릭하여 클립보드에 복사
+### 2. LoRA 고르기 (사용자)
 
-### 3. 동기화 상태 확인
-
-동기화 진행 중에는 프로그레스 바가 표시됩니다:
-- **checking_node**: VCC 노드 확인 중
-- **fetching_hashes**: 해시 조회 중
-- **fetching_civitai**: Civitai 메타데이터 조회 중
-- **completed**: 완료
-- **failed**: 실패 (에러 메시지 확인)
+1. 생성 화면에서 **LoRA 추가**를 누릅니다. 이 칸은 워크플로에 LoRA 태그 로더(`LoraTagLoader`) 노드가 있는 작업판에만 보입니다 — 태그를 읽을 노드가 없으면 넣은 태그가 LoRA 를 걸지 못하기 때문입니다.
+2. LoRA 목록 창에서:
+   - **검색**: 이름, 설명, 트리거 워드
+   - **필터**: 기본 모델별 (SDXL, SD 1.5 등)
+   - **추가**: 프롬프트에 LoRA 태그(`<lora:이름:가중치>`)를 넣는다
+   - **트리거 워드**: 누르면 프롬프트에 넣는다 (LoRA 태그도 함께)
+3. 작업판이 허용 LoRA 폴더를 정해 두었으면 그 폴더 안의 LoRA 만 보입니다. 프롬프트 태그나 `lora` 선택 칸이 폴더 밖 파일을 가리키면 생성이 거절됩니다 (화면 · API · MCP 모두).
 
 ---
 
@@ -173,45 +125,35 @@ Rate limit 초과 시 자동으로 5초 대기 후 최대 2회 재시도합니�
 
 | 메서드 | 경로 | 설명 |
 |--------|------|------|
-| GET | `/api/vcc/lora-hashes` | 모든 LoRA 해시 조회 |
-| GET | `/api/vcc/lora-hash/{filename}` | 단일 LoRA 해시 조회 |
+| GET | `/api/vcc/file-hash/ping` | 노드가 있는지와 버전 |
+| GET | `/api/vcc/file-hash/{folder_type}/{filename}` | 파일 하나의 해시 — `folder_type` 은 `loras` · `checkpoints` · `diffusion_models` 등 ComfyUI 모델 폴더 |
+| POST | `/api/vcc/file-hash/refresh/{folder_type}` | ComfyUI 의 파일 목록 캐시를 새로 읽게 한다 (동기화 시작 때 부른다) |
+| GET | `/api/vcc/lora-hash/ping` · `/api/vcc/lora-hash/{filename}` | 옛 주소 (LoRA 전용) — 호환용 |
+
+파일 하나의 응답:
+```json
+{ "success": true, "folder_type": "loras", "filename": "example.safetensors", "sha256": "7c6bad76eb54…" }
+```
 
 ---
 
 ## 트러블슈팅
 
-### "VCC LoRA Hash node not installed" 경고
-
-**원인**: ComfyUI에 VCC LoRA Hash 커스텀 노드가 설치되지 않음
-
-**해결**:
-1. `comfyui-vcc-file-hash` 폴더를 `ComfyUI/custom_nodes/`에 복사
-2. ComfyUI 재시작
-3. `http://localhost:8188/api/vcc/lora-hashes` 접속하여 확인
+### 노드가 없다는 경고
+1. `comfyui-vcc-file-hash` 폴더를 `ComfyUI/custom_nodes/` 에 둔다
+2. ComfyUI 를 다시 시작한다
+3. `/api/vcc/file-hash/ping` 으로 확인한다
 
 ### 동기화가 오래 걸림
+- LoRA 가 많으면 해시 계산(파일 크기에 비례)과 Civitai 조회에 시간이 듭니다
+- Civitai API 키를 넣으면 조회 간격이 짧아집니다
+- 이미 받아 둔 파일은 캐시를 써서 다시 동기화가 빠릅니다
 
-**원인**: LoRA 파일이 많거나 Civitai API rate limit
-
-**해결**:
-1. Civitai API 키 설정 (rate limit 완화)
-2. 해시 계산은 파일 크기에 비례하여 시간 소요
-3. 이미 동기화된 LoRA는 캐시되어 재동기화 시 빠름
-
-### 일부 LoRA가 "미등록"으로 표시됨
-
-**원인**: 해당 LoRA가 Civitai에 등록되지 않았거나, 파일이 수정됨
-
-**설명**: SHA256 해시로 Civitai에서 검색하므로, 공식 배포본이 아닌 수정된 파일은 찾을 수 없습니다.
+### 일부 LoRA 가 "미등록"으로 보임
+SHA256 해시로 Civitai 를 찾으므로, Civitai 에 없거나 원본에서 바뀐 파일은 찾지 못합니다.
 
 ### 해시 계산 실패
-
-**원인**: 파일 접근 권한 문제 또는 손상된 파일
-
-**해결**:
-1. ComfyUI 로그에서 에러 메시지 확인
-2. LoRA 파일 권한 확인
-3. 파일이 손상되지 않았는지 확인
+ComfyUI 로그의 `[VCC File Hash] Error` 줄을 보고, 파일 권한 · 손상 여부를 확인합니다.
 
 ---
 
@@ -219,54 +161,11 @@ Rate limit 초과 시 자동으로 5초 대기 후 최대 2회 재시도합니�
 
 ```
 comfyui-vcc-file-hash/
-├── __init__.py     # API 엔드포인트 및 해시 계산 로직
+├── __init__.py     # API 엔드포인트 및 해시 계산
 └── README.md       # 설치 가이드
 ```
 
-### 지원 파일 형식
-
-- `.safetensors`
-- `.ckpt`
-- `.pt`
-
-### API 응답 형식
-
-```json
-{
-  "success": true,
-  "loras": [
-    {
-      "filename": "example.safetensors",
-      "relative_path": "subfolder/example.safetensors",
-      "sha256": "7c6bad76eb54a8bb5f2e3456789abcdef..."
-    }
-  ],
-  "total": 10
-}
-```
-
----
-
-## 데이터 흐름
-
-```
-1. 사용자가 "LoRA 동기화" 클릭
-   ↓
-2. VCC Manager → ComfyUI: GET /api/vcc/lora-hashes
-   ↓
-3. ComfyUI: 각 LoRA 파일의 SHA256 해시 계산
-   ↓
-4. ComfyUI → VCC Manager: 파일명 + 해시 목록 반환
-   ↓
-5. VCC Manager → Civitai: GET /api/v1/model-versions/by-hash/{hash}
-   (각 해시에 대해 순차적으로, 1초 간격)
-   ↓
-6. Civitai → VCC Manager: 메타데이터 반환
-   ↓
-7. VCC Manager: MongoDB에 캐시 저장
-   ↓
-8. 사용자에게 결과 표시
-```
+노드는 확장자로 거르지 않습니다. 노드가 받는 모델 폴더 종류(`loras` · `checkpoints` · `diffusion_models` · `vae` · `upscale_models` 등, `ping` 응답의 `supported_folder_types`)에서 ComfyUI 가 찾는 파일이면 해시를 계산합니다.
 
 ---
 
@@ -277,5 +176,4 @@ comfyui-vcc-file-hash/
 
 ---
 
-**작성일**: 2026년 2월 4일
-**버전**: 2.0 (VCC LoRA Hash 노드 기반)
+**마지막 업데이트**: 2026-12-13 (v5.0.1, VCC File Hash 노드 기준)
