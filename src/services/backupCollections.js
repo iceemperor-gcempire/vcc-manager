@@ -19,6 +19,7 @@
  *
  * 비밀값 저장 형태 메모:
  * - User.password        : bcrypt 해시 (단방향) → 그대로 백업·복원해도 안전 + 로그인 동작
+ * - User.googleId        : Google 계정 번호 (비밀 값 아님, Google 로그인을 거쳐야만 쓰인다) → 그대로 백업 (#1506)
  * - ApiKey.keyHash       : SHA-256 해시 (단방향) → 그대로 백업해도 안전 + 키 검증 동작
  * - Server.configuration.apiKey, SystemSettings.*.civitaiApiKey : #594 이후 DB 에 at-rest
  *   암호화(enc:v1:) 문자열로 저장됨. backup encryptFields 는 그대로 두어 백업 안에서 한 번 더
@@ -60,7 +61,9 @@ const ServerModelCache = require('../models/ServerModelCache');
 const BACKUP_COLLECTIONS = [
   // 참조 대상 (사용자 / 그룹 / 태그 / 서버)
   // sessionEpoch(복원 세대)는 백업하지 않는다 — 복원할 때마다 새 값을 적는다 (#1413)
-  { name: 'User', model: User, sensitiveFields: ['googleId', 'sessionEpoch'] },
+  // googleId 는 백업한다 (#1506) — Google 계정을 가리키는 번호일 뿐 그것만으로 로그인되지 않는다. 빼면 완전 교체 복원 뒤
+  // Google 로 가입한 계정이 자기 계정을 찾지 못해 로그인할 수 없다 (예전 백업에는 없다 — 그 계정은 비밀번호 재설정 메일로 되찾는다)
+  { name: 'User', model: User, sensitiveFields: ['sessionEpoch'] },
   { name: 'Group', model: Group },
   // Workboard.promptGuideIds 의 참조 대상 — Workboard 보다 앞에 둔다 (#766)
   { name: 'PromptGuide', model: PromptGuide },

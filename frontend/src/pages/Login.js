@@ -56,6 +56,11 @@ function Login() {
       });
     } else if (error === 'auth_failed') {
       toast.error('인증 처리 중 오류가 발생했습니다.');
+    } else if (error === 'email_in_use') {
+      // 그 Google 계정의 메일 주소로 가입된 계정이 이미 있다 — 복원 뒤 연결이 끊긴 Google 가입 계정도 여기 온다 (#1506)
+      toast.error('이 메일 주소로 가입된 계정이 이미 있습니다. 메일과 비밀번호로 로그인해 주세요. 비밀번호가 없거나 잊었다면 "비밀번호 찾기"로 정할 수 있습니다.', {
+        duration: 10000,
+      });
     }
     
     // URL에서 오류 파라미터 제거

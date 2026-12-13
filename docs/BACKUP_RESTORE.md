@@ -14,7 +14,8 @@ VCC Manager의 전체 데이터를 백업·복구하고, 백업파일로 새 환
 | 항목 | 처리 |
 |------|------|
 | `User.password` | bcrypt 해시 그대로 백업 (salt 내장 → 복원 후 그대로 로그인) |
-| `User.googleId` | 백업 제외 (복원 후 Google 재연동 필요) |
+| `User.googleId` | 그대로 백업 (Google 계정을 가리키는 번호 — 비밀 값이 아니고, Google 로그인을 거쳐야만 쓰인다). 예전 판에서 만든 백업에는 없다 — 아래 "복구 후 동작" |
+| `User.sessionEpoch` | 백업 제외. 복원할 때 새로 적어 기존 로그인을 모두 끊는다 |
 | `ApiKey.keyHash` | SHA-256 해시 그대로 백업 (복원 후 기존 API 키 그대로 작동) |
 | `Server.configuration.apiKey`, `SystemSettings.*.civitaiApiKey` | 평문 secret → 백업 시 AES-256-GCM 암호화 |
 
@@ -134,7 +135,8 @@ vcc-backup-2026-06-20T10-30-00-000Z.zip
 
 ## 복구 후 동작
 - **로컬 계정**: 기존 비밀번호로 즉시 로그인.
-- **Google 계정**: googleId 제외되므로 재연동 필요.
+- **Google 로 가입한 계정**: Google 로그인 그대로.
+  - **예전 판에서 만든 백업을 완전 교체로 복원했다면** 그 백업에 Google 연결 값이 없어 Google 로그인이 되지 않습니다. 로그인 화면의 "비밀번호 찾기"로 재설정 메일을 받아 비밀번호를 정하면 메일과 비밀번호로 로그인할 수 있습니다. 메일 발송(SMTP)이 설정돼 있어야 합니다 — [설정 가이드](./CONFIGURATION.md).
 - **API 키(사용자 발급)**: 그대로 작동(해시 보존).
 - **provider API 키(서버/Civitai)**: 동일 암호화 키면 자동 복호화. 키가 다르면 경고 + 해당 키만 미복구(나머지는 정상).
 - **파일**: 경로 매핑 유지 → 기존 URL 그대로 접근.
@@ -158,7 +160,7 @@ vcc-backup-2026-06-20T10-30-00-000Z.zip
 ## 보안 고려사항
 1. 모든 백업/복구 API는 **관리자 권한** 필요.
 2. provider API 키는 백업·DB 양쪽에서 암호화(AES-256-GCM).
-3. Google OAuth ID는 백업 제외.
+3. Google 계정 번호(googleId)는 백업한다 — 비밀 값이 아니고 Google 로그인을 거쳐야만 쓰인다. 백업 파일에는 비밀번호 해시도 들어 있으니 서버만큼 조심해 보관한다.
 4. 암호화 키(`BACKUP_ENCRYPTION_KEY`/`CONFIG_ENCRYPTION_KEY`)는 안전하게 보관하고 새 환경 이전 시 동일하게 복사.
 
 ## 문제 해결

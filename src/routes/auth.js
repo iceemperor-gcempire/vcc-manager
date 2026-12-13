@@ -43,8 +43,13 @@ router.get('/google',
 router.get('/google/callback',
   checkOAuthState(rejectGoogleReturn),
   // 실패(취소 · 제공자 오류 · 처리 중 오류)는 모두 로그인 화면으로 — 제공자가 준 글은 옮기지 않는다
-  (req, res, next) => passport.authenticate('google', { session: false }, (err, user) => {
+  (req, res, next) => passport.authenticate('google', { session: false }, (err, user, info) => {
     if (err) logError(`Google auth callback error:`, err);
+    // 그 주소로 가입된 계정이 이미 있다 (#1506) — 화면이 메일 · 비밀번호 로그인과 재설정 메일을 안내한다
+    if (!err && !user && info?.reason === 'email_in_use') {
+      const frontendUrl = process.env.FRONTEND_URL || 'http://localhost:3001';
+      return res.redirect(`${frontendUrl}/login?error=email_in_use`);
+    }
     if (err || !user) return rejectGoogleReturn(req, res);
     req.user = user;
     return next();
@@ -317,11 +322,9 @@ router.post('/forgot-password', forgotPasswordRateLimit, async (req, res) => {
       });
     }
 
-    // Find user by email (only local auth users can reset password)
-    const user = await User.findOne({
-      email: email.toLowerCase(),
-      authProvider: 'local'
-    });
+    // 메일 주소로만 찾는다 — Google 로 가입한 계정도 받는다 (#1506). 링크는 그 메일함으로만 가니, 메일함의 주인이
+    // 비밀번호를 정한다. 복원 뒤 Google 연결이 끊긴 계정은 이 길로 되찾는다
+    const user = await User.findOne({ email: email.toLowerCase() });
 
     // Always return success to prevent email enumeration
     // But only send email if user exists
@@ -437,6 +440,9 @@ router.post('/reset-password', async (req, res) => {
 
     // Update password and clear reset token
     user.password = password;
+    // Google 로 가입한 계정도 여기서 비밀번호를 정하면 메일 · 비밀번호 계정이 된다 (#1506) — 메일 로그인은 이 값으로 찾는다.
+    // Google 연결 값(googleId)은 지우지 않는다: 남아 있으면 Google 로그인도 그대로 된다
+    user.authProvider = 'local';
     user.clearPasswordResetToken();
     // 재설정 링크는 그 메일함으로만 간다 — 여기까지 왔으면 메일의 주인이다 (#1413)
     user.isEmailVerified = true;
