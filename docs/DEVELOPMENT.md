@@ -29,7 +29,7 @@ VCC Manager 의 백엔드 / 프론트엔드 / MCP 서버 구조와 핵심 모듈
 └──────────────┘
 ```
 
-화면과 API 는 같은 주소 아래에 둔다 — 운영은 웹 화면 컨테이너의 nginx 가 `/api` 를 백엔드로 넘기고, 개발 서버(Vite)는 같은 일을 프록시로 한다. 로그인 쿠키가 같은 출처의 요청에만 실리기 때문이다.
+화면과 API 는 같은 주소 아래에 둔다 — 운영은 웹 화면 컨테이너의 nginx 가 `/api` 를 백엔드로 넘기고, 개발 서버(Vite)는 같은 일을 프록시로 한다. 화면이 보내는 API 요청(`fetch`)은 같은 출처일 때만 로그인 쿠키를 싣는다 (쿠키는 `SameSite=Lax`).
 
 ## 디렉토리
 
@@ -130,7 +130,8 @@ frontend(`frontend/src/templates/capabilities.js`)와 mcp-server(`mcp-server/src
 - **Workboard** — `serverId`, `outputFormat` (`image` / `video` / `audio` / `text`), `additionalInputFields` (입력 칸 정의), `workflowData` (ComfyUI), `allowedGroupIds`, 모델 · LoRA 정책, `promptGuideIds`, `promptGeneratorInstructions`, `defaultPrompt` · `defaultNegativePrompt`
 - **ImageGenerationJob** — 생성 작업 (이미지 · 영상 · 오디오). `userId`, `workboardId`, `inputData`, 넣을 때의 판 사본 `workflowData` · 실행 명세 `runSpec`, `resultImages[]` / `resultVideos[]` / `resultAudios[]`, `progress`, `error` (코드 포함), `resolvedWorkflowData` (ComfyUI 디버깅용)
 - **ConversationJob** — 텍스트 대화와 채팅
-- **GeneratedImage** / **GeneratedVideo** / **GeneratedAudio** / **GeneratedText** — 결과물. `jobId` (선택), `userId`, 저장 경로, `metadata`, `tags[]`
+- **GeneratedImage** / **GeneratedVideo** / **GeneratedAudio** — 결과물 파일. `jobId` (선택), `userId`, 저장 경로, `metadata`, `tags[]`
+- **GeneratedText** — 저장한 텍스트 결과. `conversationJobId`, `content`, `model`, `sourcePrompt` 등
 - **UploadedImage** / **UploadedVideo** / **UploadedAudio** / **UploadedText** — 올린 파일 · 문서 (세계관 · 컨텍스트 문서 포함)
 - **Project** / **Pipeline** / **PipelineRun** — 프로젝트 · 파이프라인 · 실행 기록
 - **Sequence** / **SequenceDoc** / **SequenceRun** — 작업 절차 · 그 문서 · 실행 기록
@@ -152,7 +153,7 @@ MIT — [LICENSE](../LICENSE) 참고.
 - 운영 의존성을 추가하면 `pnpm run licenses:update` 로 목록을 갱신한다 (`thirdPartyNotices.test.js` 가 직접 의존성 누락을 잡는다)
 - 허용형(MIT·ISC·BSD·Apache-2.0 등) 밖 라이선스가 들어오면 갱신이 실패한다. 조건을 확인하고 `scripts/third-party-license-review.json` 에 판단을 남긴다 (플랫폼별 바이너리는 `이름-*` 접두사로)
 - GPL·LGPL 처럼 원문을 함께 실어야 하는 라이선스는 `scripts/license-texts/<SPDX id>.txt` (gnu.org 원본) 를 고지 끝에 부록으로 붙인다. 원문이 없는 카피레프트가 들어오면 갱신이 실패한다
-- 백엔드 이미지의 **ffmpeg** (Alpine, GPL 빌드) 는 별도 프로세스로만 부른다 (`src/utils/ffmpegRun.js`). 라이브러리로 링크하는 바인딩을 넣으면 백엔드가 GPL 결합 저작물이 되므로 넣지 않는다. 고지의 ffmpeg 버전·라이선스는 빌드할 때 `ffmpeg -L` 에서 읽는다
+- 백엔드 이미지의 **ffmpeg** (Alpine, GPL 빌드) 는 별도 프로세스로만 부른다 (`src/utils/ffmpegRun.js`). 라이브러리로 링크하는 바인딩을 넣으면 백엔드가 GPL 결합 저작물이 되므로 넣지 않는다. 고지의 ffmpeg 버전은 빌드할 때 `ffmpeg -version`, 라이선스는 `ffmpeg -L` 에서 읽는다
 - libvips (sharp, LGPL-3.0) 는 sharp 의 네이티브 모듈이 별도 공유 라이브러리로 동적 링크한다. libvips 를 고치거나 정적으로 묶지 않는다
 - 저장소는 소스만 배포하고 이미지는 설치자가 빌드한다. **빌드한 이미지를 레지스트리 등으로 배포하기 시작하면** 그 안의 GPL·LGPL 바이너리(ffmpeg, libvips)의 소스 제공 의무가 생기므로 그때 방법을 먼저 정한다
 
