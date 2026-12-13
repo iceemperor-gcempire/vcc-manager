@@ -65,7 +65,7 @@ beforeEach(() => {
 describe('POST /api/servers — 연결 확인 결과를 응답에 담는다', () => {
   test('연결 확인이 실패해도 201, data.healthCheck 로 실패와 사유를 알린다', async () => {
     const res = await request(app).post('/api/servers').send({
-      name: 'EVO-X2', serverType: 'OpenAI Compatible', serverUrl: 'http://10.0.0.9:8889',
+      name: 'Local LLM', serverType: 'OpenAI Compatible', serverUrl: 'http://10.0.0.9:8889',
     });
     expect(res.status).toBe(201);
     expect(mockLastCreated.checkHealth).toHaveBeenCalledTimes(1);
@@ -75,7 +75,7 @@ describe('POST /api/servers — 연결 확인 결과를 응답에 담는다', ()
 
 describe('PUT /api/servers/:id', () => {
   test('주소를 바꾸면 이번 확인 결과를 담는다', async () => {
-    const doc = mockMakeDoc({ name: 'EVO-X2', serverType: 'OpenAI Compatible', serverUrl: 'http://old' });
+    const doc = mockMakeDoc({ name: 'Local LLM', serverType: 'OpenAI Compatible', serverUrl: 'http://old' });
     Server.findById.mockResolvedValue(doc);
 
     const res = await request(app).put(`/api/servers/${doc._id}`).send({ serverUrl: 'http://10.0.0.9:8889' });
@@ -85,10 +85,10 @@ describe('PUT /api/servers/:id', () => {
   });
 
   test('이름만 바꾸면 확인하지 않았으므로 null — 예전 실패를 다시 알리지 않는다', async () => {
-    const doc = mockMakeDoc({ name: 'EVO-X2', serverType: 'OpenAI Compatible', serverUrl: 'http://old' });
+    const doc = mockMakeDoc({ name: 'Local LLM', serverType: 'OpenAI Compatible', serverUrl: 'http://old' });
     Server.findById.mockResolvedValue(doc);
 
-    const res = await request(app).put(`/api/servers/${doc._id}`).send({ name: 'EVO-X2 (Qwen)' });
+    const res = await request(app).put(`/api/servers/${doc._id}`).send({ name: 'Local LLM (Qwen)' });
     expect(res.status).toBe(200);
     expect(doc.checkHealth).not.toHaveBeenCalled();
     expect(res.body.data.healthCheck).toBeNull();

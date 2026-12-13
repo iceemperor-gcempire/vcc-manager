@@ -264,7 +264,7 @@ function WorkboardEditorPage({ mobile }) {
             </select>
           </FormFieldX>
           <FormFieldX label="서버">
-            <select className="select"><option>comfy-01 · 192.168.1.51</option><option>openai</option></select>
+            <select className="select"><option>comfy-01 · comfy-01.example.com</option><option>openai</option></select>
           </FormFieldX>
           <FormFieldX label="허용 그룹">
             <div style={{ display: "flex", gap: 4, alignItems: "center", padding: "4px 8px", border: "1px solid var(--border-default)", borderRadius: "var(--r-2)", background: "var(--bg-surface)" }}>

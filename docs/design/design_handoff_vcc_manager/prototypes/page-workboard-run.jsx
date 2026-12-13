@@ -240,7 +240,7 @@ function WorkboardRunPage({ mobile }) {
             <div style={{ fontSize: 11.5, color: "var(--text-tertiary)", fontWeight: 500, textTransform: "uppercase", letterSpacing: "0.06em" }}>작업판 정보</div>
             <div style={{ marginTop: 8, display: "flex", flexDirection: "column", gap: 6, fontSize: 12.5 }}>
               {[
-                ["서버", "comfy-01 · 192.168.1.51"],
+                ["서버", "comfy-01 · comfy-01.example.com"],
                 ["버전", "v3 · 5일 전 수정"],
                 ["예상 소요", "약 18초"],
                 ["GPU 큐", "1번째"],
