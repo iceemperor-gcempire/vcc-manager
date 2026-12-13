@@ -26,13 +26,17 @@ if (googleLoginEnabled()) {
         return done(null, user);
       }
 
-      // 기본 그룹 자동 가입 (#198) — Google OAuth 신규 사용자도 동일 정책
-      const defaultGroup = await Group.findDefault();
-      const initialGroupIds = defaultGroup ? [defaultGroup._id] : [];
-
       // 주소를 알려 주지 않은 프로필로는 계정을 만들지 않는다
       const profileEmail = profile.emails?.[0]?.value;
       if (typeof profileEmail !== 'string' || profileEmail === '') return done(null, false);
+
+      // 그 주소로 가입된 계정이 이미 있으면 새로 만들지 않고, 이 Google 계정과 잇지도 않는다 (#1506).
+      // 복원 뒤 연결이 끊긴 Google 가입 계정 · 메일로 가입한 계정이 여기 온다 — 메일 · 비밀번호로 로그인하라고 알린다
+      if (await User.exists({ email: profileEmail.trim().toLowerCase() })) return done(null, false, { reason: 'email_in_use' });
+
+      // 기본 그룹 자동 가입 (#198) — Google OAuth 신규 사용자도 동일 정책
+      const defaultGroup = await Group.findDefault();
+      const initialGroupIds = defaultGroup ? [defaultGroup._id] : [];
 
       const newUser = new User({
         googleId: profile.id,
