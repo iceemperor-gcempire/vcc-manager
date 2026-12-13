@@ -266,7 +266,8 @@ describe('세대를 올리는 자리', () => {
   });
 
   test('복원 세대는 백업하지 않고, 사용자 문서를 넣는 그 쓰기에서 이번 복원의 값을 적는다', () => {
-    expect(read('services/backupCollections.js')).toMatch(/name: 'User', model: User, sensitiveFields: \['googleId', 'sessionEpoch'\]/);
+    // googleId 는 백업한다 (#1506) — 빼는 것은 세대 하나다
+    expect(read('services/backupCollections.js')).toMatch(/name: 'User', model: User, sensitiveFields: \['sessionEpoch'\]/);
     const restore = read('services/restoreService.js');
     expect(restore).toMatch(/options = \{ \.\.\.options, sessionEpoch: require\('crypto'\)\.randomUUID\(\) \};/);
     expect(restore).toMatch(/if \(config\.name === 'User' && options\.sessionEpoch\) \{\s*\n\s*processedDoc = \{ \.\.\.processedDoc, sessionEpoch: options\.sessionEpoch \};/);

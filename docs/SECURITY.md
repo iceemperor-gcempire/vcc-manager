@@ -1,324 +1,97 @@
 # VCC Manager 보안 가이드
 
-## 개요
+이 문서는 두 부분입니다. 앞은 VCC Manager 가 스스로 지키는 것(v5 기준), 뒤는 설치해 운영하는 사람이 할 일입니다.
 
-VCC Manager의 보안 설정 및 모범 사례에 대한 가이드입니다. 개발환경과 프로덕션 환경의 보안 차이점과 권장 설정을 다룹니다.
+## 1. 앱이 지키는 것
 
-## 보안 아키텍처
+### 로그인과 API 키
+- **브라우저 로그인은 서버가 심는 쿠키로 합니다.** 쿠키는 화면의 스크립트가 읽을 수 없고(HttpOnly), `FRONTEND_URL` 이 https 면 https 로만 실리며 이름에 `__Host-` 가 붙어 다른 하위 도메인이 대신 심을 수 없습니다. 로그인 유지 기간은 `JWT_EXPIRES_IN` (기본 7일).
+- 화면이 보내는 요청은 `X-VCC-Request` 헤더와, 쓰기 요청이면 화면이 아는 로그인 번호(`X-VCC-Session`)가 지금 쿠키의 로그인과 같아야 받습니다. 다른 사이트가 사용자의 쿠키로 요청을 보내게 하는 공격(CSRF)과, 다른 탭에서 계정이 바뀐 뒤의 잘못된 쓰기를 막습니다.
+- **프로그램은 API 키를 `X-API-Key` 헤더로 보냅니다.** 백엔드는 `Authorization` 헤더를 받지 않습니다. API 키는 프로필 > 보안 설정에서 발급하고(사용자당 10개), 용도가 둘입니다.
+  - 범용(`vcc_`): 그 계정이 할 수 있는 API 를 씁니다.
+  - MCP 용(`vccm_`): MCP 도구가 쓰는 경로만 통과합니다.
+- **어떤 키로도 안 되는 일**이 있습니다 — 키 관리, 계정 삭제, 사용자 삭제, 백업 복원 · 내려받기 · 삭제, 무결성 정리. 브라우저 로그인으로만 됩니다.
+- **관리자**는 `ADMIN_EMAILS` 에 있고 메일 소유가 확인된 계정입니다. 가입만으로 관리자가 되는 길은 없고, 목록에서 빠진 계정의 관리자 권한은 서버를 켤 때 꺼집니다 — [첫 관리자 만들기](./INSTALLATION.md#첫-관리자-만들기).
+- Google 로그인은 클라이언트 ID · 시크릿이 제대로 들어 있을 때만 켜지고, 로그인을 시작한 브라우저와 돌아온 브라우저가 같은지 확인합니다.
+- 가입은 한 주소에서 1시간에 3회, 로그인에도 횟수 제한이 있습니다.
 
-### 개발환경 vs 프로덕션 환경
+### 비밀 값
+- 서버는 켤 때 `JWT_SECRET`(32자 이상, 예시 값 아님)과 암호화 키(64자리 hex)를 확인하고, 맞지 않으면 켜지지 않습니다.
+- **외부 서비스의 API 키**(서버 관리에 넣은 OpenAI · Gemini 등의 키, Civitai 키)는 AES-256-GCM 으로 암호화해 DB 에 저장하고, 백업 안에서도 암호화해 담습니다. 저장된 키는 관리자에게도 응답으로 돌려주지 않습니다.
+- 로그에는 비밀 값 · 요청 본문 · 오류 객체를 통째로 찍지 않습니다. 일반 사용자가 받는 서버 오류에는 대개 오류의 원문 대신 "Internal Server Error" 나 정해 둔 문구가 나가고, 자세한 까닭은 서버 로그에 남습니다 (`NODE_ENV=production` 기준 — Compose 는 이 값으로 띄웁니다).
 
-| 구분 | 개발환경 | 프로덕션 |
-|------|----------|----------|
-| 데이터베이스 포트 | 외부 노출 (27017) | 내부 네트워크만 |
-| Redis 포트 | 외부 노출 (6379) | 내부 네트워크만 |
-| 인증 | 기본 설정 | 강력한 패스워드 |
-| SSL/TLS | 선택사항 | 필수 |
-| 방화벽 | 선택사항 | 필수 |
+### 파일
+- 미디어 파일은 서명과 만료 시각이 붙은 주소(`/api/files/…`)나, 로그인한 사용자의 내려받기 요청으로만 받습니다. 업로드 폴더를 직접 열 수 없습니다.
+- 올린 파일은 내용을 읽어 확인한 뒤 저장합니다. 이미지 JPEG · PNG · WebP, 영상 MP4 · WebM · MOV · MKV, 오디오 MP3 · WAV · FLAC · OGG · M4A · AAC 만 받고, 확장자만 바꾼 파일은 거절합니다. 크기 상한은 `MAX_FILE_SIZE` (기본 30MB).
+- 생성 서버가 돌려준 파일 이름은 쓰지 않고, 정해 둔 형식의 결과물만 저장합니다.
 
-## 1. 네트워크 보안
+### 권한
+- 작업판 · 작업 절차는 그룹으로 사용 범위를 정합니다. 생성 요청, 대기열에서 꺼낼 때, 재시도, 파이프라인의 각 단계 직전에 "지금 이 사용자가 이 작업판과 서버를 쓸 수 있는가"를 다시 확인합니다.
+- 일반 사용자에게는 작업판의 워크플로 본문 · 서버 주소 · 만든 사람 · 접근 그룹과 프롬프트 가이드의 본문을 보내지 않습니다.
+- 작업에 붙이는 첨부 · 프로젝트 표지 · 프롬프트 대표 이미지는 쓸 수 있는 사람의 파일만 받습니다.
+- 모델 · LoRA 선택, 선택형 입력의 값, 숫자 범위는 화면만이 아니라 서버에서도 검사합니다 (API · MCP 로 보내도 같습니다).
 
-### Docker 네트워크 분리
+## 2. 설치자가 할 일
 
-```yaml
-# docker-compose.prod.yml
-networks:
-  vcc-network:
-    driver: bridge
-    internal: false  # 외부 통신 허용
-```
+### 비밀 값
+- `JWT_SECRET` · `BACKUP_ENCRYPTION_KEY` 는 `openssl rand -hex 32` 로 만듭니다 (`node scripts/env-doctor.js --prod --fix --generate-secrets` 로도 됩니다).
+- **`BACKUP_ENCRYPTION_KEY` 는 따로 보관합니다.** 잃으면 DB 와 백업에 암호화해 둔 API 키를 되살릴 수 없습니다. 같은 이유로 이 키는 바꾸지 않습니다.
+- `.env` · `.env.production` 은 저장소에 넣지 않고(`.gitignore` 에 들어 있습니다), 권한을 좁힙니다 (`chmod 600`).
+- `MONGO_ROOT_PASSWORD` · `REDIS_PASSWORD` 는 예시 파일의 값을 바꿉니다.
 
-### 포트 접근 제어
-
-```yaml
-# 프로덕션: 데이터베이스 포트 비노출
-mongodb:
-  # ports 섹션 제거 또는 주석처리
-  # - "27017:27017"  # 외부 접근 차단
-  networks:
-    - vcc-network
-
-redis:
-  # ports 섹션 제거 또는 주석처리  
-  # - "6379:6379"   # 외부 접근 차단
-  networks:
-    - vcc-network
-```
-
-### 방화벽 설정
+### 네트워크
+- 외부에서 닿는 서버에는 **운영 구성**(`docker-compose.prod.yml`)을 씁니다. MongoDB · Redis 포트를 호스트에 열지 않습니다. 개발 구성은 두 포트를 열고 예시 비밀번호로 뜰 수 있습니다.
+- **HTTPS 는 컨테이너 밖에서 끝냅니다** (Cloudflare Tunnel, 호스트의 리버스 프록시 등). 웹 화면 컨테이너의 nginx 는 HTTP 만 받습니다. 프록시가 `FRONTEND_PORT` 로 넘기게 하고 `FRONTEND_URL` 을 https 주소로 적습니다.
+- 화면과 API 는 같은 주소 아래에 둡니다 (기본 구성 그대로). 로그인 쿠키는 같은 출처의 요청에만 실립니다.
+- 방화벽으로 밖에서 닿는 포트를 줄입니다. 웹 화면(또는 HTTPS 프록시)만 열면 되고, 프로그램에 API 를 직접 열지 않는다면 `BACKEND_PORT` · `MCP_PORT` 도 막아 둘 수 있습니다 (API 는 웹 화면 주소 아래 `/api` 로도 열립니다).
 
 ```bash
-# UFW 방화벽 설정
-sudo ufw --force reset
 sudo ufw default deny incoming
-sudo ufw default allow outgoing
-
-# 필수 포트만 허용
-sudo ufw allow 22/tcp     # SSH
-sudo ufw allow 80/tcp     # HTTP
-sudo ufw allow 443/tcp    # HTTPS
-
-# 데이터베이스 포트 명시적 차단
-sudo ufw deny 27017/tcp   # MongoDB
-sudo ufw deny 6379/tcp    # Redis
-
+sudo ufw allow 22/tcp
+sudo ufw allow 443/tcp
 sudo ufw enable
-sudo ufw status verbose
 ```
 
-## 2. 인증 및 권한 관리
+> **http 로만 쓰는 설치본(내부망)**: 로그인 쿠키에 `Secure` · `__Host-` 보호가 없습니다. 네트워크에서 쿠키 · 비밀번호 · API 키를 볼 수 있고, 같은 도메인의 다른 하위 도메인이 쿠키를 대신 심을 수 있습니다. 믿을 수 있는 내부망에서만 쓰고, 믿지 못하는 서비스와 호스트 · 상위 도메인을 나눠 쓰지 않습니다.
 
-### MongoDB 보안
+### Google 로그인
+- 운영용 OAuth 클라이언트를 따로 만들고, 승인된 리디렉션 URI 에 `GOOGLE_CALLBACK_URL` 과 같은 `https://<도메인>/api/auth/google/callback` 만 등록합니다.
+
+### 백업 파일
+- 백업 ZIP 안의 API 키는 암호화돼 있지만, 계정 정보(비밀번호 해시 포함) · 프롬프트 · 생성물 등 나머지는 암호화하지 않습니다. 백업 파일은 서버만큼 조심해서 보관합니다 — [백업 / 복원](./BACKUP_RESTORE.md).
+
+### 로그
+- 각 컨테이너의 로그는 Docker 가 파일당 10MB, 3개까지 남깁니다. 웹 화면의 접근 로그는 `frontend` 컨테이너의 로그에 있습니다.
 
 ```bash
-# 강력한 루트 패스워드 설정
-MONGO_ROOT_PASSWORD=$(openssl rand -base64 32)
-echo "MONGO_ROOT_PASSWORD=${MONGO_ROOT_PASSWORD}" >> .env.prod
-
-# 별도 애플리케이션 사용자 생성 (권장)
-docker exec -it vcc-mongodb mongosh --authenticationDatabase admin -u admin -p
-
-use vcc-manager
-db.createUser({
-  user: "vcc-app",
-  pwd: "strong_app_password",
-  roles: [
-    { role: "readWrite", db: "vcc-manager" }
-  ]
-})
+dc() { docker-compose -f docker-compose.prod.yml --env-file .env.production "$@"; }
+dc logs --since 24h backend | grep -i -E "auth|login|fail"
 ```
 
-### Redis 보안
+### 업데이트
+- 릴리스마다 [업데이트 내역](./updatelogs/v5.md) 의 "운영자 안내"를 읽고 올립니다. 보안 관련 변경이 운영자 안내에 적힙니다.
 
-```bash
-# 강력한 Redis 패스워드 설정
-REDIS_PASSWORD=$(openssl rand -base64 32)
-echo "REDIS_PASSWORD=${REDIS_PASSWORD}" >> .env.prod
+## 3. 사고가 났을 때
 
-# Redis 보안 설정
-command: redis-server --appendonly yes --requirepass ${REDIS_PASSWORD} --protected-mode yes
-```
+1. **로그부터 남깁니다** — 컨테이너를 지우면 그 로그도 사라집니다.
+   ```bash
+   dc logs --no-color > incident_$(date +%Y%m%d_%H%M%S).log
+   ```
+2. 서비스를 멈춥니다: `dc stop frontend backend mcp-server`
+3. **키를 바꿉니다.**
+   - 사용자 API 키: 각 사용자가 프로필 > 보안 설정에서 폐기하고 새로 발급합니다.
+   - `JWT_SECRET`: 바꾸면 모든 로그인과 이미 나간 파일 주소가 무효가 됩니다.
+   - 외부 서비스의 API 키: 그 서비스에서 폐기 · 재발급한 뒤 서버 관리에서 바꿉니다.
+   - `MONGO_ROOT_PASSWORD` · `REDIS_PASSWORD`: 바꾸면 Compose 가 만드는 연결 주소도 바뀝니다. MongoDB 는 볼륨에 이미 만들어진 계정의 비밀번호도 따로 바꿔야 합니다.
+   - `BACKUP_ENCRYPTION_KEY` 는 바꾸지 않습니다 (암호화해 둔 값을 읽지 못하게 됩니다).
+4. 필요하면 백업에서 되살립니다.
 
-### Google OAuth 보안
+## 4. 점검표
 
-```bash
-# 프로덕션용 Google OAuth 앱 생성
-# - Google Cloud Console에서 별도 프로젝트 생성
-# - 승인된 리디렉션 URI만 등록
-# - 클라이언트 ID/시크릿 분리 관리
-
-GOOGLE_CLIENT_ID=production_only_client_id
-GOOGLE_CLIENT_SECRET=production_only_client_secret
-GOOGLE_CALLBACK_URL=https://yourdomain.com/api/auth/google/callback
-```
-
-## 3. 데이터 보안
-
-### JWT 토큰 보안
-
-```bash
-# 강력한 JWT 시크릿 생성 (256비트 이상)
-JWT_SECRET=$(openssl rand -base64 64)
-
-# JWT 설정
-JWT_EXPIRES_IN=7d        # 적절한 만료 시간
-JWT_ALGORITHM=HS256      # 안전한 알고리즘
-```
-
-### 파일 업로드 보안
-
-```javascript
-// 파일 타입 제한
-const allowedTypes = [
-  'image/jpeg',
-  'image/png', 
-  'image/webp',
-  'application/json'
-];
-
-// 파일 크기 제한
-MAX_FILE_SIZE=31457280  // 30MB
-
-// 업로드 경로 보안
-UPLOAD_PATH=/app/uploads  // 컨테이너 내부 경로
-```
-
-### 데이터베이스 백업 암호화
-
-```bash
-# 암호화된 MongoDB 백업
-docker exec vcc-mongodb mongodump \
-  --uri="mongodb://admin:${MONGO_ROOT_PASSWORD}@localhost:27017/vcc-manager?authSource=admin" \
-  --gzip --archive | gpg --cipher-algo AES256 --compress-algo 1 \
-  --symmetric --output backup-$(date +%Y%m%d).gpg
-```
-
-## 4. SSL/TLS 설정
-
-### Nginx SSL 설정
-
-```bash
-# SSL 인증서 디렉토리 생성
-mkdir -p ./ssl
-chmod 700 ./ssl
-
-# Let's Encrypt 인증서 생성 (권장)
-sudo apt-get install certbot
-sudo certbot certonly --standalone -d yourdomain.com
-
-# 인증서 복사
-sudo cp /etc/letsencrypt/live/yourdomain.com/fullchain.pem ./ssl/cert.pem
-sudo cp /etc/letsencrypt/live/yourdomain.com/privkey.pem ./ssl/key.pem
-sudo chown $(whoami):$(whoami) ./ssl/*.pem
-```
-
-### Nginx 보안 설정
-
-```nginx
-# ./nginx/prod.conf
-server {
-    listen 443 ssl http2;
-    server_name yourdomain.com;
-    
-    # SSL 설정
-    ssl_certificate /etc/nginx/ssl/cert.pem;
-    ssl_certificate_key /etc/nginx/ssl/key.pem;
-    
-    # 보안 헤더
-    add_header X-Frame-Options "SAMEORIGIN" always;
-    add_header X-XSS-Protection "1; mode=block" always;
-    add_header X-Content-Type-Options "nosniff" always;
-    add_header Referrer-Policy "no-referrer-when-downgrade" always;
-    add_header Content-Security-Policy "default-src 'self'" always;
-    add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
-    
-    # SSL 보안 설정
-    ssl_protocols TLSv1.2 TLSv1.3;
-    ssl_prefer_server_ciphers on;
-    ssl_ciphers ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384;
-}
-
-# HTTP to HTTPS 리디렉션
-server {
-    listen 80;
-    server_name yourdomain.com;
-    return 301 https://$server_name$request_uri;
-}
-```
-
-## 5. 로깅 및 모니터링
-
-### 보안 로깅
-
-```bash
-# Docker 로그 설정
-logging:
-  driver: "json-file"
-  options:
-    max-size: "10m"
-    max-file: "3"
-
-# 보안 이벤트 로그 모니터링
-docker-compose logs backend | grep -E "(login|auth|error|fail)"
-```
-
-### 침입 탐지
-
-```bash
-# Fail2ban 설정 (접근 시도 차단)
-sudo apt-get install fail2ban
-
-# /etc/fail2ban/jail.local
-[nginx-auth]
-enabled = true
-filter = nginx-auth
-logpath = /var/log/nginx/access.log
-maxretry = 3
-bantime = 3600
-```
-
-## 6. 환경별 보안 체크리스트
-
-### 개발환경
-
-- [ ] `.env` 파일을 Git에 커밋하지 않음
-- [ ] 기본 패스워드 사용 (개발용만)
-- [ ] HTTP 접속 허용
-- [ ] 데이터베이스 포트 외부 노출 (디버깅용)
-
-### 프로덕션 환경
-
-- [ ] 강력한 패스워드 사용 (32자 이상)
-- [ ] 데이터베이스 포트 외부 차단
-- [ ] SSL/TLS 인증서 적용
-- [ ] 방화벽 설정 완료
-- [ ] 보안 헤더 적용
-- [ ] 정기 백업 설정
-- [ ] 로그 모니터링 설정
-- [ ] 취약점 스캔 실행
-
-## 7. 보안 사고 대응
-
-### 사고 발생 시 즉시 조치
-
-```bash
-# 1. 컨테이너 즉시 중단
-docker-compose down
-
-# 2. 로그 백업
-docker-compose logs > security_incident_$(date +%Y%m%d_%H%M%S).log
-
-# 3. 패스워드 변경
-# MongoDB, Redis, JWT 시크릿 모두 재생성
-
-# 4. 방화벽 강화
-sudo ufw deny from [suspicious_ip]
-
-# 5. 백업에서 복구 (필요시)
-```
-
-### 정기 보안 점검
-
-```bash
-# 매주 실행
-#!/bin/bash
-# security_check.sh
-
-# 1. 컨테이너 취약점 스캔
-docker run --rm -v /var/run/docker.sock:/var/run/docker.sock \
-  aquasec/trivy image vcc-manager_backend:latest
-
-# 2. 포트 스캔
-nmap -sS localhost
-
-# 3. 로그 분석
-grep -E "(fail|error|attack)" /var/log/nginx/access.log
-
-# 4. 패스워드 강도 확인
-echo "Check password strength manually"
-```
-
-## 8. 규정 준수
-
-### 개인정보보호
-
-- 사용자 데이터 암호화 저장
-- 접근 로그 기록 및 보관
-- 데이터 삭제 정책 수립
-- GDPR/개인정보보호법 준수
-
-### 백업 및 복구
-
-```bash
-# 자동 백업 스크립트 (crontab)
-0 2 * * * /path/to/backup_script.sh
-
-# backup_script.sh
-#!/bin/bash
-DATE=$(date +%Y%m%d)
-docker exec vcc-mongodb mongodump --uri="..." --gzip --archive > backup_${DATE}.gz
-gpg --cipher-algo AES256 --symmetric --output backup_${DATE}.gpg backup_${DATE}.gz
-rm backup_${DATE}.gz
-```
-
-이 보안 가이드를 따라 구현하면 VCC Manager를 안전하게 운영할 수 있습니다.
+- [ ] 운영 구성(`docker-compose.prod.yml` + `.env.production`)으로 띄웠다
+- [ ] `JWT_SECRET` · `BACKUP_ENCRYPTION_KEY` 를 새로 만들었고, 암호화 키를 따로 보관했다
+- [ ] DB · Redis 비밀번호를 바꿨다
+- [ ] `ADMIN_EMAILS` 에 관리자 주소만 있다
+- [ ] HTTPS 프록시를 두고 `FRONTEND_URL` 을 https 로 적었다 (또는 내부망 전용임을 알고 쓴다)
+- [ ] 방화벽으로 필요한 포트만 열었다
+- [ ] 백업을 정기적으로 받고, 백업 파일을 안전한 곳에 둔다
