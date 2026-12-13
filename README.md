@@ -9,7 +9,7 @@
 ![License](https://img.shields.io/badge/License-MIT-green)
 
 > [!IMPORTANT]
-> **v4 이하를 쓰고 있다면 v5 로 올려 주세요.** 2026년 12월 보안 점검에서 찾은 결함을 v5.0.0 에서 한꺼번에 고쳤습니다. v4 에는 고친 판을 따로 내지 않습니다.
+> **v4 이하를 쓰고 있다면 v5 로 올려 주세요.** 2026년 12월 보안 점검에서 찾은 결함 대부분을 v5.0.0 에서 고쳤습니다. v4 에는 고친 판을 따로 내지 않습니다.
 > 외부 서비스 API 키가 로그나 Redis 에 남았을 수 있으니, 올린 뒤 키를 바꿔야 하는지도 확인해 주세요 → [v5 보안 업데이트](#v5-보안-업데이트)
 
 ## 프로젝트 개요
@@ -38,14 +38,14 @@ VCC Manager 는 여러 생성 서버(ComfyUI · OpenAI · OpenAI 호환 · Gemin
 
 2026년 12월에 VCC Manager 전체를 보안 관점에서 점검했습니다. 인증 · 권한, 입력과 파일, 외부 호출, 실패 경로를 나눠 따로 리뷰했습니다. 또 가짜 비밀 값을 넣은 서버를 실제로 돌려, 그 값이 로그 · Redis · DB · 백업 · API 응답에 나오는지 셌습니다.
 
-v4 이하에서는 외부 서비스 API 키가 로그와 생성 대기열에 남을 수 있었습니다. 로그인 · 권한 판정과 입력 처리에도 다른 사용자의 데이터에 닿거나 서버를 멈출 수 있는 결함이 있었습니다. 찾은 결함은 **v5.0.0** 에서 고쳤고, 고친 것에는 다시 생기지 않게 테스트와 소스 검사를 붙였습니다.
+v4 이하에서는 외부 서비스 API 키가 로그와 생성 대기열에 남을 수 있었습니다. 로그인 · 권한 판정과 입력 처리에도 다른 사용자의 데이터에 닿거나 서버를 멈출 수 있는 결함이 있었습니다. 찾은 결함 대부분을 **v5.0.0** 에서 고쳤고(남은 것은 아래 "v5 에 넣지 못한 것"), 고친 것에는 다시 생기지 않게 테스트와 소스 검사를 붙였습니다.
 
 | 영역 | v5 에서 바뀐 것 | 이슈 |
 |---|---|---|
 | 외부 서비스 API 키 | 로그에는 정해 둔 값만 찍습니다. 생성 대기열(Redis)에는 키 대신 작업의 식별자만 싣고, 실행할 때 서버 설정에서 읽습니다. Gemini 키는 주소가 아니라 헤더로 보냅니다. 외부 서버가 돌려준 오류 글은 보낸 키를 가린 뒤 저장합니다 | [#1400](https://github.com/iceemperor-gcempire/vcc-manager/issues/1400) · [#1402](https://github.com/iceemperor-gcempire/vcc-manager/issues/1402) · [#1410](https://github.com/iceemperor-gcempire/vcc-manager/issues/1410) · [#1411](https://github.com/iceemperor-gcempire/vcc-manager/issues/1411) · [#1412](https://github.com/iceemperor-gcempire/vcc-manager/issues/1412) |
-| 로그인과 관리자 | 관리자 권한은 `ADMIN_EMAILS` 에 있고 메일 소유가 확인된 계정에만 줍니다. 로그아웃한 로그인은 서버에서도 쓸 수 없고, 비밀번호 변경 · 재설정 · 백업 복원 때는 그 전의 로그인을 모두 끊습니다. 브라우저 로그인은 화면의 스크립트가 읽을 수 없는 쿠키로 합니다. Google 로그인은 시작한 브라우저와 돌아온 브라우저가 같은지 확인하고, 설정하지 않은 설치본에서는 닫혀 있습니다 | [#1413](https://github.com/iceemperor-gcempire/vcc-manager/issues/1413) · [#1415](https://github.com/iceemperor-gcempire/vcc-manager/issues/1415) · [#1416](https://github.com/iceemperor-gcempire/vcc-manager/issues/1416) · [#1417](https://github.com/iceemperor-gcempire/vcc-manager/issues/1417) · [#1454](https://github.com/iceemperor-gcempire/vcc-manager/issues/1454) |
+| 로그인과 관리자 | 관리자 권한을 새로 받는 것은 `ADMIN_EMAILS` 에 있고 메일 소유가 확인된 계정뿐이고, 가입만으로 관리자가 되는 길은 없습니다. 로그아웃한 로그인은 서버에서도 쓸 수 없고, 비밀번호를 바꾸거나 재설정하면 그 전에 발급된 로그인이 모두 끊깁니다. DB 를 되살리는 복원 뒤에는 모든 계정의 로그인이 끊깁니다. 브라우저 로그인은 화면의 스크립트가 읽을 수 없는 쿠키로 합니다. Google 로그인은 시작한 브라우저와 돌아온 브라우저가 같은지 확인하고, 설정하지 않은 설치본에서는 닫혀 있습니다 | [#1413](https://github.com/iceemperor-gcempire/vcc-manager/issues/1413) · [#1415](https://github.com/iceemperor-gcempire/vcc-manager/issues/1415) · [#1416](https://github.com/iceemperor-gcempire/vcc-manager/issues/1416) · [#1417](https://github.com/iceemperor-gcempire/vcc-manager/issues/1417) · [#1454](https://github.com/iceemperor-gcempire/vcc-manager/issues/1454) |
 | MCP 서버 | 이미 열린 세션으로 오는 요청도 세션을 연 키와 같은 키인지 확인합니다. MCP 용 키(`vccm_`)가 쓸 수 있는 API 경로를 좁혔습니다 | [#1414](https://github.com/iceemperor-gcempire/vcc-manager/issues/1414) · [#1420](https://github.com/iceemperor-gcempire/vcc-manager/issues/1420) |
-| 다른 사용자의 데이터 | 첨부 · 문서 · 태그는 요청한 사람이 쓸 수 있는 범위에서만 찾고, 워커도 파일을 읽기 직전에 소유를 다시 확인합니다. 파일 주소의 서명은 권한을 확인한 미디어에만 붙습니다 | [#1419](https://github.com/iceemperor-gcempire/vcc-manager/issues/1419) · [#1422](https://github.com/iceemperor-gcempire/vcc-manager/issues/1422) · [#1428](https://github.com/iceemperor-gcempire/vcc-manager/issues/1428) |
+| 다른 사용자의 데이터 | 첨부 · 문서 · 태그는 요청한 사람이 쓸 수 있는 범위에서만 찾고, 워커도 파일을 읽기 직전에 허용된 소유자 범위로 다시 찾습니다. 파일 주소의 서명은 권한을 확인한 미디어에만 붙습니다 | [#1419](https://github.com/iceemperor-gcempire/vcc-manager/issues/1419) · [#1422](https://github.com/iceemperor-gcempire/vcc-manager/issues/1422) · [#1428](https://github.com/iceemperor-gcempire/vcc-manager/issues/1428) |
 | 작업판 사용 권한 | "이 사용자가 지금 이 작업판과 서버를 쓸 수 있는가"를 한 곳에서 판정합니다. 생성 요청 때만이 아니라 대기열에서 꺼낼 때, 재시도할 때, 파이프라인 단계와 채팅에서 모델을 부르기 직전에도 다시 확인하므로, 그룹에서 빼거나 작업판을 끄면 바로 반영됩니다 | [#1431](https://github.com/iceemperor-gcempire/vcc-manager/issues/1431) · [#1452](https://github.com/iceemperor-gcempire/vcc-manager/issues/1452) · [#1480](https://github.com/iceemperor-gcempire/vcc-manager/issues/1480) |
 | 응답에 싣는 정보 | 일반 사용자에게는 정해 둔 칸만 보냅니다. 작업판의 워크플로 본문 · 서버 주소 · 만든 사람은 관리자에게만 보내고, 저장된 API 키는 관리자에게도 돌려주지 않습니다 | [#1437](https://github.com/iceemperor-gcempire/vcc-manager/issues/1437) · [#1444](https://github.com/iceemperor-gcempire/vcc-manager/issues/1444) |
 | 입력과 실패 처리 | 잘못된 요청이 서버를 멈추지 못하게 했습니다. 생성 요청은 검사한 값과 실행되는 값이 같습니다. 생성 서버가 알려 준 파일 이름을 쓰지 않고, 올린 파일은 내용을 읽어 확인합니다. 읽지 못한 첨부를 빼고 생성하지 않습니다. 일반 사용자가 받는 서버 오류에는 오류 원문을 싣지 않습니다 | [#1427](https://github.com/iceemperor-gcempire/vcc-manager/issues/1427) · [#1429](https://github.com/iceemperor-gcempire/vcc-manager/issues/1429) · [#1435](https://github.com/iceemperor-gcempire/vcc-manager/issues/1435) · [#1460](https://github.com/iceemperor-gcempire/vcc-manager/issues/1460) |
@@ -59,9 +59,9 @@ v4 이하에서는 외부 서비스 API 키가 로그와 생성 대기열에 남
    - 다른 사람이 Redis 에 닿을 수 있었다 — 개발 구성(`docker-compose.yml`)으로 운영해 Redis 포트가 열려 있던 경우도 해당합니다
 3. 백엔드 로그를 다른 사람이 읽을 수 있었다면 `REDIS_PASSWORD` 도 바꿉니다. 예전 버전은 시작할 때 이 값을 로그에 찍었습니다.
 4. 예시 파일의 `JWT_SECRET` 을 그대로 쓰고 있었다면 새로 만듭니다. v5 는 그 값으로는 켜지지 않습니다.
-5. 올린 뒤 사용자 관리에서 관리자 계정이 아는 계정뿐인지, 각자 프로필의 API 키 목록에 모르는 키가 없는지 확인합니다.
+5. 올린 뒤 사용자 관리에서 관리자 계정이 아는 계정뿐인지, 각자 프로필의 API 키 목록에 모르는 키가 없는지 확인합니다. v4 에서 관리자였던 계정은 `ADMIN_EMAILS` 에 있으면 v5 에서도 그대로 관리자입니다.
 
-키를 바꾸는 방법은 [보안 가이드의 "사고가 났을 때"](./docs/SECURITY.md#3-사고가-났을-때) 에 있습니다.
+키를 바꾸는 방법은 [보안 가이드](./docs/SECURITY.md) 에 있습니다.
 
 ### v5 에 넣지 못한 것
 
