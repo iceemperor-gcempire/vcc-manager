@@ -104,7 +104,9 @@ function isGoogleIdConflict(err) {
     const fields = Object.keys(err.keyPattern);
     return fields.length === 1 && fields[0] === 'googleId';
   }
-  return /index: googleId_1 dup key/.test(String(err.message || ''));
+  // 문구의 첫 "index: <이름> dup key" 가 겹친 색인이다 (뒤에 붙는 겹친 값의 글은 보지 않는다)
+  const index = /index: (\S+) dup key/.exec(String(err.message || ''));
+  return !!index && index[1] === 'googleId_1';
 }
 
 async function restoreOneDoc(doc, config, options, statistics) {

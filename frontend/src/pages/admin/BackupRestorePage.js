@@ -517,9 +517,9 @@ function BackupRestorePage() {
                               </Typography>
                             )}
                             {restore.statistics?.googleIdConflicts > 0 && (
-                              // 백업의 Google 계정 번호를 이 서버의 다른 계정이 쓰고 있어 번호 없이 넣은 계정 (#1506)
+                              // 백업의 Google 계정 번호를 이 서버의 다른 계정이 쓰고 있어 그 번호를 넣지 못한 계정 (#1506)
                               <Typography variant="caption" sx={{ display: 'block' }}>
-                                백업의 Google 연결을 넣지 못한 계정 {restore.statistics.googleIdConflicts}개 — 메일 발송이 설정돼 있으면 비밀번호 재설정 메일로 로그인을 되찾을 수 있습니다
+                                백업의 Google 연결을 넣지 못한 계정 {restore.statistics.googleIdConflicts}개 — 그 계정이 Google 로 로그인하지 못하면, 메일 발송이 설정돼 있을 때 비밀번호 재설정 메일로 되찾을 수 있습니다
                               </Typography>
                             )}
                           </TableCell>
