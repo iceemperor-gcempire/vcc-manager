@@ -10,7 +10,8 @@
 
 ```bash
 pnpm run test:frontend     # 프론트만
-pnpm run test:all          # 백엔드(jest) + 프론트(vitest)
+pnpm run test:all          # 백엔드(jest) + 프론트(vitest) + MCP 서버 단위 테스트
+pnpm run test:mcp          # MCP 서버 단위 테스트만
 pnpm --dir frontend test:watch
 ```
 
@@ -30,8 +31,10 @@ critical user journey 자동 회귀 검증. `e2e/` 디렉토리 + `playwright.co
 # 첫 실행 — Playwright 브라우저 다운로드
 pnpm exec playwright install chromium
 
-# 승인 · 관리자가 필요한 테스트는 가입한 테스트 계정(@example.com)을 백엔드 컨테이너에서
-# `node src/scripts/grantTestAdmin.js` 로 관리자로 만든다 (e2e/helpers/auth.js 가 한다, #1413).
+# 승인 · 관리자가 필요한 테스트는 가입한 테스트 계정(@example.com)을 백엔드 컨테이너에서 관리자로 만든다.
+# e2e/helpers/auth.js 가 이렇게 부른다 (#1413) — 운영 서버에서는 쓰지 않는다:
+#   docker compose exec -T -e ALLOW_TEST_ADMIN=1 backend node src/scripts/grantTestAdmin.js <메일@example.com> --apply
+# 다른 방식으로 띄운 백엔드라면 E2E_BACKEND_EXEC 에 "컨테이너 안에서 명령을 실행하는 앞부분"을 적는다.
 # 가입 요청으로 관리자를 만드는 길은 없다 — 그런 분기를 다시 넣지 않는다.
 
 # 헤드리스 실행 (docker-compose 가 떠 있어야 함)
@@ -49,6 +52,6 @@ pnpm run test:e2e:headed
 - 테스트가 깨졌을 때 \"테스트가 잘못됨\" 으로 무조건 spec 만 고치지 말 것 — UI 실제 동작 검증 후 spec / 실 동작 어느 쪽이 맞는지 결정.
 
 ## iOS 시뮬레이터 레이아웃 검사 (#1057)
-실제 iOS Safari(WebKit)에서 `App.js` 의 모든 화면을 열어 가로 넘침·제목 줄 수를 재고 스크린샷을 남긴다 (`pnpm run test:ios-sim`). 절차·판정·종료 코드는 `e2e/ios-sim/README.md`.
+실제 iOS Safari(WebKit)에서 `App.js` 의 화면을 열어 가로 넘침·제목 줄 수를 재고 스크린샷을 남긴다 (`pnpm run test:ios-sim`). 기본은 로그인 뒤 화면이고, 로그인 전 화면은 `--public` 으로 따로 돌린다 (돌아가는 주소 · OAuth 콜백 같은 화면은 건너뛴다). 절차·판정·종료 코드는 `e2e/ios-sim/README.md`.
 - **로그인 방식이 곧 페이즈다.** 시뮬레이터에서 직접 로그인하면 QA, 개발용 쿠키(`e2e/ios-sim/dev-login-cookie.js`, localhost 전용)를 심으면 개발 중 테스트다
-- `App.js` 에 `:param` 화면을 추가하면 `layout-check.js` 의 `PARAM_SAMPLES` 에 견본 규칙도 넣는다 — 안 넣으면 "측정 못 함"(종료 코드 2)으로 드러난다
+- `App.js` 에 필수 `:param` 화면을 추가하면 `layout-check.js` 의 `PARAM_SAMPLES` 에 견본 규칙도 넣는다 — 안 넣으면 "측정 못 함"(종료 코드 2)으로 드러난다. 선택 매개변수(`/chat/:id?` 처럼 `?` 가 붙은 것)는 빼고 연다

@@ -1,6 +1,6 @@
 # VCC Manager API Documentation
 
-VCC Manager 의 REST API 엔드포인트 목록. 모든 요청의 기본 URL 은 `/api` (예: `http://localhost/api/auth/status`).
+VCC Manager 의 REST API 엔드포인트 목록. 모든 요청의 기본 URL 은 `/api` (예: `http://localhost:8136/api/auth/status`). 백엔드의 상태 · 앱 버전은 `/api` 밖의 `GET /health` 다.
 
 인증은 두 가지다 — 요청마다 하나만 쓴다.
 
@@ -8,12 +8,12 @@ VCC Manager 의 REST API 엔드포인트 목록. 모든 요청의 기본 URL 은
 - **브라우저 화면**: 로그인하면 서버가 스크립트가 읽지 못하는 쿠키(`vcc_session`, https 설치본은 `__Host-vcc_session`)를 심는다. 로그인 응답의 본문에는 토큰이 없다.
 
 백엔드는 `Authorization` 헤더를 받지 않는다 (401) — 로그인 토큰을 헤더로 보내는 방식은 없앴다 (`Bearer <api_key>` 는 MCP 서버에 붙을 때의 규약이다).
-키 없이 보내는 요청(읽기 · 쓰기 모두)은 **`X-VCC-Request: 1` 헤더**가 있어야 한다 (없으면 403). 화면이 붙이는 헤더이고, 다른 사이트가 사용자의 브라우저로 보내는 요청을 막는다. 로그인 · 가입 · 재설정 요청도 같다. 예외는 인증 없이 여는 주소의 읽기뿐이다 (`/auth/google*`, `/auth/status`, `/auth/me`, 서명된 `/files/*`). API 키로 보내는 요청에는 필요 없다.
-쿠키로 보내는 쓰기 요청에는 **`X-VCC-Session: <번호>`** 도 실어야 한다 — `GET /auth/me` 응답의 `session` 값이다. 지금 쿠키의 로그인과 번호가 다르면 `409 { code: "session_changed" }` 다 (다른 탭에서 로그인이 바뀐 화면이 엉뚱한 계정으로 쓰지 못하게 한다). 비밀번호를 바꾸면 응답이 새 번호를 준다.
+키 없이 보내는 요청(읽기 · 쓰기 모두)은 **`X-VCC-Request: 1` 헤더**가 있어야 한다 (없으면 403). 화면이 붙이는 헤더이고, 다른 사이트가 사용자의 브라우저로 보내는 요청을 막는다. 로그인 · 가입 · 재설정 요청도 같다. 예외는 인증 경로(`/auth/*`)의 읽기(GET · HEAD · OPTIONS — 메일 · 닉네임 중복 확인 포함)와 서명된 `/files/*` 뿐이다. API 키로 보내는 요청에는 필요 없다 — 단 인증 경로의 쓰기(로그인 · 가입 · 재설정)는 키가 있어도 이 헤더가 있어야 한다.
+쿠키로 보내는 쓰기 요청에는 **`X-VCC-Session: <번호>`** 도 실어야 한다 — `GET /auth/me` 응답의 `session` 값이다. 지금 쿠키의 로그인과 번호가 다르면 `409 { code: "session_changed" }` 다 (다른 탭에서 로그인이 바뀐 화면이 엉뚱한 계정으로 쓰지 못하게 한다). 인증 경로의 쓰기(로그인 · 가입 · 재설정)는 이 대조를 하지 않는다. 로그아웃은 따로 확인하고, 승인 대기 · 거절된 계정은 번호 없이 로그아웃할 수 있다. 쿠키로 비밀번호를 바꾸면 응답이 새 번호를 준다 (API 키로 바꾸면 `session` 이 없다).
 로그인돼 있는지는 `GET /auth/me` 가 답한다. 자세한 인증 정책은 root [CLAUDE.md](../CLAUDE.md) 참고.
 
-> **API 키로 할 수 없는 작업** (#994, #1017, #1061) — 아래는 어떤 키로도 안 되고 로그인 세션에서만 된다. 키로 요청하면 `403 이 작업은 API 키로 할 수 없습니다`.
-> 키 관리(`/apikeys`), 계정 삭제(`DELETE /users/account`), 백업 복원(`/admin/backup/restore*`)·서명 URL·다운로드·삭제, 사용자 삭제(`DELETE /admin/users/:id`), 무결성 정리(`/admin/integrity/cleanup-*`).
+> **API 키로 할 수 없는 작업** (#994, #1017, #1061) — 아래는 어떤 키로도 안 되고 로그인 세션에서만 된다. 범용 키로 요청하면 `403 이 작업은 API 키로 할 수 없습니다` (MCP 키는 그 앞의 허용 목록 검사에서 다른 문구의 403).
+> 키 관리(`/apikeys`), 계정 삭제(`DELETE /users/account`), 백업 복원의 검증 · 실행(`/admin/backup/restore`, `restore/validate`, `restore/server-validate`) · 서명 URL · 다운로드 · 삭제, 사용자 삭제(`DELETE /admin/users/:id`), 무결성 정리(`/admin/integrity/cleanup-*`).
 >
 > **관리자 계정의 API 용 키로 되는 것** — 서버 등록·수정·**삭제**, 모델·LoRA 캐시와 동기화 초기화, 작업판·그룹·작업 절차·작업 절차 문서·프롬프트 가이드 수정·**삭제**, **백업 실행**(`POST /admin/backup`), LoRA 전역 설정, 사용자 승인·거절. AI 에게 서버·작업판 등록과 정리를 맡기기 위해서다 (#1017, #1061) — AI 가 서버·작업판을 스스로 등록하도록 ([AGENT_WORKBOARD_SETUP.md](AGENT_WORKBOARD_SETUP.md)). MCP 키로는 안 된다.
 
@@ -22,14 +22,14 @@ VCC Manager 의 REST API 엔드포인트 목록. 모든 요청의 기본 URL 은
 | Method | Endpoint | Description | Auth |
 |:---:|---|---|:---:|
 | `GET` | `/auth/google` | Google OAuth 시작 | - |
-| `GET` | `/auth/google/callback` | Google OAuth 콜백 — 로그인 쿠키를 심고 화면으로 돌려보낸다 (주소에는 아무것도 싣지 않는다) | - |
-| `GET` | `/auth/me` | 현재 사용자 정보 | Yes |
+| `GET` | `/auth/google/callback` | Google OAuth 콜백 — 성공하면 로그인 쿠키를 심고 화면으로 돌려보낸다 (주소에 아무것도 싣지 않는다). 실패 · 승인 대기 · 거절이면 `?error=auth_failed` · `pending` · `rejected` 를 붙인다 | - |
+| `GET` | `/auth/me` | 현재 사용자 정보와 로그인 번호(`session`). 쿠키 로그인만 본다 — API 키로는 401 | 쿠키 |
 | `POST` | `/auth/logout` | 로그아웃 | - |
 | `POST` | `/auth/signup` | 이메일/비밀번호 회원가입 | - |
 | `POST` | `/auth/signin` | 이메일/비밀번호 로그인 | - |
 | `GET` | `/auth/check-email/:email` | 이메일 중복 확인 | - |
 | `GET` | `/auth/check-nickname/:nickname` | 닉네임 중복 확인 | - |
-| `GET` | `/auth/status` | Health check | - |
+| `GET` | `/auth/status` | 로그인 방식 — `{ googleLogin: boolean }` (Google 로그인이 꺼져 있으면 `/auth/google*` 는 404) | - |
 | `POST` | `/auth/forgot-password` | 비밀번호 재설정 이메일 발송 | - |
 | `POST` | `/auth/verify-reset-token` | 재설정 토큰 검증 — body `{ token }`. 토큰은 주소가 아니라 본문으로 보낸다 | - |
 | `POST` | `/auth/reset-password` | 비밀번호 재설정 실행 — body `{ token, password, confirmPassword }` | - |
@@ -51,7 +51,7 @@ VCC Manager 의 REST API 엔드포인트 목록. 모든 요청의 기본 URL 은
 | `POST` | `/apikeys` | API Key 발급 (사용자당 최대 10개). body `{ name, scope }` — `scope` 는 `api`(범용, 기본) 또는 `mcp`(MCP 전용) | Yes |
 | `DELETE` | `/apikeys/:id` | API Key 폐기 | Yes |
 
-**키 용도** (#995) — MCP 키(`vccm_` 로 시작)는 MCP 도구가 쓰는 요청만 허용된다: 작업판 조회, 생성(`POST /jobs/generate`), 작업 조회(`/jobs/my`, `/jobs/:id`), 결과 조회(`/images/generated|videos|audios/:id`)와 내려받기(`POST …/:id/download`), 이미지 업로드, 프로젝트·파이프라인 조회와 실행. 그 밖의 요청은 `403 이 키는 MCP 용이라 이 작업에 쓸 수 없습니다` 가 난다. 주소의 `:id` 자리는 식별자(24자리 16진수)여야 한다 — 다른 글이면 `403` 이고, 문구가 식별자를 고치라고 알려 준다 (같은 깊이의 다른 주소, 예를 들어 `/workboards/favorites` 도 MCP 키로는 열리지 않는다). 범용 키(`vcc_`)는 계정의 API 전반을 쓴다. 관리자 계정의 범용 키는 구성물 삭제·백업 실행까지 되니 MCP 클라이언트에 넣지 않는다. 어떤 키로도 안 되는 작업은 위 인증 절.
+**키 용도** (#995) — MCP 키(`vccm_` 로 시작)는 MCP 도구가 쓰는 요청만 허용된다: 작업판 조회, 생성(`POST /jobs/generate`) · 텍스트 생성(`POST /jobs/generate-prompt`), 작업 조회(`/jobs/my`, `/jobs/:id`), 결과 조회(`/images/generated|videos|audios/:id`)와 내려받기(`POST …/:id/download`), 이미지 업로드, 프로젝트·파이프라인 조회와 실행. 그 밖의 요청은 `403 이 키는 MCP 용이라 이 작업에 쓸 수 없습니다` 가 난다. 주소의 `:id` 자리는 식별자(24자리 16진수)여야 한다 — 다른 글이면 `403` 이고, 문구가 식별자를 고치라고 알려 준다 (같은 깊이의 다른 주소, 예를 들어 `/workboards/favorites` 도 MCP 키로는 열리지 않는다). 범용 키(`vcc_`)는 계정의 API 전반을 쓴다. 관리자 계정의 범용 키는 구성물 삭제·백업 실행까지 되니 MCP 클라이언트에 넣지 않는다. 어떤 키로도 안 되는 작업은 위 인증 절.
 
 ## 서버 (Servers, v1.2.4+)
 
@@ -59,7 +59,7 @@ VCC Manager 의 REST API 엔드포인트 목록. 모든 요청의 기본 URL 은
 |:---:|---|---|:---:|
 | `GET` | `/servers` | 활성 서버 목록. `includeInactive=true`(꺼진 서버까지)는 관리자만 — 다른 사용자가 보내면 `403` | Yes |
 | `GET` | `/servers/:id` | 서버 상세 | **Admin** |
-| `POST` | `/servers` | 서버 등록 (`serverType`: `OpenAI` / `OpenAI Compatible` / `Gemini` / `ComfyUI`) | **Admin** |
+| `POST` | `/servers` | 서버 등록 (`serverType`: `OpenAI` / `OpenAI Compatible` / `Gemini` / `ComfyUI` / `d-ice-all`) | **Admin** |
 | `PUT` | `/servers/:id` | 서버 수정 | **Admin** |
 | `DELETE` | `/servers/:id` | 서버 삭제 | **Admin** |
 | `POST` | `/servers/:id/health-check` | 단일 서버 헬스체크 | **Admin** |
@@ -79,7 +79,7 @@ VCC Manager 의 REST API 엔드포인트 목록. 모든 요청의 기본 URL 은
 
 `workboardId` 를 함께 주면 그 작업판의 모델 제한을 서버가 직접 적용한다 (#1086) — 허용 모델 폴더(`allowedModelFolders`), 허용 모델 타입(`allowedModelTypes`, Civitai 분류), 노출 목록(`modelWhitelist`), 로더 폴더(checkpoints / diffusion_models). 제한은 겹쳐 적용되고, 이때 쿼리의 `allowedBaseModels` 는 쓰지 않는다. 응답 `data.restrictions` 에 적용한 제한(`{ folders, modelTypes, whitelist }`)이, `data.availableFolders` 에 폴더 후보가 실린다.
 
-`GET /servers/:id/loras` 도 `workboardId` 를 주면 그 작업판의 허용 LoRA 폴더(`allowedLoraFolders`, #1099)와 노출 목록(`loraWhitelist`)을 겹쳐 적용한다. 응답 `data.restrictions` 는 `{ folders, whitelist }`, `data.availableFolders` 는 LoRA 폴더 후보다. `GET /workboards/:id/lora-models` 응답에도 같은 `restrictions` 가 실린다.
+`GET /servers/:id/loras` 도 `workboardId` 를 주면 그 작업판의 허용 LoRA 폴더(`allowedLoraFolders`, #1099)와 노출 목록(`loraWhitelist`)을 겹쳐 적용한다. 응답 `data.restrictions` 는 `{ folders, whitelist }`, `data.availableFolders` 는 LoRA 폴더 후보다. `GET /workboards/:id/lora-models` 응답에도 같은 `restrictions` 가 실린다 (ComfyUI 가 아닌 판은 `{ loraModels: [], message }` 만).
 
 `workboardId` 없이 `allowedFolders` 를 주면 그 폴더(하위 포함)로만 거른다 (#1172). 두 목록 모두 받는다. 작업판 편집의 기본값 선택기가 아직 저장하지 않은 허용 폴더로 거를 때 쓴다.
 - 판 저장과 같은 규칙으로 정규화한다(`qwen\`·`Qwen` → `qwen/`). 형식이 틀린 항목은 빼고, 남는 게 없으면 거르지 않는다.
@@ -104,7 +104,7 @@ VCC Manager 의 REST API 엔드포인트 목록. 모든 요청의 기본 URL 은
 | Method | Endpoint | Description | Auth |
 |:---:|---|---|:---:|
 | `GET` | `/model-licenses` | 라이선스 목록 (붙인 경로 포함) | Yes |
-| `GET` | `/model-licenses/resolve?filename=` | 모델 파일 하나에 붙은 라이선스 — 없으면 `license: null` | Yes |
+| `GET` | `/model-licenses/resolve?filename=` | 모델 파일 하나에 붙은 라이선스 — 없으면 `{ success: true, data: { license: null } }` | Yes |
 | `POST` | `/model-licenses` | 등록 | **Admin** |
 | `PUT` | `/model-licenses/:id` | 수정 (온 필드만) | **Admin** |
 | `DELETE` | `/model-licenses/:id` | 삭제 — 붙어 있던 모델은 미등록으로 돌아간다 | **Admin** |
@@ -144,7 +144,7 @@ VCC Manager 의 REST API 엔드포인트 목록. 모든 요청의 기본 URL 은
 - **실행** (`POST /jobs/generate` · `POST /jobs/generate-prompt` · 파이프라인과 작업 절차의 단계): 연결된 서버가 있고 켜져 있기까지 — 이미지·영상·글 판 모두 같다
 - 판 하나를 고르는 요청의 응답: 없는 판 `404`, 접근할 수 없는 판 `403`, 꺼진 판 `403`, 서버를 쓸 수 없는 판 `400`. 문구는 라우트마다 다르니 상태 코드로 가른다. 식별자 꼴(24자리 16진수)이 아닌 값은 없는 판과 같다. 대문자로 적은 식별자는 같은 판으로 읽고, 저장할 때는 서버가 읽은 꼴로 적는다
 - 달리 답하는 곳 (각 절에 적혀 있다): 즐겨찾기에 넣기는 막힌 이유를 가리지 않고 `404`, 파이프라인 정의의 저장은 `400`, 작업 절차의 실행 시작은 `400`(`data.blockedSteps`), 대상 작업판 지침(`targetWorkboardId`)은 식별자 꼴이 아닌 값이 `400`, 저장하는 글은 거절하지 않고 작업판 표시 없이 저장한다
-- `POST /jobs/generate` 는 `workboardId` 가 왔는지만 본 뒤 이 판정을 한다 — 그 뒤의 검사(프롬프트 · 첨부 · 모델 폴더)보다 먼저라, 접근할 수 없는 판에는 프롬프트 없이 보내도 `403` 이다. 글 판을 보내면 `400` 이다
+- `POST /jobs/generate` 는 `workboardId` 가 왔는지와 `prompt` · `negativePrompt` 의 자료형만 본 뒤 이 판정을 한다 — 그 뒤의 검사(프롬프트 누락 · 첨부 · 모델 폴더)보다 먼저라, 접근할 수 없는 판에는 프롬프트 없이 보내도 `403` 이다. 글 판을 보내면 `400` 이다
 - `POST /jobs/generate-prompt` 는 `workboardId` 와 `inputData.userPrompt` 가 둘 다 왔는지를 먼저 본다 (빠지면 `400`). 그 다음이 이 판정이고, 이미지 · 영상 판을 보내면 `400` 이다
 - 저장하는 글(`POST /texts/generated`)의 작업판 표시: 본문(`content`)을 직접 보낸 글은 함께 보낸 `workboardId` 를 적기로 판정하고, 막히면 표시 없이 저장한다. 대화의 메시지를 저장하는 글은 요청의 `workboardId` 를 읽지 않고 그 대화의 작업판을 적는다
 
@@ -191,13 +191,13 @@ VCC Manager 의 REST API 엔드포인트 목록. 모든 요청의 기본 URL 은
 - `GET /workboards/favorites` → `data.workboards`(즐겨찾기한 순서), `data.favoriteIds`. 둘 다 생성 화면을 열 수 있는 판만 싣는다 — 활성 판이고 접근 권한이 있어야 한다(관리자도 비활성 판은 빠진다). 비활성이 되거나 권한이 회수된 판은 감추기만 하고 저장해 둔다. 다시 켜지면 그대로 보인다. 지워진 판은 이때 저장 목록에서도 빠진다(판을 지울 때도 모든 사용자의 즐겨찾기에서 빠진다).
 - `POST /workboards/:id/favorite` → `data.isFavorite`, `data.favoriteCount`(저장해 둔 개수 — 감춰진 것도 센다). 이미 즐겨찾기한 판이면 판 상태와 관계없이 뺀다. 새로 넣을 때는 활성 판이고 접근 권한이 있어야 하며, 아니면 `404` 다 (없는 판 · 식별자 꼴이 아닌 값도 같다). 지금 보이는 즐겨찾기가 12개면 `400`("즐겨찾기는 최대 12개까지 가능합니다")이다.
 
-**허용 모델 폴더** (`allowedModelFolders`, ComfyUI 작업판, #1086) — 이 폴더(하위 포함) 안의 베이스 모델만 모델 선택 목록에 나오고, 밖의 모델로 들어온 `POST /jobs/generate` · 재시도 · 파이프라인 단계는 `400` 이다(메시지에 허용 폴더가 나온다). 저장 형태는 `qwen/` — `qwen\`·`Qwen` 처럼 보내도 그렇게 정규화되고, 비교할 때 구분자와 대소문자는 가리지 않는다. 빈 배열이면 제한 없음. 허용 모델 타입은 Civitai 분류라 Civitai 정보가 없는 파일을 판단하지 못한다 — 타입 제한이 있으면 그런 파일은 목록에서 빠지고, 실행 거절은 하지 않는다.
+**허용 모델 폴더** (`allowedModelFolders`, ComfyUI 작업판, #1086) — 이 폴더(하위 포함) 안의 베이스 모델만 모델 선택 목록에 나오고, 밖의 모델로 들어온 `POST /jobs/generate` · 재시도는 `400` 이다(메시지에 허용 폴더가 나온다). 파이프라인은 실행을 받은 뒤(`201`) 그 단계가 같은 사유로 실패한다. 저장 형태는 `qwen/` — `qwen\`·`Qwen` 처럼 보내도 그렇게 정규화되고, 비교할 때 구분자와 대소문자는 가리지 않는다. 빈 배열이면 제한 없음. 허용 모델 타입은 Civitai 분류라 Civitai 정보가 없는 파일을 판단하지 못한다 — 타입 제한이 있으면 그런 파일은 목록에서 빠지고, 실행 거절은 하지 않는다.
 
 **기본 프롬프트 · 기본 부정 프롬프트** (`defaultPrompt` · `defaultNegativePrompt`, #1262) — 웹 화면이 새 작업을 열 때 프롬프트·부정 프롬프트 칸에 채워 넣는 값이다. 모델 제공자가 권하는 품질 태그·부정 프롬프트를 여기 둔다. `POST /jobs/generate` 에서 `negativePrompt` 를 **보내지 않으면** 판의 기본 부정 프롬프트로 생성하고 작업 기록에도 그 값이 남는다. 빈 문자열(`""`)을 보내면 부정 프롬프트 없이 생성한다. `prompt` 는 보낸 그대로 쓴다 — 기본 프롬프트가 자동으로 붙지 않으므로, 품질 태그가 필요하면 작업판 조회로 받은 `defaultPrompt` 를 앞에 붙여 보낸다. 두 값은 작업판 내보내기·`sync-workboards` 에 함께 실린다.
 
-**허용 LoRA 폴더** (`allowedLoraFolders`, ComfyUI 작업판, #1099) — 규칙은 허용 모델 폴더와 같다. 이 폴더(하위 포함) 안의 LoRA 만 LoRA 선택 목록에 나오고, 프롬프트의 `<lora:이름:가중치>` 태그가 폴더 밖 파일을 가리키거나 `lora` 타입 입력 칸의 값이 폴더 밖 파일이면 `POST /jobs/generate` · 재시도 · 파이프라인 단계는 `400` 이다(빈 칸은 LoRA 를 걸지 않으므로 검사하지 않는다). 태그는 LoRA 태그 로더(`LoraTagLoader`)와 같은 규칙으로 파일에 맞춘다 — 서버 LoRA 목록(정렬 순)에서 파일 이름이 태그 이름으로 시작하는 첫 파일. 목록에 없는 이름은 판단하지 않고 통과시킨다(로더도 그 태그를 건너뛴다). 계열이 다른 LoRA 는 ComfyUI 가 오류 없이 무시하므로, 짝이 정해진 판은 폴더로 묶어 둔다.
+**허용 LoRA 폴더** (`allowedLoraFolders`, ComfyUI 작업판, #1099) — 규칙은 허용 모델 폴더와 같다. 이 폴더(하위 포함) 안의 LoRA 만 LoRA 선택 목록에 나오고, 프롬프트의 `<lora:이름:가중치>` 태그가 폴더 밖 파일을 가리키거나 `lora` 타입 입력 칸의 값이 폴더 밖 파일이면 `POST /jobs/generate` · 재시도는 `400` 이고 파이프라인은 그 단계가 실패한다 (빈 칸은 LoRA 를 걸지 않으므로 검사하지 않는다). 태그는 LoRA 태그 로더(`LoraTagLoader`)와 같은 규칙으로 파일에 맞춘다 — 서버 LoRA 목록(정렬 순)에서 파일 이름이 태그 이름으로 시작하는 첫 파일. 목록에 없는 이름은 판단하지 않고 통과시킨다(로더도 그 태그를 건너뛴다). 계열이 다른 LoRA 는 ComfyUI 가 오류 없이 무시하므로, 짝이 정해진 판은 폴더로 묶어 둔다.
 
-**입력 칸의 허용 값** (#1163) — 이미지·영상·오디오 생성에서 `select` 칸은 선택지(`options[].value`) 안의 값만 받고, `number` 칸은 숫자와 판이 정한 범위(`validation.min` · `max`)만 받는다. 밖의 값으로 들어온 `POST /jobs/generate` 와 작업 재시도는 `400` 이다(`지원하지 않는 값입니다: <칸 이름> = <값>`). 파이프라인 · 작업 절차는 실행을 받은 뒤 그 단계가 같은 메시지로 실패한다. 기본값으로 바꿔 실행하지 않는다. 선택지 값은 글자지만 숫자로 보내도 된다(`4` 와 `"4"` 는 같다). 표시 이름(`options[].key`)은 값이 아니다. 칸을 보내지 않으면 판 기본값으로 돌고, 그 기본값도 같은 검사를 받는다 — 선택지에서 기본값을 뺐다면 기본값도 함께 고친다. 빈 값(`""`)을 직접 보낸 것은 이 검사에서 보지 않는다. 판의 선택지를 줄이면 그 전에 만든 작업의 재시도도 막힌다 — 값을 고쳐 새로 만든다. 선택지를 정하지 않은 `select` 칸, 글자 칸, 텍스트 작업판은 검사하지 않는다. 모델 · LoRA 칸은 위의 폴더 규칙을 따른다.
+**입력 칸의 허용 값** (#1163) — 이미지·영상·오디오 생성에서 `select` 칸은 선택지(`options[].value`) 안의 값만 받고, `number` 칸은 숫자와 판이 정한 범위(`validation.min` · `max`)만 받는다. 밖의 값으로 들어온 `POST /jobs/generate` 와 작업 재시도는 `400` 이다(`지원하지 않는 값입니다: <칸 이름> = <값>`). 파이프라인은 실행을 받은 뒤 그 단계가 같은 메시지로 실패한다. 작업 절차는 실행자가 보낸 노출 칸의 값을 시작 전에 검사해 `400` 과 `data.errors` 로 거절하고, 잠금 · 기본값으로 들어간 값은 그 단계가 실패한다. 기본값으로 바꿔 실행하지 않는다. 선택지 값은 글자지만 숫자로 보내도 된다(`4` 와 `"4"` 는 같다). 표시 이름(`options[].key`)은 값이 아니다. 칸을 보내지 않으면 판 기본값으로 돌고, 그 기본값도 같은 검사를 받는다 — 선택지에서 기본값을 뺐다면 기본값도 함께 고친다. 빈 값(`""`)을 직접 보낸 것은 이 검사에서 보지 않는다. 판의 선택지를 줄이면 그 전에 만든 작업의 재시도도 막힌다 — 값을 고쳐 새로 만든다. 선택지를 정하지 않은 `select` 칸, 글자 칸, 텍스트 작업판은 검사하지 않는다. 모델 · LoRA 칸은 위의 폴더 규칙을 따른다.
 
 ## 프롬프트 가이드 (Prompt Guides, #766)
 
@@ -220,12 +220,12 @@ VCC Manager 의 REST API 엔드포인트 목록. 모든 요청의 기본 URL 은
 
 | Method | Endpoint | Description | Auth |
 |:---:|---|---|:---:|
-| `POST` | `/jobs/generate` | 이미지/비디오 생성 요청 | Yes |
+| `POST` | `/jobs/generate` | 이미지 · 비디오 · 오디오 생성 요청 (성공 `201 { message, job: { id, status, progress, createdAt } }`) | Yes |
 | `POST` | `/jobs/generate-prompt` | AI 프롬프트 생성 (텍스트 출력) | Yes |
 | `GET` | `/jobs/my` | 내 작업 목록 | Yes |
 | `GET` | `/jobs/:id` | 작업 상세 | Yes |
 | `DELETE` | `/jobs/:id` | 작업 삭제 | Yes |
-| `POST` | `/jobs/bulk-delete` | 선택 삭제 — `{ ids[], deleteContent }` (≤200, 건별 결과·합계 반환, 처리중/타인은 건너뜀) | Yes |
+| `POST` | `/jobs/bulk-delete` | 선택 삭제 — `{ ids[], deleteContent }` (≤200, 건별 결과·합계 반환, 처리중은 건너뜀. 남의 작업은 관리자만 지울 수 있고 일반 사용자는 건너뜀 — `/history/bulk-delete` 는 관리자도 자기 것만) | Yes |
 | `POST` | `/jobs/:id/retry` | 실패 작업 재시도 | Yes |
 | `POST` | `/jobs/:id/cancel` | 진행 중 작업 취소 | Yes |
 | `PATCH` | `/jobs/:id/memo` | 작업 메모 저장 — `{ memo }` ≤100자, 빈 값이면 삭제 (본인/admin) | Yes |
@@ -256,7 +256,7 @@ VCC Manager 의 REST API 엔드포인트 목록. 모든 요청의 기본 URL 은
 - 작업판의 입력 칸은 `additionalParams` 에 **칸 이름**으로 넣는다 (`GET /workboards/:id` 의 `additionalInputFields[].name`, 배포 판의 모델 칸은 `base_model`, 크기 칸은 `image_size`)
 - **칸 값은 그 자리에서만 읽는다** (v5, #1435). 본문 최상위에서 작업 입력으로 읽는 것은 내장 입력(`prompt` · `negativePrompt` · `aiModel` · `imageSize` · `seed` · `randomSeed` · `stylePreset` · `upscaleMethod` · `referenceImageMethod` · `tags`)뿐이다 — 그 밖의 이름으로 적은 값(칸 이름 등)은 읽지 않고 작업 기록에도 남지 않는다 (없앤 입력 `referenceImages` 는 값이 실려 있으면 아래대로 거절한다). `additionalParams` 에 그 판에 없는 이름으로 적은 값은 작업 기록에 남기만 하고 검사 · 실행에 쓰이지 않는다 (둘 다 오류가 아니다). 하나만 다르다 — 출력 형식 칸(`output_format`)이 있는 판은, 그 칸을 보내지 않았을 때 옛 이름 `additionalParams.outputFormat` 의 값을 그 칸의 값으로 읽는다 (#943). 모델 서버에 넘기는 값(OpenAI 이미지 판의 품질 · 출력 형식 · 배경 · 장 수 `n`, Gemini 판의 해상도 등)도 그 판에 그 이름의 칸이 있을 때 그 칸의 값으로 넘긴다 — 칸이 없는 판은 서버의 기본값이고, 장 수는 한 장이다
 - top-level `aiModel` 은 그 판의 모델 칸(`type: baseModel`) 값으로, `imageSize` 는 크기 칸(`image_size`, 그 이름의 칸이 없으면 옛 표기 `imageSize` 인 칸) 값으로 받는다 (#1174). 같은 칸을 `additionalParams` 로도 보내면 **칸 값이 먼저**다 — 칸 값이 비었으면(빈 글 · `null`) top-level 값을 쓴다
-- 칸을 아예 보내지 않으면 판 기본값을 쓴다. 모델 칸 · 크기 칸이 아닌 칸에 빈 글 · `null` 을 (`{ key, value }` 로 싸지 않고) 보내면: ComfyUI 판은 그 칸을 비운 것으로 넣는다 (글 · 선택 칸은 빈 글, 숫자 칸은 0, 스위치 칸은 꺼짐 — 판 기본값으로 바꾸지 않는다). OpenAI 이미지 판은 `null` 로 보낸 칸을 판 기본값으로 읽고, 품질 · 출력 형식은 빈 글도 판 기본값으로 읽는다 (장 수 칸은 빈 값이면 한 장이다)
+- 칸을 아예 보내지 않으면 판 기본값을 쓴다. **모델 칸은 예외다** — 이 API 는 모델 칸의 기본값으로 대신하지 않는다. 모델 칸이 있는 판에 `aiModel` 과 모델 칸 값을 모두 보내지 않으면 `400` 이다 (MCP 의 `generate` 는 판 기본값을 채워 보낸다). 모델 칸 · 크기 칸이 아닌 칸에 빈 글 · `null` 을 (`{ key, value }` 로 싸지 않고) 보내면: ComfyUI 판은 그 칸을 비운 것으로 넣는다 (글 · 선택 칸은 빈 글, 숫자 칸은 0, 스위치 칸은 꺼짐 — 판 기본값으로 바꾸지 않는다). OpenAI 이미지 판은 `null` 로 보낸 칸을 판 기본값으로 읽고, 품질 · 출력 형식은 빈 글도 판 기본값으로 읽는다 (장 수 칸은 빈 값이면 한 장이다)
 - 선택지가 있는 선택 칸과 숫자 칸의 값(보내지 않았을 때의 판 기본값 포함)이 선택지 · 범위 밖이면 `400` 이다. 모델 칸 · 크기 칸이 아닌 칸은 빈 값으로 보내면 이 검사를 하지 않는다 (모델 칸 · 크기 칸의 빈 값은 보내지 않은 것이라, top-level 값이나 판 기본값을 검사한다). `{ key, value }` 는 한 겹만 벗겨 읽는다
 - 모델 칸 · LoRA 칸의 값은 파일 이름 하나를 문자열로 (또는 `{ key, value }` 의 `value` 로) 보낸다. 폴더 제한이 있는 판에서 배열 · 객체로 보내면 `400` 이다. 종류가 `baseModel` 인 칸이 둘 이상인 판은 그 칸마다 판의 모델 제한을 본다
 - 부정 프롬프트 · 시드 · 프롬프트는 top-level 의 `negativePrompt` · `seed` · `prompt` 로 보낸다
@@ -268,7 +268,7 @@ VCC Manager 의 REST API 엔드포인트 목록. 모든 요청의 기본 URL 은
 - **재시도는 작업 주인이 지금 그 작업판을 실행할 수 있을 때 받는다** (#1452). 누가 누르든(관리자 포함) 작업 주인 기준이다 — 새 작업의 주인도 그 사람이다. 막히면 생성 요청과 같은 상태 코드로 거절한다: 없는 판 `404`, 주인이 쓸 수 없는 판 · 꺼진 판 `403`, 서버를 쓸 수 없는 판 `400`. 작업판의 판정 · 입력의 사전 검사 · 대기열에 넣는 자리에서 거절된 재시도는 재시도 횟수를 쓰지 않는다
 - **대기 중인 작업은 실행 직전에 다시 확인한다** (#1452). 작업을 넣은 뒤 작업 주인이 그 판을 실행할 수 없게 됐으면 — 접근 그룹에서 빠졌다 · 판이나 서버가 꺼졌다 · 판이 다른 서버로 옮겨졌다 · 계정의 승인이 풀렸다 — 실행하지 않고 실패로 끝낸다. 실패 사유(`error`)의 `code` 는 `WORKBOARD_UNUSABLE` 이고 `message` 는 이유마다 고정된 안내다 (판의 이름은 싣지 않는다). 이 확인은 작업을 모델 서버에 넘기기 전에 한다 (넘긴 뒤의 작업은 이 확인의 대상이 아니다)
 - **`prompt` · `negativePrompt` 는 글이다** (#1460). 목록 · 객체 · 수로 보내면 `400` 이다. 그 밖의 입력 값도 워크플로에는 글 · 수 · 참거짓으로만 들어간다 — 목록이나 객체가 워크플로의 자리 전체를 대신하게 되는 입력(예: 모델 입력 항목이 없는 작업판에 보낸 `aiModel` 의 목록)은 실행할 때 실패한다 (`error.code` 는 `WORKFLOW_VALUE_SHAPE`)
-- **500 응답의 문구** (#1460): 일반 사용자가 받는 500 응답의 `message` 는 `Internal Server Error` 다. 서버 안에서 난 오류의 글은 응답에 싣지 않고 서버 로그에 남긴다. 관리자 전용 주소의 500 응답은 전과 같이 오류의 글을 싣는다
+- **500 응답의 문구** (#1460): 일반 사용자가 받는 500 응답의 `message` 는 `Internal Server Error` 다. 서버 안에서 난 오류의 글은 응답에 싣지 않고 서버 로그에 남긴다. 관리자 전용 주소의 500 응답에는 오류의 글이 실릴 수 있다 (고정 문구를 쓰는 주소도 있다)
 - **모델 서버가 돌려준 결과물은 이미지 · 영상 · 오디오로 정해 둔 형식일 때만 저장한다** (#1460). 그 밖의 형식의 결과물은 저장하지 않고, 하나도 저장하지 못한 작업은 실패한다 (`error.code` 는 `RESULT_NOT_SAVED`). 파일 주소(`/api/files/…`)는 정해 둔 확장자가 아닌 파일을 내려받기(`Content-Disposition: attachment`)로 답한다
 - **생성이 끝난 뒤 결과를 저장하기 전에 작업의 상태(취소 · 삭제 여부)를 읽는다.** 세 번 읽지 못하면 결과를 저장하지 않고 작업이 실패한다 (#1460, `error.code` 는 `JOB_STATE_UNREADABLE`)
 - **작업에 첨부한 파일을 실행할 때 읽지 못하면 그 작업은 실패한다** (#1427) — 넣은 뒤에 그 파일이 지워졌거나 쓸 수 없게 된 경우다. 첨부를 빼고 실행하지 않는다. 실패 사유(`error`)의 `code` 는 `ATTACHMENT_UNREADABLE`(읽지 못했다) · `ATTACHMENT_UPLOAD_FAILED`(읽은 파일을 ComfyUI 에 올리지 못했다)이고, `message` 에는 어느 입력 항목인지만 적힌다. 첨부하지 않은 입력 항목은 전과 같다 (이미지 항목은 흰 이미지로 채운다)
@@ -332,7 +332,7 @@ VCC Manager 의 REST API 엔드포인트 목록. 모든 요청의 기본 URL 은
 - `kind` 는 `generation` · `conversation` · `chat` · `pipelineRun` · `sequenceRun`. `item` 은 그 종류의 목록 API 가 주는 항목과 같은 모양이다 (`/jobs/my` 의 작업, `/conversations/my` 의 대화, `/dashboard/pipeline-runs` 의 실행). 작업 절차 실행은 목록에 보일 것만 준다 (이름 · 상태 · 단계 진행 · 첫 입력 · 담는 프로젝트 이름) — 단계 결과는 `/sequence-runs/:runId` 로 읽는다. 상태는 `item` 에 있다
 - 순서는 `occurredAt` 최근 순이다. 만든 시각이고, 채팅만 마지막으로 쓴 시각이다
 - 한 쪽의 `items` 가 `limit` 보다 적을 수 있다. 더 있는지는 `hasMore` 로 본다
-- `GET /history/counts` → `{ "counts": { "all", "image", "video", "audio", "text", "pipeline" } }`. 히스토리 기록을 센 값이라, 막 지운 직후처럼 잠깐 목록보다 하나쯤 많을 수 있다
+- `GET /history/counts` → `{ "success": true, "data": { "counts": { "all", "image", "video", "audio", "text", "pipeline" } } }`. 히스토리 기록을 센 값이라, 막 지운 직후처럼 잠깐 목록보다 하나쯤 많을 수 있다
 - MCP 전용 키(`vccm_`)로는 쓸 수 없다 (허용 목록에 없음)
 
 관리자는 `POST /admin/integrity/rebuild-history` 로 히스토리 기록을 원본에 맞춰 전부 다시 쓸 수 있다 (화면의 "작업 히스토리 다시 맞추기"). 원본(작업 · 대화 · 실행)은 건드리지 않고 기록만 고친다. 이미 도는 중이면 409. 관리자 계정의 범용 키로도 되고 MCP 전용 키로는 안 된다.
@@ -372,7 +372,7 @@ VCC Manager 의 REST API 엔드포인트 목록. 모든 요청의 기본 URL 은
 
 MCP 전용 키(`vccm_`)로는 쓸 수 없다 (허용 목록에 없음).
 
-한 턴의 상한: 도구 라운드 6번, 한 응답의 도구 호출 8개(넘치면 버린다), 생성 등록 2개, LLM 응답 하나에 30분. 백업·복원 중에는 도는 턴도 생성을 등록하지 않는다.
+한 턴의 상한: 도구 라운드 6번, 한 응답의 도구 호출 8개(넘치면 버린다), 생성 등록 2개, 한 턴 전체(도구 호출과 여러 번의 LLM 호출을 합쳐)에 30분 — 뒤의 호출은 남은 시간만 쓴다. 백업·복원 중에는 도는 턴도 생성을 등록하지 않는다.
 
 ### `POST /chat/messages`
 
@@ -419,7 +419,7 @@ SSE 이벤트 (`event:` + JSON `data:`):
 | `DELETE` | `/images/generated/:id` | 생성 이미지 삭제 | Yes |
 | `POST` | `/images/generated/:id/download` | 생성 이미지 다운로드 | Yes |
 | `POST` | `/images/bulk-delete` | 고른 항목 삭제 — `{ items: [{ id, type }], deleteJob? }`. `type` 은 `uploaded` · `generated` · `video`. 형식이 틀린 항목이 하나라도 있으면 400 이고 아무것도 지우지 않는다. 남의 것 · 실행 중인 작업이 쓰는 업로드 이미지는 건너뛰고 사유를 돌려준다 | Yes |
-| `POST` | `/images/bulk-delete-by-filter/preview` | 조건에 맞는 삭제 대상 확인 — `{ type, search?, tags?, seenIds? }` → `{ count, digest }`. 아무것도 지우지 않는다. `seenIds`(화면에 보이는 항목의 id, 최대 200개)를 보내면 그중 하나라도 대상에 없을 때 409 를 돌려준다. 조건은 목록 API(`/images/uploaded` · `/generated` · `/videos`)의 `search` · `tags` 와 같게 읽고, **둘 중 하나는 있어야 한다**(없으면 400) | Yes |
+| `POST` | `/images/bulk-delete-by-filter/preview` | 조건에 맞는 삭제 대상 확인 — `{ type, search?, tags?, seenIds? }` → `{ success: true, data: { count, digest } }`. 아무것도 지우지 않는다. `seenIds`(화면에 보이는 항목의 id, 최대 200개)를 보내면 그중 하나라도 대상에 없을 때 409 를 돌려준다. 조건은 목록 API(`/images/uploaded` · `/generated` · `/videos`)의 `search` · `tags` 와 같게 읽고, **둘 중 하나는 있어야 한다**(없으면 400) | Yes |
 | `POST` | `/images/bulk-delete-by-filter` | 조건에 맞는 것 전체 삭제 — `{ type, search?, tags?, expectedDigest, deleteJob? }`. `expectedDigest` 에 대상 지문을 넣는다 — 같은 조건의 목록 응답(`pagination.digest`, 조건이 있을 때만 온다)이나 `preview` 가 준 값. 지금 조건에 맞는 대상이 확인한 것과 하나라도 다르면 409 이고 아무것도 지우지 않는다. 되돌릴 수 없다 | Yes |
 | `GET` | `/images/stats` | 이미지 통계 | Yes |
 
@@ -501,7 +501,7 @@ SSE 이벤트 (`event:` + JSON `data:`):
 
 ### 단계의 AI 프롬프트 늘려 쓰기 (#1212)
 
-파이프라인(`POST|PATCH /api/projects/:projectId/pipelines`)의 이미지·영상 단계에 `promptEnhance` 를 주면, 그 단계는 생성 전에 텍스트 판으로 프롬프트를 늘려 쓴다. 생성 화면의 AI 프롬프트 생성과 같은 합성이다 — 시스템 프롬프트에 그 단계 판의 AI 프롬프트 생성 지침이 `[대상 작업판 지침]` 으로 들어간다 (위 `POST /jobs/generate-prompt` 의 `targetWorkboardId` 와 같다).
+파이프라인(`POST /api/projects/:projectId/pipelines` · `PATCH /api/projects/:projectId/pipelines/:id`)의 이미지·영상 단계에 `promptEnhance` 를 주면, 그 단계는 생성 전에 텍스트 판으로 프롬프트를 늘려 쓴다. 생성 화면의 AI 프롬프트 생성과 같은 합성이다 — 시스템 프롬프트에 그 단계 판의 AI 프롬프트 생성 지침이 `[대상 작업판 지침]` 으로 들어간다 (위 `POST /jobs/generate-prompt` 의 `targetWorkboardId` 와 같다).
 
 ```json
 {
@@ -534,10 +534,10 @@ SSE 이벤트 (`event:` + JSON `data:`):
 
 ### 공용(서버 범위) 프로젝트 (v4.1.0+, #924)
 
-- `scope`: `personal`(기본) | `server`. `server` 는 서버 전체가 쓰는 공용 프로젝트 — 생성·편집·삭제·설정 변경은 **admin 만**. 일반 사용자가 `scope`/`isPublic` 을 보내면 403.
+- `scope`: `personal`(기본) | `server`. `server` 는 서버 전체가 쓰는 공용 프로젝트 — 생성·편집·삭제·설정 변경은 **admin 만**. 일반 사용자가 만들 때 `scope: "server"` 나 `isPublic: true` 를 보내면 403, 고칠 때는 두 칸을 보내기만 해도 403.
 - `isPublic`: `true` 면 모든 승인된 사용자에게 **읽기 + 실행**이 열린다 (`allowedGroupIds` 와 같은 축의 "전체" 옵션, 새 그룹 자동 포함).
 - `GET /api/projects` 는 내 것 + 내 그룹에 공유된 것 + 공개된 것을 돌려주며 각 항목에 `access`: `owner` | `shared` | `public` 이 붙는다. 검색은 접근 조건과 AND.
-- 공용 프로젝트 소유자(admin) 계정 삭제는 409 (`SERVER_PROJECT_OWNER`) — 먼저 소유권을 이전해야 한다.
+- 공용 프로젝트 소유자(admin) 계정 삭제는 409 (`{ message }`) — 먼저 소유권을 이전해야 한다.
 
 ## 작업 절차 (Sequences, v4.3.0+)
 
@@ -561,8 +561,8 @@ SSE 이벤트 (`event:` + JSON `data:`):
 | DELETE | `/api/sequence-runs/:runId` | 기록 삭제. 단계 작업 레코드도 함께 지우고 생성 이미지·영상은 남긴다. 진행 중이면 400 | 로그인 |
 
 - 단계(`steps[]`): `workboardId`, `autoInject`, `inputs`(작업판 필드 name → 값), `inputSources`(아래), `contextDocIds[]`·`systemPromptDocId`(작업 절차 문서), `note`, `_id`(편집 시 돌려보내면 유지). 이미지·영상·오디오·파일 필드의 사전 입력은 저장하지 않고 `warnings` 로 알린다 — 운영자 업로드는 개인 자산이라 실행자에게 넘길 수 없다. 없는 그룹 id 도 저장하지 않는다.
-- **입력 출처 `inputSources`** (v4.4.0+, #953): `{ [필드 name]: { mode: 'exposed' | 'locked' | 'previous' } }` — 노출(실행자가 입력, `inputs` 값이 기본값) · 잠금(`inputs` 값 또는 작업판 기본값으로 고정) · 앞 단계(직전 단계 출력: 텍스트→문자열 필드, 이미지→이미지 필드). 필드에는 작업판 필드 외에 실행기가 읽는 `prompt`(모든 단계)·`negativePrompt`·`seed`(이미지·영상 단계)가 포함된다. **지정하지 않은 필드는 기본 분류**를 따른다: 내용(프롬프트·이미지·영상·오디오)은 노출, 단 자동 주입이 켜진 단계에서 앞 단계 출력과 형식이 맞는 프롬프트·첫 이미지 필드는 앞 단계 / 조율값(모델·LoRA·시스템·네거티브 프롬프트·시드·온도·steps·cfg·sampler·shift 류)은 잠금 / 출력 설정(크기·품질·형식·길이·fps 류)은 노출 / 나머지는 잠금. 작업판에 없는 필드·잘못된 출처·첫 단계의 앞 단계 출처는 저장하지 않고 `warnings`.
-- **실행 입력 검사**: 노출 필드만 받는다 — 잠금·앞 단계·없는 필드를 보내면 400(`data.errors` 에 단계·필드별 사유). 필수 노출 필드가 입력·기본값 모두 비면 400. select 는 옵션 안의 값만, number 는 숫자·범위, 첨부는 id 목록(최대 개수). 첨부는 실행자 본인 것만 받고(#959) 실행 중에도 단계마다 다시 검사한다. 저장된 입력은 실행 기록의 `runInputs`, 상세 응답의 `inputLabels` 가 표시 이름 — 요청한 사용자가 지금 접근할 수 있는 판의 것만 싣는다 (#1437). 접근할 수 없게 된 판의 단계는 `inputLabels` 에 없다 (화면은 입력의 이름으로 그린다).
+- **입력 출처 `inputSources`** (v4.4.0+, #953): `{ [필드 name]: { mode: 'exposed' | 'locked' | 'previous' } }` — 노출(실행자가 입력, `inputs` 값이 기본값) · 잠금(`inputs` 값 또는 작업판 기본값으로 고정) · 앞 단계(직전 단계 출력: 텍스트→문자열 필드, 이미지→이미지 필드). 필드에는 작업판 필드 외에 실행기가 읽는 `prompt`(모든 단계)·`negativePrompt`·`seed`(텍스트가 아닌 단계 — 이미지·영상·오디오)가 포함된다. **지정하지 않은 필드는 기본 분류**를 따른다: 내용(프롬프트·이미지·영상·오디오)은 노출, 단 자동 주입이 켜진 단계에서 앞 단계 출력과 형식이 맞는 프롬프트·첫 이미지 필드는 앞 단계 / 조율값(모델·LoRA·시스템·네거티브 프롬프트·시드·온도·steps·cfg·sampler·shift 류)은 잠금 / 출력 설정(크기·품질·형식·길이·fps 류)은 노출 / 나머지는 잠금. 작업판에 없는 필드·잘못된 출처·첫 단계의 앞 단계 출처는 저장하지 않고 `warnings`.
+- **실행 입력 검사**: 노출 필드만 받는다 — 잠금·앞 단계·없는 필드를 보내면 400(`data.errors` 에 단계·필드별 사유). 필수 노출 필드가 입력·기본값 모두 비면 400. select 는 옵션 안의 값만, number 는 숫자·범위, 첨부는 id 목록(최대 개수). 첨부는 실행자 본인 것만 받고(#959, 관리자는 이 제한이 없다) 실행 중에도 단계마다 다시 검사한다. 저장된 입력은 실행 기록의 `runInputs`, 상세 응답의 `inputLabels` 가 표시 이름 — 요청한 사용자가 지금 접근할 수 있는 판의 것만 싣는다 (#1437). 접근할 수 없게 된 판의 단계는 `inputLabels` 에 없다 (화면은 입력의 이름으로 그린다).
 - **작업판은 따로, 실행할 수 있는지로 판정한다.** 작업 절차에 접근할 수 있어도 단계 작업판을 실행할 수 없으면 실행 시작이 400 (어느 단계인지 메시지 + `data.blockedSteps[]` 의 `stepIndex`·`reason`·`workboardName`). `workboardName` 은 접근할 수 있는 판(꺼져 있다 · 서버를 쓸 수 없다)일 때만 이름이고, 없는 판 · 접근할 수 없는 판은 `null` 이다 — 메시지도 그 단계를 번호로만 알린다 (#1437). 실행할 수 있는 판은 접근 그룹에 들고, 켜져 있고, 연결된 서버가 있고 켜져 있는 판이다 — 이미지·영상·글 단계 모두 같다. `reason` 은 위 `blocked` 와 같은 값이고, 접근할 수 없는 판은 꺼져 있어도 `no_access` 다. 실행 중에도 단계마다 다시 검사한다.
 - 실행을 만든 뒤 단계 구성(작업판·단계 수)이 바뀌면 대기 중이던 실행과 재시도는 멈춘다 — 새로 실행해야 한다.
 - 작업 절차의 접근(공개 그룹 · 활성)은 단계마다, 그 단계를 시작할 때 지금의 값으로 다시 본다 (#1452) — 실행 도중 절차가 꺼지거나 실행자가 공개 그룹에서 빠지면 다음 단계가 실패한다. 보는 순서는 실행한 계정 → 단계의 판 → 작업 절차이고, 먼저 막힌 자리의 사유가 남는다: 작업 절차 쪽은 `작업 절차 접근 권한이 없습니다` (지워졌으면 `작업 절차가 삭제됨`). 관리자의 실행은 절차의 공개 그룹 · 활성 조건을 지난다. 이 확인은 단계가 모델 서버를 부르기 전에 한다.
@@ -609,7 +609,7 @@ SSE 이벤트 (`event:` + JSON `data:`):
 
 | Method | Endpoint | Description | Auth |
 |:---:|---|---|:---:|
-| `GET` | `/updatelog/:majorVersion` | `docs/updatelogs/v{major}.md` 마크다운 반환 (대시보드 뷰어용) | Yes |
+| `GET` | `/updatelog/:majorVersion` | `docs/updatelogs/v{major}.md` 원문을 JSON 의 `data.content` 로 반환 (대시보드 뷰어용) | Yes |
 
 ## 관리자 (Admin)
 
