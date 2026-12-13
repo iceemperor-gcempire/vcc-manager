@@ -3,221 +3,177 @@
 ## 🚀 빠른 시작 (Docker - 권장)
 
 ### 사전 요구사항
-- **Docker** & **Docker Compose**
+- **Docker** 와 **Docker Compose** (`docker compose` 명령)
 - **Git**
+- (선택) `.env` 점검 도구를 쓰려면 호스트에 **Node.js 22** 와 **pnpm**
 
 ### 1단계: 프로젝트 복제
 ```bash
-git clone <repository-url>
+git clone https://github.com/iceemperor-gcempire/vcc-manager.git
 cd vcc-manager
 ```
 
 ### 2단계: 환경 설정
 ```bash
-# 환경 변수 파일 복사
 cp .env.example .env
-cp frontend/.env.example frontend/.env
-
-# 필수 환경 변수 설정 (.env 파일 편집)
-nano .env
 ```
+
+`.env` 에서 아래 값을 채웁니다. 처음 두 값(암호화 키는 `CONFIG_ENCRYPTION_KEY` 를 따로 두면 그 값)이 맞지 않으면 서버가 켜지지 않고, 로그에 까닭과 고치는 법이 나옵니다.
+
+| 변수 | 넣을 값 |
+|---|---|
+| `JWT_SECRET` | 32자 이상. 예시 파일의 값 그대로면 안 됩니다 (`openssl rand -hex 32`) |
+| `BACKUP_ENCRYPTION_KEY` | 64자리 hex (`openssl rand -hex 32`). 외부 서비스의 API 키와 백업을 암호화합니다. 잃어버리면 암호화된 값을 되살릴 수 없으니 따로 보관하세요 |
+| `ADMIN_EMAILS` | 관리자로 쓸 메일 주소 (쉼표로 여럿). 아래 [첫 관리자 만들기](#첫-관리자-만들기) 참고 |
+| `FRONTEND_URL` | 사용자가 브라우저로 여는 주소. 기본은 `http://localhost:8136` |
+| `MONGO_ROOT_PASSWORD` · `REDIS_PASSWORD` | DB · Redis 비밀번호. 예시 파일의 값 그대로 두면 누구나 아는 비밀번호로 뜹니다 — 다른 기계에서 닿는 곳에서는 꼭 바꾸세요 |
+
+빈 비밀 값을 한 번에 만들려면 (호스트에 Node.js 가 있을 때):
+```bash
+pnpm run env:doctor                                  # 빠진 값 · 비어 있는 값 · 예시 값 그대로인 값을 찾는다
+node scripts/env-doctor.js --fix --generate-secrets  # 빠진 키를 더하고 비어 있는 비밀 값을 만든다 (.env.bak 백업)
+```
+
+> 개발 구성(`docker-compose.yml`)은 MongoDB(27017) · Redis(6379) 포트를 호스트에 엽니다. 외부에서 닿는 서버에는 운영 구성을 쓰세요 — [배포 가이드](./DEPLOYMENT.md).
 
 ### 3단계: 서비스 실행
 ```bash
-# 모든 서비스 시작
-docker-compose up -d
-
-# 로그 확인
-docker-compose logs -f
+docker compose up -d
+docker compose logs -f backend   # 켜지는 과정 확인
 ```
 
 ### 4단계: 접속 확인
-- **프론트엔드**: http://localhost
-- **백엔드 API**: http://localhost/api
-- **상태 확인**: `curl http://localhost/api/auth/status`
+- **웹 화면**: http://localhost:8136
+- **백엔드 API**: http://localhost:3136/api (웹 화면 주소 아래 `/api` 로도 열립니다)
+- **MCP 서버**: http://localhost:4136
+- **상태 확인**: `curl http://localhost:3136/health` — 앱 버전과 상태를 돌려줍니다
+
+포트는 `.env` 의 `FRONTEND_PORT` · `BACKEND_PORT` · `MCP_PORT` 로 바꿉니다.
 
 ---
 
 ## 🔧 수동 설치 (개발 환경)
 
+Docker 없이 호스트에서 직접 띄우는 방법입니다. 개발할 때만 권합니다.
+
 ### 사전 요구사항
-- **Node.js** 18+
-- **MongoDB** 7.0+
-- **Redis** 7.0+
-- **ComfyUI** (선택사항)
+- **Node.js 22** (프런트엔드 빌드 도구가 20.19 이상 또는 22.12 이상을 요구합니다)
+- **pnpm** — 이 저장소는 pnpm 만 씁니다. npm 으로 설치하면 실패합니다
+- **MongoDB** 7.0 이상, **Redis** 7.0 이상
+- **ffmpeg · ffprobe** — 올린 영상 · 오디오의 내용을 확인할 때 씁니다
+- **ComfyUI** (선택)
 
-### 1. MongoDB 설치
+### 1. MongoDB · Redis
 ```bash
-# Ubuntu/Debian
-sudo apt install mongodb-org
-
 # macOS (Homebrew)
-brew install mongodb-community
+brew install mongodb-community redis ffmpeg
 
-# Docker
+# 또는 Docker 로 둘만 띄우기
 docker run -d -p 27017:27017 --name mongodb mongo:7.0
-```
-
-### 2. Redis 설치
-```bash
-# Ubuntu/Debian
-sudo apt install redis-server
-
-# macOS (Homebrew)
-brew install redis
-
-# Docker
 docker run -d -p 6379:6379 --name redis redis:7.2-alpine
 ```
 
-### 3. 백엔드 설정
+### 2. 백엔드
 ```bash
-# 의존성 설치
-npm install
-
-# 환경 변수 설정
+pnpm install
 cp .env.example .env
-# .env 파일 편집 필요
-
-# 개발 서버 실행
-npm run dev
+# .env 에서 JWT_SECRET · BACKUP_ENCRYPTION_KEY · ADMIN_EMAILS 를 채우고,
+# PORT=3136 으로 바꾼다 (프런트엔드 개발 서버가 3136 으로 API 를 넘긴다)
+# MONGODB_URI 는 비우면 localhost 를 쓴다. REDIS_URL 은 꼭 적는다 (예: redis://localhost:6379) —
+# 비우면 파이프라인 · 작업 절차의 대기열이 Compose 안의 이름(redis)으로 붙으려 한다
+set -a && . ./.env && set +a   # 서버가 .env 를 읽기 전에 JWT_SECRET 을 보는 곳이 있어 셸에 먼저 올린다
+pnpm run dev
 ```
 
-### 4. 프론트엔드 설정
+### 3. 프런트엔드
 ```bash
 cd frontend
-
-# 의존성 설치
-npm install
-
-# 개발 서버 실행 (포트 3001)
-npm start
+pnpm install
+pnpm run dev    # http://localhost:3000
 ```
+
+개발 서버는 `/api` 요청을 `http://localhost:3136` 으로 넘깁니다. 백엔드를 다른 포트로 띄웠다면 셸에서 `VITE_DEV_API_TARGET=http://localhost:<포트> pnpm run dev` 로 바꿉니다. 로그인 쿠키는 같은 주소의 요청에만 실리므로, 화면과 API 를 서로 다른 주소로 열지 않습니다. 이때 `.env` 의 `FRONTEND_URL` 은 `http://localhost:3000` 으로 둡니다.
 
 ---
 
-## ⚙️ 환경 변수 설정
+## ⚙️ 환경 변수
 
-### 필수 환경변수
+전체 목록과 설명은 [환경 설정](./CONFIGURATION.md) 과 `.env.example` 에 있습니다. 설치할 때 자주 만지는 것만 적습니다.
 
-| 변수명 | 설명 | 예시 |
-|--------|------|------|
-| `JWT_SECRET` | JWT 서명 키. 32자 이상 — 없거나 예시 값 그대로면 서버가 켜지지 않는다 | `openssl rand -hex 32` 로 만든 값 |
-| `BACKUP_ENCRYPTION_KEY` | 암호화 키. 64자리 hex — 없으면 서버가 켜지지 않는다 | `openssl rand -hex 32` 로 만든 값 |
-| `MONGODB_URI` | MongoDB 연결 URI | `mongodb://localhost:27017/vcc-manager` |
-| `REDIS_URL` | Redis 연결 URL | `redis://localhost:6379` |
+### 포트
 
-### 포트 환경변수 (선택사항)
+| 변수 | 기본값 | 설명 |
+|---|---|---|
+| `FRONTEND_PORT` | 8136 | 웹 화면 (nginx) |
+| `BACKEND_PORT` | 3136 | 백엔드 API |
+| `MCP_PORT` | 4136 | MCP 서버 (컨테이너 안에서는 3100) |
+| `MONGODB_PORT` · `REDIS_PORT` | 27017 · 6379 | 개발 구성에서만 호스트에 엽니다 |
 
-Docker Compose에서 모든 서비스의 포트를 환경변수로 제어할 수 있습니다:
+### Google 로그인 (선택)
 
-| 변수명 | 기본값 | 설명 |
-|--------|--------|------|
-| `FRONTEND_PORT` | 80 | 프론트엔드 웹서버 포트 |
-| `BACKEND_PORT` | 3136 | 백엔드 API 서버 포트 |
-| `MONGODB_PORT` | 27017 | MongoDB 데이터베이스 포트 |
-| `REDIS_PORT` | 6379 | Redis 캐시 서버 포트 |
+1. [Google Cloud Console](https://console.cloud.google.com) 에서 OAuth 2.0 클라이언트 ID 를 만듭니다.
+2. 승인된 리디렉션 URI 에 `GOOGLE_CALLBACK_URL` 과 같은 값을 넣습니다.
+3. `.env` 에 적습니다.
 
 ```bash
-# 포트 설정 예시
-echo "FRONTEND_PORT=8080" >> .env
-echo "BACKEND_PORT=3001" >> .env
-docker-compose up -d
+GOOGLE_CLIENT_ID=…apps.googleusercontent.com
+GOOGLE_CLIENT_SECRET=…
+GOOGLE_CALLBACK_URL=http://localhost:8136/api/auth/google/callback
 ```
 
-### Google OAuth 설정 (선택사항)
+`GOOGLE_CLIENT_ID` 가 Google 클라이언트 ID 꼴이고 `GOOGLE_CLIENT_SECRET` 이 8자 이상일 때만 로그인 화면에 Google 버튼이 나옵니다. 콜백 주소는 `/api/auth/google/callback` 으로 끝나야 합니다.
 
-1. [Google Cloud Console](https://console.cloud.google.com) 접속
-2. 새 프로젝트 생성 또는 기존 프로젝트 선택
-3. OAuth 2.0 클라이언트 ID 생성
-4. 환경변수 설정:
+### 파일 업로드
 
 ```bash
-GOOGLE_CLIENT_ID=your_google_client_id
-GOOGLE_CLIENT_SECRET=your_google_client_secret
-GOOGLE_CALLBACK_URL=http://localhost:3136/api/auth/google/callback
+MAX_FILE_SIZE=31457280      # 30MB (이미지 · 영상 · 오디오 공통)
+NGINX_MAX_BODY_SIZE=150M    # MAX_FILE_SIZE 보다 크게 둔다 — 작으면 nginx 가 먼저 잘라 413 이 난다
 ```
 
-### 파일 업로드 설정
-
-```bash
-UPLOAD_PATH=./uploads
-MAX_FILE_SIZE=31457280  # 30MB (이미지·비디오·오디오 공통)
-```
-
-### ComfyUI 연동 (선택사항)
-
-```bash
-COMFY_UI_BASE_URL=http://your-comfyui-server:8188
-```
+ComfyUI · OpenAI · Gemini 같은 생성 서버는 환경 변수가 아니라 관리자 화면에서 등록합니다 — 아래 [초기 모델 / LoRA 동기화](#-초기-모델--lora-동기화-관리자).
 
 ---
 
 ## 🔍 설치 확인
 
-### 1. 서비스 상태 확인
 ```bash
-# Docker 환경
-docker-compose ps
-docker-compose logs backend
-
-# 수동 설치
-curl http://localhost:3136/health
+docker compose ps                         # 다섯 서비스(mongodb · redis · backend · frontend · mcp-server)가 떠 있는가
+docker compose logs backend | tail -50    # 켜질 때 오류가 없는가
+curl http://localhost:3136/health         # 백엔드 상태
+curl http://localhost:8136/api/auth/status   # 웹 화면을 거친 API — {"googleLogin": …}
 ```
 
-### 2. 데이터베이스 연결 확인
+Redis 는 비밀번호가 걸려 있습니다.
 ```bash
-# MongoDB
-mongosh "mongodb://localhost:27017/vcc-manager"
-
-# Redis
-redis-cli ping
+docker compose exec redis redis-cli --no-auth-warning -a '<.env 의 REDIS_PASSWORD>' ping   # PONG
 ```
 
-### 3. 기본 기능 테스트
-```bash
-# API 상태 확인
-curl http://localhost:3136/api/auth/status
-
-# 프론트엔드 접속
-# 브라우저에서 http://localhost 방문
-```
+브라우저에서 http://localhost:8136 을 열어 로그인 화면이 보이면 됩니다. 가입은 로그인 화면의 가입 링크(`/signup`)에서 합니다.
 
 ---
 
 ## 🚨 문제 해결
 
+### 서버가 켜지지 않는다
+`docker compose logs backend` 에 까닭이 나옵니다. 대개 `JWT_SECRET` 이나 `BACKUP_ENCRYPTION_KEY` 가 비었거나 형식이 틀린 경우입니다. `pnpm run env:doctor` 로 확인하세요.
+
+### 로그인이 안 된다
+`FRONTEND_URL` 이 https 로 시작하면 로그인 쿠키가 https 로만 실립니다. 같은 서버를 http 주소(내부망 IP 등)로 열면 로그인되지 않습니다. 실제로 여는 주소를 적으세요.
+
 ### 포트 충돌
 ```bash
-# 포트 사용 중인 프로세스 확인
+lsof -i :8136
 lsof -i :3136
-lsof -i :3001
-lsof -i :27017
-lsof -i :6379
-
-# 프로세스 종료
-kill -9 <PID>
 ```
+다른 프로그램이 쓰고 있으면 `.env` 의 포트 변수를 바꿉니다.
 
-### MongoDB 연결 오류
-- MongoDB 서비스 실행 상태 확인
-- `MONGODB_URI` 환경변수 확인
-- 방화벽 설정 확인
-
-### Redis 연결 오류
-- Redis 서비스 실행 상태 확인
-- `REDIS_URL` 환경변수 확인
-- 비밀번호 설정 확인
-
-### Docker 관련 문제
+### 다시 빌드하기
 ```bash
-# 이미지 재빌드
-docker-compose build --no-cache
-
-# 볼륨 정리
-docker-compose down -v
-docker-compose up -d
+docker compose build --no-cache
+docker compose up -d
 ```
+
+> `docker compose down -v` 는 MongoDB · Redis · 업로드 파일 · 백업이 든 볼륨까지 지웁니다. 데이터를 지우려는 것이 아니면 쓰지 마세요.
 
 ---
 
@@ -230,7 +186,7 @@ docker-compose up -d
 1. `.env` 의 `ADMIN_EMAILS` 에 관리자 메일 주소를 적고 서버를 띄웁니다.
 2. 그 주소로 가입합니다.
 3. 메일 소유를 확인합니다. 아래 가운데 하나면 됩니다.
-   - **Google 로그인**으로 가입했다면 이미 확인된 것입니다.
+   - **Google 로그인**으로 가입했고 Google 이 그 메일을 확인해 둔 계정이라면 이미 확인된 것입니다.
    - 메일 서버(SMTP)를 설정했다면, 로그인 화면의 **비밀번호 찾기**로 재설정을 한 번 끝냅니다.
    - 둘 다 쓰지 않는다면 서버에서 확인 명령을 실행합니다. 가입한 계정이 본인의 것인지 먼저 확인하세요.
      ```bash
@@ -256,8 +212,6 @@ docker-compose up -d
 - 서버가 뜰 때 로그에 `관리자 지정 목록 맞추기` 줄이 남습니다 — 목록의 주소 수, 관리자 권한이 켜져 있던 계정 수, 끈 수.
 - 백업을 복원한 뒤에도 같은 정리를 합니다 (백업 때의 목록이 지금과 다를 수 있습니다).
 
-관리자 기능: 작업판 관리, 시스템 모니터링, 사용자 관리
-
 ---
 
 ## 🧩 초기 모델 / LoRA 동기화 (관리자)
@@ -266,7 +220,7 @@ docker-compose up -d
 
 ### 1. 서버 등록
 **admin → 서버 관리** 에서 ComfyUI / OpenAI / OpenAI Compatible / Gemini 서버 추가.
-- ComfyUI: `serverUrl` (예: `http://localhost:8188`)
+- ComfyUI: `serverUrl` (예: `http://comfyui.example.com:8188`). 백엔드는 컨테이너 안에서 돌기 때문에 `localhost` 는 백엔드 컨테이너 자신입니다. 같은 기계의 ComfyUI 라면 Docker Desktop · OrbStack 에서는 `http://host.docker.internal:8188` 을, 리눅스 Docker 에서는 그 기계의 주소를 씁니다
 - SaaS 계열: `serverUrl` + API key (서버 등록 시 입력)
 
 ### 2. (ComfyUI 만) `vcc-file-hash` 커스텀 노드 설치
@@ -284,7 +238,7 @@ ln -s /path/to/vcc-manager/tools/comfyui-vcc-file-hash ComfyUI/custom_nodes/comf
 설치 확인:
 ```bash
 curl "http://<comfyui-url>/api/vcc/file-hash/ping"
-# 응답에 "version": "3.1+" 가 보이면 정상
+# 응답에 "version": "3.1" 이 보이면 정상
 ```
 
 > v3.1+ 부터 vcc-manager 동기화 시작 시 자동으로 `POST /api/vcc/file-hash/refresh/{folder_type}` 호출 → ComfyUI 의 stale 파일 목록을 강제 갱신. 파일 삭제 등이 즉시 반영됩니다.
