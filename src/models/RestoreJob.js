@@ -52,6 +52,8 @@ const restoreJobSchema = new mongoose.Schema({
     errors: { type: Number, default: 0 }, // 총합 (dbErrors + fileErrors) — 호환 유지
     dbErrors: { type: Number, default: 0 }, // #631
     fileErrors: { type: Number, default: 0 },
+    // Google 계정 번호가 이 서버의 다른 계정과 겹쳐 번호 없이 넣은 사용자 수 (#1506)
+    googleIdConflicts: { type: Number, default: 0 },
     // 실패 항목 상세 (사후 규명용). type: 'db'|'file', + collection/docId 또는 dir/file + message
     errorDetails: [{
       type: { type: String },
