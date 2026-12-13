@@ -42,7 +42,8 @@ describe('JWT 키', () => {
     for (const file of docs) {
       for (const found of fs.readFileSync(path.join(ROOT, file), 'utf8').matchAll(/^JWT_SECRET=(.*)$/gm)) examples.push([file, found[1].trim()]);
     }
-    expect(examples.length).toBeGreaterThanOrEqual(3);
+    // 검사가 실제로 예시를 찾는지만 본다 — 문서를 정리하며 예시 줄이 줄었다 (#1373). README 의 환경 변수 예시가 남는다
+    expect(examples.length).toBeGreaterThanOrEqual(1);
     for (const [file, value] of examples) {
       if (value.startsWith('$(')) continue;   // 값을 만드는 명령을 적은 줄 (예: $(openssl rand …))
       expect([file, jwtSecretProblem({ JWT_SECRET: value })]).not.toEqual([file, null]);
