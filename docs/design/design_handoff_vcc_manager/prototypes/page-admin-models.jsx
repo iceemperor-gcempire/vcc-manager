@@ -450,8 +450,8 @@ function AdminModelsPage({ mobile }) {
   };
 
   const servers = [
-    { name: "comfy-01", host: "192.168.1.51", lastSync: "5분 전",  status: "online", modelCount: 13 },
-    { name: "comfy-02", host: "192.168.1.52", lastSync: "12분 전", status: "online", modelCount: 6 },
+    { name: "comfy-01", host: "comfy-01.example.com", lastSync: "5분 전",  status: "online", modelCount: 13 },
+    { name: "comfy-02", host: "comfy-02.example.com", lastSync: "12분 전", status: "online", modelCount: 6 },
   ];
 
   // 모델 데이터: 베이스 모델 다양화

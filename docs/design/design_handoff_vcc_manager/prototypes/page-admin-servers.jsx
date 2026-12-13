@@ -126,7 +126,7 @@ function ServerCard({ s, mobile }) {
 function AdminServersPage({ mobile }) {
   const servers = [
     {
-      name: "comfy-01", host: "http://192.168.1.51:8188", type: "comfy",
+      name: "comfy-01", host: "http://comfy-01.example.com:8188", type: "comfy",
       status: "online", gpu: 84, queue: 2, models: 12, lastSync: "5분 전",
       modelList: [
         { name: "DreamShaper XL v2 Turbo", kind: "SDXL Checkpoint", size: "6.4GB", whitelisted: true },
@@ -138,7 +138,7 @@ function AdminServersPage({ mobile }) {
       ],
     },
     {
-      name: "comfy-02", host: "http://192.168.1.52:8188", type: "comfy",
+      name: "comfy-02", host: "http://comfy-02.example.com:8188", type: "comfy",
       status: "online", gpu: 12, queue: 0, models: 8, lastSync: "12분 전",
     },
     {
@@ -150,7 +150,7 @@ function AdminServersPage({ mobile }) {
       status: "online", queue: 0, models: 4, lastSync: "1시간 전",
     },
     {
-      name: "local-llama", host: "http://192.168.1.60:8080", type: "compat",
+      name: "local-llama", host: "http://llm.example.com:8080", type: "compat",
       status: "degraded", gpu: 100, queue: 5, models: 2, lastSync: "이상 발생 · 3분 전",
     },
   ];

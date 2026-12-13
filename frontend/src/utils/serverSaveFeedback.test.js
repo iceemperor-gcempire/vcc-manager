@@ -10,7 +10,7 @@ describe('서버 저장 결과 알림 (#1013)', () => {
   test('연결 확인 실패면 저장 사실과 사유를 함께 경고', () => {
     const r = serverSaveFeedback({
       isEdit: true,
-      healthCheck: { status: 'unhealthy', errorMessage: 'connect ECONNREFUSED 192.168.1.131:8889' },
+      healthCheck: { status: 'unhealthy', errorMessage: 'connect ECONNREFUSED 192.0.2.131:8889' },
     });
     expect(r.tone).toBe('warning');
     expect(r.message).toMatch(/^서버를 수정했습니다\./);
