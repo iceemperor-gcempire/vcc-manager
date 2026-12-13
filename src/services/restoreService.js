@@ -99,8 +99,12 @@ function recordError(statistics, detail) {
 /** 고유 색인 충돌이 Google 계정 번호(googleId) 색인에서 났는가 (#1506) */
 function isGoogleIdConflict(err) {
   if (!err || err.code !== 11000) return false;
-  if (err.keyPattern && Object.prototype.hasOwnProperty.call(err.keyPattern, 'googleId')) return true;
-  return /index: googleId_/.test(String(err.message || ''));
+  // 서버가 겹친 색인의 칸을 알려 주면 그것만 본다. 알려 주지 않을 때만 문구의 색인 이름(googleId_1)을 본다
+  if (err.keyPattern && typeof err.keyPattern === 'object') {
+    const fields = Object.keys(err.keyPattern);
+    return fields.length === 1 && fields[0] === 'googleId';
+  }
+  return /index: googleId_1 dup key/.test(String(err.message || ''));
 }
 
 async function restoreOneDoc(doc, config, options, statistics) {
@@ -123,32 +127,35 @@ async function restoreOneDoc(doc, config, options, statistics) {
     // 캐스팅(string→ObjectId/Date)은 mongoose 로, 저장은 native driver 로.
     // pre('save') 훅(User 비밀번호 bcrypt 재해싱 등)을 우회해 백업 원본을 그대로 보존 (#655).
     // native insert 라 timestamps 자동설정도 없음 → 원본 createdAt/updatedAt 유지 (#646).
+    /** 쓴다. 합치기에서 같은 _id 가 이미 있어 건너뛰면 false */
     const write = async (d) => {
       if (options.overwriteExisting) {
         const { _id, ...rest } = d;
         await config.model.findByIdAndUpdate(docId, rest, { upsert: true, new: true, timestamps: false });
-      } else {
-        const existing = await config.model.findById(docId);
-        if (!existing) {
-          // new Model() 은 캐스팅/기본값만 적용(저장 아님) → toObject 후 native insert 로 훅 우회
-          const casted = new config.model(d).toObject({ depopulate: true });
-          await config.model.collection.insertOne(casted);
-        } else {
-          statistics.skipped++;
-        }
+        return true;
       }
+      const existing = await config.model.findById(docId);
+      if (existing) {
+        statistics.skipped++;
+        return false;
+      }
+      // new Model() 은 캐스팅/기본값만 적용(저장 아님) → toObject 후 native insert 로 훅 우회
+      const casted = new config.model(d).toObject({ depopulate: true });
+      await config.model.collection.insertOne(casted);
+      return true;
     };
     try {
       await write(processedDoc);
     } catch (writeError) {
       // 백업에 적힌 Google 계정 번호를 이 서버의 다른 계정이 이미 쓰고 있다 (#1506) — 합치기 · 덮어쓰기에서 생긴다.
-      // 그 계정의 연결은 그대로 두고 이 계정은 번호 없이 넣는다 (번호를 백업하지 않던 때와 같은 결과 — 이 계정은
-      // 비밀번호 재설정 메일로 되찾는다). 번호 때문에 사용자 문서 하나를 통째로 잃지 않는다
+      // 백업의 번호만 빼고 다시 쓴다: 이 서버에 있던 연결은 어느 계정 것이든 그대로 둔다 (번호를 백업하지 않던 때와
+      // 같은 결과 — 새로 들어온 계정은 비밀번호 재설정 메일로 되찾는다). 번호 때문에 사용자 문서 하나를 잃지 않는다
       if (config.name !== 'User' || !processedDoc.googleId || !isGoogleIdConflict(writeError)) throw writeError;
       const { googleId, ...withoutGoogleId } = processedDoc;
-      await write(withoutGoogleId);
-      statistics.googleIdConflicts = (statistics.googleIdConflicts || 0) + 1;
-      console.warn(`사용자 문서 복원: Google 계정 번호가 다른 계정과 겹쳐 번호 없이 넣었다 (${logFields({ docId: String(docId) })})`);
+      if (await write(withoutGoogleId)) {
+        statistics.googleIdConflicts = (statistics.googleIdConflicts || 0) + 1;
+        console.warn(`사용자 문서 복원: 백업의 Google 계정 번호가 이 서버의 다른 계정과 겹쳐 그 번호를 넣지 않았다 (${logFields({ docId: String(docId) })})`);
+      }
     }
     return true;
   } catch (docError) {

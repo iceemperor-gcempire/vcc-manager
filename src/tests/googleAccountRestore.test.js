@@ -94,7 +94,7 @@ describe('백업의 Google 계정 번호를 이 서버의 다른 계정이 이�
     expect(statistics).toMatchObject({ errors: 0, googleIdConflicts: 1 });
   });
 
-  test('덮어쓰기: 번호 없이 다시 쓴다', async () => {
+  test('덮어쓰기: 백업의 번호만 빼고 다시 쓴다 — 이 서버에 있던 연결은 지우지 않는다', async () => {
     warn();
     const update = jest.spyOn(User, 'findByIdAndUpdate')
       .mockRejectedValueOnce(duplicate('googleId'))
@@ -103,8 +103,51 @@ describe('백업의 Google 계정 번호를 이 서버의 다른 계정이 이�
     const ok = await restoreOneDoc(backedUp(), { name: 'User', model: User }, { overwriteExisting: true }, statistics);
     expect(ok).toBe(true);
     expect(update).toHaveBeenCalledTimes(2);
-    expect(update.mock.calls[1][1]).not.toHaveProperty('googleId');
+    const retried = update.mock.calls[1][1];
+    expect(retried).not.toHaveProperty('googleId');
+    // 같은 _id 의 문서에 이 서버의 연결이 있으면 남는다 — 지우는 연산을 싣지 않는다 (번호를 백업하지 않던 때와 같다)
+    expect(JSON.stringify(retried)).not.toMatch(/\$unset|googleId/);
+    expect(retried.email).toBe('other@example.com');
     expect(statistics).toMatchObject({ errors: 0, googleIdConflicts: 1 });
+  });
+
+  test('합치기: 다시 쓸 때 같은 _id 가 생겨 건너뛰면 번호 충돌로 세지 않는다', async () => {
+    warn();
+    jest.spyOn(User, 'findById').mockResolvedValueOnce(null).mockResolvedValueOnce({ _id: 'x' });
+    const insertOne = jest.spyOn(User.collection, 'insertOne').mockRejectedValueOnce(duplicate('googleId'));
+    const statistics = { errors: 0, skipped: 0 };
+    const ok = await restoreOneDoc(backedUp(), { name: 'User', model: User }, {}, statistics);
+    expect(ok).toBe(true);
+    expect(insertOne).toHaveBeenCalledTimes(1);
+    expect(statistics.skipped).toBe(1);
+    expect(statistics.googleIdConflicts).toBeUndefined();
+  });
+
+  test.each([
+    ['서버가 다른 칸(메일)을 알려 줬는데 문구에 googleId 색인 이름이 섞인 경우', Object.assign(new Error('E11000 duplicate key error index: googleId_1 dup key'), { code: 11000, keyPattern: { email: 1 } })],
+    ['칸을 알려 주지 않고 문구의 색인 이름이 다른 경우', Object.assign(new Error('E11000 duplicate key error index: googleId_other dup key'), { code: 11000 })],
+    ['고유 색인 충돌이 아닌 오류', Object.assign(new Error('index: googleId_1 dup key'), { code: 2 })],
+  ])('번호 충돌로 보지 않는다 — %s', async (_, err) => {
+    quiet();
+    jest.spyOn(User, 'findById').mockResolvedValue(null);
+    const insertOne = jest.spyOn(User.collection, 'insertOne').mockRejectedValue(err);
+    const statistics = { errors: 0, skipped: 0 };
+    const ok = await restoreOneDoc(backedUp(), { name: 'User', model: User }, {}, statistics);
+    expect(ok).toBe(false);
+    expect(insertOne).toHaveBeenCalledTimes(1);
+    expect(statistics.errors).toBe(1);
+  });
+
+  test('칸을 알려 주지 않아도 문구가 googleId 색인이면 번호 충돌로 본다', async () => {
+    warn();
+    jest.spyOn(User, 'findById').mockResolvedValue(null);
+    const insertOne = jest.spyOn(User.collection, 'insertOne')
+      .mockRejectedValueOnce(Object.assign(new Error('E11000 duplicate key error collection: vcc.users index: googleId_1 dup key: { googleId: "x" }'), { code: 11000 }))
+      .mockResolvedValueOnce({ acknowledged: true });
+    const statistics = { errors: 0, skipped: 0 };
+    expect(await restoreOneDoc(backedUp(), { name: 'User', model: User }, {}, statistics)).toBe(true);
+    expect(insertOne).toHaveBeenCalledTimes(2);
+    expect(statistics.googleIdConflicts).toBe(1);
   });
 
   test('메일 주소가 겹친 충돌은 전처럼 그 문서의 실패로 남긴다 — 다시 넣지 않는다', async () => {
@@ -122,10 +165,12 @@ describe('백업의 Google 계정 번호를 이 서버의 다른 계정이 이�
   test('번호를 빼고 넣어도 다른 색인(메일)에서 겹치면 그 문서의 실패로 남긴다', async () => {
     warn(); quiet();
     jest.spyOn(User, 'findById').mockResolvedValue(null);
-    jest.spyOn(User.collection, 'insertOne').mockRejectedValueOnce(duplicate('googleId')).mockRejectedValueOnce(duplicate('email'));
+    const insertOne = jest.spyOn(User.collection, 'insertOne').mockRejectedValueOnce(duplicate('googleId')).mockRejectedValueOnce(duplicate('email'));
     const statistics = { errors: 0, skipped: 0 };
     const ok = await restoreOneDoc(backedUp(), { name: 'User', model: User }, {}, statistics);
     expect(ok).toBe(false);
+    expect(insertOne).toHaveBeenCalledTimes(2);
+    expect(insertOne.mock.calls[1][0]).not.toHaveProperty('googleId');
     expect(statistics.errors).toBe(1);
     expect(statistics.googleIdConflicts).toBeUndefined();
   });
@@ -148,9 +193,11 @@ describe('백업의 Google 계정 번호를 이 서버의 다른 계정이 이�
     expect(new RestoreJob({ backupFileName: 'b.zip' }).statistics.googleIdConflicts).toBe(0);
   });
 
-  test('관리자 화면의 복원 기록이 그 수를 보여 준다', () => {
+  test('(소스 확인) 관리자 화면의 복원 기록이 그 수와, 메일 설정이 필요하다는 조건을 보여 준다', () => {
     const screen = read('frontend/src/pages/admin/BackupRestorePage.js');
-    expect(screen).toMatch(/restore\.statistics\?\.googleIdConflicts > 0/);
+    const block = screen.split('restore.statistics?.googleIdConflicts > 0 && (')[1].split(')}')[0];
+    expect(block).toMatch(/\{restore\.statistics\.googleIdConflicts\}개/);
+    expect(block).toMatch(/메일 발송이 설정돼 있으면/);
   });
 });
 
@@ -187,7 +234,9 @@ describe('Google 로 가입한 계정도 재설정 메일로 비밀번호를 정
     const missing = await request(app).post('/api/auth/forgot-password').send({ email: 'nobody@example.com' });
     expect(missing.status).toBe(found.status);
     expect(missing.body).toEqual(found.body);
+    // 메일은 있는 주소의 요청에서 한 번만 나갔다
     expect(sendPasswordResetEmail).toHaveBeenCalledTimes(1);
+    expect(sendPasswordResetEmail.mock.calls[0][0]).toBe('g@example.com');
   });
 
   test('연결이 끊긴 Google 가입 계정: 비밀번호를 정하면 메일 · 비밀번호 계정이 되고, 로그인 세대를 올린다(그 전 로그인을 끊는 값)', async () => {
@@ -275,6 +324,8 @@ describe('Google 로그인 — 그 주소로 가입된 계정이 이미 있으�
     const [err, user] = await run(verify, profile(email));
     expect(err).toBeNull();
     expect(user).toBe(found);
+    expect(UserMock.findOne).toHaveBeenCalledTimes(1);
+    expect(UserMock.findOne).toHaveBeenCalledWith({ googleId: GOOGLE_ID });
     expect(UserMock.exists).not.toHaveBeenCalled();
   });
 
@@ -305,6 +356,9 @@ describe('Google 로그인 콜백 — 실제 passport · 실제 경로를 지난
   const ID = 'example-client.apps.googleusercontent.com';
   const saved = { id: process.env.GOOGLE_CLIENT_ID, secret: process.env.GOOGLE_CLIENT_SECRET, front: process.env.FRONTEND_URL, cb: process.env.GOOGLE_CALLBACK_URL };
   let provider; let app; let UserMock;
+  const WITH_EMAIL = { sub: GOOGLE_ID, name: '구글 가입', email: 'G@Example.com', email_verified: true };
+  let userinfo = WITH_EMAIL;
+  beforeEach(() => { userinfo = WITH_EMAIL; });
 
   beforeAll(async () => {
     provider = http.createServer((req, res) => {
@@ -312,7 +366,7 @@ describe('Google 로그인 콜백 — 실제 passport · 실제 경로를 지난
       req.resume();
       req.on('end', () => {
         if (req.url.startsWith('/token')) return send({ access_token: 'test-access', token_type: 'Bearer' });
-        if (req.url.startsWith('/userinfo')) return send({ sub: GOOGLE_ID, name: '구글 가입', email: 'G@Example.com', email_verified: true });
+        if (req.url.startsWith('/userinfo')) return send(userinfo);
         res.writeHead(404); return res.end();
       });
     });
@@ -359,6 +413,17 @@ describe('Google 로그인 콜백 — 실제 passport · 실제 경로를 지난
     expect((back.headers['set-cookie'] || []).some((line) => /vcc_session=[^;]/.test(line))).toBe(false);
     expect(UserMock.findOne).toHaveBeenCalledWith({ googleId: GOOGLE_ID });
     expect(UserMock.exists).toHaveBeenCalledWith({ email: 'g@example.com' });
+    expect(UserMock).not.toHaveBeenCalled();
+  });
+
+  test('사유 없는 실패(주소를 알려 주지 않은 프로필)는 전처럼 일반 실패(auth_failed)로 보낸다', async () => {
+    userinfo = { sub: GOOGLE_ID, name: '구글 가입' };
+    UserMock.findOne = jest.fn().mockResolvedValue(null);
+    UserMock.exists = jest.fn();
+    const back = await roundTrip();
+    expect(back.status).toBe(302);
+    expect(back.headers.location).toBe('http://localhost:3001/login?error=auth_failed');
+    expect(UserMock.exists).not.toHaveBeenCalled();
     expect(UserMock).not.toHaveBeenCalled();
   });
 
