@@ -16,8 +16,10 @@ VCC Manager에서 ComfyUI 워크플로우를 처리하는 전체적인 로직과
 
 ```
 src/
-├── routes/jobs.js              # 이미지 생성 API 엔드포인트
+├── routes/jobs.js              # 생성 API 엔드포인트 (검증 · 등록은 generationRequest 에 넘긴다)
 ├── services/
+│   ├── generationRequest.js    # 생성 요청의 검증 · 작업 기록 · 대기열 등록
+│   ├── jobFieldValues.js       # 작업 입력에서 칸마다 값을 읽는 순서
 │   ├── queueService.js         # 작업 큐 및 워크플로우 처리 핵심 로직
 │   └── comfyUIService.js       # ComfyUI API 통신
 └── models/
@@ -26,7 +28,7 @@ src/
     └── GeneratedImage.js      # 생성된 이미지 모델
 ```
 
-## 🎯 1. 사용자 요청 처리 (`routes/jobs.js`)
+## 🎯 1. 사용자 요청 처리 (`routes/jobs.js` → `services/generationRequest.js`)
 
 ### 요청 데이터 구조
 ```javascript
@@ -56,6 +58,8 @@ src/
 4. **모델 확인**: 판에 모델 칸이 있으면 모델이 지정됐는지 확인
 5. **큐 작업 추가**: `addImageGenerationJob()` 호출
 
+`POST /api/jobs/generate` 라우트는 `submitGenerationRequest()` 에 넘기고, 위 검증 · 등록은 `src/services/generationRequest.js` 가 한다.
+
 ## 🔧 2. 작업 큐 처리 (`queueService.js`)
 
 ### 2.1 작업 초기화
@@ -68,12 +72,12 @@ const addImageGenerationJob = async (userId, workboardId, inputData) => {
 }
 ```
 
-워커(`processImageGeneration`)는 대기열 항목의 식별자로 시작을 승인받고, 그때 돌려받은 작업 문서에서 입력과 작업판의 사본(워크플로 본문 · 입력 칸 정의 · 출력 종류)을 읽는다 (`src/services/jobRun.js`). 워커는 작업판 문서를 다시 읽지 않는다 — 대기 중인 작업은 넣을 때 적어 둔 사본으로 실행된다. 서버의 종류 · 주소 · 키는 실행하는 자리에서 서버 문서에서 읽는다.
+워커(`processImageGeneration`)는 대기열 항목의 식별자로 시작을 승인받고, 그때 돌려받은 작업 문서에서 입력과 작업판의 사본(워크플로 본문 · 입력 칸 정의 · 출력 종류)을 읽는다 (`src/services/jobRun.js`). 워크플로 본문과 입력 칸 정의는 넣을 때 적어 둔 사본으로 실행된다 — 그 사이 작업판을 고쳐도 대기 중인 작업은 바뀌지 않는다. 다만 시작하기 직전에 "작업 주인이 지금 이 작업판과 서버를 쓸 수 있는가"를 지금 문서로 다시 판정하고(`loadWorkboardForOwner`), 서버의 종류 · 주소 · 키는 실행하는 자리에서 서버 문서에서 읽는다.
 
 ### 2.2 워크플로우 데이터 주입
 ```javascript
-const injectInputsIntoWorkflow = (workflowTemplate, inputData, workboard) => {
-  // 핵심 처리 로직
+const injectInputsIntoWorkflow = async (workflowTemplate, inputData, workboard, uploadedImageMap) => {
+  // 핵심 처리 로직 — 첨부는 미리 ComfyUI 에 올린 결과(uploadedImageMap)로 치환한다
 }
 ```
 
@@ -88,56 +92,20 @@ const extractValue = (field) => {
 };
 ```
 
-#### B. Seed 값 처리 로직
-```javascript
-// 사용자 지정 또는 랜덤 생성 (UInt64 범위)
-let seedValue;
-if (inputData.seed !== undefined && inputData.seed !== null && inputData.seed !== '') {
-  const extractedSeed = extractValue(inputData.seed);
-  const parsedSeed = parseInt(extractedSeed);
-  
-  if (!isNaN(parsedSeed)) {
-    // ComfyUI는 음수 seed를 받지 않으므로 절댓값으로 변환
-    if (parsedSeed < 0) {
-      seedValue = Math.abs(parsedSeed);
-      console.log(`🔄 Converted negative seed ${parsedSeed} to positive ${seedValue}`);
-    } else {
-      seedValue = parsedSeed;
-    }
-  } else {
-    seedValue = generateRandomSeed(); // 64비트 부호없는 랜덤 정수
-  }
-} else {
-  seedValue = generateRandomSeed();
-}
-```
+#### B. 내장 값
 
-#### C. 이미지 크기 처리
-```javascript
-const extractedImageSize = extractValue(inputData.imageSize) || '512x512';
-let width = 512, height = 512;
-if (extractedImageSize.includes('x')) {
-  [width, height] = extractedImageSize.split('x').map(s => parseInt(s) || 512);
-}
-```
+| 자리표시자 | 값 |
+|---|---|
+| `{{##prompt##}}` · `{{##negative_prompt##}}` | 프롬프트 · 부정 프롬프트 |
+| `{{##base_model##}}` | 모델 칸의 값 (모델 칸 ↔ `aiModel`) |
+| `{{##width##}}` · `{{##height##}}` | 크기 칸(`image_size` · `imageSize`)의 `"WxH"` 에서 나눈 값. 칸이 없으면 판의 크기 기본값, 그것도 없으면 1024×1024 |
+| `{{##seed##}}` | 시드 — 아래 |
+| `{{##user_id##}}` | 사용자 `_id` 의 SHA-256 앞 8자리 |
 
-#### D. 플레이스홀더 매핑 테이블
-```javascript
-const replacements = {
-  '{{##prompt##}}': { value: inputData.prompt || '', type: 'string' },
-  '{{##negative_prompt##}}': { value: inputData.negativePrompt || '', type: 'string' },
-  '{{##model##}}': { value: extractValue(inputData.aiModel), type: 'string' },
-  '{{##width##}}': { value: width, type: 'number' },
-  '{{##height##}}': { value: height, type: 'number' },
-  '{{##seed##}}': { value: seedValue, type: 'number' },  // 플레이스홀더 방식
-  '{{##steps##}}': { value: parseInt(inputData.additionalParams?.steps) || 20, type: 'number' },
-  '{{##cfg##}}': { value: parseFloat(inputData.additionalParams?.cfg) || 7, type: 'number' },
-  '{{##sampler##}}': { value: inputData.additionalParams?.sampler || 'euler', type: 'string' },
-  '{{##scheduler##}}': { value: inputData.additionalParams?.scheduler || 'normal', type: 'string' },
-  '{{##user_id##}}': { value: hashedUserId, type: 'string' },  // SHA256 해시 앞 8자리
-  // ... 추가 필드들
-};
-```
+`steps` · `cfg` · `sampler` · `scheduler` 같은 값은 내장이 아니다 — 작업판에 그 이름의 입력 칸(과 기본값)을 만들어야 `{{##steps##}}` 처럼 쓸 수 있다. 내장 목록의 정본은 `src/constants/workflowVariables.js` (화면의 자리표시자 안내도 이것을 쓴다).
+
+**시드**: 칸 값 읽기 순서(`jobFieldValues`)로 읽은 `seed` 가 있으면 그 값을 쓴다 (음수는 절댓값). 없거나 숫자가 아니면 `0` 부터 `Number.MAX_SAFE_INTEGER` 사이의 무작위 정수를 만든다. 쓴 시드는 결과물의 `generationParams.seed` 에 남는다.
+
 
 #### D-1. 이미지/비디오 필드 자동 플레이스홀더 (#758)
 
@@ -145,7 +113,7 @@ image / video 타입 커스텀 필드는 파일명 플레이스홀더 외에 **�
 
 | 플레이스홀더 | 값 | 설명 |
 |---|---|---|
-| `{{##필드명##}}` | string | ComfyUI 에 업로드된 파일명. image 필드 미첨부 시 흰 PNG 파일명 (#230, 제출 검증 통과용) |
+| `{{##필드명##}}` | string | ComfyUI 에 업로드된 파일명. image 필드 미첨부 시 흰 PNG 파일명 (#230, 제출 검증 통과용) — 단 `_attached` 조건으로 노드를 빼는 칸은 흰 PNG 를 올리지 않고 빈 문자열이 된다 |
 | `{{##필드명_attached##}}` | number `1`/`0` | 사용자가 **실제로 첨부했는지** — 흰 PNG 주입과 무관 |
 
 `comfyui-nodes/vcc-nodes/` 의 **VCC Optional Image** 노드와 조합하면 미첨부 오류 없이
@@ -174,7 +142,7 @@ ComfyUI 의 optional 입력은 **키를 넣지 않는 것**이 곧 미사용이�
 
 | 항목 | 동작 |
 |---|---|
-| falsy 판정 | `0` `"0"` `""` `false` `null` `"false"` `NaN` |
+| falsy 판정 | `0` `"0"` `""` `false` `null` `undefined` `"false"` `"null"` `"undefined"` `NaN`, 빈 배열. 문자열은 앞뒤 공백을 떼고 소문자로 본다 |
 | 적용 시점 | 플레이스홀더 치환 **직후** (조건식이 값으로 평가된 뒤) |
 | `_vcc` | 조건 유무와 무관하게 **항상 제거** — ComfyUI 로 넘기지 않는다 |
 | 입력 키 | 점이 있어도 (`ref_images.ref_image_1`) **경로가 아닌 리터럴 키** |
@@ -184,8 +152,7 @@ ComfyUI 의 optional 입력은 **키를 넣지 않는 것**이 곧 미사용이�
 미첨부 슬롯에 흰 PNG(#230)를 넣으면 모델이 그걸 참조로 인식하고, 전 슬롯 필수화는 참조
 1장만 필요한 요청에 3장을 강요하게 된다. 키를 빼는 것만이 "그 슬롯은 없다" 를 표현한다.
 
-**노드는 지우지 않아도 된다** — 입력 키가 사라지면 상류 `LoadImage` 는 고아가 되고,
-ComfyUI 는 출력 노드에서 도달 불가능한 노드를 검증도 실행도 하지 않는다 (실측 확인).
+**노드는 직접 지우지 않아도 된다** — 입력 키를 빼면 끊어진 링크의 상류에서 더 이상 참조되지 않는 노드(`LoadImage` 등)를 서버가 거슬러 올라가며 함께 지운다.
 
 **주의** — 필수(required) 입력을 지우면 ComfyUI 제출이 실패한다. optional 입력에만 쓸 것.
 
@@ -203,7 +170,8 @@ const replaceInObject = (obj, replacements, seedValue = null) => {
     let result = obj;
     Object.keys(replacements).forEach(key => {
       if (result.includes(key)) {
-        result = result.replace(new RegExp(key, 'g'), replacements[key].value);
+        // 키는 정규식으로 이스케이프하고, 함수형 치환으로 값의 `$` 패턴을 해석하지 않는다
+        result = result.replace(new RegExp(escapeRegex(key), 'g'), () => String(replacements[key].value));
       }
     });
     return result;
@@ -243,9 +211,9 @@ const replaceInObject = (obj, replacements, seedValue = null) => {
 ```javascript
 const submitWorkflow = async (serverUrl, workflowJson, progressCallback) => {
   // 1. UUID 클라이언트 ID 생성
-  // 2. HTTP POST로 워크플로우 제출
-  // 3. WebSocket 연결로 실시간 상태 모니터링
-  // 4. 완료 시 이미지 다운로드
+  // 2. WebSocket 을 먼저 연결한다 (실행 이벤트를 놓치지 않게)
+  // 3. 연결된 뒤 HTTP POST /prompt 로 워크플로우 제출
+  // 4. 완료 시 결과(이미지 · 영상 · 오디오) 다운로드
 }
 ```
 
@@ -269,8 +237,8 @@ const imageResponse = await axios.get(imageUrl, { responseType: 'arraybuffer' })
 
 ### 4.1 파일 저장
 ```javascript
-const saveGeneratedImages = async (jobId, comfyImages, inputData) => {
-  // 1. 파일명 생성: generated_${timestamp}_${index}.png
+const saveGeneratedMedia = async (jobId, comfyOutputs, inputData) => {   // 이미지 · 영상 · 오디오 공통
+  // 1. 파일명 생성: generated_${timestamp}_${index}_${무작위 8자리 hex}.${결과 형식의 확장자}
   // 2. uploads/generated/ 디렉토리에 저장
   // 3. Sharp로 메타데이터 추출
   // 4. MongoDB에 GeneratedImage 문서 생성
@@ -280,11 +248,11 @@ const saveGeneratedImages = async (jobId, comfyImages, inputData) => {
 ### 4.2 메타데이터 구조
 ```javascript
 {
-  filename: "generated_1234567890_0.png",
-  originalName: "generated_1234567890_0.png",
+  filename: "generated_1234567890_0_7931c1d4.png",
+  originalName: "ComfyUI_00001_.png",   // ComfyUI 가 준 이름 (없으면 저장 이름)
   mimeType: "image/png",
   size: 1234567, // 바이트
-  url: "/uploads/generated/generated_1234567890_0.png",
+  url: "/uploads/generated/generated_1234567890_0_7931c1d4.png",   // 응답에서는 서명된 /api/files/… 주소로 나간다
   metadata: {
     width: 1024,
     height: 1024,
@@ -305,17 +273,17 @@ const saveGeneratedImages = async (jobId, comfyImages, inputData) => {
 
 ### 5.1 Seed 값 처리 시나리오
 
-#### A. 사용자 지정 시드 (UInt64)
+#### A. 사용자 지정 시드
 ```javascript
 // 입력: inputData.seed = 12345
 // 결과: seedValue = 12345
 // 워크플로우: 모든 seed 키가 12345로 치환됨
 ```
 
-#### B. 랜덤 시드 (UInt64)
+#### B. 랜덤 시드
 ```javascript
-// 입력: inputData.seed = undefined 또는 randomSeed = true
-// 결과: seedValue = generateRandomSeed() // 예: 8234567891234567890
+// 입력: seed 를 주지 않음 (randomSeed 는 ComfyUI 실행기가 보지 않는다 — seed 가 있으면 그 값을 쓴다)
+// 결과: seedValue = 0 ~ Number.MAX_SAFE_INTEGER 사이 무작위 정수 // 예: 4823190477261
 // 워크플로우: 모든 seed 키가 랜덤값으로 치환됨
 ```
 
@@ -394,17 +362,13 @@ const saveGeneratedImages = async (jobId, comfyImages, inputData) => {
 {
   removeOnComplete: 50,  // 완료된 작업 50개까지 보관
   removeOnFail: 20,      // 실패한 작업 20개까지 보관
-  attempts: 3,           // 최대 3회 재시도
-  backoff: {
-    type: 'exponential',
-    delay: 2000
-  }
+  attempts: 1,           // 자동 재시도는 없다 — 실패한 작업은 사용자가 '재시도' 로 다시 넣는다
 }
 ```
 
 ### 6.2 환경변수
 - `REDIS_URL`: Redis 연결 URL
-- `COMFY_UI_BASE_URL`: ComfyUI 서버 기본 URL
+- ComfyUI 서버 주소는 환경 변수가 아니라 관리자 화면에서 등록한 서버 문서에서 읽는다 (작업의 실행 명세에 적힌 `serverId`)
 - `UPLOAD_PATH`: 파일 업로드 경로
 
 ## 🔧 7. 확장 가능한 구조
@@ -426,9 +390,11 @@ replacements["{{##customParam##}}"] = { value: 10, type: "number" };
 ```
 
 ### 7.2 새로운 플레이스홀더 추가
-1. `replacements` 객체에 새 항목 추가
-2. `extractValue()` 함수로 값 추출 로직 통일
-3. 타입별 변환 로직 구현
+1. `src/constants/workflowVariables.js` 의 내장 목록에 더한다 (정본 — 화면의 자리표시자 안내가 이것을 읽는다)
+2. `queueService.js` 의 `replacements` 에 값을 더한다 (값은 `jobFieldValues` 로 읽는다)
+3. 타입별 변환이 필요하면 구현하고 테스트를 더한다
+
+대개는 내장을 늘리기보다 작업판에 입력 칸을 만들어 `{{##칸 이름##}}` 으로 쓰는 편이 낫다.
 
 ## 🚨 8. 주의사항 및 제한사항
 
@@ -492,7 +458,7 @@ Windows fatal exception: access violation
 
 **진단 시 유용한 것**
 
-`ImageGenerationJob.resolvedWorkflowData` 에 ComfyUI 로 실제 전송된 워크플로가 그대로 남는다.
+`ImageGenerationJob.resolvedWorkflowData` 에 ComfyUI 로 보내려고 만든 워크플로가 남는다 (제출하기 직전에 저장한다 — 제출이 실패해도 남고, 저장에 실패해도 실행은 계속된다).
 어떤 작업이 어떤 체크포인트를 요청했는지 사후에 정확히 재구성할 수 있다 — #825 조사에서
 "모델을 갈라놨는데도 죽는다" 를 확인한 근거가 이것이었다.
 
