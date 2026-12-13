@@ -107,7 +107,7 @@ docker-compose up --build -d mcp-server
 
 #### 이미지·영상을 받으려면 `VCC_BASE_URL_FOR_MCP` 를 설정한다
 
-MCP 는 도구 결과로 파일을 직접 실어 보낼 길이 없어서, 결과물은 **서명된 링크**로 돌려준다. 그 링크의 앞부분이 `VCC_BASE_URL_FOR_MCP` 다.
+MCP 도구 결과에 큰 파일을 그대로 싣기는 어렵다 (이미지는 base64 로 실을 수 있지만 영상 · 오디오는 크다). 그래서 결과물은 **서명된 링크**로 돌려준다. 그 링크의 앞부분이 `VCC_BASE_URL_FOR_MCP` 다.
 **MCP 클라이언트가 실제로 열 수 있는 VCC 주소**로 `.env` 에 적는다.
 
 ```bash
@@ -200,15 +200,9 @@ claude mcp add --transport http vcc-manager http://your-server:4136/mcp \
 Claude Desktop은 `claude_desktop_config.json`에서 원격 HTTP 서버를 직접 지원하지 않습니다.
 아래 방법 중 하나를 사용하세요:
 
-**방법 1: Connectors UI + HTTPS (권장)**
+> **Connectors UI(Settings → Connectors → Add custom connector)는 쓸 수 없습니다.** 이 서버는 연결할 때부터 `Authorization: Bearer <API 키>` 헤더를 요구하는데, Connectors UI 에는 이 헤더를 넣을 자리가 없습니다. 아래 mcp-remote 브릿지를 씁니다.
 
-Claude Desktop 앱 → **Settings → Connectors → Add custom connector** 에서 URL을 입력합니다.
-
-> **주의**: Connectors UI는 **HTTPS URL만 허용**합니다. 리버스 프록시(nginx, Caddy 등)나 터널(Cloudflare Tunnel, ngrok 등)을 통해 HTTPS를 제공해야 합니다.
-
-- URL: `https://your-server/mcp`
-
-**방법 2: mcp-remote 브릿지 (HTTP 가능)**
+**mcp-remote 브릿지**
 
 `claude_desktop_config.json`에서 `mcp-remote`를 stdio 브릿지로 사용합니다.
 HTTP URL을 사용하려면 `--allow-http` 플래그가 필요합니다.
@@ -223,7 +217,7 @@ HTTP URL을 사용하려면 `--allow-http` 플래그가 필요합니다.
         "mcp-remote", "http://your-server:4136/mcp",
         "--transport", "http-only",
         "--allow-http",
-        "--header", "Authorization: Bearer vcc_xxxxxxxxxxxxxxxx"
+        "--header", "Authorization: Bearer vccm_xxxxxxxxxxxxxxxx"
       ]
     }
   }
@@ -240,7 +234,7 @@ HTTPS URL이라면 `--allow-http` 생략 가능:
       "args": [
         "mcp-remote", "https://your-server/mcp",
         "--transport", "http-only",
-        "--header", "Authorization: Bearer vcc_xxxxxxxxxxxxxxxx"
+        "--header", "Authorization: Bearer vccm_xxxxxxxxxxxxxxxx"
       ]
     }
   }
@@ -256,7 +250,7 @@ HTTPS URL이라면 `--allow-http` 생략 가능:
 | 클라이언트 | HTTP | HTTPS |
 |---|---|---|
 | Claude Code (`.mcp.json`) | O (직접 지원) | O |
-| Claude Desktop Connectors UI | X | O (필수) |
+| Claude Desktop Connectors UI | X (API 키 헤더를 못 넣는다) | X |
 | mcp-remote 브릿지 | `--allow-http` 필요 | O (기본) |
 
 ### 3-5. HTTP 모드에서의 `download_result` 동작
@@ -284,7 +278,7 @@ HTTPS URL이라면 `--allow-http` 생략 가능:
 
 ```bash
 cd mcp-server
-npm install
+pnpm install
 ```
 
 ### 4-2. 클라이언트 설정
@@ -298,8 +292,8 @@ npm install
       "command": "node",
       "args": ["/absolute/path/to/mcp-server/index.js"],
       "env": {
-        "VCC_API_URL": "http://localhost:3000",
-        "VCC_API_KEY": "vcc_xxxxxxxxxxxxxxxx",
+        "VCC_API_URL": "http://localhost:3136",
+        "VCC_API_KEY": "vccm_xxxxxxxxxxxxxxxx",
         "VCC_DOWNLOAD_DIR": "~/Downloads/vcc"
       }
     }
@@ -320,8 +314,8 @@ npm install
       "command": "node",
       "args": ["/absolute/path/to/mcp-server/index.js"],
       "env": {
-        "VCC_API_URL": "http://localhost:3000",
-        "VCC_API_KEY": "vcc_xxxxxxxxxxxxxxxx",
+        "VCC_API_URL": "http://localhost:3136",
+        "VCC_API_KEY": "vccm_xxxxxxxxxxxxxxxx",
         "VCC_DOWNLOAD_DIR": "~/Downloads/vcc"
       }
     }
@@ -356,7 +350,7 @@ claude mcp add --transport http vcc-manager http://your-server:4136/mcp \
 claude mcp add-json vcc-manager '{"type":"http","url":"http://your-server:4136/mcp","headersHelper":"/절대경로/mcp-headers.sh"}'
 
 # stdio 모드 (로컬 실행)
-claude mcp add --transport stdio vcc-manager -- node /absolute/path/to/mcp-server/index.js
+claude mcp add --transport stdio vcc-manager -e VCC_API_KEY=vccm_xxxxxxxxxxxxxxxx -e VCC_API_URL=http://localhost:3136 -- node /absolute/path/to/mcp-server/index.js
 ```
 
 #### 설정 파일 직접 편집
@@ -390,15 +384,15 @@ MCP 서버 등록 시 `--scope` 옵션으로 적용 범위를 지정할 수 있�
 ```bash
 # 이 프로젝트에서만, 나만 사용 (기본값)
 claude mcp add --transport http vcc-manager http://server:4136/mcp \
-  --header "Authorization: Bearer vcc_xxx"
+  --header "Authorization: Bearer vccm_xxx"
 
 # 이 프로젝트의 팀 전원이 사용 (.mcp.json에 저장, Git 커밋 대상)
 claude mcp add --transport http vcc-manager --scope project http://server:4136/mcp \
-  --header "Authorization: Bearer vcc_xxx"
+  --header "Authorization: Bearer vccm_xxx"
 
 # 내 모든 프로젝트에서 전역 사용
 claude mcp add --transport http vcc-manager --scope user http://server:4136/mcp \
-  --header "Authorization: Bearer vcc_xxx"
+  --header "Authorization: Bearer vccm_xxx"
 ```
 
 **우선순위**: 같은 이름의 서버가 여러 스코프에 존재하면 **Local > Project > User** 순으로 적용됩니다.
@@ -420,7 +414,7 @@ Claude Code 대화 중 `/mcp` 입력으로 서버 상태를 확인하거나 인�
 
 #### 키를 교체·폐기했을 때
 
-MCP 서버는 세션을 열 때 받은 키를 그 세션 동안 쓴다. 키가 폐기되면 **다음 요청에서 세션을 닫고 401 을 돌려준다** — 옛 키로 조용히 계속 실패하지 않는다.
+MCP 서버는 세션을 열 때 받은 키를 그 세션 동안 쓴다. 키가 폐기되면, 그 키로 백엔드를 부른 요청이 401 을 받고, **그 뒤의 요청에서 MCP 서버가 세션을 닫고 401 을 돌려준다** — 옛 키로 조용히 계속 실패하지 않는다. 백엔드를 부르지 않는 요청만으로는 폐기를 알아채지 못한다.
 
 1. 새 키를 헬퍼가 읽는 곳에 넣는다 (헤더를 직접 적었다면 설정을 고친다)
 2. `/mcp` 에서 vcc-manager 를 **Reconnect** 한다
@@ -456,7 +450,7 @@ MCP Server는 VCC Manager API Key를 통해 백엔드와 통신합니다.
 |---|---|
 | **보안** | 이메일/비밀번호 대신 키 하나만 환경변수에 저장 |
 | **만료 없음** | JWT와 달리 만료/갱신 로직 불필요 |
-| **즉시 파기** | 웹 UI에서 키를 파기하면 MCP 접근 즉시 차단 |
+| **파기** | 웹 UI에서 키를 파기하면 그 키로 백엔드를 부르는 요청이 바로 거절되고, 세션도 닫힌다 |
 | **사용 추적** | 마지막 사용 시각으로 MCP 활동 확인 가능 |
 | **멀티유저** | HTTP 모드에서 각 사용자가 자신의 키로 독립 인증 |
 
@@ -464,7 +458,7 @@ MCP Server는 VCC Manager API Key를 통해 백엔드와 통신합니다.
 
 - API Key는 생성 시 1회만 표시됩니다. 분실 시 새 키를 발급해야 합니다.
 - 사용자당 최대 10개의 활성 키를 발급할 수 있습니다.
-- 키를 파기하면 해당 키를 사용하는 MCP 세션은 다음 요청에서 401 로 닫힙니다. 새 키로 Reconnect 합니다 ([5-3](#5-3-관리-명령어)).
+- 키를 파기하면 해당 키를 사용하는 MCP 세션은 백엔드를 부르는 요청에서 401 을 받고 닫힙니다. 새 키로 Reconnect 합니다 ([5-3](#5-3-관리-명령어)).
 - **관리자 계정의 범용 키를 MCP 에 쓰지 않는다.** MCP 에는 MCP 키, 데이터까지 나누려면 MCP 전용 계정 ([2장](#키-용도--mcp-에는-mcp-키)).
 
 ---
@@ -483,9 +477,9 @@ MCP Server는 VCC Manager API Key를 통해 백엔드와 통신합니다.
 
 | 변수 | 필수 | 설명 | 기본값 |
 |---|---|---|---|
-| `MCP_TRANSPORT` | No | Transport 모드 (`stdio` / `http`) | `stdio` |
-| `MCP_PORT` | No | HTTP 서버 포트 | `4136` |
-| `VCC_API_URL` | No | VCC Manager API 서버 URL | `http://localhost:3000` |
+| `MCP_TRANSPORT` | No | Transport 모드 (`stdio` / `http`). Compose 는 `http` | `stdio` |
+| `MCP_PORT` | No | HTTP 서버가 듣는 포트. Compose 는 컨테이너 안 `3100` 이고 호스트에는 `4136` 으로 연다 | `3100` |
+| `VCC_API_URL` | No | VCC Manager 백엔드 주소. Compose 는 `http://backend:3000`. 호스트에서 stdio 로 띄워 Docker 의 백엔드에 붙으면 `http://localhost:3136` | `http://localhost:3000` |
 | `VCC_BASE_URL_FOR_MCP` | **미디어 사용 시 사실상 필수** | 결과물 서명 링크의 기준 주소 — MCP 클라이언트가 닿는 VCC 주소. 없으면 영상·오디오는 메타데이터만 ([3-1](#3-1-docker-compose로-실행)) | - |
 
 > **참고**: HTTP 모드에서는 서버 측 API Key 설정이 필요 없습니다. 각 클라이언트가 자신의 VCC API Key를 Bearer 토큰으로 전송하며, MCP 서버는 이를 백엔드로 전달합니다.
@@ -493,7 +487,7 @@ MCP Server는 VCC Manager API Key를 통해 백엔드와 통신합니다.
 ### 인증 동작 방식
 
 **HTTP 모드:**
-1. 클라이언트가 `Authorization: Bearer vcc_xxx...` 헤더로 연결
+1. 클라이언트가 `Authorization: Bearer vccm_xxx...` 헤더로 연결
 2. MCP 서버가 세션 초기화(initialize) 시 토큰을 추출
 3. 해당 세션의 모든 백엔드 요청에 `X-API-Key` 헤더로 전달
 4. 각 세션은 독립된 사용자 컨텍스트를 가짐
@@ -503,7 +497,7 @@ MCP Server는 VCC Manager API Key를 통해 백엔드와 통신합니다.
 2. 모든 백엔드 요청에 `X-API-Key` 헤더로 전달
 
 **공통:**
-- API Key가 파기되거나 계정이 비활성화되면 인증에 실패합니다. HTTP 모드에서는 세션을 열 때 키를 확인하고(거부되면 401), 세션 도중 폐기되면 다음 요청에서 세션을 닫고 401 을 돌려줍니다
+- API Key가 파기되거나 계정이 비활성화되면 인증에 실패합니다. HTTP 모드에서는 세션을 열 때 키를 확인하고(거부되면 401), 세션 도중 폐기되면 그 키로 백엔드를 부르는 요청에서 알아채고 세션을 닫아 401 을 돌려줍니다
 - 별도의 로그인/토큰 갱신 과정이 없어 구성이 간단합니다
 
 ---
@@ -517,8 +511,8 @@ MCP Server는 VCC Manager API Key를 통해 백엔드와 통신합니다.
 | 파라미터 | 타입 | 필수 | 설명 |
 |---|---|---|---|
 | `search` | string | No | 이름/설명 검색 |
-| `serverType` | string | No | `ComfyUI`, `OpenAI`, `OpenAI Compatible`, `Gemini` |
-| `outputFormat` | string | No | `image`, `video`, `text` |
+| `serverType` | string | No | `ComfyUI`, `OpenAI`, `OpenAI Compatible`, `Gemini`, `d-ice-all` |
+| `outputFormat` | string | No | `image`, `video`, `audio`, `text` |
 | `page` | number | No | 페이지 번호 (기본 1) |
 | `limit` | number | No | 페이지당 항목 수 (기본 10, 최대 50) |
 
@@ -538,13 +532,12 @@ MCP Server는 VCC Manager API Key를 통해 백엔드와 통신합니다.
 |---|---|---|---|
 | `workboardId` | string | **Yes** | 작업판 ID |
 | `prompt` | string | **Yes** | 생성 프롬프트 |
-| `aiModel` | string | **Yes** | AI 모델 이름 (`get_workboard` options에서 확인) |
+| `aiModel` | string | No | AI 모델 이름 (`get_workboard` 에서 확인). 생략하면 판의 기본 모델을 채운다 — 기본 모델이 없는 판은 꼭 준다 |
 | `negativePrompt` | string | No | 네거티브 프롬프트 |
 | `imageSize` | string | No | 이미지 크기 이름 |
-| `stylePreset` | string | No | 스타일 프리셋 이름 |
-| `upscaleMethod` | string | No | 업스케일 방법 이름 |
+| `stylePreset` · `upscaleMethod` | string | No | 옛 칸 — 기록에만 남고 생성에는 쓰이지 않는다. 판의 칸은 `additionalParams` 로 준다 |
 | `seed` | number | No | 시드 값 |
-| `randomSeed` | boolean | No | 랜덤 시드 사용 (기본 true) |
+| `randomSeed` | boolean | No | `seed` 를 주지 않았을 때 무작위 시드를 쓴다 (기본 true). `seed` 를 주면 그 값을 쓴다 |
 | `additionalParams` | object | No | 추가 파라미터 (필드명 → 값) |
 
 ### `generate_text` — 텍스트 작업판 실행
@@ -558,7 +551,7 @@ MCP Server는 VCC Manager API Key를 통해 백엔드와 통신합니다.
 | `imageIds` | string[] | No | `upload_image` 결과 imageId — 이미지 칸이 있는 작업판, 이미지 입력(vision) 지원 모델 |
 | `model` | string | No | 작업판 기본 모델 대신 쓸 모델 ID |
 | `conversationId` | string | No | 이전 결과의 대화 ID — 같은 대화로 이어감 |
-| `additionalParams` | object | No | 그 밖의 필드 (예: `system_prompt`, `temperature`) |
+| `additionalParams` | object | No | 그 밖의 입력 칸 (예: `system_prompt`). 온도 같은 모델 옵션은 작업판의 추가 LLM 파라미터가 정한다 — [LLM_EXTRA_PARAMS.md](./LLM_EXTRA_PARAMS.md) |
 
 응답: `result`(텍스트), `conversationId`, `model`, `usage`. 로컬 LLM 은 몇 분 걸릴 수 있으니, 끊기면 MCP 클라이언트의 도구 호출 시간 제한을 확인하세요.
 
@@ -575,11 +568,11 @@ MCP Server는 VCC Manager API Key를 통해 백엔드와 통신합니다.
 | `aiModel` | string | No | AI 모델 override |
 | `imageSize` | string | No | 이미지 크기 override |
 | `seed` | number | No | 시드 값 override |
-| `randomSeed` | boolean | No | 랜덤 시드 사용 (기본 true) |
+| `randomSeed` | boolean | No | `seed` 를 주지 않았을 때 무작위 시드를 쓴다 (기본 true). `seed` 를 주면 그 값을 쓴다 |
 | `additionalParams` | object | No | 추가 파라미터 override (지정한 키만 override, 나머지는 원본에서 매칭) |
 
 **스마트 필드 매칭 동작:**
-- select 필드(aiModel, imageSize 등): 이름(key)으로 먼저 매칭 → 실패 시 내부값(value)으로 매칭 → 실패 시 첫 번째 옵션 fallback
+- select 필드(aiModel, imageSize 등): 이름(key)으로 먼저 매칭 → 실패 시 내부값(value)으로 매칭 → 원본에서 이어받은 값이 대상 판에 없으면 판 기본값, 그것도 없으면 첫 번째 옵션. 직접 준 값이 선택지에 없으면 거절(400)
 - additionalParams: 대상 작업판에 존재하는 필드만 매칭
 - 응답에 매칭 리포트(`matching`) 포함: 소스/타겟 작업판, 매칭된 필드 목록
 
@@ -628,7 +621,7 @@ AI 에이전트에서의 일반적인 사용 흐름입니다:
 2. get_workboard(id)        → 선택한 작업판의 모델, 크기 등 옵션 확인
 3. generate(...)            → 프롬프트와 옵션으로 이미지/비디오 생성 요청
 4. get_job_status(jobId)    → 완료될 때까지 상태 확인 (polling)
-5. download_result(mediaId) → 결과 파일 다운로드 또는 URL 확인
+5. download_result(mediaId, mediaType) → 결과 파일 다운로드 또는 URL 확인
 ```
 
 ### 텍스트 작업판 워크플로우 (이미지 첨부)
@@ -665,14 +658,16 @@ AI 에이전트 동작:
 ### 예시: 다른 작업판으로 이어가기
 
 ```
-사용자: "아까 생성한 이미지를 비디오 작업판에서 다시 만들어줘"
+사용자: "아까 그 그림을 다른 이미지 작업판으로 같은 설정으로 다시 만들어줘"
 
 AI 에이전트 동작:
 1. list_jobs(status="completed") → 최근 완료 작업 확인 (jobId 획득)
-2. list_workboards(outputFormat="video") → 비디오 작업판 목록 확인
-3. continue_job(jobId="...", targetWorkboardId="비디오작업판ID") → 파라미터 자동 매칭
+2. list_workboards(outputFormat="image") → 이미지 작업판 목록 확인
+3. continue_job(jobId="...", targetWorkboardId="다른작업판ID") → 원본의 입력(프롬프트 · 칸 값)을 대상 판의 같은 이름 칸에 맞춰 넣는다
 4. get_job_status("새작업ID") → 완료 확인
 ```
+
+> `continue_job` 은 원본 작업의 **입력**을 옮긴다. 원본의 **결과 이미지**를 영상 작업판의 이미지 입력으로 넘겨 주지는 않는다.
 
 ---
 
@@ -682,7 +677,7 @@ AI 에이전트 동작:
 
 ```bash
 cd mcp-server
-VCC_API_KEY=vcc_xxx npx @modelcontextprotocol/inspector node index.js
+VCC_API_KEY=vccm_xxx npx @modelcontextprotocol/inspector node index.js
 ```
 
 ### HTTP 모드
@@ -693,7 +688,7 @@ docker-compose up -d mcp-server
 
 # Inspector로 연결 (Bearer 토큰 포함)
 npx @modelcontextprotocol/inspector --url http://localhost:4136/mcp \
-  --header "Authorization: Bearer vcc_xxxxxxxxxxxxxxxx"
+  --header "Authorization: Bearer vccm_xxxxxxxxxxxxxxxx"
 ```
 
 Inspector에서 확인할 항목:
@@ -718,7 +713,7 @@ Inspector에서 확인할 항목:
 
 ### "Authorization header with Bearer token (VCC API Key) is required" (401) — HTTP 모드
 
-- 클라이언트 설정에 `Authorization: Bearer vcc_xxx...` 헤더가 포함되어 있는지 확인하세요
+- 클라이언트 설정에 `Authorization: Bearer vccm_xxx...` 헤더가 포함되어 있는지 확인하세요
 - `.mcp.json`의 `headers` 필드 또는 CLI `--header` 옵션을 확인하세요
 
 ### "Invalid or revoked API key" (401) 오류
@@ -769,7 +764,7 @@ Inspector에서 확인할 항목:
 - 설정 파일의 `args` 경로가 **절대 경로**인지 확인하세요
 - Claude Desktop의 경우 앱을 **완전히 재시작**해야 합니다
 - `node --version`으로 Node.js 18 이상인지 확인하세요
-- `cd mcp-server && npm install`로 의존성이 설치되어 있는지 확인하세요
+- `cd mcp-server && pnpm install`로 의존성이 설치되어 있는지 확인하세요
 
 ### MCP 서버 연결 불가 (HTTP 모드)
 

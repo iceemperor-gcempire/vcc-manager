@@ -13,8 +13,8 @@ VCC Manager MCP 서버가 제공하는 도구(Tool) 목록과 파라미터 명�
 | 파라미터 | 타입 | 필수 | 설명 |
 |---------|------|------|------|
 | `search` | string | - | 이름/설명 검색 |
-| `serverType` | `"ComfyUI"` \| `"OpenAI"` \| `"OpenAI Compatible"` \| `"Gemini"` | - | 서버 타입 필터 |
-| `outputFormat` | `"image"` \| `"video"` \| `"text"` | - | 출력 포맷 필터 |
+| `serverType` | `"ComfyUI"` \| `"OpenAI"` \| `"OpenAI Compatible"` \| `"Gemini"` \| `"d-ice-all"` | - | 서버 타입 필터 |
+| `outputFormat` | `"image"` \| `"video"` \| `"audio"` \| `"text"` | - | 출력 포맷 필터 |
 | `page` | number | - | 페이지 번호 (기본 1) |
 | `limit` | number (max 50) | - | 페이지당 항목 수 (기본 10) |
 
@@ -25,8 +25,8 @@ VCC Manager MCP 서버가 제공하는 도구(Tool) 목록과 파라미터 명�
 | `workboards[].id` | 작업판 ID |
 | `workboards[].name` | 작업판 이름 |
 | `workboards[].description` | 설명 |
-| `workboards[].serverType` | 서버 타입 (ComfyUI / OpenAI / OpenAI Compatible / Gemini) |
-| `workboards[].outputFormat` | 출력 포맷 (image / video / text) |
+| `workboards[].serverType` | 서버 타입 (ComfyUI / OpenAI / OpenAI Compatible / Gemini / d-ice-all) |
+| `workboards[].outputFormat` | 출력 포맷 (image / video / audio / text) |
 | `workboards[].server` | 연결된 서버 이름 |
 | `workboards[].defaultModel` | 베이스 모델 칸의 기본값 (칸이 없는 판은 `null`). 고를 수 있는 범위는 `get_workboard` 의 `baseModel` |
 | `workboards[].usageCount` | 사용 횟수 |
@@ -66,7 +66,7 @@ VCC Manager MCP 서버가 제공하는 도구(Tool) 목록과 파라미터 명�
 | `required` | 필수 여부 |
 | `default` | 기본 모델 — 서버가 보여 주는 파일 경로 그대로 (예: `minimax\…safetensors`). `aiModel` 을 생략하면 이 값 |
 | `options` | 고를 수 있는 값이 정해진 판만 — 모델 노출 정책이 화이트리스트인 판은 그 목록, 모델 칸이 select 인 판은 그 선택지 값 |
-| `allowedFolders` | 모델 폴더 제한 (#1086). 비어 있지 않으면 이 폴더(하위 포함) 밖의 모델은 서버가 400 으로 거절한다 |
+| `allowedFolders` | 모델 폴더 제한 (#1086). 비어 있지 않으면 이 폴더(하위 포함) 밖의 모델은 서버가 400 으로 거절한다 (이미지 · 영상 · 오디오 생성의 모델 칸 기준 — 텍스트 생성에는 이 검사가 없다) |
 | `allowedModelTypes` | 모델 종류 제한 (Civitai 기준 이름). 안내용 — 실행할 때 검사하지는 않는다 |
 
 폴더 안의 전체 모델 목록은 MCP 로 조회할 수 없다 (서버 모델 목록 API 는 MCP 키 허용 범위 밖). 모르면 `aiModel` 을 생략해 기본 모델을 쓴다.
@@ -88,11 +88,10 @@ VCC Manager MCP 서버가 제공하는 도구(Tool) 목록과 파라미터 명�
 | `aiModel` | string | - | 베이스 모델 파일 경로 — `get_workboard` 의 `baseModel.default`·`options` 와 같은 형식. 생략하면 판의 기본 모델. 판의 모델 칸(`baseModel.field`)에 들어간다. `additionalParams` 로 그 칸을 직접 넣었으면 그 값이 우선하고 응답 `warnings` 에 알린다 |
 | `negativePrompt` | string | - | 네거티브 프롬프트 |
 | `imageSize` | string | - | (옛 형식) 이미지 크기. 크기 칸(`image_size`)이 있는 판은 `additionalParams` 에 그 칸 이름으로 넣는 것이 기본이다. 여기로 주면 그 칸에 넣어 보낸다 — 선택지의 값이나 표시 이름. `additionalParams` 로 그 칸을 직접 넣었으면 그 값이 우선하고 응답 `warnings` 에 알린다 |
-| `stylePreset` | string | - | 스타일 프리셋 값 |
-| `upscaleMethod` | string | - | 업스케일 방식 값 |
+| `stylePreset` · `upscaleMethod` | string | - | 옛 칸 — 기록에만 남고 생성에는 쓰이지 않는다. 판의 칸은 `additionalParams` 로 준다 |
 | `seed` | number | - | 특정 시드 번호 |
-| `randomSeed` | boolean | - | 랜덤 시드 사용 (기본 true) |
-| `additionalParams` | Record<string, string\|number\|boolean> | - | 추가 파라미터 (필드명 → 값). 이름은 그 판의 칸 이름이다 — 판에 없는 이름으로 준 값은 서버가 읽지 않는다 (#1435). 안 준 칸은 판의 기본값으로 채운다 — 웹 생성 화면이 미리 채우는 것과 같다 (select 는 기본값, 없으면 첫 선택지). 이미지 타입 필드는 `upload_image`로 획득한 imageId 문자열을 전달하면 자동으로 `{ imageId }` 형식으로 변환됨 |
+| `randomSeed` | boolean | - | `seed` 를 주지 않았을 때 무작위 시드를 쓴다 (기본 true). `seed` 를 주면 그 값을 쓴다 |
+| `additionalParams` | Record<string, string\|number\|boolean> | - | 추가 파라미터 (필드명 → 값). 이름은 그 판의 칸 이름이다 — 판에 없는 이름으로 준 값은 서버가 읽지 않는다 (#1435 — 출력 형식 칸 `output_format` 의 옛 이름 `outputFormat` 만 예외로 읽는다). 안 준 칸은 판의 기본값으로 채운다 — 웹 생성 화면이 미리 채우는 것과 같다 (select 는 기본값, 없으면 첫 선택지). 이미지 타입 필드는 `upload_image`로 획득한 imageId 문자열을 전달하면 자동으로 `{ imageId }` 형식으로 변환됨 |
 
 **응답 필드:**
 
@@ -102,7 +101,9 @@ VCC Manager MCP 서버가 제공하는 도구(Tool) 목록과 파라미터 명�
 | `status` | 작업 상태 |
 | `message` | 결과 메시지 |
 | `defaultsUsed` | 호출자가 안 줘서 판 기본값으로 채운 칸 이름들 (있을 때만) |
-| `warnings` | 알릴 것이 있을 때만 — 무시된 입력(`aiModel`·`imageSize` 와 **다른** 값을 그 칸에 함께 보냄. 같은 값이면 알리지 않는다), 크기 칸 선택지에 없는 `imageSize` 를 받은 그대로 보냄 |
+| `warnings` | 알릴 것이 있을 때만 — 무시된 입력(`aiModel`·`imageSize` 와 **다른** 값을 그 칸에 함께 보냄. 같은 값이면 알리지 않는다) |
+
+> 크기 칸에 선택지가 있는 판에 선택지 밖의 `imageSize` 를 보내면 서버가 `400` 으로 거절한다 (경고로 끝나지 않는다).
 
 ---
 
@@ -118,7 +119,7 @@ VCC Manager MCP 서버가 제공하는 도구(Tool) 목록과 파라미터 명�
 | `model` | string | - | 작업판 기본 모델 대신 쓸 모델 ID |
 | `conversationId` | string | - | 이전 결과의 `conversationId` — 같은 대화로 이어간다 (모델은 대화를 시작한 모델 유지) |
 | `targetWorkboardId` | string | - | 결과를 프롬프트로 쓸 이미지·영상 작업판 ID. 그 판의 AI 프롬프트 생성 지침이 시스템 프롬프트에 함께 들어간다 — 웹의 "AI 프롬프트 생성" 과 같다. 그 판의 형식(예: H3 의 세 필드 구조)으로 프롬프트를 쓰게 할 때. 이어가기(`conversationId`)에는 쓰이지 않는다 |
-| `additionalParams` | Record<string, string\|number\|boolean> | - | 그 밖의 작업판 필드 (예: `system_prompt`, `temperature`) |
+| `additionalParams` | Record<string, string\|number\|boolean> | - | 그 밖의 작업판 입력 칸 (예: `system_prompt`). 온도 같은 모델 옵션은 작업판의 추가 LLM 파라미터(`llmExtraParams`)가 정한다 |
 
 작업판 필드의 기본값(모델 등)은 자동으로 채워진다 — 기본값이 있는 칸은 다시 적지 않아도 된다.
 
@@ -131,7 +132,7 @@ VCC Manager MCP 서버가 제공하는 도구(Tool) 목록과 파라미터 명�
 | `model` | 실제로 쓴 모델 |
 | `usage` | 토큰 사용량 |
 
-로컬 LLM 은 몇 분씩 걸릴 수 있다. 서버는 끝날 때까지 연결을 유지하지만, **MCP 클라이언트의 도구 호출 시간 제한**이 더 짧으면 클라이언트 쪽에서 끊길 수 있다.
+로컬 LLM 은 몇 분씩 걸릴 수 있다. 서버는 응답을 기다리는 동안 연결을 유지하지만 (서버마다 정한 요청 시간 제한까지), **MCP 클라이언트의 도구 호출 시간 제한**이 더 짧으면 클라이언트 쪽에서 끊길 수 있다.
 
 ---
 
@@ -145,11 +146,11 @@ VCC Manager MCP 서버가 제공하는 도구(Tool) 목록과 파라미터 명�
 | `targetWorkboardId` | string | - | 대상 작업판 ID (생략 시 원본과 동일) |
 | `prompt` | string | - | 프롬프트 오버라이드 (생략 시 원본 사용) |
 | `negativePrompt` | string | - | 네거티브 프롬프트 오버라이드 |
-| `aiModel` | string | - | 베이스 모델 오버라이드 — 대상 판의 `get_workboard` `baseModel` 기준. 생략하면 원본 작업의 모델 칸 값을 그대로 쓴다 (다른 판으로 이어 갈 때 대상 판의 폴더 제한 밖이면 서버가 거절) |
+| `aiModel` | string | - | 베이스 모델 오버라이드 — 대상 판의 `get_workboard` `baseModel` 기준. 생략하면 대상 판의 같은 이름 모델 칸에 원본 값을 물려준다 — 모델 칸 이름이 다른 판으로 이어 가면 원본 모델이 넘어가지 않을 수 있다 (대상 판의 폴더 제한 밖이면 서버가 거절) |
 | `imageSize` | string | - | 이미지 크기 오버라이드 — 대상 판의 크기 칸에 들어간다. `additionalParams` 로 크기 칸을 직접 넣었으면 그 값이 먼저다. 생략하면 원본 작업의 크기를 그대로 쓴다 (대상 판의 선택지에 없는 크기면 그 판의 기본값) |
 | `seed` | number | - | 시드 오버라이드 |
-| `randomSeed` | boolean | - | 랜덤 시드 (기본 true) |
-| `additionalParams` | Record<string, string\|number\|boolean> | - | 추가 파라미터 오버라이드 (지정한 키만 오버라이드). 이미지 타입 필드는 imageId 문자열 전달. 직접 준 선택 칸 값이 대상 판의 선택지에 없으면 서버가 거절한다. 원본 작업에서 물려받은 값은 대상 판의 선택지에 표시 이름이나 값으로 맞춰 보고, 맞는 것이 없으면 그 판의 기본값으로 돈다. 빈 값을 주면 판 기본값으로 채운다 |
+| `randomSeed` | boolean | - | `seed` 를 주지 않았을 때 무작위 시드 (기본 true) |
+| `additionalParams` | Record<string, string\|number\|boolean> | - | 추가 파라미터 오버라이드 (지정한 키만 오버라이드). 이미지 타입 필드는 imageId 문자열 전달. 직접 준 선택 칸 값이 대상 판의 선택지에 없으면 서버가 거절한다. 원본 작업에서 물려받은 값은 대상 판의 선택지에 표시 이름이나 값으로 맞춰 보고, 맞는 것이 없으면 그 판의 기본값으로 돈다. 빈 값을 주면 대개 판 기본값으로 채운다 (크기 칸은 원본 크기를 다시 쓸 수 있다) |
 
 **응답 필드:**
 
@@ -199,7 +200,7 @@ VCC Manager MCP 서버가 제공하는 도구(Tool) 목록과 파라미터 명�
 | 파라미터 | 타입 | 필수 | 설명 |
 |---------|------|------|------|
 | `status` | `"pending"` \| `"processing"` \| `"completed"` \| `"failed"` \| `"cancelled"` | - | 상태 필터 |
-| `search` | string | - | 프롬프트 검색 |
+| `search` | string | - | 프롬프트 · 메모 검색 |
 | `page` | number | - | 페이지 번호 (기본 1) |
 | `limit` | number (max 50) | - | 페이지당 항목 수 (기본 10) |
 
@@ -225,7 +226,7 @@ VCC Manager MCP 서버가 제공하는 도구(Tool) 목록과 파라미터 명�
 생성된 이미지/비디오 다운로드. 모든 응답에 `responseType` 필드가 포함되어 클라이언트가 응답 형식을 판별할 수 있습니다.
 
 - **stdio 모드**: 로컬 디스크에 파일 저장 (`responseType: "file"`)
-- **HTTP 모드 (`VCC_BASE_URL_FOR_MCP` 설정 시)**: signed URL 반환 (`responseType: "signedUrl"`)
+- **HTTP 모드 (`VCC_BASE_URL_FOR_MCP` 설정 시)**: 미디어에 저장 주소가 있으면 signed URL 반환 (`responseType: "signedUrl"`). 없으면 아래 경로로 내려간다
 - **HTTP 모드 (`VCC_BASE_URL_FOR_MCP` 미설정 시)**: 이미지는 base64 인라인 (`responseType: "base64"`), 비디오·오디오는 메타데이터만 반환 (`responseType: "metadata"`)
 
 | 파라미터 | 타입 | 필수 | 설명 |
@@ -255,7 +256,7 @@ VCC Manager MCP 서버가 제공하는 도구(Tool) 목록과 파라미터 명�
 
 **응답 (HTTP 모드 — `responseType: "signedUrl"`):**
 
-`VCC_BASE_URL_FOR_MCP` 설정 시 이미지·비디오·오디오 모두 동일한 형식으로 signed URL을 반환합니다.
+`VCC_BASE_URL_FOR_MCP` 설정 시 이미지·비디오·오디오 모두 동일한 형식으로 signed URL을 반환합니다 (미디어에 저장 주소가 있을 때).
 
 | 필드 | 설명 |
 |------|------|
@@ -297,7 +298,7 @@ base64 인코딩된 이미지를 VCC 서버에 업로드. 반환된 `imageId`를
 | 파라미터 | 타입 | 필수 | 설명 |
 |---------|------|------|------|
 | `data` | string | **필수** | base64 인코딩된 이미지 데이터 (data URI prefix 제외). 내용은 PNG · JPEG · WebP 여야 한다 — 다른 형식의 내용은 서버가 거절한다. 원본 크기는 서버의 업로드 상한(기본 30MB)까지다 (HTTP 모드의 요청 본문 상한은 45MB) |
-| `filename` | string | - | 파일명 (기본: upload.png) |
+| `filename` | string | - | 파일명 (기본: 형식에 따라 `upload.png` · `upload.jpg` · `upload.webp`) |
 | `mimeType` | `"image/png"` \| `"image/jpeg"` \| `"image/webp"` | - | MIME 타입 (기본: image/png) |
 
 **응답 필드:**
@@ -338,7 +339,7 @@ base64 인코딩된 이미지를 VCC 서버에 업로드. 반환된 `imageId`를
 | `projects[].id` | 프로젝트 ID |
 | `projects[].name` | 프로젝트 이름 |
 | `projects[].description` | 설명 |
-| `projects[].isFavorite` | 즐겨찾기 여부 |
+| `projects[].isFavorite` | 즐겨찾기 여부 — 지금은 늘 `false` 로 온다 (알려진 문제, #1508) |
 | `projects[].createdAt` | 생성 시각 |
 | `projects[].counts` | (있을 때만) 콘텐츠 카운트 |
 
@@ -407,7 +408,7 @@ base64 인코딩된 이미지를 VCC 서버에 업로드. 반환된 `imageId`를
 |------|------|
 | `runId` | 실행 ID (이후 `get_pipeline_run` 인자) |
 | `status` | 초기 상태 (`pending`) |
-| `startedAt` | 시작 시각 |
+| `startedAt` | 시작 시각 (아직 시작하지 않았으면 만든 시각) |
 | `stepCount` | 단계 수 |
 
 ---
@@ -426,14 +427,15 @@ base64 인코딩된 이미지를 VCC 서버에 업로드. 반환된 `imageId`를
 | 필드 | 설명 |
 |------|------|
 | `runId`, `pipelineName` | 실행 메타 |
-| `status` | `pending` / `running` / `completed` / `failed` |
+| `status` | `pending` / `running` / `completed` / `failed` / `cancelled` |
 | `startedAt` / `completedAt` / `errorMessage` | 시각 / 오류 |
 | `initialPrompt` | 시작 prompt |
 | `steps[].index` | 단계 순서 |
 | `steps[].workboardName` / `outputFormat` | 단계의 작업판. 지금 접근할 수 없는 판 · 지워진 판은 둘 다 없다 |
 | `steps[].status` | 단계 상태 |
 | `steps[].errorMessage` | 실패한 단계의 사유 |
-| `steps[].imageGenerationJobId` | 이미지 step 의 job ID (`download_result` 인자) |
+| `steps[].imageGenerationJobId` | 이미지 step 의 작업 ID (`get_job_status` 인자). 결과 파일은 `steps[].imageIds` 로 받는다 |
+| `steps[].startedAt` / `completedAt` | 단계 시각 |
 | `steps[].conversationJobId` | 텍스트 step 의 conversation ID. AI 프롬프트로 늘려 쓴 이미지·영상 step 이면 늘려 쓴 대화 |
 | `steps[].textOutput` | 텍스트 step 의 직접 출력 |
 | `steps[].imageIds` | 이미지 step 의 결과 image ID 들 |
@@ -445,8 +447,8 @@ base64 인코딩된 이미지를 VCC 서버에 업로드. 반환된 `imageId`를
 1. list_projects → projectId
 2. list_pipelines(projectId) → pipelineId
 3. run_pipeline(projectId, pipelineId, initialPrompt) → runId
-4. get_pipeline_run(projectId, runId) — status 가 completed 될 때까지 폴링
-5. download_result(imageGenerationJobId) — 이미지 step 결과 회수
+4. get_pipeline_run(projectId, runId) — status 가 completed · failed 가 될 때까지 폴링
+5. download_result(mediaId=steps[].imageIds[0], mediaType="image") — 이미지 step 결과 회수
 ```
 
 ---
@@ -468,6 +470,6 @@ base64 인코딩된 이미지를 VCC 서버에 업로드. 반환된 `imageId`를
 |------|------|
 | `runs[].runId` / `pipelineId` / `pipelineName` | 실행 / 파이프라인 메타 |
 | `runs[].status` | 실행 상태 |
-| `runs[].startedAt` / `completedAt` | 시각 |
+| `runs[].startedAt` / `completedAt` | 시각 (시작 전이면 `startedAt` 은 만든 시각) |
 | `runs[].stepCount` | 단계 수 |
 | `pagination` | 페이지네이션 |
