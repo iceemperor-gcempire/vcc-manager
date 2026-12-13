@@ -104,7 +104,7 @@ const extractValue = (field) => {
 
 `steps` · `cfg` · `sampler` · `scheduler` 같은 값은 내장이 아니다 — 작업판에 그 이름의 입력 칸(과 기본값)을 만들어야 `{{##steps##}}` 처럼 쓸 수 있다. 내장 목록의 정본은 `src/constants/workflowVariables.js` (화면의 자리표시자 안내도 이것을 쓴다).
 
-**시드**: 칸 값 읽기 순서(`jobFieldValues`)로 읽은 `seed` 가 있으면 그 값을 쓴다 (음수는 절댓값). 없거나 숫자가 아니면 `0` 부터 `Number.MAX_SAFE_INTEGER` 사이의 무작위 정수를 만든다. 쓴 시드는 결과물의 `generationParams.seed` 에 남는다.
+**시드**: 칸 값 읽기 순서(`jobFieldValues`)로 읽은 `seed` 가 있으면 그 값을 쓴다 (음수는 절댓값. `0` 은 지금 빈 값으로 읽혀 무작위가 된다 — #1508). 없거나 숫자가 아니면 `0` 부터 `Number.MAX_SAFE_INTEGER` 사이의 무작위 정수를 만든다. 쓴 시드는 결과물의 `generationParams.seed` 에 남는다.
 
 
 #### D-1. 이미지/비디오 필드 자동 플레이스홀더 (#758)
@@ -113,7 +113,7 @@ image / video 타입 커스텀 필드는 파일명 플레이스홀더 외에 **�
 
 | 플레이스홀더 | 값 | 설명 |
 |---|---|---|
-| `{{##필드명##}}` | string | ComfyUI 에 업로드된 파일명. image 필드 미첨부 시 흰 PNG 파일명 (#230, 제출 검증 통과용) — 단 `_attached` 조건으로 노드를 빼는 칸은 흰 PNG 를 올리지 않고 빈 문자열이 된다 |
+| `{{##필드명##}}` | string | ComfyUI 에 업로드된 파일명. image 필드 미첨부 시 흰 PNG 파일명 (#230, 제출 검증 통과용) — 단 `omitInputsUnless` 에 그 칸의 `_attached` 조건이 걸린 칸은 흰 PNG 를 올리지 않고 빈 문자열이 된다 (`bypassUnless` 만 쓴 칸은 흰 PNG 가 올라간다) |
 | `{{##필드명_attached##}}` | number `1`/`0` | 사용자가 **실제로 첨부했는지** — 흰 PNG 주입과 무관 |
 
 `comfyui-nodes/vcc-nodes/` 의 **VCC Optional Image** 노드와 조합하면 미첨부 오류 없이
@@ -237,7 +237,7 @@ const imageResponse = await axios.get(imageUrl, { responseType: 'arraybuffer' })
 
 ### 4.1 파일 저장
 ```javascript
-const saveGeneratedMedia = async (jobId, comfyOutputs, inputData) => {   // 이미지 · 영상 · 오디오 공통
+const saveGeneratedMedia = async (jobId, mediaItems, inputData, mediaType, workboard = null) => {   // 이미지 · 영상 · 오디오 공통
   // 1. 파일명 생성: generated_${timestamp}_${index}_${무작위 8자리 hex}.${결과 형식의 확장자}
   // 2. uploads/generated/ 디렉토리에 저장
   // 3. Sharp로 메타데이터 추출

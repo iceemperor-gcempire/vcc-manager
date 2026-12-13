@@ -166,7 +166,7 @@ jq --arg sid "<새 serverId>" --arg model "<새 모델 ID>" '.workboard | {
 | 이미지·영상·오디오 | MCP `generate` → `get_job_status` → `download_result` |
 
 MCP 없이 REST 로 볼 때 텍스트 판은 `POST /api/jobs/generate-prompt` (응답이 SSE 스트림), 나머지는 `POST /api/jobs/generate`.
-**REST 의 텍스트 생성은 모델을 채워 주지 않는다** (웹 화면과 MCP `generate_text` 는 채운다). 이미지 · 영상 · 오디오의 `POST /api/jobs/generate` 도 모델 칸은 직접 넣어야 하고(없으면 400), 크기 · 부정 프롬프트 같은 다른 칸은 판 기본값을 쓴다. 모델 같은 칸을 직접 넣는다:
+**REST 의 텍스트 생성은 모델을 채워 주지 않는다** (웹 화면과 MCP `generate_text` 는 채운다). 이미지 · 영상 · 오디오의 `POST /api/jobs/generate` 도 판에 모델 칸(`baseModel`)이 있으면 직접 넣어야 하고(없으면 400), 크기 · 부정 프롬프트 같은 다른 칸은 판 기본값을 쓴다. 모델 같은 칸을 직접 넣는다:
 
 ```bash
 IMG=$(curl -sS -H "X-API-Key: $VCC_API_KEY" -F "image=@check.png" "$VCC_BASE_URL/api/images/upload" | jq -r .image._id)

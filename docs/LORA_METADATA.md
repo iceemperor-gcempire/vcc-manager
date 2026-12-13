@@ -27,7 +27,7 @@ VCC Manager 는 ComfyUI 서버의 LoRA 목록을 읽고, 파일의 SHA256 해시
          └────────────────────────────────────────────────────────┘
 ```
 
-- **VCC File Hash 노드**: 파일의 SHA256 해시 계산만 한다
+- **VCC File Hash 노드**: 파일의 SHA256 해시를 계산하고, ComfyUI 의 파일 목록 캐시를 새로 읽게 한다
 - **VCC Manager**: LoRA 목록 읽기, Civitai 조회, 메타데이터 캐시
 - 이미 해시 · 메타데이터를 받아 둔 파일은 캐시를 다시 쓴다 (다시 동기화가 빠르다)
 
@@ -57,7 +57,7 @@ ComfyUI 를 다시 시작하면 로그에 이렇게 나옵니다.
 ### 설치 확인
 
 ```bash
-curl http://<ComfyUI 주소>:8188/api/vcc/file-hash/ping
+curl http://comfyui.example.com:8188/api/vcc/file-hash/ping   # ComfyUI 주소로 바꾼다
 # 응답에 "version": "3.1" 이 보이면 정상
 ```
 
@@ -96,7 +96,7 @@ curl http://<ComfyUI 주소>:8188/api/vcc/file-hash/ping
 3. 파일마다 SHA256 해시를 받고, Civitai 에서 메타데이터를 찾음 (캐시에 있으면 건너뜀)
 4. 결과를 서버 단위 캐시에 저장
 
-진행 단계: `checking_node`(노드 확인) → `fetching_list`(목록 읽기) → `fetching_metadata`(해시 · Civitai 조회) → `completed` 또는 `failed`.
+진행 단계: `checking_node`(노드 확인) · `fetching_list`(목록 읽기) → `fetching_metadata`(해시 · Civitai 조회) → `completed` 또는 `failed`. 파일이 없으면 `fetching_metadata` 없이 끝난다.
 
 ### 2. LoRA 고르기 (사용자)
 
@@ -165,7 +165,7 @@ comfyui-vcc-file-hash/
 └── README.md       # 설치 가이드
 ```
 
-노드는 확장자로 거르지 않습니다. ComfyUI 가 그 모델 폴더에서 찾는 파일이면 해시를 계산합니다.
+노드는 확장자로 거르지 않습니다. 노드가 받는 모델 폴더 종류(`loras` · `checkpoints` · `diffusion_models` · `vae` · `upscale_models` 등, `ping` 응답의 `supported_folder_types`)에서 ComfyUI 가 찾는 파일이면 해시를 계산합니다.
 
 ---
 

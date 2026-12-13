@@ -66,7 +66,7 @@ VCC Manager MCP 서버가 제공하는 도구(Tool) 목록과 파라미터 명�
 | `required` | 필수 여부 |
 | `default` | 기본 모델 — 서버가 보여 주는 파일 경로 그대로 (예: `minimax\…safetensors`). `aiModel` 을 생략하면 이 값 |
 | `options` | 고를 수 있는 값이 정해진 판만 — 모델 노출 정책이 화이트리스트인 판은 그 목록, 모델 칸이 select 인 판은 그 선택지 값 |
-| `allowedFolders` | 모델 폴더 제한 (#1086). 비어 있지 않으면 이 폴더(하위 포함) 밖의 모델은 서버가 400 으로 거절한다 (이미지 · 영상 · 오디오 생성의 모델 칸 기준 — 텍스트 생성에는 이 검사가 없다) |
+| `allowedFolders` | 모델 폴더 제한 (#1086). 비어 있지 않으면 이 폴더(하위 포함) 밖의 모델은 서버가 400 으로 거절한다 (이미지 · 영상 · 오디오 판의 `baseModel` 타입 모델 칸 기준 — 선택형(select) 모델 칸이나 텍스트 생성에는 이 검사가 없다) |
 | `allowedModelTypes` | 모델 종류 제한 (Civitai 기준 이름). 안내용 — 실행할 때 검사하지는 않는다 |
 
 폴더 안의 전체 모델 목록은 MCP 로 조회할 수 없다 (서버 모델 목록 API 는 MCP 키 허용 범위 밖). 모르면 `aiModel` 을 생략해 기본 모델을 쓴다.
@@ -90,7 +90,7 @@ VCC Manager MCP 서버가 제공하는 도구(Tool) 목록과 파라미터 명�
 | `imageSize` | string | - | (옛 형식) 이미지 크기. 크기 칸(`image_size`)이 있는 판은 `additionalParams` 에 그 칸 이름으로 넣는 것이 기본이다. 여기로 주면 그 칸에 넣어 보낸다 — 선택지의 값이나 표시 이름. `additionalParams` 로 그 칸을 직접 넣었으면 그 값이 우선하고 응답 `warnings` 에 알린다 |
 | `stylePreset` · `upscaleMethod` | string | - | 옛 칸 — 기록에만 남고 생성에는 쓰이지 않는다. 판의 칸은 `additionalParams` 로 준다 |
 | `seed` | number | - | 특정 시드 번호 |
-| `randomSeed` | boolean | - | `seed` 를 주지 않았을 때 무작위 시드를 쓴다 (기본 true). `seed` 를 주면 그 값을 쓴다 |
+| `randomSeed` | boolean | - | `seed` 를 주지 않았을 때 무작위 시드를 쓴다 (기본 true). `seed` 를 주면 그 값을 쓴다 — 단 `0` 은 지금 무작위로 바뀐다 (#1508) |
 | `additionalParams` | Record<string, string\|number\|boolean> | - | 추가 파라미터 (필드명 → 값). 이름은 그 판의 칸 이름이다 — 판에 없는 이름으로 준 값은 서버가 읽지 않는다 (#1435 — 출력 형식 칸 `output_format` 의 옛 이름 `outputFormat` 만 예외로 읽는다). 안 준 칸은 판의 기본값으로 채운다 — 웹 생성 화면이 미리 채우는 것과 같다 (select 는 기본값, 없으면 첫 선택지). 이미지 타입 필드는 `upload_image`로 획득한 imageId 문자열을 전달하면 자동으로 `{ imageId }` 형식으로 변환됨 |
 
 **응답 필드:**
@@ -103,7 +103,7 @@ VCC Manager MCP 서버가 제공하는 도구(Tool) 목록과 파라미터 명�
 | `defaultsUsed` | 호출자가 안 줘서 판 기본값으로 채운 칸 이름들 (있을 때만) |
 | `warnings` | 알릴 것이 있을 때만 — 무시된 입력(`aiModel`·`imageSize` 와 **다른** 값을 그 칸에 함께 보냄. 같은 값이면 알리지 않는다) |
 
-> 크기 칸에 선택지가 있는 판에 선택지 밖의 `imageSize` 를 보내면 서버가 `400` 으로 거절한다 (경고로 끝나지 않는다).
+> 크기 칸에 선택지가 있는 판에 선택지 밖의 `imageSize` 만 보내면 서버가 `400` 으로 거절한다. `additionalParams` 에 맞는 크기 칸 값을 함께 보냈다면 그 값을 쓰고 `imageSize` 는 무시하며 `warnings` 로 알린다.
 
 ---
 
@@ -149,7 +149,7 @@ VCC Manager MCP 서버가 제공하는 도구(Tool) 목록과 파라미터 명�
 | `aiModel` | string | - | 베이스 모델 오버라이드 — 대상 판의 `get_workboard` `baseModel` 기준. 생략하면 대상 판의 같은 이름 모델 칸에 원본 값을 물려준다 — 모델 칸 이름이 다른 판으로 이어 가면 원본 모델이 넘어가지 않을 수 있다 (대상 판의 폴더 제한 밖이면 서버가 거절) |
 | `imageSize` | string | - | 이미지 크기 오버라이드 — 대상 판의 크기 칸에 들어간다. `additionalParams` 로 크기 칸을 직접 넣었으면 그 값이 먼저다. 생략하면 원본 작업의 크기를 그대로 쓴다 (대상 판의 선택지에 없는 크기면 그 판의 기본값) |
 | `seed` | number | - | 시드 오버라이드 |
-| `randomSeed` | boolean | - | `seed` 를 주지 않았을 때 무작위 시드 (기본 true) |
+| `randomSeed` | boolean | - | ComfyUI 실행기는 이 값을 보지 않는다. `seed` 를 주지 않으면 원본 작업의 시드를 물려받는다 — 새 시드를 원하면 `seed` 를 직접 준다 |
 | `additionalParams` | Record<string, string\|number\|boolean> | - | 추가 파라미터 오버라이드 (지정한 키만 오버라이드). 이미지 타입 필드는 imageId 문자열 전달. 직접 준 선택 칸 값이 대상 판의 선택지에 없으면 서버가 거절한다. 원본 작업에서 물려받은 값은 대상 판의 선택지에 표시 이름이나 값으로 맞춰 보고, 맞는 것이 없으면 그 판의 기본값으로 돈다. 빈 값을 주면 대개 판 기본값으로 채운다 (크기 칸은 원본 크기를 다시 쓸 수 있다) |
 
 **응답 필드:**
