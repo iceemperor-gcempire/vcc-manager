@@ -7,7 +7,7 @@
   "exportedAt": "2026-11-22T03:00:00.000Z",
   "workboard": {
     "name": "Sketch to Image - Anima",
-    "description": "스케치·러프를 올리면 Anima 가 그 구도를 따라 생성합니다 (ControlNet-LLLite). 사진·채색 그림은 \"Canny 윤곽 추출\"을 켜면 윤곽을 뽑아 그 구도로 그립니다. ⚠️ Comfy-Org/Anima-LLLite 가중치를 ComfyUI models/model_patches/ 에 설치해야 동작합니다. 크기는 스케치 비율 기준으로 자동 계산(생성 크기에서 고름), 결과는 업스케일본으로 저장. 모델 카드가 권하는 품질 태그와 부정 프롬프트가 칸에 미리 채워져 있습니다.",
+    "description": "스케치·러프를 올리면 Anima 가 그 구도를 따라 생성합니다 (ControlNet-LLLite). 사진·채색 그림은 \"Canny 윤곽 추출\"을 켜면 윤곽을 뽑아 그 구도로 그립니다. ⚠️ Comfy-Org/Anima-LLLite 가중치를 ComfyUI models/model_patches/ 에 설치해야 동작합니다. 크기는 스케치 비율 기준으로 자동 계산(생성 크기에서 고름)하고, 결과는 고른 업스케일 모델로 키운 한 장으로 저장합니다(\"없음\"이면 원본). 모델 카드가 권하는 품질 태그와 부정 프롬프트가 칸에 미리 채워져 있습니다.",
     "workboardType": "image",
     "outputFormat": "image",
     "additionalInputFields": [
@@ -140,7 +140,7 @@
         "required": false,
         "options": [],
         "defaultValue": true,
-        "description": "흰 종이에 그린 스케치면 켜두세요. \"Canny 윤곽 추출\"을 켜면 이 설정은 결과에 영향이 없습니다.",
+        "description": "흰 종이에 그린 스케치면 켜두세요. \"Canny 윤곽 추출\"을 켜면 이 설정에 따른 차이는 거의 없습니다.",
         "formatString": "{{##invert_lines##}}"
       },
       {

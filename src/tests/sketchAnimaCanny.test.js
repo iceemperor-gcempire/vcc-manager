@@ -28,7 +28,9 @@ const chainToPatch = (out) => {
   const seen = [];
   let link = out[applyId].inputs.image;
   while (Array.isArray(link)) {
+    if (seen.length > Object.keys(out).length) throw new Error('이미지 경로가 돌고 있다');
     const n = out[link[0]];
+    if (!n) throw new Error(`없는 노드 ${link[0]} 를 가리킨다`);
     seen.push(n.class_type);
     if (n.class_type === 'ImageScale') break;
     link = n.inputs.image;
@@ -60,6 +62,7 @@ describe('Sketch to Image - Anima — Canny 윤곽 추출 (#1518)', () => {
     ['켬 · 선 반전 기본값', { use_canny: true }, ['Canny', 'ImageInvert', 'ImageScale']],
     ['켬 · 선 반전 끔', { use_canny: true, invert_lines: false }, ['Canny', 'ImageScale']],
     ['끔 · 선 반전 끔', { use_canny: false, invert_lines: false }, ['ImageScale']],
+    ['보내지 않음 · 선 반전 끔', { invert_lines: false }, ['ImageScale']],
   ])('나가는 워크플로 — %s', async (_label, params, expected) => {
     const out = await run(params);
     expect(chainToPatch(out)).toEqual(expected);
