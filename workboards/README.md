@@ -102,10 +102,10 @@ LoRA 를 다른 폴더에 두었다면 작업판 편집기의 권한 / 노출에
 | `comfyui/minimax-h3-keyframe-turbo.json` | MiniMax H3 - 키프레임 앵커 (Turbo) | 영상+오디오 · 키 이미지 1~3장을 시간축에 앵커 | FL2V Turbo 와 동일 (H3 int8 + 터보 LoRA) |
 | `comfyui/minimax-h3-r2v-turbo.json` | MiniMax H3 - R2V (Turbo) | 〃 | H3 non-pruned 모델 + Turbo LoRA⁴ + VHS 노드팩 · ffmpeg¹ (+ 업스케일 모델²) |
 | `comfyui/minimax-h3-fl2v-pika-flex.json` | MiniMax H3 - FL2V (Pika Flex) | 영상 + 오디오 · **6스텝** (Pika H3 Flex 공식 어댑터) · 코덱 선택 · 업스케일 옵션⁵ | H3 non-pruned 모델 + Pika Flex LoRA (아래 「Pika H3 Flex」) + VHS 노드팩 · ffmpeg¹ (+ 업스케일 모델²) |
-| `comfyui/minimax-h3-fl2v-pi-h3.json` | MiniMax H3 - FL2V (pi-H3) | 영상 + 오디오 · 첫·끝 프레임 · **2~4스텝** (pi-H3 어댑터, 영상 VAE 디코드 없음) · 코덱 선택 · 업스케일 옵션⁵ | H3 **pruned** fl2va 모델 + `ComfyUI-piFlow` 노드 + pi-H3 DWD 어댑터 (+ Spark-H3 노드, 아래 「pi-H3」) + VHS 노드팩 · ffmpeg¹ (+ 업스케일 모델²) |
+| `comfyui/minimax-h3-fl2v-pi-h3.json` | MiniMax H3 - FL2V (pi-H3) | 영상 + 오디오 · 첫·끝 프레임 · **2~4스텝** (pi-H3 1.5 어댑터, 영상 VAE 디코드 없음) · 코덱 선택 · 업스케일 옵션⁵ | H3 **pruned** fl2va 모델 + `ComfyUI-piFlow` 노드 + pi-H3 DWD 어댑터 (+ Spark-H3 노드, 아래 「pi-H3」) + VHS 노드팩 · ffmpeg¹ (+ 업스케일 모델²) |
 | `comfyui/minimax-h3-fl2v-prism.json` | MiniMax H3 - FL2V (PRISM) | 영상 + 오디오 · 첫·끝 프레임 · 8스텝 가속이 병합된 커뮤니티 모델용, **8스텝 · 시프트 12/3** (가속 LoRA 없음) · 샘플링 선택 (기본 lcm · simple) | 8스텝 가속이 병합된 H3 모델 (직접 준비, 아래 「8스텝 병합 모델용 판」) + H3 TE·VAE + VHS 노드팩 · ffmpeg¹ (+ 업스케일 모델²) |
 | `comfyui/minimax-h3-r2v-pika-flex.json` | MiniMax H3 - R2V (Pika Flex) | 〃 | 〃 (ref2va 용 Pika Flex LoRA) |
-| `comfyui/minimax-h3-r2v-pi-h3.json` | MiniMax H3 - R2V (pi-H3) | 영상+오디오 · 참조 이미지·영상·소리 · **2~4스텝** (pi-H3 어댑터, 영상 VAE 디코드 없음) · **프롬프트에 참조 태그 필요** | H3 **pruned** ref2va 모델 + `ComfyUI-piFlow` 노드 + pi-H3 DWD 어댑터 (+ Spark-H3 노드, 아래 「pi-H3」) + VHS 노드팩 · ffmpeg¹ (+ 업스케일 모델²) |
+| `comfyui/minimax-h3-r2v-pi-h3.json` | MiniMax H3 - R2V (pi-H3) | 영상+오디오 · 참조 이미지·영상·소리 · **2~4스텝** (pi-H3 1.5 어댑터, 영상 VAE 디코드 없음) · **프롬프트에 참조 태그 필요** | H3 **pruned** ref2va 모델 + `ComfyUI-piFlow` 노드 + pi-H3 DWD 어댑터 (+ Spark-H3 노드, 아래 「pi-H3」) + VHS 노드팩 · ffmpeg¹ (+ 업스케일 모델²) |
 | `comfyui/minimax-h3-r2v-fasth3-omni.json` | MiniMax H3 - R2V (FastH3 Omni) | 영상+오디오 · 참조 이미지·영상·소리, 8스텝 (FastVideo 증류) · 5·10·15초 | `minimax/fasth3_omniref_8step_pruned_int8_convrot` ([🤗 FastVideo/FastH3-Omni-Comfy](https://huggingface.co/FastVideo/FastH3-Omni-Comfy), 22.2 GB) + H3 TE·VAE + VHS 노드팩 · ffmpeg¹ (+ 업스케일 모델²). ComfyUI **0.42 이상**. 1344x768 5초 약 68초 (참조 영상을 넣으면 크게 늘어난다) |
 | `comfyui/minimax-h3-r2v-prism.json` | MiniMax H3 - R2V (PRISM) | 영상+오디오 · 참조 이미지·영상·소리 · 8스텝 가속이 병합된 커뮤니티 모델용, 가속 LoRA 없이 8스텝 · 샘플링 선택 (기본 euler · beta57) · **프롬프트에 참조 태그 필요** | 8스텝 가속이 병합된 H3 모델 (직접 준비, 아래 「8스텝 병합 모델용 판」) + H3 TE·VAE + VHS 노드팩 · ffmpeg¹ (+ 업스케일 모델²) |
 | `comfyui/text-to-image-minimax-h3-image.json` | Text to Image - MiniMax-H3-Image | 이미지 ×1 · **MiniMax 공식 이미지 모델** · 4/8/16MP · 비율 8가지 · **AI 프롬프트 생성 권장** (판 안 늘려 쓰기는 기본 끔) | H3-Image 본체·VAE + H3 텍스트 인코더 + Qwen3.5 9B 보강 모델 (아래 「MiniMax-H3-Image」). **H3 영상 판과 같은 서버에 연결한다.** ComfyUI 0.45.0 이상. 4MP 약 7초 |
@@ -347,15 +347,19 @@ R2V 판에서 아래 **업스케일 (인코딩 전)** 픽셀 업스케일과 함
 
 ### pi-H3 — 2~4스텝 FL2V · R2V 판
 
-**MiniMax H3 - FL2V (pi-H3)** 판은 [`ComfyUI-piFlow`](https://github.com/Lakonik/ComfyUI-piFlow) 의 pi-H3 어댑터로 FL2V 를 2스텝 또는 4스텝에 만든다.
+**MiniMax H3 - FL2V (pi-H3)** 판은 [`ComfyUI-piFlow`](https://github.com/Lakonik/ComfyUI-piFlow) 의 pi-H3 1.5 어댑터로 FL2V 를 2스텝 또는 4스텝에 만든다.
 어댑터가 마지막 스텝에서 프레임을 바로 내놓아(DWD) 영상 VAE 디코드를 건너뛴다. 소리는 다른 판처럼 오디오 VAE 로 푼다.
-구성은 piFlow 가 배포하는 `pi-H3-DWD-Spark-SM120` 워크플로를 따랐다 (euler · 시프트 12/3 · pi-Flow Scheduler).
+구성은 piFlow 가 배포하는 `pi-H3-1_5-DWD-Spark-SM120` 워크플로를 따랐다 (euler · 시프트 12/3 · pi-Flow Scheduler).
+
+처음에는 pi-H3 1.0 어댑터로 만들었고 2026-12 에 1.5 로 바꿨다 (#1522). 업스트림 설명으로는 1.5 가 이미지→영상에서 입력 이미지와 덜 어긋나고
+깜빡임이 조금 줄었다. 대신 프롬프트에 더 민감해서, H3 공식 형식으로 자세히 쓴 프롬프트에서 가장 좋고 짧거나 형식이 느슨한 프롬프트는
+1.0 보다 못할 수 있다고 적었다. 두 판의 AI 프롬프트 지침은 H3 형식으로 쓴다.
 
 - **길이는 5초 고정** — 1344×768 · 15초 작업에서 ComfyUI 의 동적 VRAM 관리(comfy-aimdo)가 예외를 내고, 이어지는 큰 작업에서 ComfyUI 가 종료되는 것을 확인해
   3초 · 10초 · 15초 선택지를 뺐다 (ComfyUI 0.46.0 · comfy-aimdo 0.6.0, Windows). 업스트림:
   [comfy-aimdo#125](https://github.com/Comfy-Org/comfy-aimdo/issues/125) · [#138](https://github.com/Comfy-Org/comfy-aimdo/issues/138). 수정이 나오면 긴 길이를 되살린다 (#1303)
-- **샘플링 스텝** (기본 2) — 2스텝용과 4스텝용 어댑터가 따로 있다. 칸 하나가 어댑터 파일, 스케줄러 스텝, `max_raw_t`
-  (4스텝 0.96 · 2스텝 0.93, piFlow 권장값), Spark-Attn 스텝을 함께 바꾼다
+- **샘플링 스텝** (기본 2) — 2스텝용과 4스텝용 어댑터가 따로 있다. 칸 하나가 어댑터 파일, 스케줄러 스텝, Spark-Attn 스텝을 함께 바꾼다.
+  스케줄은 1.5 권장값대로 두 스텝 모두 `max_raw_t` 1.0 · `final_step_size_scale` 0.5 다 (1.0 어댑터는 2스텝 0.93 · 4스텝 0.96, 배율 0.6 이었다)
 - **가속 — Spark-Attn** (기본 켬) — [Spark-H3](https://github.com/zechengtang/Spark-H3) 의 희소 어텐션. 이 노드는 GPU 구조마다 따로 나오고,
   판에는 RTX 50 시리즈 · RTX PRO Blackwell 용 `MiniMaxH3SparkAttentionSM120` 이 들어 있다. 노드가 없거나 GPU 가 다르면 칸을 끈다 — 노드를 빼고 돈다.
   RTX 30 · 40 시리즈용 노드(SM86 · SM89)는 시험하지 않았다 — piFlow 가 GPU 별로 배포하는 워크플로를 참고한다
@@ -364,12 +368,15 @@ R2V 판에서 아래 **업스케일 (인코딩 전)** 픽셀 업스케일과 함
 - **스타일 LoRA** 는 어댑터 앞에 건다. LoRA 하나로 걸리는 것만 확인했다 (같은 시드에서 결과가 달라짐)
 
 필요한 것 (영상 ComfyUI, 0.45 이상):
-- 커스텀 노드 [`ComfyUI-piFlow`](https://github.com/Lakonik/ComfyUI-piFlow) (검증 v1.4.2 `e0ca46f`, pip 의존성 없음)
-- 어댑터 `loras/pi_h3_4step_dwd_adapter_int8_convrot.safetensors` · `loras/pi_h3_2step_dwd_adapter_int8_convrot.safetensors` —
+- 커스텀 노드 [`ComfyUI-piFlow`](https://github.com/Lakonik/ComfyUI-piFlow) (검증 v1.4.3 `f259c78`, pip 의존성 없음)
+- 어댑터 `loras/pi_h3_1_5_4step_dwd_adapter_int8_convrot.safetensors` · `loras/pi_h3_1_5_2step_dwd_adapter_int8_convrot.safetensors` —
   [🤗 Lakonik/pi-H3](https://huggingface.co/Lakonik/pi-H3). **`loras` 폴더 바로 아래에 이 이름 그대로** 둔다
 - `diffusion_models/minimax/minimax_h3_fl2va_pruned_int8_convrot.safetensors` (기본) 또는 `minimax_h3_fl2va_pruned_w6a8.safetensors`
-- (Spark-Attn 을 켤 때) Spark-H3 — 운영체제 · GPU 에 맞는 배포본을 받아 설치한다 (검증 v0.2.0 SM120).
-  Spark-H3 는 ComfyUI 0.44 까지를 지원 범위로 적어 두었고, 여기서는 0.46.0 에서 돌렸다
+- (Spark-Attn 을 켤 때) Spark-H3 — 운영체제 · GPU 에 맞는 배포본을 받아 설치한다 (검증 v0.2.1 SM120).
+  **ComfyUI 0.47 이상에서는 0.2.1 이상이어야 한다** — 0.2.0 은 `spark_attn` 인자가 없다는 오류로 멈춘다
+  ([Spark-H3#16](https://github.com/zechengtang/Spark-H3/issues/16)). 0.2.1 은 ComfyUI 0.48.x 까지를 지원 범위로 적어 두었고, 여기서는 0.49.0 에서 돌렸다
+
+아래 실측과 화질 관찰은 **pi-H3 1.0 어댑터**로 한 것이다 (ComfyUI 0.46.0).
 
 실측 (RTX PRO 6000, 1344×768, 첫 프레임 1장, 모델이 올라온 뒤 ComfyUI 실행 시간). 길이를 5초로 줄이기 전에 잰 것이라 10초 열과
 아래 15초 · 3초 항목은 지금 판에서는 고를 수 없다:
@@ -395,7 +402,7 @@ R2V 판에서 아래 **업스케일 (인코딩 전)** 픽셀 업스케일과 함
 
 - 칸은 R2V (Pika Flex) 판과 같고(참조 이미지 3 · 영상 2 · 소리 2, H3 업샘플러, 스타일 LoRA), 길이만 5초 고정이며, Sol-Attn 칸 대신 **샘플링 스텝** 과 **가속 — Spark-Attn** 이 있다
 - **베이스 모델은 `minimax_h3_ref2va_pruned_w6a8`** — non-pruned `ref2va_int8_convrot` 는 어댑터 모양이 맞지 않아 로드에서 실패한다
-- 판으로 돌려 본 것 (알파, RTX PRO 6000, 1344×768, 각 1회, VCC 작업 시간): 참조 이미지 1장 4스텝 49초 · 2스텝 32초 · Spark-Attn 끔 56초,
+- 판으로 돌려 본 것 (pi-H3 1.0 어댑터, 알파, RTX PRO 6000, 1344×768, 각 1회, VCC 작업 시간): 참조 이미지 1장 4스텝 49초 · 2스텝 32초 · Spark-Attn 끔 56초,
   이미지 2장 40초, 참조 영상 170초, 참조 영상 + 영상 소리 178초, 참조 오디오 41초, 10초 81초, 스타일 LoRA 49초, H3 업샘플러 2배(3초 영상) 186초.
   모두 지정한 크기 · 프레임 수로 나왔고 참조 인물이 유지됐다 (줄인 프레임 묶음으로 봄, 업샘플러와 연속 프레임은 원본 크기 크롭). 참조 영상을 넣으면 다른 R2V 판처럼 시간이 크게 는다
 - 참조 오디오 시험에서는 프롬프트의 장소(빈 아케이드)가 반영되지 않고 참조 이미지의 장소가 그대로 나왔다 (1회)
