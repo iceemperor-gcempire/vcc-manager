@@ -52,6 +52,7 @@ test('스케줄러 — 스텝은 선택값, max_raw_t 1.0 · 마지막 스텝 �
   expect(s.inputs.final_step_size_scale).toBe(0.5);
   expect(byType('ComfySwitchNode')).toHaveLength(0);
   expect(byType('PrimitiveFloat')).toHaveLength(0);
+  expect(byType('StringCompare')).toHaveLength(0);
 });
 
 test('지운 노드를 가리키는 연결이 남지 않는다', () => {
