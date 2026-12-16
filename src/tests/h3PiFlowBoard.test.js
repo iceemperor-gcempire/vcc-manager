@@ -1,8 +1,8 @@
 const fs = require('fs');
 const path = require('path');
 
-// MiniMax H3 - FL2V (pi-H3) · R2V (pi-H3) 판 (#1266).
-// 「샘플링 스텝」 칸 하나가 어댑터 파일 · 스케줄러 스텝 · max_raw_t · Spark-Attn 스텝을 함께 바꾼다.
+// MiniMax H3 - FL2V (pi-H3) · R2V (pi-H3) 판 (#1266, pi-H3 1.5 는 #1522).
+// 「샘플링 스텝」 칸 하나가 어댑터 파일 · 스케줄러 스텝 · Spark-Attn 스텝을 함께 바꾼다.
 // 한 곳이라도 따로 놀면 2스텝 어댑터에 4스텝 스케줄이 걸리는 식으로 조용히 화질이 무너진다.
 const load = (name) => JSON.parse(fs.readFileSync(path.join(__dirname, `../../workboards/comfyui/${name}.json`), 'utf8')).workboard;
 const BOARDS = [
@@ -36,24 +36,31 @@ test('프롬프트 작성 지침도 5초 고정을 따른다 — 다른 길이�
   for (const t of ['3.04', '10.13', '15.08']) expect(pgi).not.toContain(t);
 });
 
-test('어댑터 파일 이름이 고른 스텝을 따른다 (DWD · loras 폴더 바로 아래)', () => {
+test('어댑터 파일 이름이 고른 스텝을 따른다 (pi-H3 1.5 · DWD · loras 폴더 바로 아래)', () => {
   const [, n] = one('Load LakonLab Adapter');
-  expect(n.inputs.adapter_name).toBe('pi_h3_{{##steps##}}step_dwd_adapter_int8_convrot.safetensors');
+  expect(n.inputs.adapter_name).toBe('pi_h3_1_5_{{##steps##}}step_dwd_adapter_int8_convrot.safetensors');
   expect(n.inputs.adapter_strength).toBe(1);
 });
 
-test('스케줄러 — 스텝은 선택값, max_raw_t 는 4스텝 0.96 · 2스텝 0.93, 마지막 스텝 배율 0.6', () => {
+// pi-H3 1.5 는 2·4스텝 모두 max_raw_t 1.0 · 마지막 스텝 배율 0.5 를 쓴다 (piFlow 1.4.3 워크플로).
+// 1.0 의 스텝별 값(2스텝 0.93 · 4스텝 0.96, 배율 0.6)을 1.5 어댑터에 걸면 업스트림이 안내한 스케줄과 어긋난다.
+test('스케줄러 — 스텝은 선택값, max_raw_t 1.0 · 마지막 스텝 배율 0.5 (2·4스텝 공통)', () => {
   const [, s] = one('pi-Flow Scheduler');
   expect(s.inputs.steps).toBe('{{##steps##}}');
   expect(s.inputs.min_raw_t).toBe(0);
-  expect(s.inputs.final_step_size_scale).toBe(0.6);
-  const sw = wf[s.inputs.max_raw_t[0]];
-  expect(sw.class_type).toBe('ComfySwitchNode');
-  const cmp = wf[sw.inputs.switch[0]];
-  expect(cmp.class_type).toBe('StringCompare');
-  expect(cmp.inputs).toMatchObject({ string_a: 'steps={{##steps##}}', string_b: 'steps=4', mode: 'Equal' });
-  expect(wf[sw.inputs.on_true[0]].inputs.value).toBe(0.96);
-  expect(wf[sw.inputs.on_false[0]].inputs.value).toBe(0.93);
+  expect(s.inputs.max_raw_t).toBe(1);
+  expect(s.inputs.final_step_size_scale).toBe(0.5);
+  expect(byType('ComfySwitchNode')).toHaveLength(0);
+  expect(byType('PrimitiveFloat')).toHaveLength(0);
+  expect(byType('StringCompare')).toHaveLength(0);
+});
+
+test('지운 노드를 가리키는 연결이 남지 않는다', () => {
+  for (const [id, n] of Object.entries(wf)) {
+    for (const v of Object.values(n.inputs || {})) {
+      if (Array.isArray(v) && typeof v[0] === 'string') expect([id, wf[v[0]] ? 'ok' : v[0]]).toEqual([id, 'ok']);
+    }
+  }
 });
 
 test('Spark-Attn 은 끌 수 있고(기본 켬), 스텝을 함께 받는다', () => {
