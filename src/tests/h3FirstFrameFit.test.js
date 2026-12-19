@@ -112,6 +112,7 @@ describe.each(BOARDS)('%s — 첫 프레임 맞춤 방식 (#1530)', (_name, boar
 
   test('모르는 값은 크롭으로 간다 — ImageScale 에 그 값이 들어가지 않는다', async () => {
     const wf = await run(board, { fit: 'PAD', last: hasLast });
+    expect(h3Nodes(wf)).toHaveLength(hasLast ? 1 : 4);
     for (const n of h3Nodes(wf)) expect(follow(wf, n.inputs.first_frame)).toMatchObject(scale('center', 1344, 768));
     const crops = Object.values(wf).filter((n) => n.class_type === 'ImageScale').map((n) => n.inputs.crop);
     expect(crops.filter((c) => !['center', 'disabled'].includes(c))).toEqual([]);
