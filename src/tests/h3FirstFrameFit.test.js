@@ -29,6 +29,8 @@ afterEach(() => jest.restoreAllMocks());
 const run = async (board, { fit, first = true, last = false, size } = {}) => {
   const additionalParams = {};
   const uploaded = {};
+  // I2V 긴 영상 판은 구간 프롬프트를 채워야 구간 2~4 의 조건화 노드(105~107)가 남는다 — 넷 다 같은 첫 프레임을 받는지 본다
+  for (const f of board.additionalInputFields) if (/^prompt_\d$/.test(f.name)) additionalParams[f.name] = `segment ${f.name}`;
   if (fit !== undefined) additionalParams.first_frame_fit = fit;
   if (size) additionalParams.image_size = size;
   if (first) { additionalParams.first_frame = [{ imageId: 'a'.repeat(24) }]; uploaded.first_frame = FIRST; }
@@ -37,13 +39,19 @@ const run = async (board, { fit, first = true, last = false, size } = {}) => {
   return workflowJson;
 };
 
-// ComfyUI 가 실행할 때처럼 분기를 따라간다 — 비교 노드의 결과로 on_true / on_false 를 고른다
+// ComfyUI 가 실행할 때처럼 분기를 따라간다 — 비교 노드의 결과로 on_true / on_false 를 고른다.
+// 맞춤 경로의 노드는 모두 출력이 0번 하나(IMAGE · BOOLEAN)를 쓴다. LoadImage 의 1번은 MASK 라 다른 번호가 끼면 틀린 것이다
 const follow = (wf, link) => {
   let cur = link;
   for (let i = 0; i < 10; i += 1) {
+    expect(cur[1]).toBe(0);
     const node = wf[cur[0]];
     if (!node) throw new Error(`없는 노드 ${cur[0]} 를 가리킨다`);
-    if (node.class_type !== 'ComfySwitchNode') return node;
+    if (node.class_type !== 'ComfySwitchNode') {
+      if (node.inputs.image && Array.isArray(node.inputs.image)) expect(node.inputs.image[1]).toBe(0);
+      return node;
+    }
+    expect(node.inputs.switch[1]).toBe(0);
     const cmp = wf[node.inputs.switch[0]];
     expect(cmp).toMatchObject({ class_type: 'StringCompare', inputs: { mode: 'Equal', case_sensitive: true } });
     cur = cmp.inputs.string_a === cmp.inputs.string_b ? node.inputs.on_true : node.inputs.on_false;
@@ -76,7 +84,7 @@ describe.each(BOARDS)('%s — 첫 프레임 맞춤 방식 (#1530)', (_name, boar
   ])('%s — 전과 같은 ImageScale 로 첫 프레임을 맞춘다', async (_label, fit, crop) => {
     const wf = await run(board, { fit, last: hasLast });
     const h3 = h3Nodes(wf);
-    expect(h3.length).toBeGreaterThan(0);
+    expect(h3).toHaveLength(hasLast ? 1 : 4);
     for (const n of h3) {
       const resized = follow(wf, n.inputs.first_frame);
       expect(resized).toMatchObject(scale(crop, 1344, 768));
@@ -89,6 +97,7 @@ describe.each(BOARDS)('%s — 첫 프레임 맞춤 방식 (#1530)', (_name, boar
 
   test('전부 넣기 — 첫 프레임을 영상 크기에 맞춰 검은 여백으로 채운다', async () => {
     const wf = await run(board, { fit: 'pad', last: hasLast, size: '768x1344' });
+    expect(h3Nodes(wf)).toHaveLength(hasLast ? 1 : 4);
     for (const n of h3Nodes(wf)) {
       const resized = follow(wf, n.inputs.first_frame);
       expect(resized).toMatchObject(padded(768, 1344));
@@ -139,21 +148,31 @@ describe.each(BOARDS.filter(([, , hasLast]) => hasLast))('%s — 첨부하지 �
     expect(FIT_IDS.filter((id) => wf[id])).toEqual([]);
   });
 
-  test('끝 프레임만 — 전부 넣기면 끝 프레임에 여백, 첫 프레임 노드는 빠진다', async () => {
-    const wf = await run(board, { fit: 'pad', first: false, last: true });
+  // 끝 프레임만 붙였을 때 남는 노드: 불러오기 115, 비교 161, 여백 164, 분기 165. 전부 넣기가 아니어도 분기는 남고 115 를 그대로 고른다
+  test.each([
+    ['center', loadImage(LAST)],
+    ['disabled', loadImage(LAST)],
+    ['pad', padded(1344, 768)],
+  ])('끝 프레임만 — %s', async (fit, expected) => {
+    const wf = await run(board, { fit, first: false, last: true });
     const [h3] = h3Nodes(wf);
     expect(h3.inputs.first_frame).toBeUndefined();
-    expect(follow(wf, h3.inputs.last_frame)).toMatchObject(padded(1344, 768));
+    expect(follow(wf, h3.inputs.last_frame)).toMatchObject(expected);
     expect(emptyLoads(wf)).toEqual([]);
+    expect(FIT_IDS.filter((id) => wf[id])).toEqual(['115', '161', '164', '165']);
     expect(kinds(wf).filter((k) => k === 'ImageScale')).toEqual([]);
   });
 
-  test('첫 프레임만 — 끝 프레임 여백 노드는 빠진다', async () => {
-    const wf = await run(board, { fit: 'pad', first: true, last: false });
+  test.each([
+    ['center', scale('center', 1344, 768)],
+    ['disabled', scale('disabled', 1344, 768)],
+    ['pad', padded(1344, 768)],
+  ])('첫 프레임만 — %s', async (fit, expected) => {
+    const wf = await run(board, { fit, first: true, last: false });
     const [h3] = h3Nodes(wf);
     expect(h3.inputs.last_frame).toBeUndefined();
-    expect(follow(wf, h3.inputs.first_frame)).toMatchObject(padded(1344, 768));
+    expect(follow(wf, h3.inputs.first_frame)).toMatchObject(expected);
     expect(emptyLoads(wf)).toEqual([]);
-    expect(kinds(wf).filter((k) => k === 'ResizeAndPadImage')).toHaveLength(1);
+    expect(FIT_IDS.filter((id) => wf[id])).toEqual(['114', '116', '117', '118', '160', '161', '162', '163']);
   });
 });
