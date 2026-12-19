@@ -50,9 +50,12 @@ test('스케줄러 — 스텝은 선택값, max_raw_t 1.0 · 마지막 스텝 �
   expect(s.inputs.min_raw_t).toBe(0);
   expect(s.inputs.max_raw_t).toBe(1);
   expect(s.inputs.final_step_size_scale).toBe(0.5);
-  expect(byType('ComfySwitchNode')).toHaveLength(0);
+  // 스텝에 따라 값을 고르던 분기가 남지 않는다. 첫 프레임 맞춤 방식의 비교 · 분기(#1530)는 스텝과 무관하므로 세지 않는다
+  const fitCompares = byType('StringCompare').filter(([, n]) => n.inputs.string_a === '{{##first_frame_fit##}}').map(([id]) => id);
+  expect(fitCompares).toHaveLength(field('first_frame_fit') ? 2 : 0);
+  expect(byType('ComfySwitchNode').filter(([, n]) => !fitCompares.includes(n.inputs.switch[0]))).toHaveLength(0);
   expect(byType('PrimitiveFloat')).toHaveLength(0);
-  expect(byType('StringCompare')).toHaveLength(0);
+  expect(byType('StringCompare').filter(([id]) => !fitCompares.includes(id))).toHaveLength(0);
 });
 
 test('지운 노드를 가리키는 연결이 남지 않는다', () => {

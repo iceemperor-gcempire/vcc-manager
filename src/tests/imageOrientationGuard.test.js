@@ -82,6 +82,12 @@ describe('#862 findOrientationViolation', () => {
     expect(msg).toBeNull();
   });
 
+  test('전부 넣기(pad)도 비율을 지키므로 방향이 어긋나도 통과 (#1530)', async () => {
+    mockImage(portrait);
+    const msg = await findOrientationViolation(WB, input({ first_frame_fit: 'pad' }), OWNERS);
+    expect(msg).toBeNull();
+  });
+
   test('맞춤 방식 미제출 시 필드 기본값(center)으로 판정 → 통과', async () => {
     mockImage(portrait);
     const params = input(); delete params.additionalParams.first_frame_fit;
