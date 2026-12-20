@@ -117,7 +117,7 @@ describe('서버 종류별 호출 경로 (#1293)', () => {
       .mockImplementationOnce(async (url, key, msgs) => { seen.push(JSON.parse(JSON.stringify(msgs))); return { content: '', toolCalls: [call('call_1', 'find_workboards'), call('call_2', 'find_workboards')], thoughts: [T1], usage: usage(10) }; })
       .mockImplementationOnce(async (url, key, msgs, opts, onDelta) => { seen.push(JSON.parse(JSON.stringify(msgs))); onDelta('했어요'); return { content: '했어요', toolCalls: [], thoughts: [T2], usage: { promptTokens: 1000, completionTokens: 2000, totalTokens: 3000 } }; });
     const conversation = conversationDoc();
-    conversation.model = 'gemini-3.1-flash-lite';
+    conversation.model = 'gemini-4-neon';
 
     const result = await turn(conversation, gemini);
 
@@ -126,7 +126,7 @@ describe('서버 종류별 호출 경로 (#1293)', () => {
     expect(openAIResponsesService.completeStream).not.toHaveBeenCalled();
     const [url, key, , opts] = geminiService.completeStream.mock.calls[0];
     expect([url, key]).toEqual(['https://gemini.invalid', 'dec:enc']);
-    expect(opts).toEqual(expect.objectContaining({ model: 'gemini-3.1-flash-lite', extraParams: { temperature: 1 } }));
+    expect(opts).toEqual(expect.objectContaining({ model: 'gemini-4-neon', extraParams: { temperature: 1 } }));
     // 도구를 부른 답의 생각은 그 메시지에, 최종 답의 생각은 최종 답에 저장된다 — 받은 그대로
     expect(conversation.messages[2]).toMatchObject({ role: 'assistant', thoughts: [T1] });
     expect(conversation.messages[2].toolCalls.map((c) => c.id)).toEqual(['call_1', 'call_2']);
@@ -135,7 +135,9 @@ describe('서버 종류별 호출 경로 (#1293)', () => {
     expect(seen[1][2].thoughts).toEqual([T1]);
     // 비용은 Gemini 요금표로 (입력 1000 · 출력 2000 토큰은 마지막 호출의 것만이 아니라 합산)
     expect(conversation.costEstimate).toEqual(expect.objectContaining({ currency: 'USD' }));
-    expect(conversation.costEstimate.amount).toBeGreaterThan(0);
+    // (10 × $3 + 1 × $15) + (1000 × $3 + 2000 × $15), 1M 토큰당 — 호출마다 소수 여섯째 자리로 맞춰 더하므로 0.000045 + 0.033.
+    // 마지막 호출만 세면 0.033
+    expect(conversation.costEstimate.amount).toBe(0.033045);
   });
 
   test('생각을 주지 않는 서버의 답에는 생각 칸을 만들지 않는다', async () => {
@@ -146,16 +148,16 @@ describe('서버 종류별 호출 경로 (#1293)', () => {
   });
 
   test('비용은 호출마다 계산해 더한다 — 입력이 길면 단가가 오르는 모델에서 턴 합계로 계산하면 구간이 틀린다', async () => {
-    const gemini = workboard({ serverId: { isActive: true, serverType: 'Gemini', serverUrl: 'https://gemini.invalid', configuration: { apiKey: 'enc' } } });
-    const big = { promptTokens: 120000, completionTokens: 0, totalTokens: 120000 }; // 한 번은 긴 입력 구간(20만) 아래, 둘을 더하면 위
-    geminiService.completeStream
+    // Gemini 표에는 긴 입력 구간이 있는 모델이 없어서 OpenAI 모델로 본다 (#1534)
+    const big = { promptTokens: 150000, completionTokens: 0, totalTokens: 150000 }; // 한 번은 긴 입력 구간(27.2만) 아래, 둘을 더하면 위
+    openAIResponsesService.completeStream
       .mockImplementationOnce(async () => ({ content: '', toolCalls: [call('c1', 'find_workboards')], usage: big }))
       .mockImplementationOnce(async () => ({ content: '했어요', toolCalls: [], usage: big }));
     const conversation = conversationDoc();
-    conversation.model = 'gemini-3.1-pro-preview';
-    expect((await turn(conversation, gemini)).ok).toBe(true);
-    expect(conversation.costEstimate.amount).toBeCloseTo(0.48, 6); // 12만 × $2/1M × 2회. 합계로 계산하면 24만 × $4/1M = 0.96
-    expect(conversation.usage.promptTokens).toBe(240000);
+    conversation.model = 'gpt-6.3-astra';
+    expect((await turn(conversation, official())).ok).toBe(true);
+    expect(conversation.costEstimate.amount).toBeCloseTo(2.4, 6); // 15만 × $8/1M × 2회. 합계로 계산하면 30만 × $16/1M = 4.8
+    expect(conversation.usage.promptTokens).toBe(300000);
   });
 
   test('저장된 대화를 다시 읽어도 생각 단계가 실린다 — 옛 경로가 호출에 저장한 서명은 싣지 않는다', async () => {
