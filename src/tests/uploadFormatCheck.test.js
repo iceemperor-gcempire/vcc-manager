@@ -522,10 +522,15 @@ describe('참조 이미지 저장 (#1519)', () => {
     expect(saved.data.equals(pixels)).toBe(true);
   });
 
-  test('긴 변이 2048을 넘으면 비율을 유지해 축소한다', async () => {
-    const png = await sharp({ create: { width: 4096, height: 128, channels: 3, background: 'white' } }).png().toBuffer();
-    const result = await processAndSaveImage(png, 'wide.png', 'user-id');
-    expect(result.metadata).toMatchObject({ width: 2048, height: 64 });
+  test.each([
+    [3840, 2160, 3840, 2160],
+    [4096, 128, 4096, 128],
+    [128, 4097, 128, 4096],
+    [8192, 512, 4096, 256],
+  ])('긴 변 4096px 초과 시에만 비율을 유지해 축소한다 (%i×%i)', async (width, height, savedWidth, savedHeight) => {
+    const png = await sharp({ create: { width, height, channels: 3, background: 'white' } }).png().toBuffer();
+    const result = await processAndSaveImage(png, 'test.png', 'user-id');
+    expect(result.metadata).toMatchObject({ width: savedWidth, height: savedHeight });
   });
 });
 
