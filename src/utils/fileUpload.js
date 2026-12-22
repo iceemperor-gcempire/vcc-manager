@@ -81,9 +81,8 @@ const processAndSaveImage = async (buffer, originalName, userId, subfolder = 're
     });
   }
   
-  const outputBuffer = await processedImage
-    .png({ quality: 90 })
-    .toBuffer();
+  // PNG에 quality를 지정하면 sharp가 최대 256색으로 줄인다. 참조 이미지의 색과 투명도를 보존한다 (#1519).
+  const outputBuffer = await processedImage.png({ palette: false }).toBuffer();
   
   const processedMetadata = await sharp(outputBuffer).metadata();
 

@@ -503,6 +503,32 @@ describe('저장하는 파일의 이름 — 확장자는 표에서 고르고, �
   });
 });
 
+describe('참조 이미지 저장 (#1519)', () => {
+  test.each([3, 4])('축소하지 않은 PNG의 화소를 그대로 유지한다 (채널 %i개)', async (channels) => {
+    // 4096가지 색을 써서 256색 팔레트로 바뀌면 반드시 차이가 나게 한다.
+    const raw = { width: 64, height: 64, channels };
+    const pixels = Buffer.alloc(raw.width * raw.height * channels);
+    for (let i = 0; i < raw.width * raw.height; i++) {
+      const offset = i * channels;
+      pixels[offset] = (i % raw.width) * 4;
+      pixels[offset + 1] = Math.floor(i / raw.width) * 4;
+      pixels[offset + 2] = 128;
+      if (channels === 4) pixels[offset + 3] = 1 + (i % 255);
+    }
+    const png = await sharp(pixels, { raw }).png().toBuffer();
+    const result = await processAndSaveImage(png, 'gradient.png', 'user-id');
+    const saved = await sharp(result.filepath).raw().toBuffer({ resolveWithObject: true });
+    expect(saved.info).toMatchObject(raw);
+    expect(saved.data.equals(pixels)).toBe(true);
+  });
+
+  test('긴 변이 2048을 넘으면 비율을 유지해 축소한다', async () => {
+    const png = await sharp({ create: { width: 4096, height: 128, channels: 3, background: 'white' } }).png().toBuffer();
+    const result = await processAndSaveImage(png, 'wide.png', 'user-id');
+    expect(result.metadata).toMatchObject({ width: 2048, height: 64 });
+  });
+});
+
 describe('올린 이미지 — 파일 머리의 서명이 JPEG · PNG · WebP 일 때만 이미지 처리기에 넘긴다', () => {
   const picture = () => sharp({ create: { width: 80, height: 70, channels: 3, background: { r: 200, g: 120, b: 10 } } });
 
