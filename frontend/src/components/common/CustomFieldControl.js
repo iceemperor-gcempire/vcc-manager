@@ -8,6 +8,7 @@ import {
   Select,
   MenuItem,
   Switch,
+  useMediaQuery,
 } from '@mui/material';
 import { Controller } from 'react-hook-form';
 import MetadataFieldInput from './MetadataFieldInput';
@@ -36,6 +37,38 @@ function requiredMessage(field) {
   return `${field.label}을(를) ${verb}해주세요`;
 }
 
+function SelectField({ field, value, onChange, error, size, disabled }) {
+  // 터치 화면은 확대나 키보드 전환 시 보이는 영역이 달라진다. 목록 위치는 기기 선택기에 맡긴다.
+  const native = useMediaQuery('(pointer: coarse)');
+  const Option = native ? 'option' : MenuItem;
+  const id = React.useId();
+  const options = field.options ?? [];
+  // 선택값이 없을 때 native select가 첫 항목을 선택한 것처럼 보이지 않게 한다.
+  const missing = native && !options.some((option) => option.value === value);
+
+  return (
+    <FormControl fullWidth size={size} error={!!error} disabled={disabled}>
+      <InputLabel id={id} required={field.required}>{field.label}</InputLabel>
+      <Select
+        native={native}
+        labelId={native ? undefined : id}
+        inputProps={native ? { 'aria-labelledby': id } : undefined}
+        value={missing ? '' : (value ?? '')}
+        label={field.label}
+        onChange={(e) => onChange(e.target.value)}
+      >
+        {missing && <option value="" disabled hidden />}
+        {options.map((option) => (
+          <Option key={option.value} value={option.value}>{option.key}</Option>
+        ))}
+      </Select>
+      {(error?.message || field.description) && (
+        <FormHelperText>{error?.message || field.description}</FormHelperText>
+      )}
+    </FormControl>
+  );
+}
+
 // 실제 입력 UI — 폼 유무와 무관한 표현 계층. react-hook-form 없이 값/onChange 로 그리는 곳(작업 절차 실행, #953)도 쓴다
 export function FieldBody({ field, value, onChange, error, size, disabled, serverId, workboardId, allowedModelTypes }) {
   switch (field.type) {
@@ -57,25 +90,7 @@ export function FieldBody({ field, value, onChange, error, size, disabled, serve
       );
 
     case 'select':
-      return (
-        <FormControl fullWidth size={size} error={!!error} disabled={disabled}>
-          <InputLabel required={field.required}>{field.label}</InputLabel>
-          <Select
-            value={value ?? ''}
-            label={field.label}
-            onChange={(e) => onChange(e.target.value)}
-          >
-            {field.options?.map((option) => (
-              <MenuItem key={option.value} value={option.value}>
-                {option.key}
-              </MenuItem>
-            ))}
-          </Select>
-          {(error?.message || field.description) && (
-            <FormHelperText>{error?.message || field.description}</FormHelperText>
-          )}
-        </FormControl>
-      );
+      return <SelectField field={field} value={value} onChange={onChange} error={error} size={size} disabled={disabled} />;
 
     case 'boolean':
       return (
