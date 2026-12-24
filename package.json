@@ -1,6 +1,6 @@
 {
   "name": "vcc-manager",
-  "version": "5.0.5",
+  "version": "5.1.0",
   "description": "Visual Content Creator Manager - ComfyUI integration service",
   "main": "src/server.js",
   "scripts": {
