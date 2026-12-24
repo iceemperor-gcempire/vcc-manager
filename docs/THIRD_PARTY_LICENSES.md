@@ -17,7 +17,7 @@ GPL·LGPL 처럼 원문을 함께 실어야 하는 라이선스는 `scripts/lice
 
 | 구성 | 패키지 | 라이선스 |
 |---|---|---|
-| 백엔드 | 250 | MIT 197 · Apache-2.0 20 · ISC 13 · BSD-3-Clause 11 · BlueOak-1.0.0 4 · BSD-2-Clause 2 · LGPL-3.0-or-later 1 · MIT-0 1 · Unknown 1 |
+| 백엔드 | 251 | MIT 198 · Apache-2.0 20 · ISC 13 · BSD-3-Clause 11 · BlueOak-1.0.0 4 · BSD-2-Clause 2 · LGPL-3.0-or-later 1 · MIT-0 1 · Unknown 1 |
 | 웹 화면 | 213 | MIT 204 · BSD-3-Clause 3 · ISC 3 · (MPL-2.0 OR Apache-2.0) 1 · 0BSD 1 · Apache-2.0 1 |
 | MCP 서버 | 91 | MIT 81 · ISC 7 · BSD-3-Clause 2 · BSD-2-Clause 1 |
 
@@ -42,12 +42,12 @@ GPL·LGPL 처럼 원문을 함께 실어야 하는 라이선스는 `scripts/lice
 | `@hapi/tlds` | 1.1.7 | BSD-3-Clause |
 | `@hapi/topo` | 6.0.2 | BSD-3-Clause |
 | `@img/colour` | 1.1.0 | MIT |
-| `@img/sharp-darwin-arm64` † | 0.34.5 | Apache-2.0 |
-| `@img/sharp-libvips-darwin-arm64` † | 1.2.4 | LGPL-3.0-or-later |
+| `@img/sharp-libvips-linuxmusl-arm64` † | 1.2.4 | LGPL-3.0-or-later |
+| `@img/sharp-linuxmusl-arm64` † | 0.34.5 | Apache-2.0 |
 | `@ioredis/commands` | 1.10.0 | MIT |
 | `@isaacs/cliui` | 8.0.2 | ISC |
 | `@mongodb-js/saslprep` | 1.4.12 | MIT |
-| `@msgpackr-extract/msgpackr-extract-darwin-arm64` † | 3.0.4 | MIT |
+| `@msgpackr-extract/msgpackr-extract-linux-arm64` † | 3.0.4 | MIT |
 | `@pkgjs/parseargs` | 0.11.0 | MIT |
 | `@redis/bloom` | 1.2.0 | MIT |
 | `@redis/client` | 1.6.1 | MIT |
@@ -61,8 +61,8 @@ GPL·LGPL 처럼 원문을 함께 실어야 하는 라이선스는 `scripts/lice
 | `abort-controller` | 3.0.0 | MIT |
 | `accepts` | 1.3.8 | MIT |
 | `agent-base` | 6.0.2 | MIT |
-| `ansi-regex` | 5.0.1 | MIT |
-| `ansi-styles` | 4.3.0 | MIT |
+| `ansi-regex` | 5.0.1, 6.2.2 | MIT |
+| `ansi-styles` | 4.3.0, 6.2.3 | MIT |
 | `append-field` | 1.0.0 | MIT |
 | `archiver` | 7.0.1 | MIT |
 | `archiver-utils` | 5.0.2 | MIT |
@@ -121,9 +121,10 @@ GPL·LGPL 처럼 원문을 함께 실어야 하는 라이선스는 `scripts/lice
 | `dotenv` | 16.6.1 | BSD-2-Clause |
 | `dunder-proto` | 1.0.1 | MIT |
 | `duplexer2` | 0.1.4 | BSD-3-Clause |
+| `eastasianwidth` | 0.2.0 | MIT |
 | `ecdsa-sig-formatter` | 1.0.11 | Apache-2.0 |
 | `ee-first` | 1.1.1 | MIT |
-| `emoji-regex` | 8.0.0 | MIT |
+| `emoji-regex` | 8.0.0, 9.2.2 | MIT |
 | `encodeurl` | 2.0.0 | MIT |
 | `es-define-property` | 1.0.1 | MIT |
 | `es-errors` | 1.3.0 | MIT |
@@ -260,8 +261,8 @@ GPL·LGPL 처럼 원문을 함께 실어야 하는 라이선스는 `scripts/lice
 | `streamsearch` | 1.1.0 | MIT |
 | `streamx` | 2.28.0 | MIT |
 | `string_decoder` | 1.1.1, 1.3.0 | MIT |
-| `string-width` | 4.2.3 | MIT |
-| `strip-ansi` | 6.0.1 | MIT |
+| `string-width` | 4.2.3, 5.1.2 | MIT |
+| `strip-ansi` | 6.0.1, 7.2.0 | MIT |
 | `supports-color` | 5.5.0 | MIT |
 | `tar-stream` | 3.2.0 | MIT |
 | `teex` | 1.0.1 | MIT |
@@ -281,7 +282,7 @@ GPL·LGPL 처럼 원문을 함께 실어야 하는 라이선스는 `scripts/lice
 | `webidl-conversions` | 7.0.0 | BSD-2-Clause |
 | `whatwg-url` | 14.2.0 | MIT |
 | `which` | 2.0.2 | ISC |
-| `wrap-ansi` | 7.0.0 | MIT |
+| `wrap-ansi` | 7.0.0, 8.1.0 | MIT |
 | `ws` | 8.21.0 | MIT |
 | `yallist` | 4.0.0 | ISC |
 | `zip-stream` | 6.0.1 | MIT |

@@ -33,6 +33,7 @@ const uploadedImageKind = (buffer) => {
   return null;
 };
 
+const MAX_IMAGE_DIMENSION = 4096;
 const storage = multer.memoryStorage();
 
 const fileFilter = (req, file, cb) => {
@@ -71,19 +72,17 @@ const processAndSaveImage = async (buffer, originalName, userId, subfolder = 're
   const image = sharp(buffer);
   const metadata = await image.metadata();
   
-  const maxDimension = 2048;
   let processedImage = image;
   
-  if (metadata.width > maxDimension || metadata.height > maxDimension) {
-    processedImage = image.resize(maxDimension, maxDimension, {
+  if (metadata.width > MAX_IMAGE_DIMENSION || metadata.height > MAX_IMAGE_DIMENSION) {
+    processedImage = image.resize(MAX_IMAGE_DIMENSION, MAX_IMAGE_DIMENSION, {
       fit: 'inside',
       withoutEnlargement: false
     });
   }
   
-  const outputBuffer = await processedImage
-    .png({ quality: 90 })
-    .toBuffer();
+  // PNG에 quality를 지정하면 sharp가 최대 256색으로 줄인다. 참조 이미지의 색과 투명도를 보존한다 (#1519).
+  const outputBuffer = await processedImage.png({ palette: false }).toBuffer();
   
   const processedMetadata = await sharp(outputBuffer).metadata();
 
@@ -168,7 +167,7 @@ const getImageInfo = async (filepath) => {
   }
 };
 
-const validateImageDimensions = (metadata, minWidth = 64, minHeight = 64, maxWidth = 4096, maxHeight = 4096) => {
+const validateImageDimensions = (metadata, minWidth = 64, minHeight = 64, maxWidth = MAX_IMAGE_DIMENSION, maxHeight = MAX_IMAGE_DIMENSION) => {
   if (!metadata.width || !metadata.height) {
     return { valid: false, error: 'Invalid image dimensions' };
   }

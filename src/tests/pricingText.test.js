@@ -1,7 +1,7 @@
 // 텍스트 모델 비용 추정 (#377, #1395).
 // 단가는 공식 요금 페이지의 값이다 — 여기서는 계산 규칙(구간 · 인상 날짜 · 표에 없는 모델)을 고정한다.
 const {
-  PRICING_VERSION, OPENAI_TEXT_PRICING, GEMINI_TEXT_PRICING, computeOpenAITextCost, computeGeminiTextCost, ratesAt,
+  PRICING_VERSION, OPENAI_TEXT_PRICING, GEMINI_TEXT_PRICING, computeOpenAITextCost, computeGeminiTextCost, computeTextCost, ratesAt,
 } = require('../utils/pricing');
 
 const usage = (promptTokens, completionTokens) => ({ promptTokens, completionTokens, totalTokens: promptTokens + completionTokens });
@@ -31,11 +31,6 @@ describe('computeGeminiTextCost', () => {
     expect(computeGeminiTextCost('gemini-4-neon', usage(500_000, 0))).toEqual(expect.objectContaining({ amount: 1.5, breakdown: expect.objectContaining({ tier: 'standard' }) }));
   });
 
-  test('긴 입력 구간이 있는 모델은 경계를 넘을 때만 입력 · 출력 모두 긴 구간 단가', () => {
-    expect(computeGeminiTextCost('gemini-3.1-pro-preview', usage(200_000, 1000)).breakdown).toEqual({ input: 0.4, output: 0.012, tier: 'standard' });
-    expect(computeGeminiTextCost('gemini-3.1-pro-preview', usage(200_001, 1000)).breakdown).toEqual({ input: 0.800004, output: 0.018, tier: 'long' });
-  });
-
   test('인상 날짜가 예고된 모델은 그날(UTC)부터 바뀐 단가', () => {
     const before = computeGeminiTextCost('gemini-4-carbon', usage(1_000_000, 1_000_000), new Date('2026-11-30T23:59:59Z'));
     const after = computeGeminiTextCost('gemini-4-carbon', usage(1_000_000, 1_000_000), new Date('2026-12-01T00:00:00Z'));
@@ -57,9 +52,28 @@ describe('computeOpenAITextCost', () => {
     const c = computeOpenAITextCost('gpt-6.2-sol', usage(300_000, 1_000_000));
     expect(c.breakdown).toEqual({ input: 1.2, output: 15, tier: 'long' });
   });
+});
 
-  test('긴 입력 구간이 없는 모델', () => {
-    expect(computeOpenAITextCost('gpt-5.4-mini', usage(1_000_000, 0)).amount).toBe(0.75);
+// 지금 표에는 긴 입력 구간의 캐시 단가가 있는 모델도, 캐시 단가가 없는 모델도 없다 (#1534) — 계산 규칙은 단가 객체로 고정한다
+describe('computeTextCost — 단가 객체로 고정하는 규칙', () => {
+  const TABLE = {
+    long: { input: 2, input_cached: 0.2, output: 12, input_long: 4, input_cached_long: 0.4, output_long: 18, long_threshold: 200_000 },
+    nocache: { input: 0.25, output: 1.5 },
+  };
+
+  test('경계를 넘을 때만 입력 · 출력 모두 긴 구간 단가', () => {
+    expect(computeTextCost(TABLE, 'long', usage(200_000, 1000)).breakdown).toEqual({ input: 0.4, output: 0.012, tier: 'standard' });
+    expect(computeTextCost(TABLE, 'long', usage(200_001, 1000)).breakdown).toEqual({ input: 0.800004, output: 0.018, tier: 'long' });
+  });
+
+  test('긴 입력 구간에서는 그 구간의 캐시 단가 (#1406)', () => {
+    const c = computeTextCost(TABLE, 'long', { promptTokens: 300_000, completionTokens: 0, cachedTokens: 200_000 });
+    expect(c.breakdown.input).toBeCloseTo(0.48, 6); // 10만 × $4 + 20만 × $0.40
+  });
+
+  test('캐시 단가를 모르는 모델은 표준 단가로 둔다 — 낮춰 잡지 않는다 (#1406)', () => {
+    const c = computeTextCost(TABLE, 'nocache', { promptTokens: 1_000_000, completionTokens: 0, cachedTokens: 900_000 });
+    expect(c.breakdown).toEqual({ input: 0.25, output: 0, tier: 'standard' });
   });
 });
 
@@ -70,19 +84,9 @@ describe('캐시에서 읽은 입력 (#1406)', () => {
     expect(c.breakdown).toEqual({ input: 0.36, output: 0, tier: 'standard', cachedTokens: 800_000 });
   });
 
-  test('긴 입력 구간에서는 그 구간의 캐시 단가', () => {
-    const c = computeGeminiTextCost('gemini-3.1-pro-preview', { promptTokens: 300_000, completionTokens: 0, cachedTokens: 200_000 });
-    expect(c.breakdown.input).toBeCloseTo(0.48, 6); // 10만 × $4 + 20만 × $0.40
-  });
-
   test('캐시된 수가 입력보다 크거나 음수여도 입력 범위 안에서만 계산한다', () => {
     expect(computeGeminiTextCost('gemini-4-hydrogen', { promptTokens: 1000, completionTokens: 0, cachedTokens: 5000 }).breakdown.cachedTokens).toBe(1000);
     expect(computeGeminiTextCost('gemini-4-hydrogen', { promptTokens: 1000, completionTokens: 0, cachedTokens: -5 }).breakdown).toEqual({ input: 0.0015, output: 0, tier: 'standard' });
-  });
-
-  test('캐시 단가를 모르는 모델은 표준 단가로 둔다 — 낮춰 잡지 않는다', () => {
-    const c = computeGeminiTextCost('gemini-3.1-flash-lite-preview', { promptTokens: 1_000_000, completionTokens: 0, cachedTokens: 900_000 });
-    expect(c.breakdown).toEqual({ input: 0.25, output: 0, tier: 'standard' });
   });
 
   test('캐시된 수를 알려 주지 않는 usage 는 전과 같다', () => {
@@ -147,22 +151,15 @@ describe('ratesAt', () => {
   });
 });
 
-describe('표에 싣는 모델 (#1488)', () => {
+describe('표에 싣는 모델 (#1488 · #1534)', () => {
   // 정한 모델: Gemini 는 gemini-4 계열, GPT 는 gpt-6.3-astra · gpt-6.2-astra · gpt-6.2-sol · gpt-6-luna (2026-12-12).
-  // 그 밖의 것은 dev 에 원래 있던 것이고 남길지 다시 묻는 중이다 — 답이 오면 이 목록과 표를 함께 고친다
-  const DEV_ORIGINAL_OPENAI = ['gpt-5.4', 'gpt-5.4-mini', 'gpt-5.4-nano', 'gpt-5.4-pro', 'gpt-5.5', 'gpt-5.5-pro'];
-  const DEV_ORIGINAL_GEMINI = ['gemini-3.1-flash-lite', 'gemini-3.1-flash-lite-preview', 'gemini-3.1-pro-preview'];
-
-  test('OpenAI 표는 정한 GPT 넷과 dev 에 원래 있던 것뿐이다', () => {
-    expect(Object.keys(OPENAI_TEXT_PRICING).sort()).toEqual(
-      ['gpt-6-luna', 'gpt-6.2-astra', 'gpt-6.2-sol', 'gpt-6.3-astra', ...DEV_ORIGINAL_OPENAI].sort(),
-    );
+  // gpt-5.5 · gpt-5.4 · gemini-3.1 은 레거시 모델이라 뺐다 (2026-12-21) — 모델을 더하거나 뺄 때는 이 목록과 표를 함께 고친다
+  test('OpenAI 표는 정한 GPT 넷뿐이다', () => {
+    expect(Object.keys(OPENAI_TEXT_PRICING).sort()).toEqual(['gpt-6-luna', 'gpt-6.2-astra', 'gpt-6.2-sol', 'gpt-6.3-astra']);
   });
 
-  test('Gemini 표는 gemini-4 계열과 dev 에 원래 있던 것뿐이다', () => {
-    expect(Object.keys(GEMINI_TEXT_PRICING).sort()).toEqual(
-      ['gemini-4-argon', 'gemini-4-carbon', 'gemini-4-hydrogen', 'gemini-4-neon', ...DEV_ORIGINAL_GEMINI].sort(),
-    );
+  test('Gemini 표는 gemini-4 계열뿐이다', () => {
+    expect(Object.keys(GEMINI_TEXT_PRICING).sort()).toEqual(['gemini-4-argon', 'gemini-4-carbon', 'gemini-4-hydrogen', 'gemini-4-neon']);
   });
 
   test('gpt-6.3-astra 는 2026-12-12 요금 페이지의 단가다', () => {

@@ -3,8 +3,8 @@
 // 단가는 \$/1M tokens 단위. 갱신 시 PRICING_VERSION 도 함께 올려야 과거 저장된
 // 추정치가 \"어느 시점의 단가로 계산됐는지\" 추적 가능.
 
-// 가격표는 2026-12-12 기준 (텍스트 요금표에 정한 모델만 남기고 gpt-6.3-astra 를 더함, #1488). 출처: https://developers.openai.com/api/docs/pricing
-const PRICING_VERSION = '2026-12-12';
+// 가격표는 2026-12-21 기준 (텍스트 요금표에서 레거시 모델 9개를 뺌, #1534 — 남은 모델의 단가는 바꾸지 않았다). 출처: https://developers.openai.com/api/docs/pricing
+const PRICING_VERSION = '2026-12-21';
 
 // 단위: USD per 1,000,000 tokens
 const OPENAI_IMAGE_PRICING = {
@@ -166,7 +166,7 @@ function computeGeminiImageCost(model, usage) {
 // 단위: USD per 1M tokens.
 //
 // 표에 싣는 모델은 정한 것뿐이다 (2026-12-12, #1488): Gemini 는 gemini-4 계열, GPT 는 gpt-6.3-astra · gpt-6.2-astra ·
-// gpt-6.2-sol · gpt-6-luna. 그 밖에 dev 에 원래 있던 9개(gpt-5.5 · gpt-5.4 계열, gemini-3.1 셋)는 사용자에게 다시 묻는 중이라 그대로 둔다.
+// gpt-6.2-sol · gpt-6-luna. gpt-5.5 · gpt-5.4 · gemini-3.1 은 레거시 모델이라 뺐다 (2026-12-21, #1534).
 // 표에 없는 모델은 비용을 추정하지 않는다. 목록은 pricingText.test.js 가 고정한다
 //
 // - input_long · output_long · long_threshold: 입력이 threshold 를 넘는 호출에 쓰는 단가 (긴 입력 구간)
@@ -185,30 +185,15 @@ const OPENAI_TEXT_PRICING = {
   'gpt-6.2-astra': { input: 8.00, input_cached: 0.40, output: 40.00, ...openaiLong(16.00, 60.00) },
   'gpt-6.2-sol': { input: 2.00, input_cached: 0.10, output: 10.00, ...openaiLong(4.00, 15.00) },
   'gpt-6-luna': { input: 0.10, input_cached: 0.01, output: 0.50, ...openaiLong(0.20, 0.75) },
-  // 아래 여섯(gpt-5.5 · gpt-5.4 계열)은 dev 에 원래 있던 것이다 — 남길지 사용자에게 다시 묻는 중 (#1488)
-  // gpt-5.5 family
-  'gpt-5.5': { input: 5.00, input_cached: 0.50, output: 30.00, ...openaiLong(10.00, 45.00) },
-  'gpt-5.5-pro': { input: 30.00, output: 180.00, ...openaiLong(60.00, 270.00) },
-  // gpt-5.4 family
-  'gpt-5.4': { input: 2.50, input_cached: 0.25, output: 15.00, ...openaiLong(5.00, 22.50) },
-  'gpt-5.4-pro': { input: 30.00, output: 180.00, ...openaiLong(60.00, 270.00) },
-  'gpt-5.4-mini': { input: 0.75, input_cached: 0.075, output: 4.50 },
-  'gpt-5.4-nano': { input: 0.20, input_cached: 0.02, output: 1.25 },
 };
 
 // Gemini: https://ai.google.dev/gemini-api/docs/pricing (유료 등급). 출력 단가는 생각 토큰을 포함한다.
-const GEMINI_LONG = 200_000;
 const GEMINI_TEXT_PRICING = {
   // gemini-4 family
   'gemini-4-carbon': { input: 2.00, input_cached: 0.10, output: 10.00, then: { from: '2026-12-01', input: 4.00, input_cached: 0.20, output: 20.00 } },
   'gemini-4-argon': { input: 2.00, input_cached: 0.10, output: 10.00, then: { from: '2026-12-01', input: 4.00, input_cached: 0.20, output: 20.00 } },
   'gemini-4-neon': { input: 3.00, input_cached: 0.15, output: 15.00 },
   'gemini-4-hydrogen': { input: 1.50, input_cached: 0.075, output: 7.50 },
-  // dev 에 원래 있던 셋 — 남길지 사용자에게 다시 묻는 중 (#1488)
-  'gemini-3.1-pro-preview': { input: 2.00, input_cached: 0.20, output: 12.00, input_long: 4.00, input_cached_long: 0.40, output_long: 18.00, long_threshold: GEMINI_LONG },
-  'gemini-3.1-flash-lite': { input: 0.25, input_cached: 0.025, output: 1.50 },
-  // 요금 페이지에서 빠졌다 — 이 이름으로 등록해 둔 판의 계산을 위해 남긴다
-  'gemini-3.1-flash-lite-preview': { input: 0.25, output: 1.50 },
 };
 
 /**
@@ -299,6 +284,7 @@ module.exports = {
   computeGeminiImageCost,
   computeOpenAITextCost,
   computeGeminiTextCost,
+  computeTextCost,
   ratesAt,
   textCostFor,
 };
