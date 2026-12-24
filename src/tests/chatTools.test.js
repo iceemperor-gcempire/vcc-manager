@@ -2,6 +2,8 @@
  * 채팅 도구 (#1284) — 요청자 권한으로 실행하고, 모델이 준 id·값은 전부 다시 검사한다.
  * 판을 여는 판정은 판정 파일(services/workboardUse)의 실물이 한다 (#1480) — 요청자를 지금 읽어(켜짐 · 승인) 판정한다.
  */
+jest.mock('../services/modelMetadataService', () => ({ searchServerModels: jest.fn() }));
+const { searchServerModels } = require('../services/modelMetadataService');
 jest.mock('../middleware/auth', () => ({
   userHasWorkboardAccess: jest.requireActual('../middleware/auth').userHasWorkboardAccess,
   buildWorkboardAccessFilter: jest.requireActual('../middleware/auth').buildWorkboardAccessFilter,
@@ -85,13 +87,20 @@ beforeEach(() => {
   submitGenerationRequest.mockImplementation(async () => ({ _id: id('j'), status: 'pending' }));
 });
 
-test('도구 정의는 넷 — 이름과 필수 인자', () => {
+test('도구 정의는 다섯 — 이름과 필수 인자', () => {
   expect(TOOL_DEFINITIONS.map((t) => [t.name, t.parameters.required])).toEqual([
-    ['find_workboards', ['output']], ['get_workboard', ['workboardId']], ['generate', ['workboardId']], ['get_job', ['jobId']],
+    ['find_workboards', ['output']], ['get_workboard', ['workboardId']], ['find_models', ['workboardId']], ['generate', ['workboardId']], ['get_job', ['jobId']],
   ]);
 });
 
 describe('find_workboards', () => {
+  test('이름으로 고른 작업판은 사용량 순위가 낮아도 검색된다', async () => {
+    const others = Array.from({ length: 14 }, () => board('a'));
+    Workboard.find.mockReturnValue(findChain([...others, board('b')]));
+    const result = await make().handlers.find_workboards({ output: 'image', name: '판 B' });
+    expect(result.workboards.map(w => w.id)).toEqual([id('b')]);
+  });
+
   test('접근·활성·출력 종류로 묻고, 서버가 꺼진 판은 뺀다', async () => {
     Workboard.find.mockReturnValue(findChain([board('a'), board('b', { serverId: { ...activeServer, isActive: false } }), board('d', { serverId: null })]));
     const r = await make().handlers.find_workboards({ output: 'image' });
@@ -359,9 +368,10 @@ describe('병합 전 전체 리뷰 반영 (#1340)', () => {
 
   // 도구는 부를 때마다 대화 상대의 판정부터 지난다 — 모델을 부르기 직전과 같은 판정이다 (#1480). 막히면 어느 도구도 돌지 않는다
   const PARTNER_GONE = '대화 상대 작업판을 더는 쓸 수 없어 이 대화를 이어갈 수 없습니다.';
-  const allFour = async (tools) => [
+  const allTools = async (tools) => [
     await tools.handlers.find_workboards({ output: 'image' }),
     await tools.handlers.get_workboard({ workboardId: id('a') }),
+    await tools.handlers.find_models({ workboardId: id('a') }),
     await tools.handlers.generate({ workboardId: id('a'), prompt: 'p' }),
     await tools.handlers.get_job({ jobId: id('j') }),
   ];
@@ -377,12 +387,13 @@ describe('병합 전 전체 리뷰 반영 (#1340)', () => {
     ['대화 상대가 다른 서버로 옮겨졌다', { workboard: null, block: 'other_server', owner: { _id: user._id, isAdmin: false, groupIds: [GROUP] } }, PARTNER_GONE],
     ['계정을 쓸 수 없다 (주인으로 읽히지 않는다)', { workboard: null, block: 'no_access', owner: null }, '계정을 쓸 수 없습니다.'],
     ['판정 조회가 실패했다', { workboard: null, block: 'check_failed', owner: null, checkFailed: true }, '지금은 대화 상대 작업판을 확인할 수 없습니다. 사용자에게 잠시 뒤 다시 요청해 달라고 알리세요.'],
-  ])('%s — 네 도구 모두 돌지 않고 판 · 작업을 읽지 않는다', async (_n, judged, message) => {
+  ])('%s — 모든 도구가 돌지 않고 판 · 작업을 읽지 않는다', async (_n, judged, message) => {
     partnerNow.mockResolvedValue(judged);
     Workboard.find.mockReturnValue(findChain([board('a')]));
     ImageGenerationJob.findById.mockReturnValue(lean({ _id: id('j'), userId: user._id, conversationId: conversation._id, status: 'completed' }));
-    expect(await allFour(make())).toEqual([{ error: message }, { error: message }, { error: message }, { error: message }]);
-    expect(partnerNow).toHaveBeenCalledTimes(4);
+    expect(await allTools(make())).toEqual(TOOL_DEFINITIONS.map(() => ({ error: message })));
+    expect(searchServerModels).not.toHaveBeenCalled();
+    expect(partnerNow).toHaveBeenCalledTimes(TOOL_DEFINITIONS.length);
     nothingRead();
   });
 
@@ -477,5 +488,84 @@ describe('병합 전 전체 리뷰 반영 (#1340)', () => {
       ImageGenerationJob.findById.mockReturnValue(lean({ _id: id('j'), userId: user._id, conversationId, status: 'completed', resultImages: [id('r')] }));
       expect(await make().handlers.get_job({ jobId: id('j') })).toEqual({ error: '작업을 찾을 수 없습니다.' });
     }
+  });
+});
+
+describe('find_models — 작업판별 베이스 모델 검색과 생성', () => {
+  const workboardId = id('a');
+  const filename = board('a').additionalInputFields[0].defaultValue;
+  const file = folder => `${folder}\\${filename}`;
+  const available = (...names) => searchServerModels.mockResolvedValue({ models: names.map(filename => ({ filename })) });
+  const run = query => make().handlers.generate({ workboardId, params: { base_model: query } });
+
+  beforeEach(() => {
+    targetIs(board('a', { serverId: { ...activeServer, _id: id('s') } }));
+    available(file('folder'));
+  });
+
+  test('판을 실행할 수 없으면 캐시도 읽지 않는다', async () => {
+    targetIs(board('a', { isActive: false }));
+    expect((await make().handlers.find_models({ workboardId })).error).toBeDefined();
+    expect(searchServerModels).not.toHaveBeenCalled();
+  });
+
+  test('모델 칸이 없거나 검색 인자가 잘못되면 조회하지 않는다', async () => {
+    const { find_models } = make().handlers;
+    for (const args of [{ page: -1 }, { query: {} }, { query: '../' }, { query: 'x'.repeat(513) }]) {
+      expect((await find_models({ workboardId, ...args })).error).toBeDefined();
+    }
+    targetIs(board('a', { additionalInputFields: [] }));
+    expect((await find_models({ workboardId })).error).toBeDefined();
+    expect(searchServerModels).not.toHaveBeenCalled();
+  });
+
+  test('화면 선택기와 같은 로더, 폴더, 타입, 노출 목록을 적용하고 실제 서버 경로로 등록한다', async () => {
+    const whitelist = [file('folder').replace('\\', '/')];
+    targetIs(board('a', {
+      serverId: { ...activeServer, _id: id('s') },
+      workflowData: JSON.stringify({ 1: { class_type: 'UNETLoader', inputs: { unet_name: '{{##base_model##}}' } } }),
+      allowedModelTypes: ['type'], allowedModelFolders: ['folder'], modelExposurePolicy: 'whitelist', modelWhitelist: whitelist,
+    }));
+    const result = await run(file('FOLDER').replace('\\', '\\\\'));
+    expect(searchServerModels).toHaveBeenCalledWith(id('s'), expect.objectContaining({
+      source: 'diffusion_models', allowedFolders: ['folder'], allowedBaseModels: ['type'],
+      outputFormat: 'image', serverType: 'ComfyUI', whitelist,
+    }));
+    expect(result.model).toBe(file('folder'));
+    expect(submitGenerationRequest.mock.calls[0][0].body.additionalParams.base_model).toBe(file('folder'));
+  });
+
+  test('모든 페이지에서 후보를 찾으며 같은 파일명이 여러 폴더에 있으면 자동 선택하지 않는다', async () => {
+    available(...Array.from({ length: 12 }, (_, i) => file(String(i))));
+    const second = await make().handlers.find_models({ workboardId, page: 2 });
+    expect(second).toMatchObject({ total: 12, page: 2, match: null, field: 'base_model' });
+    expect(second.models).toHaveLength(2);
+    expect((await run(filename)).error).toBeDefined();
+    expect(submitGenerationRequest).not.toHaveBeenCalled();
+    expect((await run(second.models[1])).model).toBe(second.models[1]);
+  });
+
+  test('표시 이름과 공백을 맞추고, 한 글자 오타도 유일한 경우에만 보정한다', async () => {
+    searchServerModels.mockResolvedValue({ models: [{ filename, civitai: { name: 'Display Name', description: 'private' } }] });
+    const result = await make().handlers.find_models({ workboardId, query: 'display-name' });
+    expect(result.match).toBe(filename);
+    expect(JSON.stringify(result)).not.toContain('private');
+    available(file('folder'));
+    expect((await run('folxer m')).model).toBe(file('folder'));
+  });
+
+  test('다른 버전, 없는 이름, 빈 캐시는 기본값으로 대체하지 않는다', async () => {
+    available(file('folder10'));
+    expect((await run('folder1')).error).toBeDefined();
+    expect((await run('missing')).error).toBeDefined();
+    available();
+    expect((await run(filename)).error).toBeDefined();
+    expect(submitGenerationRequest).not.toHaveBeenCalled();
+  });
+
+  test('모델을 지정하지 않으면 검색 없이 원래 기본값을 사용한다', async () => {
+    await make().handlers.generate({ workboardId });
+    expect(searchServerModels).not.toHaveBeenCalled();
+    expect(submitGenerationRequest.mock.calls[0][0].body.additionalParams.base_model).toBe(filename);
   });
 });
