@@ -7,6 +7,7 @@
 // 도구 결과에는 id 만 싣는다. 미디어 주소는 서명이 필요한데(utils/signedUrl) 서명은 res.json 응답에만
 // 붙는다 — 화면은 id 로 JSON 엔드포인트를 다시 읽는다.
 
+const { findModels } = require('./chatModelSearch');
 const mongoose = require('mongoose');
 const Workboard = require('../models/Workboard');
 const ImageGenerationJob = require('../models/ImageGenerationJob');
@@ -39,6 +40,7 @@ const TOOL_DEFINITIONS = Object.freeze([
       type: 'object',
       properties: {
         output: { type: 'string', enum: GENERATION_OUTPUTS, description: 'What the workboard produces.' },
+        name: { type: 'string', description: 'Optional part of a workboard name. Use when the user names a workboard.' },
         needsImageInput: { type: 'boolean', description: 'true: only workboards that accept an input image. false or omitted: only workboards that can run without one.' },
       },
       required: ['output'],
@@ -50,6 +52,19 @@ const TOOL_DEFINITIONS = Object.freeze([
     parameters: {
       type: 'object',
       properties: { workboardId: { type: 'string', description: 'id from find_workboards' } },
+      required: ['workboardId'],
+    },
+  },
+  {
+    name: 'find_models',
+    description: 'List or search base models allowed on this workboard. Use the user’s model name as query. Pass match unchanged to generate in params[field]. When match is null, ask the user to choose from models or refine the query. Never guess a path.',
+    parameters: {
+      type: 'object',
+      properties: {
+        workboardId: { type: 'string', description: 'id from find_workboards' },
+        query: { type: 'string', description: 'Model name or filename. Omit to list all available models.' },
+        page: { type: 'integer', description: '1-based page, 10 results per page.' },
+      },
       required: ['workboardId'],
     },
   },
@@ -232,7 +247,7 @@ function createChatTools({ user, conversation, partnerNow, onJob, deadlineAt = I
   }
 
   const handlers = {
-    async find_workboards({ output, needsImageInput } = {}) {
+    async find_workboards({ output, needsImageInput, name } = {}) {
       if (!GENERATION_OUTPUTS.includes(output)) return { error: `output 은 ${GENERATION_OUTPUTS.join(', ')} 중 하나여야 합니다.` };
       const { owner, error } = await turnOwner();
       if (error) return error;
@@ -243,7 +258,9 @@ function createChatTools({ user, conversation, partnerNow, onJob, deadlineAt = I
       // 서버의 켜짐도 판정과 같게 읽는다 — 꺼진 것은 false 뿐이다
       const usable = all.filter((wb) => wb.serverId && wb.serverId.isActive !== false);
       const wantsImage = needsImageInput === true;
+      const namePart = typeof name === 'string' ? name.trim().toLowerCase() : '';
       const matched = usable.filter((wb) => {
+        if (namePart && !wb.name.toLowerCase().includes(namePart)) return false;
         const fields = (wb.additionalInputFields || []).filter(Boolean);
         // 영상·오디오 첨부가 필수인 판(영상 업스케일 등)은 채팅에서 줄 방법이 없다 — 붙일 수 있는 것은 이미지뿐이다
         if (fields.some((f) => f.required && (f.type === 'video' || f.type === 'audio'))) return false;
@@ -265,6 +282,12 @@ function createChatTools({ user, conversation, partnerNow, onJob, deadlineAt = I
       const { wb, error } = await openGenerationBoard(workboardId);
       if (error) return { error };
       return describeWorkboard(wb);
+    },
+
+    async find_models({ workboardId, query, page } = {}) {
+      const { wb, error } = await openGenerationBoard(workboardId);
+      if (error) return { error };
+      return findModels(wb, { query, page });
     },
 
     async generate({ workboardId, prompt, negativePrompt, params } = {}) {
@@ -289,6 +312,19 @@ function createChatTools({ user, conversation, partnerNow, onJob, deadlineAt = I
       const { wb, owner, error } = await openGenerationBoard(workboardId);
       if (error) return { error };
 
+      // 모델이 검색을 생략하거나 경로 구분자를 잘못 써도 등록 직전에 같은 목록으로 확인한다.
+      const field = (wb.additionalInputFields || []).find(f => f?.type === 'baseModel');
+      const query = field && valueOf(params?.[field.name]);
+      let selectedModel;
+      if (query !== undefined && query !== null && query !== '') {
+        const result = await findModels(wb, { query });
+        if (result.error) return result;
+        if (!result.match) {
+          return { ...result, error: '모델 하나를 확정할 수 없습니다. find_models로 다시 찾거나 사용자에게 모델명을 확인하세요.' };
+        }
+        selectedModel = result.match;
+        params = { ...params, [field.name]: selectedModel };
+      }
       const normalized = normalizeGenerationParams(wb, params);
       if (normalized.errors.length > 0) {
         log(`[chatTools] generate 입력 오류 workboard=${val(wb._id)} errors=${val(normalized.errors.length)}`);
@@ -332,6 +368,7 @@ function createChatTools({ user, conversation, partnerNow, onJob, deadlineAt = I
       return {
         jobId: String(job._id),
         status: job.status,
+        ...(selectedModel && { model: selectedModel }),
         workboard: { id: String(wb._id), name: wb.name, output: wb.outputFormat },
         note: '작업이 등록됐습니다. 진행과 결과는 화면의 작업 패널에 나타납니다. 기다리지 말고 사용자에게 무엇을 시작했는지 알려 주세요.',
       };

@@ -50,7 +50,8 @@ const CHAT_SYSTEM_PROMPT = [
   'Talk with the user normally. When they ask you to make or edit an image, video or audio, do it with the tools:',
   '1. find_workboards for the output they want. If they attached an image that must be used, pass needsImageInput=true.',
   '2. Pick the first workboard that fits (the list is ordered by usage). Call get_workboard when you need its fields — always when an attachment must go into a field.',
-  '3. Call generate with a well-written prompt. Leave fields you were not asked about at their defaults.',
+  '3. If the user names a base model, call find_models with their wording and use the returned match in params under the returned field. If there is no match, ask which model to use. Do not substitute the default. For a list request, show the models without generating.',
+  '4. Call generate with a well-written prompt. Leave fields you were not asked about at their defaults.',
   'generate returns immediately with a job id; the job runs in the background and the user sees progress and results in a side panel. Do not wait for it or poll it. Tell the user briefly what you started and with which workboard.',
   'Attached images appear in the user message as "[attached image ids: ...]". Use those ids as attachment field values. Never invent ids.',
   'If a tool returns an error, fix the arguments and try again, or explain the problem to the user. If no workboard fits, say so — do not pretend something was generated.',
@@ -95,7 +96,7 @@ const titleFrom = (text) => {
 const sendsVision = (workboard) => (workboard.additionalInputFields || []).some((f) => f && f.type === 'image');
 
 /** 지난 턴의 도구 결과를 줄여 보낼 도구 — 결과가 크고(판 목록·칸 설명), 그 턴이 끝나면 다시 볼 일이 없다 */
-const COMPACTED_TOOLS = new Set(['find_workboards', 'get_workboard']);
+const COMPACTED_TOOLS = new Set(['find_workboards', 'get_workboard', 'find_models']);
 const COMPACTED_RESULT = '{"note":"earlier result omitted to save context — call the tool again if you need it"}';
 
 /**

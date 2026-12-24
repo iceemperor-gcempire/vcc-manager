@@ -54,6 +54,7 @@ describe('toChatRows — 저장된 대화를 화면 줄로', () => {
   });
 
   it('모르는 도구는 이름 그대로 보인다', () => {
+    expect(toolLabel('find_models')).toBe('베이스 모델 찾기');
     expect(toolLabel('new_tool')).toBe('new_tool');
     expect(toolLabel(undefined)).toBe('도구');
   });
