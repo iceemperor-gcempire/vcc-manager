@@ -359,6 +359,13 @@ describe('toModelMessages — 지난 턴 줄이기', () => {
     expect(conv.messages[2].content).toBe(big);       // 저장된 기록은 바꾸지 않는다
   });
 
+  test('지난 턴의 모델 목록을 줄이고 현재 턴의 목록은 유지한다', async () => {
+    const messages = conv.messages.map(m => m.content === big ? { ...m, name: 'find_models' } : m);
+    const out = await toModelMessages({ ...conv, messages }, { vision: false });
+    expect(out[2].content).toMatch(/omitted/);
+    expect(out[7].content).toBe(big);
+  });
+
   test('비전 입력은 이번 턴의 첨부만 싣고, 지난 턴은 id 안내만 남긴다', async () => {
     const out = await toModelMessages(conv, { vision: true });
     expect(loadVisionImages).toHaveBeenCalledTimes(1);

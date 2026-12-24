@@ -10,6 +10,7 @@
 // ⚠️ 같은 규칙이 MCP 서버(mcp-server/src/utils/fieldDefaults.js, tools/jobs.js 의 선택지 매칭)에도 있다.
 // 단일 source 정리는 #1267 의 "정할 것". 그때까지 규칙을 바꾸면 양쪽을 함께 본다.
 
+const { comparableModelPath } = require('../utils/modelPath');
 const { ATTACHMENT_FIELD_TYPES } = require('../constants/mediaTypes');
 
 const ID_KEY_BY_TYPE = { image: 'imageId', video: 'videoId', audio: 'audioId' };
@@ -127,7 +128,7 @@ function normalizeGenerationParams(workboard, params = {}) {
     } else if (field.type === 'baseModel') {
       // 허용 목록 정책인 판은 그 목록이 곧 고를 수 있는 모델이다. 폴더 제한은 등록 쪽이 검사한다 (#1086)
       const whitelist = workboard.modelExposurePolicy === 'whitelist' ? (workboard.modelWhitelist || []) : null;
-      if (whitelist && whitelist.length > 0 && !whitelist.includes(value)) {
+      if (whitelist && whitelist.length > 0 && !whitelist.some(name => comparableModelPath(name) === comparableModelPath(value))) {
         errors.push(`"${field.name}": ${JSON.stringify(value)} 는 이 작업판에서 쓸 수 없는 모델입니다. 쓸 수 있는 모델: ${listed(whitelist)}`);
         continue;
       }
