@@ -144,7 +144,7 @@ function diffWorkboard(existingDoc, incoming) {
     if (!same(of.defaultValue, nf.defaultValue)) change('field.default', nf.name, `${norm(of.defaultValue)} → ${norm(nf.defaultValue)}`);
     if (!same(of.label, nf.label)) change('field.label', nf.name, `${norm(of.label)} → ${norm(nf.label)}`);
     if (!same(of.description, nf.description)) change('field.description', nf.name);
-    for (const k of ['audioOfVideoField', 'anchorSizeField', 'anchorFitField', 'placeholder']) {
+    for (const k of ['audioOfVideoField', 'anchorSizeField', 'anchorFitField', 'placeholder', 'activeWhen']) {
       if (!same(of[k], nf[k])) change('field.meta', `${nf.name}.${k}`);
     }
     // formatString 은 서버가 저장 시 `{{##name##}}` 을 기본으로 채운다 (Workboard 스키마 default).

@@ -106,7 +106,7 @@ function summarizeWorkboard(wb) {
     ...(wb.description ? { description: wb.description } : {}),
     output: wb.outputFormat,
     usageCount: wb.usageCount || 0,
-    imageInputs: imageFields.map((f) => ({ field: f.name, required: Boolean(f.required), max: attachmentLimit(f) })),
+    imageInputs: imageFields.map((f) => ({ field: f.name, required: Boolean(f.required), ...(f.activeWhen && { activeWhen: f.activeWhen }), max: attachmentLimit(f) })),
     ...(attachmentFields(wb, 'video').length > 0 ? { videoInputs: attachmentFields(wb, 'video').map((f) => ({ field: f.name, required: Boolean(f.required) })) } : {}),
     ...(attachmentFields(wb, 'audio').length > 0 ? { audioInputs: attachmentFields(wb, 'audio').map((f) => ({ field: f.name, required: Boolean(f.required) })) } : {}),
   };
@@ -116,6 +116,7 @@ function summarizeWorkboard(wb) {
 function describeWorkboard(wb) {
   const fields = (wb.additionalInputFields || []).filter(Boolean).map((f) => {
     const out = { name: f.name, type: f.type, required: Boolean(f.required) };
+    if (f.activeWhen) out.activeWhen = f.activeWhen;
     if (f.label && f.label !== f.name) out.label = f.label;
     if (f.description) out.description = f.description;
     if (ATTACHMENT_FIELD_TYPES.includes(f.type)) {
@@ -266,7 +267,7 @@ function createChatTools({ user, conversation, partnerNow, onJob, deadlineAt = I
         if (fields.some((f) => f.required && (f.type === 'video' || f.type === 'audio'))) return false;
         const imageFields = fields.filter((f) => f.type === 'image');
         // 이미지를 써야 하면 받는 칸이 있는 판만, 아니면 이미지 없이 돌 수 있는 판만
-        return wantsImage ? imageFields.length > 0 : !imageFields.some((f) => f.required);
+        return wantsImage ? imageFields.length > 0 : !imageFields.some((f) => f.required && !f.activeWhen);
       });
       const ready = await filterReady(matched.slice(0, MAX_FOUND_WORKBOARDS * 2), log);
       const picked = ready.slice(0, MAX_FOUND_WORKBOARDS);

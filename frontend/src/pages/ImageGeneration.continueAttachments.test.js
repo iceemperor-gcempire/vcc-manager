@@ -315,3 +315,22 @@ describe('다른 작업판으로 이어가기 — 마지막 결과물을 이미�
     expect((await submitted()).images).toEqual([G]);
   });
 });
+
+test('생성 방식을 텍스트로 바꾸면 이전 필수 이미지가 사라지고 제출에서도 빠진다', async () => {
+  serve({
+    fields: [
+      { name: 'mode', type: 'select', label: '생성 방식', defaultValue: 'text',
+        options: [{ key: '텍스트', value: 'text' }, { key: '이미지 변환', value: 'image' }] },
+      { ...IMAGE_FIELD, required: true, activeWhen: { field: 'mode', oneOf: ['image'] } },
+    ],
+    known: { [A]: found(A) },
+  });
+  continueFrom({ prompt: 'p', additionalParams: { mode: 'image', start_image: [storedImage(A)] } });
+  renderPage();
+  await waitFor(() => expect(drawn().images).toContain(live(A)));
+  fireEvent.mouseDown(screen.getByText('이미지 변환'));
+  fireEvent.click(await screen.findByRole('option', { name: '텍스트' }));
+  await waitFor(() => expect(drawn().images).toHaveLength(0));
+  await submitted();
+  expect(jobAPI.create.mock.calls[0][0].additionalParams).toEqual({ mode: 'text' });
+});

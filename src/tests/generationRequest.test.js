@@ -273,3 +273,20 @@ describe('submitGenerationRequest — 없어진 입력(최상위 참조 이미�
     expect(Object.keys(queued).sort()).toEqual(QUEUED_KEYS);
   });
 });
+
+describe('조건이 붙은 첨부 칸', () => {
+  beforeEach(() => finds(board({ additionalInputFields: [
+    { name: 'mode', type: 'select', defaultValue: 'text', options: [{ value: 'text' }, { value: 'image' }] },
+    { name: 'source', type: 'image', required: true, activeWhen: { field: 'mode', oneOf: ['image'] } },
+  ] })));
+
+  test('숨긴 이미지는 대기열에 보내지 않는다', async () => {
+    await submitGenerationRequest({ user, body: { workboardId: WB, prompt: 'p', additionalParams: { source: [{ imageId: WB }] } } });
+    expect(addImageGenerationJob.mock.calls[0][2].additionalParams).toEqual({});
+  });
+
+  test('이미지 모드에서는 필수 첨부를 확인한다', async () => {
+    const error = await rejection({ workboardId: WB, prompt: 'p', additionalParams: { mode: { value: 'image' } } });
+    expect(error.message).toMatch(/필수 첨부/);
+  });
+});
