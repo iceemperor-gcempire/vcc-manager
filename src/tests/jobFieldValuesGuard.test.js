@@ -122,8 +122,9 @@ describe('② 값을 읽는 함수를 부르는 자리', () => {
       'src/services/imageOrientationGuard.js': ['jobValuesOf(workboard, inputLike)'],
       // 본문에서 옮겨 실은 값으로 내장 입력 셋(모델 · 크기 · 부정 프롬프트)을 읽어 작업 입력에 적는다
       [REQUEST]: ['jobValuesOf(wb, received)'],
-      // 모델 서버 처리기 셋 · 프롬프트 글 · 워크플로 치환 · 결과물의 기록
+      // 모델 서버 처리기 셋 · ComfyUI 첨부 선택 · 프롬프트 글 · 워크플로 치환 · 결과물의 기록
       [WORKER]: [
+        'jobValuesOf(workboardData, inputData)',
         'jobValuesOf(workboardData, inputData)', 'jobValuesOf(workboardData, inputData)', 'jobValuesOf(workboardData, inputData)',
         'jobValuesOf(workboard, inputData)', 'jobValuesOf(workboard, inputData)', 'jobValuesOf(workboard, inputData)',
       ],

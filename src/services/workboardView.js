@@ -74,6 +74,7 @@ const INPUT_FIELD = {
   type: WHOLE,
   required: WHOLE,
   options: { key: WHOLE, value: WHOLE },
+  activeWhen: { field: WHOLE, oneOf: WHOLE },
   defaultValue: WHOLE,
   placeholder: WHOLE,
   description: WHOLE,

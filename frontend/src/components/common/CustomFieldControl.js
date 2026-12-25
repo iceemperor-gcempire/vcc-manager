@@ -43,6 +43,7 @@ export function FieldBody({ field, value, onChange, error, size, disabled, serve
       return (
         <TextField
           type="number"
+          inputProps={{ step: 'any', min: field.validation?.min, max: field.validation?.max }}
           fullWidth
           size={size}
           label={field.label}

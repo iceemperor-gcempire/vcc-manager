@@ -68,3 +68,22 @@ test('받은 객체를 바꾸지 않는다', () => {
   fillFieldDefaults(WB, given);
   assert.deepEqual(given, { steps: 4 });
 });
+
+test('조건 선택 기본값과 명시한 값에 따라 숨긴 첨부와 기본값을 빼고 필수를 검사한다', async () => {
+  const { activeFields } = await import('../../src/utils/fieldDefaults.js');
+  const activeWhen = { field: 'mode', oneOf: ['edit'] };
+  const wb = { additionalInputFields: [
+    { name: 'source', type: 'image', required: true, activeWhen },
+    { name: 'amount', type: 'number', defaultValue: 0.55, activeWhen },
+    { name: 'mode', type: 'select', defaultValue: 'text', options: [{ key: '글', value: 'text' }, { key: '편집', value: 'edit' }] },
+  ] };
+  const text = fillFieldDefaults(wb, { source: 'stale' });
+  assert.deepEqual(text.filled, ['mode']);
+  assert.deepEqual(Object.keys(text.additionalParams), ['mode']);
+  assert.equal(activeFields(wb, text.additionalParams).length, 1);
+  for (const mode of ['edit', { value: 'edit' }]) {
+    const edit = fillFieldDefaults(wb, { mode });
+    assert.equal(activeFields(wb, edit.additionalParams).filter(f => f.required)[0].name, 'source');
+    assert.deepEqual(edit.filled, ['amount']);
+  }
+});

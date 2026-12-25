@@ -330,9 +330,11 @@ async function handleComfyUIWorkflow({ workboardData, inputData, job, jobId, sig
   // 이 필드들은 흰 PNG 를 올려도 모델에 도달하지 않으므로 업로드 자체를 건너뛴다 (#786).
   const omitConditionedFields = new Set(getOmitConditionedFieldNames(workboardData.workflowData));
 
+  const values = jobValuesOf(workboardData, inputData);
+  const activeFields = (workboardData.additionalInputFields || []).filter((field) => values.fieldEnabled(field));
   const uploadedImageMap = await uploadImageFieldsToComfyUI(
     workboardData.serverUrl,
-    workboardData.additionalInputFields || [],
+    activeFields,
     inputData,
     attachmentOwners,
     omitConditionedFields
@@ -340,14 +342,14 @@ async function handleComfyUIWorkflow({ workboardData, inputData, job, jobId, sig
   // 비디오 필드도 같은 필드명→ComfyUI 파일명 맵에 합류 (#753)
   const uploadedVideoMap = await uploadVideoFieldsToComfyUI(
     workboardData.serverUrl,
-    workboardData.additionalInputFields || [],
+    activeFields,
     inputData,
     attachmentOwners
   );
   // 오디오 필드도 동일 (#772)
   const uploadedAudioMap = await uploadAudioFieldsToComfyUI(
     workboardData.serverUrl,
-    workboardData.additionalInputFields || [],
+    activeFields,
     inputData,
     attachmentOwners
   );
@@ -1034,6 +1036,7 @@ const injectInputsIntoWorkflow = async (workflowTemplate, inputData, workboard =
       actualSeed: seedValue
     };
   } catch (error) {
+    if (error.code === 'UNKNOWN_WORKFLOW_ROUTE') throw error;
     logError(`Error parsing workflow template as JSON:`, error);
     // fallback: 기존 문자열 치환 방식
     try {

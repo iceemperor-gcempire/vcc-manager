@@ -37,5 +37,15 @@ export function fillFieldDefaults(wb, additionalParams = {}) {
       filled.push(field.name);
     }
   }
-  return { additionalParams: params, filled };
+  const active = new Set(activeFields(wb || {}, params).map((field) => field.name));
+  for (const field of wb?.additionalInputFields || []) {
+    if (field && !active.has(field.name)) delete params[field.name];
+  }
+  return { additionalParams: params, filled: filled.filter((name) => active.has(name)) };
+}
+
+// 기본값과 표시 이름을 실제 선택값으로 바꾼 뒤에만 조건을 판정한다 (#1551).
+export function activeFields(wb, params) {
+  return (wb.additionalInputFields || []).filter(Boolean).filter(({ activeWhen }) =>
+    !activeWhen || activeWhen.oneOf.includes(String(valueOf(params[activeWhen.field]))));
 }
