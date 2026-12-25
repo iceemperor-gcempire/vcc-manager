@@ -1,0 +1,523 @@
+{
+  "_exportVersion": 1,
+  "appVersion": {
+    "major": 5,
+    "minor": 1
+  },
+  "exportedAt": "2026-12-25T18:34:04.423Z",
+  "workboard": {
+    "name": "Image Generation - SDXL",
+    "description": "텍스트로 새 그림을 만들거나 스케치의 구도를 따라 그리거나 입력 이미지를 변환합니다. 스케치에서만 ControlNet을 사용합니다. 업스케일을 켜면 원본과 확대본을 함께 저장합니다.",
+    "workboardType": "image",
+    "outputFormat": "image",
+    "additionalInputFields": [
+      {
+        "name": "generation_mode",
+        "label": "생성 방식",
+        "type": "select",
+        "required": true,
+        "options": [
+          {
+            "key": "텍스트로 생성",
+            "value": "text"
+          },
+          {
+            "key": "스케치로 구도 제어",
+            "value": "sketch"
+          },
+          {
+            "key": "이미지 변환",
+            "value": "img2img"
+          }
+        ],
+        "defaultValue": "text",
+        "formatString": "{{##generation_mode##}}"
+      },
+      {
+        "imageConfig": {
+          "maxImages": 1
+        },
+        "videoConfig": {
+          "maxVideos": 1
+        },
+        "audioConfig": {
+          "maxAudios": 1
+        },
+        "name": "base_model",
+        "label": "베이스 모델",
+        "type": "baseModel",
+        "required": true,
+        "options": [],
+        "defaultValue": "IXL\\waiIllustriousSDXL_v170.safetensors",
+        "description": "SDXL 계열 체크포인트 (Illustrious/NoobAI 등)",
+        "formatString": "{{##base_model##}}"
+      },
+      {
+        "imageConfig": {
+          "maxImages": 1
+        },
+        "videoConfig": {
+          "maxVideos": 1
+        },
+        "audioConfig": {
+          "maxAudios": 1
+        },
+        "name": "source_image",
+        "label": "입력 이미지",
+        "type": "image",
+        "required": true,
+        "options": [],
+        "defaultValue": null,
+        "description": "입력 이미지의 비율을 유지합니다. 사진으로 구도를 제어할 때는 Canny 전처리와 Canny 컨트롤넷을 함께 선택하세요.",
+        "formatString": "{{##source_image##}}",
+        "activeWhen": {
+          "field": "generation_mode",
+          "oneOf": [
+            "sketch",
+            "img2img"
+          ]
+        }
+      },
+      {
+        "imageConfig": {
+          "maxImages": 1
+        },
+        "videoConfig": {
+          "maxVideos": 1
+        },
+        "audioConfig": {
+          "maxAudios": 1
+        },
+        "name": "image_size",
+        "label": "크기",
+        "type": "select",
+        "required": true,
+        "options": [
+          {
+            "key": "1024x1024 (1:1)",
+            "value": "1024x1024"
+          },
+          {
+            "key": "1152x896 (가로 9:7)",
+            "value": "1152x896"
+          },
+          {
+            "key": "1216x832 (가로 3:2)",
+            "value": "1216x832"
+          },
+          {
+            "key": "1344x768 (가로 16:9)",
+            "value": "1344x768"
+          },
+          {
+            "key": "896x1152 (세로 7:9)",
+            "value": "896x1152"
+          },
+          {
+            "key": "832x1216 (세로 2:3)",
+            "value": "832x1216"
+          },
+          {
+            "key": "768x1344 (세로 9:16)",
+            "value": "768x1344"
+          },
+          {
+            "key": "1536x1536 (1:1, 큰 크기)",
+            "value": "1536x1536"
+          },
+          {
+            "key": "2048x1152 (가로 16:9, 큰 크기)",
+            "value": "2048x1152"
+          },
+          {
+            "key": "1152x2048 (세로 9:16, 큰 크기)",
+            "value": "1152x2048"
+          }
+        ],
+        "defaultValue": "1024x1024",
+        "description": "텍스트 생성 크기입니다. 큰 크기는 메모리를 더 사용합니다.",
+        "formatString": "{{##image_size##}}",
+        "activeWhen": {
+          "field": "generation_mode",
+          "oneOf": [
+            "text"
+          ]
+        }
+      },
+      {
+        "imageConfig": {
+          "maxImages": 1
+        },
+        "videoConfig": {
+          "maxVideos": 1
+        },
+        "audioConfig": {
+          "maxAudios": 1
+        },
+        "name": "target_pixels",
+        "label": "생성 크기",
+        "type": "select",
+        "required": true,
+        "options": [
+          {
+            "key": "1M (약 1024×1024)",
+            "value": "1000000"
+          },
+          {
+            "key": "2M (약 1440×1440)",
+            "value": "2000000"
+          },
+          {
+            "key": "4M (약 2048×2048)",
+            "value": "4000000"
+          }
+        ],
+        "defaultValue": "1000000",
+        "description": "입력 이미지의 비율을 유지하면서 가로와 세로를 32픽셀 단위로 맞춥니다.",
+        "formatString": "{{##target_pixels##}}",
+        "activeWhen": {
+          "field": "generation_mode",
+          "oneOf": [
+            "sketch",
+            "img2img"
+          ]
+        }
+      },
+      {
+        "name": "denoise",
+        "label": "변환 강도 (denoise)",
+        "type": "number",
+        "defaultValue": 0.55,
+        "required": true,
+        "validation": {
+          "min": 0.01,
+          "max": 1
+        },
+        "description": "낮을수록 원본에 가깝고 높을수록 프롬프트에 따라 크게 바뀝니다. 0.01~1",
+        "formatString": "{{##denoise##}}",
+        "activeWhen": {
+          "field": "generation_mode",
+          "oneOf": [
+            "img2img"
+          ]
+        }
+      },
+      {
+        "imageConfig": {
+          "maxImages": 1
+        },
+        "videoConfig": {
+          "maxVideos": 1
+        },
+        "audioConfig": {
+          "maxAudios": 1
+        },
+        "name": "controlnet",
+        "label": "컨트롤넷",
+        "type": "select",
+        "required": true,
+        "options": [
+          {
+            "key": "MangaLine (선화·러프 권장)",
+            "value": "noobaiXLControlnet_epsMangaLine.safetensors"
+          },
+          {
+            "key": "Lineart Realistic",
+            "value": "noobaiXLControlnet_epsLineartRealistic.safetensors"
+          },
+          {
+            "key": "Canny (전처리 켜기 권장)",
+            "value": "noobaiXLControlnet_epsCanny.safetensors"
+          },
+          {
+            "key": "SAI Sketch (LoRA형)",
+            "value": "sai_xl_sketch_256lora.safetensors"
+          },
+          {
+            "key": "Scribble Anime (controllllite)",
+            "value": "controllllite\\kohya_controllllite_xl_scribble_anime.safetensors"
+          },
+          {
+            "key": "Canny Anime (controllllite)",
+            "value": "controllllite\\kohya_controllllite_xl_canny_anime.safetensors"
+          }
+        ],
+        "defaultValue": "noobaiXLControlnet_epsMangaLine.safetensors",
+        "description": "스케치를 어떻게 따라갈지 결정합니다. 선화·러프는 MangaLine 권장, Canny 는 아래 전처리와 함께.",
+        "formatString": "{{##controlnet##}}",
+        "activeWhen": {
+          "field": "generation_mode",
+          "oneOf": [
+            "sketch"
+          ]
+        }
+      },
+      {
+        "imageConfig": {
+          "maxImages": 1
+        },
+        "videoConfig": {
+          "maxVideos": 1
+        },
+        "audioConfig": {
+          "maxAudios": 1
+        },
+        "name": "control_strength",
+        "label": "컨트롤 강도",
+        "type": "number",
+        "required": false,
+        "options": [],
+        "defaultValue": 0.8,
+        "description": "0.5(느슨) ~ 1.2(엄격). 스케치를 얼마나 충실히 따를지.",
+        "formatString": "{{##control_strength##}}",
+        "activeWhen": {
+          "field": "generation_mode",
+          "oneOf": [
+            "sketch"
+          ]
+        }
+      },
+      {
+        "imageConfig": {
+          "maxImages": 1
+        },
+        "videoConfig": {
+          "maxVideos": 1
+        },
+        "audioConfig": {
+          "maxAudios": 1
+        },
+        "name": "invert_lines",
+        "label": "선 반전 (흰 바탕 스케치)",
+        "type": "boolean",
+        "required": false,
+        "options": [],
+        "defaultValue": true,
+        "description": "컨트롤넷은 검은 바탕·흰 선을 기대합니다. 흰 종이에 그린 스케치면 켜두세요.",
+        "formatString": "{{##invert_lines##}}",
+        "activeWhen": {
+          "field": "generation_mode",
+          "oneOf": [
+            "sketch"
+          ]
+        }
+      },
+      {
+        "imageConfig": {
+          "maxImages": 1
+        },
+        "videoConfig": {
+          "maxVideos": 1
+        },
+        "audioConfig": {
+          "maxAudios": 1
+        },
+        "name": "use_canny",
+        "label": "Canny 윤곽 전처리",
+        "type": "boolean",
+        "required": false,
+        "options": [],
+        "defaultValue": false,
+        "description": "스케치 대신 사진·채색 이미지를 참조로 쓸 때 켭니다. Canny 계열 컨트롤넷과 함께.",
+        "formatString": "{{##use_canny##}}",
+        "activeWhen": {
+          "field": "generation_mode",
+          "oneOf": [
+            "sketch"
+          ]
+        }
+      },
+      {
+        "imageConfig": {
+          "maxImages": 1
+        },
+        "videoConfig": {
+          "maxVideos": 1
+        },
+        "audioConfig": {
+          "maxAudios": 1
+        },
+        "name": "steps",
+        "label": "스텝",
+        "type": "select",
+        "required": false,
+        "options": [
+          {
+            "key": "12",
+            "value": "12"
+          },
+          {
+            "key": "20",
+            "value": "20"
+          },
+          {
+            "key": "24",
+            "value": "24"
+          },
+          {
+            "key": "28",
+            "value": "28"
+          },
+          {
+            "key": "32",
+            "value": "32"
+          },
+          {
+            "key": "40",
+            "value": "40"
+          },
+          {
+            "key": "50",
+            "value": "50"
+          }
+        ],
+        "defaultValue": "28",
+        "description": "기본값은 28입니다.",
+        "formatString": "{{##steps##}}"
+      },
+      {
+        "imageConfig": {
+          "maxImages": 1
+        },
+        "videoConfig": {
+          "maxVideos": 1
+        },
+        "audioConfig": {
+          "maxAudios": 1
+        },
+        "name": "cfg",
+        "label": "CFG",
+        "type": "select",
+        "required": false,
+        "options": [
+          {
+            "key": "1",
+            "value": "1"
+          },
+          {
+            "key": "3",
+            "value": "3"
+          },
+          {
+            "key": "4",
+            "value": "4"
+          },
+          {
+            "key": "5",
+            "value": "5"
+          },
+          {
+            "key": "6",
+            "value": "6"
+          },
+          {
+            "key": "7",
+            "value": "7"
+          },
+          {
+            "key": "8",
+            "value": "8"
+          }
+        ],
+        "defaultValue": "5",
+        "description": "기본값은 5입니다.",
+        "formatString": "{{##cfg##}}"
+      },
+      {
+        "imageConfig": {
+          "maxImages": 1
+        },
+        "videoConfig": {
+          "maxVideos": 1
+        },
+        "audioConfig": {
+          "maxAudios": 1
+        },
+        "name": "sampler",
+        "label": "샘플러",
+        "type": "select",
+        "required": false,
+        "options": [
+          {
+            "key": "euler",
+            "value": "euler"
+          },
+          {
+            "key": "euler_ancestral",
+            "value": "euler_ancestral"
+          },
+          {
+            "key": "dpmpp_2m",
+            "value": "dpmpp_2m"
+          },
+          {
+            "key": "dpmpp_2m_sde_gpu",
+            "value": "dpmpp_2m_sde_gpu"
+          }
+        ],
+        "defaultValue": "euler",
+        "description": "스케줄러는 normal로 고정됩니다.",
+        "formatString": "{{##sampler##}}"
+      },
+      {
+        "imageConfig": {
+          "maxImages": 1
+        },
+        "videoConfig": {
+          "maxVideos": 1
+        },
+        "audioConfig": {
+          "maxAudios": 1
+        },
+        "name": "upscale_model",
+        "label": "업스케일 모델",
+        "type": "select",
+        "required": true,
+        "options": [
+          {
+            "key": "없음 (원본만 저장)",
+            "value": "0"
+          },
+          {
+            "key": "AnimeSharp V4 (2x)",
+            "value": "2x-AnimeSharpV4_RCAN.safetensors"
+          },
+          {
+            "key": "AnimeSharp V4 Fast (2x)",
+            "value": "2x-AnimeSharpV4_Fast_RCAN_PU.safetensors"
+          },
+          {
+            "key": "Remacri (4x)",
+            "value": "4x_foolhardy_Remacri.pth"
+          },
+          {
+            "key": "RealESRGAN anime6B (4x)",
+            "value": "RealESRGAN_x4plus_anime_6B.pth"
+          }
+        ],
+        "defaultValue": "2x-AnimeSharpV4_RCAN.safetensors",
+        "description": "생성 후 업스케일에 쓸 모델. 원본 크기와 업스케일본이 함께 저장됩니다.",
+        "formatString": "{{##upscale_model##}}"
+      }
+    ],
+    "workflowData": "{\n  \"1\": {\n    \"inputs\": {\n      \"image\": \"{{##source_image##}}\"\n    },\n    \"class_type\": \"LoadImage\",\n    \"_meta\": {\n      \"title\": \"스케치\"\n    }\n  },\n  \"2\": {\n    \"inputs\": {\n      \"image\": [\n        \"1\",\n        0\n      ]\n    },\n    \"class_type\": \"GetImageSize\",\n    \"_meta\": {\n      \"title\": \"스케치 크기\"\n    }\n  },\n  \"3\": {\n    \"inputs\": {\n      \"expression\": \"32*int((a*({{##target_pixels##}}.0/(a*b))**0.5)/32+0.5)\",\n      \"values.a\": [\n        \"2\",\n        0\n      ],\n      \"values.b\": [\n        \"2\",\n        1\n      ]\n    },\n    \"class_type\": \"ComfyMathExpression\",\n    \"_meta\": {\n      \"title\": \"생성 너비 (1MP·32버킷)\"\n    }\n  },\n  \"4\": {\n    \"inputs\": {\n      \"expression\": \"32*int((b*({{##target_pixels##}}.0/(a*b))**0.5)/32+0.5)\",\n      \"values.a\": [\n        \"2\",\n        0\n      ],\n      \"values.b\": [\n        \"2\",\n        1\n      ]\n    },\n    \"class_type\": \"ComfyMathExpression\",\n    \"_meta\": {\n      \"title\": \"생성 높이 (1MP·32버킷)\"\n    }\n  },\n  \"5\": {\n    \"inputs\": {\n      \"image\": [\n        \"1\",\n        0\n      ],\n      \"upscale_method\": \"lanczos\",\n      \"width\": [\n        \"3\",\n        1\n      ],\n      \"height\": [\n        \"4\",\n        1\n      ],\n      \"crop\": \"disabled\"\n    },\n    \"class_type\": \"ImageScale\",\n    \"_meta\": {\n      \"title\": \"스케치 리스케일\"\n    }\n  },\n  \"6\": {\n    \"inputs\": {\n      \"image\": [\n        \"5\",\n        0\n      ]\n    },\n    \"class_type\": \"ImageInvert\",\n    \"_meta\": {\n      \"title\": \"선 반전\"\n    },\n    \"_vcc\": {\n      \"bypassUnless\": {\n        \"condition\": \"{{##invert_lines##}}\",\n        \"passthrough\": {\n          \"0\": \"image\"\n        }\n      }\n    }\n  },\n  \"7\": {\n    \"inputs\": {\n      \"image\": [\n        \"6\",\n        0\n      ],\n      \"low_threshold\": 0.3,\n      \"high_threshold\": 0.7\n    },\n    \"class_type\": \"Canny\",\n    \"_meta\": {\n      \"title\": \"Canny 전처리\"\n    },\n    \"_vcc\": {\n      \"bypassUnless\": {\n        \"condition\": \"{{##use_canny##}}\",\n        \"passthrough\": {\n          \"0\": \"image\"\n        }\n      }\n    }\n  },\n  \"8\": {\n    \"inputs\": {\n      \"ckpt_name\": \"{{##base_model##}}\"\n    },\n    \"class_type\": \"CheckpointLoaderSimple\",\n    \"_meta\": {\n      \"title\": \"체크포인트\"\n    }\n  },\n  \"9\": {\n    \"inputs\": {\n      \"text\": \"{{##prompt##}}\",\n      \"clip\": [\n        \"8\",\n        1\n      ]\n    },\n    \"class_type\": \"CLIPTextEncode\",\n    \"_meta\": {\n      \"title\": \"긍정\"\n    }\n  },\n  \"10\": {\n    \"inputs\": {\n      \"text\": \"{{##negative_prompt##}}\",\n      \"clip\": [\n        \"8\",\n        1\n      ]\n    },\n    \"class_type\": \"CLIPTextEncode\",\n    \"_meta\": {\n      \"title\": \"부정\"\n    }\n  },\n  \"11\": {\n    \"inputs\": {\n      \"control_net_name\": \"{{##controlnet##}}\"\n    },\n    \"class_type\": \"ControlNetLoader\",\n    \"_meta\": {\n      \"title\": \"컨트롤넷\"\n    }\n  },\n  \"12\": {\n    \"inputs\": {\n      \"positive\": [\n        \"9\",\n        0\n      ],\n      \"negative\": [\n        \"10\",\n        0\n      ],\n      \"control_net\": [\n        \"11\",\n        0\n      ],\n      \"image\": [\n        \"7\",\n        0\n      ],\n      \"strength\": \"{{##control_strength##}}\",\n      \"start_percent\": 0.0,\n      \"end_percent\": 1.0\n    },\n    \"class_type\": \"ControlNetApplyAdvanced\",\n    \"_meta\": {\n      \"title\": \"컨트롤 적용\"\n    }\n  },\n  \"13\": {\n    \"inputs\": {\n      \"width\": [\n        \"3\",\n        1\n      ],\n      \"height\": [\n        \"4\",\n        1\n      ],\n      \"batch_size\": 1\n    },\n    \"class_type\": \"EmptyLatentImage\",\n    \"_meta\": {\n      \"title\": \"잠재 이미지\"\n    }\n  },\n  \"14\": {\n    \"inputs\": {\n      \"seed\": \"{{##seed##}}\",\n      \"steps\": \"{{##steps##}}\",\n      \"cfg\": \"{{##cfg##}}\",\n      \"sampler_name\": \"{{##sampler##}}\",\n      \"scheduler\": \"normal\",\n      \"denoise\": 1.0,\n      \"model\": [\n        \"8\",\n        0\n      ],\n      \"positive\": [\n        \"9\",\n        0\n      ],\n      \"negative\": [\n        \"10\",\n        0\n      ],\n      \"latent_image\": [\n        \"21\",\n        0\n      ]\n    },\n    \"class_type\": \"KSampler\",\n    \"_meta\": {\n      \"title\": \"샘플러\"\n    },\n    \"_vcc\": {\n      \"inputsByValue\": {\n        \"value\": \"{{##generation_mode##}}\",\n        \"cases\": {\n          \"text\": {},\n          \"sketch\": {\n            \"positive\": [\n              \"12\",\n              0\n            ],\n            \"negative\": [\n              \"12\",\n              1\n            ],\n            \"latent_image\": [\n              \"13\",\n              0\n            ]\n          },\n          \"img2img\": {\n            \"latent_image\": [\n              \"20\",\n              0\n            ],\n            \"denoise\": \"{{##denoise##}}\"\n          }\n        }\n      }\n    }\n  },\n  \"15\": {\n    \"inputs\": {\n      \"samples\": [\n        \"14\",\n        0\n      ],\n      \"vae\": [\n        \"8\",\n        2\n      ]\n    },\n    \"class_type\": \"VAEDecode\",\n    \"_meta\": {\n      \"title\": \"디코드\"\n    }\n  },\n  \"16\": {\n    \"inputs\": {\n      \"filename_prefix\": \"{{##user_id##}}\\\\image\\\\sdxl\",\n      \"images\": [\n        \"15\",\n        0\n      ]\n    },\n    \"class_type\": \"SaveImage\",\n    \"_meta\": {\n      \"title\": \"저장 (원본 크기)\"\n    }\n  },\n  \"17\": {\n    \"inputs\": {\n      \"model_name\": \"{{##upscale_model##}}\"\n    },\n    \"class_type\": \"UpscaleModelLoader\",\n    \"_meta\": {\n      \"title\": \"업스케일 모델\"\n    }\n  },\n  \"18\": {\n    \"inputs\": {\n      \"upscale_model\": [\n        \"17\",\n        0\n      ],\n      \"image\": [\n        \"15\",\n        0\n      ]\n    },\n    \"class_type\": \"ImageUpscaleWithModel\",\n    \"_meta\": {\n      \"title\": \"업스케일\"\n    }\n  },\n  \"19\": {\n    \"inputs\": {\n      \"filename_prefix\": \"{{##user_id##}}\\\\image\\\\sdxl_up\",\n      \"images\": [\n        \"18\",\n        0\n      ]\n    },\n    \"class_type\": \"SaveImage\",\n    \"_meta\": {\n      \"title\": \"저장 (업스케일)\"\n    },\n    \"_vcc\": {\n      \"bypassUnless\": {\n        \"condition\": \"{{##upscale_model##}}\",\n        \"passthrough\": {\n          \"0\": \"images\"\n        }\n      }\n    }\n  },\n  \"20\": {\n    \"class_type\": \"VAEEncode\",\n    \"inputs\": {\n      \"pixels\": [\n        \"5\",\n        0\n      ],\n      \"vae\": [\n        \"8\",\n        2\n      ]\n    }\n  },\n  \"21\": {\n    \"class_type\": \"EmptyLatentImage\",\n    \"inputs\": {\n      \"width\": \"{{##width##}}\",\n      \"height\": \"{{##height##}}\",\n      \"batch_size\": 1\n    }\n  }\n}",
+    "allowedModelTypes": [
+      "Illustrious",
+      "NoobAI",
+      "SDXL 1.0",
+      "Pony"
+    ],
+    "modelExposurePolicy": "full",
+    "modelWhitelist": [],
+    "loraExposurePolicy": "full",
+    "loraWhitelist": [],
+    "promptGeneratorInstructions": "",
+    "defaultPrompt": "masterpiece, best quality,",
+    "defaultNegativePrompt": "worst quality, low quality, watermark",
+    "version": 1
+  },
+  "server": {
+    "name": "ComfyUI-Image",
+    "serverType": "ComfyUI"
+  }
+}
