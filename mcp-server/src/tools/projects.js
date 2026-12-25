@@ -14,7 +14,7 @@ export function registerProjectTools(server, apiRequest) {
   // ── list_projects ─────────────────────────────────────────────────
   server.tool(
     'list_projects',
-    'List the user\'s projects. Use this first to find a project ID before listing pipelines or running them.',
+    'List the user\'s projects. Use this first to find a project ID for generate, continue_job or pipelines.',
     {
       search: z.string().optional().describe('Search by name or description'),
     },

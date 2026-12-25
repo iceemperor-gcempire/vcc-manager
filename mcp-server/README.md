@@ -35,8 +35,8 @@ claude mcp add --transport stdio vcc-manager -- node /absolute/path/to/mcp-serve
 |---|---|
 | `list_workboards` | 작업판 목록 조회 |
 | `get_workboard` | 작업판 상세 조회 (모델, 크기, 필드 가이드) |
-| `generate` | 이미지/비디오 생성 요청 |
-| `continue_job` | 기존 작업을 같은/다른 작업판에서 이어가기 (스마트 필드 매칭) |
+| `generate` | 이미지/비디오/오디오 생성 요청. 선택 사항인 `projectId`는 `list_projects`에서 조회 |
+| `continue_job` | 기존 작업을 같은/다른 작업판에서 이어가기 (스마트 필드 매칭). `projectId`를 지정하면 기존 태그에 해당 프로젝트 태그를 추가 |
 | `get_job_status` | 생성 작업 상태 확인 |
 | `list_jobs` | 생성 작업 목록 조회 |
 | `download_result` | 결과 다운로드 |

@@ -7,7 +7,7 @@
  */
 let mockHasAccess = true;
 
-jest.mock('../middleware/auth', () => ({ userHasWorkboardAccess: () => mockHasAccess }));
+jest.mock('../middleware/auth', () => ({ userHasWorkboardAccess: () => mockHasAccess, buildProjectAccessFilter: (user) => ({ userId: user._id }) }));
 jest.mock('../services/queueService', () => ({
   addImageGenerationJob: jest.fn(async () => ({ _id: 'job-new', status: 'pending', progress: 0, createdAt: new Date() })),
 }));
@@ -60,6 +60,27 @@ beforeEach(() => {
   jest.clearAllMocks();
   mockHasAccess = true;
   finds(board());
+});
+
+describe('프로젝트 지정 생성', () => {
+  const Project = require('../models/Project');
+  afterEach(() => jest.restoreAllMocks());
+  const withProject = (doc) => jest.spyOn(Project, 'findOne').mockReturnValue({ select: () => ({ lean: async () => doc }) });
+  const body = { workboardId: WB, prompt: 'p', tags: [WB], projectId: MISSING };
+  test('읽을 수 있는 프로젝트 태그와 기존 태그를 함께 대기열에 보낸다', async () => {
+    const find = withProject({ tagId: MISSING });
+    await submitGenerationRequest({ user, body });
+    expect(find).toHaveBeenCalledWith({ _id: MISSING, userId: user._id });
+    expect(addImageGenerationJob.mock.calls[0][2].tags).toEqual([WB, MISSING]);
+    expect(body.tags).toEqual([WB]);
+  });
+  test('잘못된 식별자와 접근할 수 없는 프로젝트는 등록하지 않는다', async () => {
+    const find = withProject(null);
+    expect((await rejection({ ...body, projectId: {} })).message).toMatch(/프로젝트 ID/);
+    expect(find).not.toHaveBeenCalled();
+    expect((await rejection(body)).message).toMatch(/프로젝트/);
+    expect(addImageGenerationJob).not.toHaveBeenCalled();
+  });
 });
 
 describe('submitGenerationRequest — 검증 실패는 상태 코드가 실린 오류, 작업은 만들지 않는다', () => {
