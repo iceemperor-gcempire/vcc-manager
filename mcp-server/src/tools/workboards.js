@@ -84,10 +84,13 @@ export function registerWorkboardTools(server, apiRequest) {
           label: f.label,
           type: f.type,
           required: f.required,
+          ...(f.activeWhen && { activeWhen: f.activeWhen }),
           description: f.description || '',
           defaultValue: f.defaultValue,
           ...(f.type === 'select' ? {
             options: (f.options || []).map((o) => o.key),
+            ...(wb.additionalInputFields.some((other) => other.activeWhen?.field === f.name)
+              ? { choices: f.options } : {}),
           } : {}),
           ...(f.type === 'image' ? { maxImages: f.imageConfig?.maxImages || 1 } : {}),
           ...(f.type === 'number' && f.validation ? {

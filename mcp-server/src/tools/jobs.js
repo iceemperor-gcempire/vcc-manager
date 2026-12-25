@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { buildTextInputData } from '../utils/textInput.js';
 import { applyBaseModel, findBaseModelField } from '../utils/baseModel.js';
-import { fillFieldDefaults } from '../utils/fieldDefaults.js';
+import { activeFields, fillFieldDefaults } from '../utils/fieldDefaults.js';
 import { applyImageSize, findImageSizeField, matchSizeOption } from '../utils/imageSize.js';
 import { errorMessage, logFields, val } from '../utils/logError.js';
 
@@ -104,7 +104,7 @@ export function registerJobTools(server, apiRequest) {
 
         // Validate required additionalFields (#136)
         if (wb.additionalInputFields) {
-          const missingFields = wb.additionalInputFields
+          const missingFields = activeFields(wb, additionalParams)
             .filter((field) => field.required && (additionalParams[field.name] === undefined || additionalParams[field.name] === ''));
           if (missingFields.length > 0) {
             const missing = missingFields.map((field) => `${field.name} ("${field.label}")`);
@@ -379,7 +379,7 @@ export function registerJobTools(server, apiRequest) {
 
         // Validate required additionalFields (#136)
         if (wb.additionalInputFields) {
-          const missing = wb.additionalInputFields
+          const missing = activeFields(wb, additionalParams)
             .filter((field) => field.required && (additionalParams[field.name] === undefined || additionalParams[field.name] === ''))
             .map((field) => `${field.name} ("${field.label}")`);
           if (missing.length > 0) {
