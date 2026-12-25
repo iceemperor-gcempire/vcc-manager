@@ -4,6 +4,7 @@ import {
   Paper,
   Typography,
   Grid,
+  Autocomplete,
   TextField,
   FormControl,
   InputLabel,
@@ -734,7 +735,7 @@ function ImageGeneration() {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const favorites = useWorkboardFavorites();   // 헤더의 즐겨찾기 별 (#1216)
-  const [searchParams] = useSearchParams();
+  const [searchParams, setSearchParams] = useSearchParams();
   const projectId = searchParams.get('projectId');
   const [generating, setGenerating] = useState(false);
   const [randomSeed, setRandomSeed] = useState(true);
@@ -748,9 +749,22 @@ function ImageGeneration() {
   const initializedRef = useRef(null);
   const promptInputRef = useRef(null);
 
-  // 프로젝트 컨텍스트 조회
-  const { data: projectData } = useQuery({ queryKey: ['project', projectId], queryFn: () => projectAPI.getById(projectId), enabled: !!projectId });
-  const projectContext = projectData?.data?.data?.project;
+  const { data: projectList, isLoading: loadingProjects, isError: projectListFailed } = useQuery({
+    queryKey: ['projects', 'generation'],
+    queryFn: () => projectAPI.getAll({}),
+  });
+  const projects = projectList?.data?.data?.projects || [];
+  const selected = projects.find((project) => project._id === projectId);
+  // 목록 밖의 프로젝트를 직접 연 경우에도 원래 선택을 유지한다.
+  const { data: projectData, isError: invalidProject } = useQuery({ queryKey: ['project', projectId], queryFn: () => projectAPI.getById(projectId), enabled: !!projectId && !loadingProjects && !selected });
+  const projectContext = selected || projectData?.data?.data?.project
+    || (projectId ? { _id: projectId, name: invalidProject ? '사용할 수 없는 프로젝트' : '프로젝트 확인 중…' } : null);
+  const chooseProject = (_, project) => {
+    const next = new URLSearchParams(searchParams);
+    if (project) next.set('projectId', project._id);
+    else next.delete('projectId');
+    setSearchParams(next, { replace: true });
+  };
 
   const handleCopyWorkboardId = async () => {
     if (!workboardData?._id) return;
@@ -1165,16 +1179,13 @@ function ImageGeneration() {
       // 서비스 코드의 extractValue() 가 string / {key,value} 양쪽 모두 처리하므로 backward compat.
       const processedFormData = { ...formData };
 
-      // 태그 병합: 프로젝트 태그 + 계속하기에서 이어받은 태그 (중복 제거)
-      const projectTags = projectContext?.tagId?._id ? [projectContext.tagId._id] : [];
-      const mergedTags = [...new Set([...projectTags, ...continuedTags])];
-
       const finalPayload = {
         workboardId: id,
         ...processedFormData,
         seed: finalSeedValue,
         randomSeed,
-        ...(mergedTags.length > 0 && { tags: mergedTags })
+        ...(projectId && { projectId }),
+        ...(continuedTags.length > 0 && { tags: continuedTags })
       };
 
 
@@ -1239,9 +1250,24 @@ function ImageGeneration() {
                 disabled={favorites.isPending(workboardData._id)}
               />
             )}
-            {projectContext && (
-              <Chip label={`프로젝트: ${projectContext.name}`} color="primary" variant="outlined" />
-            )}
+            <Autocomplete
+              size="small"
+              sx={{ width: { xs: '100%', sm: 280 }, maxWidth: '100%' }}
+              options={projectContext && !selected ? [projectContext, ...projects] : projects}
+              getOptionLabel={(project) => project.name}
+              getOptionKey={(project) => project._id}
+              isOptionEqualToValue={(a, b) => a._id === b._id}
+              value={projectContext || null}
+              onChange={chooseProject}
+              disabled={generating}
+              loading={loadingProjects}
+              loadingText="프로젝트를 불러오는 중…"
+              noOptionsText={projectListFailed ? '목록을 불러오지 못했습니다' : '일치하는 프로젝트가 없습니다'}
+              clearText="프로젝트 선택 해제"
+              openText="프로젝트 목록 열기"
+              closeText="프로젝트 목록 닫기"
+              renderInput={(props) => <TextField {...props} label="프로젝트 (선택)" placeholder="지정 안 함" error={!!projectId && !selected && invalidProject} />}
+            />
           </Box>
           {workboardData?.description && (
             <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5, textWrap: 'pretty' }}>
