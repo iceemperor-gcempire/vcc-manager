@@ -114,14 +114,16 @@ LoRA 를 다른 폴더에 두었다면 작업판 편집기의 권한 / 노출에
 | `comfyui/video-upscale-ltx-iclora.json` | 영상 업스케일 (LTX IC-LoRA x2) | 영상 (원본 오디오 유지) · **재작화 2x 업스케일** | LTX-2.5 distilled + IC-LoRA 업스케일러⁶ + VHS 노드팩 · ffmpeg¹ |
 | `comfyui/video-upscale-h3-upsampler.json` | 영상 업스케일 (H3 업샘플러 x2) | 영상 (원본 오디오 유지) · **정확히 2배, 세부를 다시 그려 선명하게** · 프롬프트 없음 | H3 fl2va int8 + H3 Video Upsampler 노드(0.7 이상) + Regen2K LoRA + latent 업스케일러 (아래 「H3 업샘플러」) + VHS 노드팩 · ffmpeg¹ |
 
-¹ **(AV1) 판**은 출력 코덱을 생성 시점에 고른다 (H.264 MP4 기본, VP9 WebM, AV1 WebM, AV1 MP4 CPU·GPU). 저장을
+¹ **(AV1) 판**은 출력 코덱을 생성 시점에 고른다 (H.264 MP4 기본, AV1 WebM, AV1 MP4 CPU·GPU). 저장을
 core `SaveVideo` 대신 `VHS_VideoCombine`(VideoHelperSuite) 이 담당하므로 ComfyUI 머신에
-**외부 ffmpeg** 이 필요하다 — H.264·VP9 는 아무 빌드나 되지만(VHS 의 pip 의존성이 최소
+**외부 ffmpeg** 이 필요하다 — H.264는 기본 빌드로도 되지만(VHS 의 pip 의존성이 최소
 바이너리를 깔아줌), **CPU AV1은 `libsvtav1` 포함 full 빌드**가 필요하다. Windows 는
 `VHS_FORCE_FFMPEG_PATH` 환경변수로 경로를 못박는 것을 권장. 코덱 없는 ffmpeg 을 만나면
 저장 단계에서 `[Errno 22]` 로 실패한다. **H3 는 코덱 선택 판으로 일원화됐다** (#866) —
 H.264 만 쓰면 VHS 동봉 바이너리로 충분해 별도 ffmpeg 설치가 필요 없다. 무코덱-스위치
 판은 LTX-2.5 기본판만 남아 있다.
+
+기존 VP9 WebM 결과는 그대로 열 수 있습니다. 작업판을 갱신한 뒤에는 이전 VP9 작업에서 **계속하기**를 눌러 출력 코덱을 확인하고 생성하세요. 재시도는 중단됩니다.
 
 **AV1 MP4 선택** (#1549)
 

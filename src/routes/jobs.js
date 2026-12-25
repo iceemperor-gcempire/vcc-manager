@@ -312,7 +312,7 @@ router.post('/:id/retry', requireAuth, async (req, res) => {
     // 판의 선택지가 나중에 줄었으면 예전 작업의 값이 밖일 수 있다 (#1163)
     const valueViolation = findFieldValueViolation(retryWb, job.inputData || {});
     if (valueViolation) {
-      return res.status(400).json({ message: valueViolation });
+      return res.status(400).json({ message: `${valueViolation}. ‘계속하기’에서 설정을 변경해 주세요.` });
     }
 
     // 입구에는 판정이 돌려준 판의 식별자를 넘긴다 (저장된 값이 아니다)

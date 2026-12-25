@@ -17,7 +17,7 @@ test('VHS 코덱 선택 판의 기존 기본값과 서버에 전달하는 프리
     const field = wb.additionalInputFields.find((f) => f.name === 'output_codec');
     expect(field.defaultValue).toBe('video/h264-mp4');
     const choices = field.options.map((o) => o.value);
-    expect(choices).toEqual(expect.arrayContaining([SVT_MP4, 'video/nvenc_av1-mp4', 'video/webm']));
+    expect(choices).toEqual(['video/h264-mp4', 'video/av1-webm', SVT_MP4, 'video/nvenc_av1-mp4']);
     expect(candidateValues(field.formatString, [field]).map((o) => o.value)).not.toContain(SVT_MP4);
     const node = Object.values(JSON.parse(wb.workflowData)).find((n) => n.class_type === 'VHS_VideoCombine');
     for (const value of choices) {
