@@ -194,10 +194,18 @@
           {
             "key": "AV1 (webm · 최고 효율 · Safari 는 M3 이후만 재생)",
             "value": "video/av1-webm"
+          },
+          {
+            "key": "AV1 (MP4 · CPU · SVT-AV1 + AAC)",
+            "value": "vcc/svt-av1-mp4"
+          },
+          {
+            "key": "AV1 (MP4 · GPU · NVIDIA NVENC + AAC)",
+            "value": "video/nvenc_av1-mp4"
           }
         ],
         "defaultValue": "video/h264-mp4",
-        "description": "영상 압축 방식입니다. 잘 모르면 H.264 — 어디서나 재생됩니다. AV1 은 ComfyUI 머신에 libsvtav1 포함 ffmpeg(full 빌드)이 필요합니다.",
+        "description": "CPU MP4는 SVT-AV1 WebM에서 영상은 그대로 옮기고 오디오만 AAC로 변환합니다. GPU MP4는 AV1 NVENC 지원 GPU와 FFmpeg가 필요하며 녹화와 자원을 공유합니다.",
         "formatString": "{{##output_codec##}}"
       }
     ],

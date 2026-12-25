@@ -114,14 +114,20 @@ LoRA 를 다른 폴더에 두었다면 작업판 편집기의 권한 / 노출에
 | `comfyui/video-upscale-ltx-iclora.json` | 영상 업스케일 (LTX IC-LoRA x2) | 영상 (원본 오디오 유지) · **재작화 2x 업스케일** | LTX-2.5 distilled + IC-LoRA 업스케일러⁶ + VHS 노드팩 · ffmpeg¹ |
 | `comfyui/video-upscale-h3-upsampler.json` | 영상 업스케일 (H3 업샘플러 x2) | 영상 (원본 오디오 유지) · **정확히 2배, 세부를 다시 그려 선명하게** · 프롬프트 없음 | H3 fl2va int8 + H3 Video Upsampler 노드(0.7 이상) + Regen2K LoRA + latent 업스케일러 (아래 「H3 업샘플러」) + VHS 노드팩 · ffmpeg¹ |
 
-¹ **(AV1) 판**은 출력 코덱을 생성 시점에 고른다 (H.264 mp4 / VP9 webm / AV1 webm). 저장을
+¹ **(AV1) 판**은 출력 코덱을 생성 시점에 고른다 (H.264 MP4 기본, VP9 WebM, AV1 WebM, AV1 MP4 CPU·GPU). 저장을
 core `SaveVideo` 대신 `VHS_VideoCombine`(VideoHelperSuite) 이 담당하므로 ComfyUI 머신에
 **외부 ffmpeg** 이 필요하다 — H.264·VP9 는 아무 빌드나 되지만(VHS 의 pip 의존성이 최소
-바이너리를 깔아줌), **AV1 은 `libsvtav1` 포함 full 빌드**가 필요하다. Windows 는
+바이너리를 깔아줌), **CPU AV1은 `libsvtav1` 포함 full 빌드**가 필요하다. Windows 는
 `VHS_FORCE_FFMPEG_PATH` 환경변수로 경로를 못박는 것을 권장. 코덱 없는 ffmpeg 을 만나면
 저장 단계에서 `[Errno 22]` 로 실패한다. **H3 는 코덱 선택 판으로 일원화됐다** (#866) —
 H.264 만 쓰면 VHS 동봉 바이너리로 충분해 별도 ffmpeg 설치가 필요 없다. 무코덱-스위치
 판은 LTX-2.5 기본판만 남아 있다.
+
+**AV1 MP4 선택** (#1549)
+
+- CPU (`vcc/svt-av1-mp4`)를 선택하면 ComfyUI는 기존 `video/av1-webm`으로 출력합니다. VCC 백엔드가 영상은 재인코딩 없이 복사하고 Opus 오디오는 AAC 192 kbps로 변환해 MP4로 저장합니다. 무음 영상에는 오디오를 추가하지 않습니다. 백엔드에 FFmpeg·FFprobe 및 임시 디스크 공간이 필요합니다. 오디오 변환 손실을 피하려면 기존 WebM을 선택하세요.
+- GPU (`video/nvenc_av1-mp4`)는 VHS에서 직접 MP4를 만듭니다. 해당 VHS 프리셋, FFmpeg의 `av1_nvenc` 및 지원 GPU·드라이버가 필요합니다. 녹화와 동시에 사용하면 인코더 자원을 공유합니다. CPU로 자동 전환하지 않습니다.
+- 기존 기본값은 H.264 MP4입니다. 두 AV1 MP4 모두 재생 장치에 AV1 디코더가 필요합니다. 새 백엔드를 먼저 적용하고 선택지가 추가된 작업판을 가져오세요.
 
 ² **Sketch to Image 3종**은 업로드한 스케치의 비율로 **1M 픽셀·32px 버킷** 크기를 자동 계산하고,
 원본 크기와 업스케일본(선택한 모델: AnimeSharp 2x / Remacri 4x / RealESRGAN 4x 등)을 함께 저장한다.
