@@ -1,0 +1,96 @@
+{
+  "_exportVersion": 1,
+  "appVersion": {
+    "major": 5,
+    "minor": 2
+  },
+  "exportedAt": "2026-12-26T21:02:53.736Z",
+  "workboard": {
+    "name": "ACE Music V1 Flash - T2M",
+    "description": "프롬프트에 장르, 분위기, 악기와 보컬 언어를 적어 주세요. 가사를 비우면 연주곡을 만듭니다. MP3로 저장합니다.",
+    "workboardType": "image",
+    "outputFormat": "audio",
+    "additionalInputFields": [
+      {
+        "imageConfig": {
+          "maxImages": 1
+        },
+        "videoConfig": {
+          "maxVideos": 1
+        },
+        "audioConfig": {
+          "maxAudios": 1
+        },
+        "name": "base_model",
+        "label": "베이스 모델",
+        "type": "baseModel",
+        "required": true,
+        "options": [],
+        "defaultValue": "Audio\\ace_music_v1_flash_int8_convrot.safetensors",
+        "formatString": "{{##base_model##}}"
+      },
+      {
+        "imageConfig": {
+          "maxImages": 1
+        },
+        "videoConfig": {
+          "maxVideos": 1
+        },
+        "audioConfig": {
+          "maxAudios": 1
+        },
+        "name": "lyrics",
+        "label": "가사 (선택)",
+        "type": "string",
+        "required": false,
+        "options": [],
+        "defaultValue": "",
+        "description": "직접 쓴 가사를 넣고 [Verse], [Chorus] 등 구간 표시는 별도 줄에 적어 주세요. 연주곡은 비워 두세요.",
+        "formatString": "{{##lyrics##}}"
+      },
+      {
+        "validation": {
+          "min": 1,
+          "max": 600
+        },
+        "imageConfig": {
+          "maxImages": 1
+        },
+        "videoConfig": {
+          "maxVideos": 1
+        },
+        "audioConfig": {
+          "maxAudios": 1
+        },
+        "name": "duration",
+        "label": "곡 길이 (초)",
+        "type": "number",
+        "required": true,
+        "options": [],
+        "defaultValue": 60,
+        "description": "1~600초 사이에서 선택하세요. 긴 곡은 생성 시간과 메모리 사용량이 늘어납니다.",
+        "formatString": "{{##duration##}}"
+      }
+    ],
+    "workflowData": "{\"1\":{\"class_type\":\"CheckpointLoaderSimple\",\"inputs\":{\"ckpt_name\":\"{{##base_model##}}\"}},\"5\":{\"class_type\":\"SeedNode\",\"inputs\":{\"seed\":\"{{##seed##}}\"}},\"6\":{\"class_type\":\"AceMusicFlashGenerateABC\",\"inputs\":{\"clip\":[\"1\",1],\"caption\":\"{{##prompt##}}\",\"lyrics\":\"{{##lyrics##}}\",\"duration\":\"{{##duration##}}\",\"seed\":[\"5\",0],\"max_abc_tokens\":8192,\"plan_mode\":\"generate\"}},\"7\":{\"class_type\":\"TextEncodeAceMusicFlash\",\"inputs\":{\"clip\":[\"1\",1],\"caption\":\"{{##prompt##}}\",\"lyrics\":\"{{##lyrics##}}\",\"duration\":\"{{##duration##}}\",\"seed\":[\"5\",0],\"use_abc\":false,\"abc\":[\"6\",0],\"plan_mode\":\"use supplied plan\",\"plan_mode.plan\":[\"6\",1]}},\"8\":{\"class_type\":\"EmptyAceMusicFlashLatentAudio\",\"inputs\":{\"seconds\":[\"7\",1],\"batch_size\":1}},\"9\":{\"class_type\":\"ConditioningZeroOut\",\"inputs\":{\"conditioning\":[\"7\",0]}},\"10\":{\"class_type\":\"KSampler\",\"inputs\":{\"model\":[\"1\",0],\"seed\":[\"5\",0],\"steps\":15,\"cfg\":1,\"sampler_name\":\"ab3\",\"scheduler\":\"simple\",\"positive\":[\"7\",0],\"negative\":[\"9\",0],\"latent_image\":[\"8\",0],\"denoise\":1}},\"11\":{\"class_type\":\"VAEDecodeAudio\",\"inputs\":{\"samples\":[\"10\",0],\"vae\":[\"1\",2]}},\"13\":{\"class_type\":\"SaveAudioAdvanced\",\"inputs\":{\"audio\":[\"11\",0],\"filename_prefix\":\"{{##user_id##}}/audio/ACE_Music_V1_Flash\",\"format\":\"mp3\",\"format.quality\":\"V0\"}}}",
+    "allowedModelTypes": [],
+    "allowedModelFolders": [
+      "Audio/"
+    ],
+    "modelExposurePolicy": "whitelist",
+    "modelWhitelist": [
+      "Audio\\ace_music_v1_flash_int8_convrot.safetensors"
+    ],
+    "loraExposurePolicy": "full",
+    "loraWhitelist": [],
+    "allowedLoraFolders": [],
+    "promptGeneratorInstructions": "",
+    "defaultPrompt": "",
+    "defaultNegativePrompt": "",
+    "version": 1
+  },
+  "server": {
+    "name": "ComfyUI-Video",
+    "serverType": "ComfyUI"
+  }
+}
