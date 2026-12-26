@@ -1,3 +1,4 @@
+const { vhsFormat } = require('../utils/av1Output');
 // 작업판 준비 검사 (#1087) — 가져올 판이 대상 서버에서 실제로 돌 수 있는지 본다.
 //
 // 동기화 dry-run 의 diff 는 저장소 파일과 서버의 판이 같은지만 본다. 판이 쓰는 파일이 서버에 있는지는
@@ -80,11 +81,12 @@ function candidateValues(raw, fields, switches = new Set()) {
   const label = field.label || field.name;
   const isSwitchOff = (v) => switches.has(raw) && isFalsy(v);
   const out = [];
-  const def = valueOf(field.defaultValue);
+  const resolve = field.name === 'output_codec' ? vhsFormat : (v) => v;
+  const def = resolve(valueOf(field.defaultValue));
   if (typeof def === 'string' && def !== '' && !isSwitchOff(def)) out.push({ value: def, via: `필드 "${label}" 기본값` });
   if (field.type === 'select') {
     for (const o of field.options || []) {
-      const v = valueOf(o);
+      const v = resolve(valueOf(o));
       if (typeof v === 'string' && v !== '' && v !== def && !isSwitchOff(v)) out.push({ value: v, via: `필드 "${label}" 선택지` });
     }
   }

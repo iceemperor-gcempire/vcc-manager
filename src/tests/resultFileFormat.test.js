@@ -23,6 +23,10 @@ jest.mock('../models/Server', () => ({ findById: jest.fn() }));
 jest.mock('../models/User', () => ({ findById: jest.fn() }));
 jest.mock('../models/ImageGenerationJob', () => jest.requireActual('./setup/storedJobs').storedJobModel());
 jest.mock('../services/jobReconcileService', () => ({ failInterruptedOnStartup: jest.fn(async () => {}), markInterrupted: jest.fn(async () => {}) }));
+jest.mock('../utils/av1Output', () => ({
+  ...jest.requireActual('../utils/av1Output'),
+  av1Mp4: jest.fn(async () => ({ buffer: Buffer.from('converted'), mimeType: 'video/mp4' })),
+}));
 jest.mock('../utils/videoUpload', () => ({ probeVideoMetadata: jest.fn(async () => ({})) }));
 jest.mock('../utils/videoThumbnail', () => ({ generateVideoThumbnail: jest.fn(async () => {}), thumbnailPathFor: (file) => `${file}.jpg` }));
 jest.mock('../utils/audioUpload', () => ({ probeAudioMetadata: jest.fn(async () => ({})) }));
@@ -361,4 +365,23 @@ describe('파일 주소 — 실제 파일의 응답', () => {
     expect(res.headers['content-disposition']).toBeUndefined();
     expect(res.headers['content-security-policy']).toBe("default-src 'none'; style-src 'unsafe-inline'; sandbox");
   });
+});
+
+test('CPU AV1 MP4를 선택한 경우에만 재포장한 결과의 형식·크기·내용을 저장한다', async () => {
+  const { SVT_MP4, av1Mp4 } = require('../utils/av1Output');
+  const board = { additionalInputFields: [{ name: 'output_codec', type: 'select' }] };
+  const store = (value) => queueService.saveGeneratedMedia(new mongoose.Types.ObjectId(),
+    [item({ mimeType: 'video/webm' })], { userId: ME, prompt: 'p', additionalParams: { output_codec: { value } } }, 'video', board);
+  await store('video/av1-webm');
+  expect(av1Mp4).not.toHaveBeenCalled();
+  await store(SVT_MP4);
+  expect(av1Mp4).toHaveBeenCalledTimes(1);
+  const doc = savedDocs[1];
+  expect(doc.mimeType).toBe('video/mp4');
+  expect(doc.filename).toMatch(/\.mp4$/);
+  expect(doc.size).toBe(9);
+  expect(fs.readFileSync(path.join(root, 'uploads', 'videos', doc.filename), 'utf8')).toBe('converted');
+  av1Mp4.mockRejectedValueOnce(new Error('invalid'));
+  await expect(store(SVT_MP4)).rejects.toThrow(/AV1 MP4/);
+  expect(savedDocs).toHaveLength(2);
 });
