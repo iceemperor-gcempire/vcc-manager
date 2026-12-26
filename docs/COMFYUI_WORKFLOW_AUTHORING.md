@@ -588,7 +588,7 @@ CRF 14 는 시각적 준무손실. 실측: 같은 성격의 5초 클립 기준 0
 
 core SaveVideo 는 h264 뿐이다. AV1/H.265/PNG 시퀀스는 `VHS_VideoCombine` 으로:
 `CreateVideo + SaveVideo` 를 통째로 대체하며 images·audio 를 직접 받는다.
-`video/nvenc_av1-mp4`(하드웨어 AV1, bitrate Mbps 단위)가 화질/용량/속도 균형이 좋다.
+동봉 작업판의 GPU AV1은 [전용 VHS 프리셋](../workboards/README.md#av1-mp4-선택-1549) `video/vcc-av1-nvenc-cq21-mp4`를 사용한다. VHS 기본 `video/nvenc_av1-mp4`는 Mbps 단위로 비트레이트를 지정한다.
 출력은 history `gifs` 키로 나오는데 우리 수집기가 이미 읽는다.
 
 ### CRF 를 더 낮추기 전에 — 손실은 어디서 나는가 (#871 실측)

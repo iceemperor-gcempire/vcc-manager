@@ -128,7 +128,8 @@ H.264 만 쓰면 VHS 동봉 바이너리로 충분해 별도 ffmpeg 설치가 �
 **AV1 MP4 선택** (#1549)
 
 - CPU (`vcc/svt-av1-mp4`)를 선택하면 ComfyUI는 기존 `video/av1-webm`으로 출력합니다. VCC 백엔드가 영상은 재인코딩 없이 복사하고 Opus 오디오는 AAC 192 kbps로 변환해 MP4로 저장합니다. 무음 영상에는 오디오를 추가하지 않습니다. 백엔드에 FFmpeg·FFprobe 및 임시 디스크 공간이 필요합니다. 오디오 변환 손실을 피하려면 기존 WebM을 선택하세요.
-- GPU (`video/nvenc_av1-mp4`)는 VHS에서 직접 MP4를 만듭니다. 해당 VHS 프리셋, FFmpeg의 `av1_nvenc` 및 지원 GPU·드라이버가 필요합니다. 녹화와 동시에 사용하면 인코더 자원을 공유합니다. CPU로 자동 전환하지 않습니다.
+- GPU (`video/vcc-av1-nvenc-cq21-mp4`)는 NVENC AV1 P5/HQ, VBR CQ 21로 MP4를 저장합니다. 영상에 따라 비트레이트와 용량이 달라집니다. 오디오가 있으면 AAC 192 kbps로 저장합니다. 지원 GPU와 드라이버, `av1_nvenc`를 지원하는 FFmpeg가 필요합니다. 녹화와 인코더 자원을 공유하며 CPU로 자동 전환하지 않습니다.
+- GPU 사용 전 각 영상 서버의 `ComfyUI/custom_nodes/ComfyUI-VideoHelperSuite/video_formats/`에 [전용 프리셋](../comfyui-nodes/video_formats/vcc-av1-nvenc-cq21-mp4.json)을 같은 이름으로 추가하세요. 기존 파일은 유지하세요. VHS 업데이트 후에도 `VHS_VideoCombine`의 format 목록에 `video/vcc-av1-nvenc-cq21-mp4`가 있는지 확인하세요. 없으면 GPU 선택 시 검증에 실패합니다. 기존 작업판의 `video/nvenc_av1-mp4`는 계속 비트레이트 방식을 사용합니다.
 - 기존 기본값은 H.264 MP4입니다. 두 AV1 MP4 모두 재생 장치에 AV1 디코더가 필요합니다. 새 백엔드를 먼저 적용하고 선택지가 추가된 작업판을 가져오세요.
 
 ² **Sketch to Image 3종**은 업로드한 스케치의 비율로 **1M 픽셀·32px 버킷** 크기를 자동 계산하고,

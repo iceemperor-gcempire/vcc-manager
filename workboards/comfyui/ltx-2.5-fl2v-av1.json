@@ -196,8 +196,8 @@
             "value": "vcc/svt-av1-mp4"
           },
           {
-            "key": "AV1 (MP4 · GPU · NVIDIA NVENC + AAC)",
-            "value": "video/nvenc_av1-mp4"
+            "key": "AV1 (MP4 · GPU · NVIDIA NVENC CQ 21 + AAC)",
+            "value": "video/vcc-av1-nvenc-cq21-mp4"
           }
         ],
         "defaultValue": "video/h264-mp4",
