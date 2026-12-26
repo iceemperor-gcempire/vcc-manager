@@ -845,10 +845,10 @@ LTX 형식 프롬프트로 늘려준다.
 
 [공식 Text to Music 예제](https://github.com/Comfy-Org/workflow_templates/blob/main/templates/audio_ace_music_flash.json)를 바탕으로 만든 오디오 작업판이다. ComfyUI 0.49.0 이상의 기본 노드를 사용한다.
 
-1. [모델과 이용 조건](https://huggingface.co/Comfy-Org/ACE-Music-V1-Flash)을 확인하고 `ace_music_v1_flash_int8_convrot.safetensors` 파일을 `ComfyUI/models/checkpoints/Audio/`에 둔다. 모델은 약 6.92 GB이며 이 저장소에 포함되지 않는다.
+1. [원본 모델 이용 조건](https://huggingface.co/ACE-Music/ACE-Music-V1-Flash/blob/main/LICENSE)을 확인한 뒤 [supermind의 비공식 BF16 변환본](https://huggingface.co/supermind/ACE-Music-V1-Flash-BF16-comfyui)에서 `ace_music_v1_flash_bf16.safetensors` 파일을 `ComfyUI/models/checkpoints/Audio/`에 둔다. 모델은 약 10.65 GB이며 이 저장소에 포함되지 않는다. 함께 제공되는 커스텀 노드는 필요하지 않다. 같은 이름의 다른 변환본과 구분하려면 SHA-256 `07fb85b6fd122c5de4b8f897548b9d2ecef677ae83eb0d4e3d3b4a33406995dd`를 확인한다.
 2. ComfyUI에서 모델 목록을 새로 고친 뒤 [작업판](comfyui/ace-music-v1-flash-t2m.json)을 가져온다. 서버의 체크포인트 목록에서 해당 파일을 인식하는지 확인한다. 기본 모델과 허용 목록은 이 파일 하나로 맞춰 두었다.
 3. 프롬프트에 장르·분위기·악기와 보컬 언어를 적는다. 예를 들어 연주곡은 “늦은 밤의 느린 재즈, 피아노와 콘트라베이스”처럼 적고 가사를 비운다. 보컬 곡은 가사 칸에 직접 쓴 가사를 넣고 `[Verse]`, `[Chorus]` 같은 구간 표시를 별도 줄에 적는다.
-4. 길이는 1~600초이며 기본값은 60초다. 악보와 음악 생성에 같은 시드를 사용하고 결과는 MP3 V0으로 저장한다. 긴 곡은 생성 시간과 메모리 사용량이 늘어나므로 처음에는 짧게 시험한다.
+4. 최대 길이는 1~600초이며 기본값은 120초(2분)다. 실제 곡은 이보다 짧을 수 있다. 악보와 음악 생성에 같은 시드를 사용하고 결과는 MP3 V0으로 저장한다. 긴 곡은 생성 시간과 메모리 사용량이 늘어나므로 처음에는 짧게 시험한다.
 
 ---
 

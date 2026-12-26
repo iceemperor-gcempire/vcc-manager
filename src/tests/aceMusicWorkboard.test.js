@@ -3,15 +3,15 @@ const { injectInputsIntoWorkflow } = require('../services/queueService');
 const { findFieldValueViolation } = require('../services/fieldValueGuard');
 
 test.each([
-  [{}, '', 60],
-  [{ lyrics: { value: '[Verse]\n"새벽" $1' }, duration: '120' }, '[Verse]\n"새벽" $1', 120],
+  [{}, '', 120],
+  [{ lyrics: { value: '[Verse]\n"새벽" $1' }, duration: '90' }, '[Verse]\n"새벽" $1', 90],
 ])('ACE Music의 악보와 음악 조건화가 같은 입력과 시드를 사용한다 %j', async (additionalParams, lyrics, duration) => {
   const input = { prompt: '잔잔한 피아노', seed: 42, userId: 'test', additionalParams };
   const { workflowJson: graph } = await injectInputsIntoWorkflow(workboard.workflowData, input, workboard);
   const node = (type) => Object.entries(graph).find(([, n]) => n.class_type === type);
   const [loader, checkpoint] = node('CheckpointLoaderSimple');
   expect(workboard.modelWhitelist).toEqual([checkpoint.inputs.ckpt_name]);
-  expect(checkpoint.inputs.ckpt_name).toMatch(/ace_music_v1_flash_int8_convrot\.safetensors$/);
+  expect(checkpoint.inputs.ckpt_name).toMatch(/ace_music_v1_flash_bf16\.safetensors$/);
   const [seed, source] = node('SeedNode');
   expect(source.inputs.seed).toBe(42);
   const [score, abc] = node('AceMusicFlashGenerateABC');
