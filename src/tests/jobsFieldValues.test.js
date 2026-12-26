@@ -142,7 +142,20 @@ describe('POST /api/jobs/:id/retry — 칸 값 (#1163)', () => {
     ImageGenerationJob.findById.mockResolvedValue(job);
     const res = await request(app).post('/api/jobs/job-1/retry');
     expect(res.status).toBe(400);
-    expect(res.body.message).toBe('지원하지 않는 값입니다: 길이 = 362');
+    expect(res.body.message).toContain('지원하지 않는 값입니다: 길이 = 362');
+    expect(job.incrementRetry).not.toHaveBeenCalled();
+    expect(addImageGenerationJob).not.toHaveBeenCalled();
+  });
+
+  test('VP9 작업은 다른 코덱으로 재시도하지 않고 계속하기를 안내한다', async () => {
+    const { workboard } = require('../../workboards/comfyui/ltx-2.5-fl2v-av1.json');
+    const codec = workboard.additionalInputFields.find((f) => f.name === 'output_codec');
+    Workboard.findById.mockImplementation(() => wbQuery({ ...wb, additionalInputFields: [...wb.additionalInputFields, codec] }));
+    const job = failedJob({ prompt: 'x', additionalParams: { ...model, output_codec: { value: 'video/webm' } } });
+    ImageGenerationJob.findById.mockResolvedValue(job);
+    const res = await request(app).post('/api/jobs/job-1/retry');
+    expect(res.status).toBe(400);
+    expect(res.body.message).toMatch(/video\/webm.*계속하기/);
     expect(job.incrementRetry).not.toHaveBeenCalled();
     expect(addImageGenerationJob).not.toHaveBeenCalled();
   });

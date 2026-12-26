@@ -18,6 +18,7 @@ const GeneratedImage = require('../models/GeneratedImage');
 const GeneratedVideo = require('../models/GeneratedVideo');
 const GeneratedAudio = require('../models/GeneratedAudio');
 const { DEFAULT_IMAGE_SIZE } = require('../utils/customFieldHelpers');
+const { SVT_MP4, vhsFormat, av1Mp4 } = require('../utils/av1Output');
 const { jobValuesOf, plain, isBlank } = require('./jobFieldValues');
 const { resolveJobConnection, specServerId } = require('./jobConnection');
 const { writeRunSpec, storedInputOf, storedSpecOf } = require('./jobRun');
@@ -1001,6 +1002,7 @@ const injectInputsIntoWorkflow = async (workflowTemplate, inputData, workboard =
         };
       }
 
+      if (fieldName === 'output_codec') value = vhsFormat(value);
       replacements[formatString] = { value, type: field.type || 'string' };
     });
   }
@@ -1155,11 +1157,12 @@ const saveGeneratedMedia = async (jobId, mediaItems, inputData, mediaType, workb
     console.error(`결과물 태그를 풀지 못해 태그 없이 저장한다: ${errorMessage(tagError)}`);
   }
   
+  const remux = mediaType === 'video' && plain(values.of('output_codec')) === SVT_MP4;
   for (let i = 0; i < mediaItems.length; i++) {
     // 이 결과물을 저장하며 디스크에 만든 파일 — 문서를 저장하지 못하면 지운다 (#1460 — 문서 없는 파일이 남지 않게)
     const written = [];
     try {
-      const itemData = mediaItems[i];
+      const itemData = remux ? await av1Mp4(mediaItems[i]) : mediaItems[i];
       console.log(`🔍 Processing ${val(mediaType)} ${val(i+1)}: ${logFields({
         hasBuffer: !!itemData.buffer,
         bufferSize: itemData.buffer?.length || 0,
@@ -1315,6 +1318,7 @@ const saveGeneratedMedia = async (jobId, mediaItems, inputData, mediaType, workb
           if (unlinkError.code !== 'ENOENT') console.warn(`저장하지 못한 결과물의 파일을 지우지 못했다: ${errorMessage(unlinkError)}`);
         });
       }
+      if (remux) throw new Error('AV1 MP4 변환 또는 파일 저장에 실패했습니다.', { cause: error });
     }
   }
   
