@@ -41,6 +41,11 @@ const inputFieldSchema = new mongoose.Schema({
     type: Boolean,
     default: false
   },
+  // 선택 칸의 값에 따라 표시 및 필수 검사를 함께 전환한다 (#1548).
+  activeWhen: new mongoose.Schema({
+    field: { type: String, required: true },
+    oneOf: [String],
+  }, { _id: false }),
   options: [selectOptionSchema],
   defaultValue: mongoose.Schema.Types.Mixed,
   placeholder: String,

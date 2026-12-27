@@ -12,7 +12,7 @@ const { loadWorkboard, refusalOf } = require('./workboardUse');
 const { ATTACHMENT_FIELD_TYPES } = require('../constants/mediaTypes');
 const { addImageGenerationJob } = require('./queueService');
 const { reverseUploadUrls } = require('../utils/signedUrl');
-const { jobValuesOf } = require('./jobFieldValues');
+const { jobValuesOf, activeParamsOf } = require('./jobFieldValues');
 const { findSilentVideoViolation } = require('./videoAudioGuard');
 const { findOrientationViolation } = require('./imageOrientationGuard');
 const { findModelFolderViolation } = require('./modelFolderGuard');
@@ -105,7 +105,7 @@ async function submitGenerationRequest({ user, body, marker }) {
   // 실리지 않는다). 아래의 검사들(필수 첨부 · 소유 · 무음 영상 · 방향 · 모델 폴더 · LoRA · 칸 값)과 대기열에 넣는 자리가 **이 값 하나**를 읽는다 —
   // 요청 본문을 따로 읽는 검사를 두면 검사한 값과 실행되는 값이 어긋난다.
   // 첨부 주소는 서명을 떼고 /uploads 경로로 저장한다 (#966) — 응답에서 다시 서명하므로 만료가 남지 않는다
-  const ap = additionalParams || {};
+  const ap = activeParamsOf(wb, additionalParams || {});
   const received = reverseUploadUrls({
     prompt: prompt.trim(),
     // 빈 문자열은 "없음" 으로 보낸 것이라 그대로 둔다
@@ -132,7 +132,7 @@ async function submitGenerationRequest({ user, body, marker }) {
   // (일반 필드의 required 는 프론트 CustomFieldControl 이 강제 — 여기서는 첨부형만 본다)
   // "첨부했는가"는 값이 있는지가 아니라 id 가 나오는지로 본다 — 읽는 쪽(워커)이 쓰는 그 함수로 (#1422)
   for (const field of (wb.additionalInputFields || [])) {
-    if (!field.required || !ATTACHMENT_FIELD_TYPES.includes(field.type)) continue;
+    if (!sent.fieldEnabled(field) || !field.required || !ATTACHMENT_FIELD_TYPES.includes(field.type)) continue;
     if (attachmentIdsOf(queued, field).length === 0) {
       throw new GenerationRequestError(400, `필수 첨부가 누락되었습니다: ${field.label || field.name}`);
     }

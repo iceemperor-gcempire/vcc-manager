@@ -188,6 +188,14 @@ function PromptDataSelectDialog({ open, onClose, onSelect }) {
   );
 }
 
+function activeInputFields(fields, params) {
+  return fields.filter(({ activeWhen }) => {
+    if (!activeWhen) return true;
+    const value = params?.[activeWhen.field] ?? fields.find((f) => f.name === activeWhen.field)?.defaultValue;
+    return activeWhen.oneOf.includes(String(value?.value ?? value));
+  });
+}
+
 // 사용자 정의 이미지 입력 필드 컴포넌트 — 작업 절차 실행 화면(#953)도 같은 컴포넌트를 쓴다
 export function CustomImageField({ field, value, onChange, maxImages = 1, isComfyUI = false, omitConditioned = false }) {
   const alert = useAlert();
@@ -909,6 +917,10 @@ function ImageGeneration() {
       } });
 
   const workboardData = workboard?.data?.workboard;
+  const fields = workboardData?.additionalInputFields || [];
+  const conditional = fields.some((field) => field.activeWhen);
+  const params = conditional ? watch('additionalParams') : undefined;
+  const visible = activeInputFields(fields, params);
   const isComfyUIWorkboard = workboardData?.serverId?.serverType === 'ComfyUI';
   // 워크플로가 실제로 쓰는 내장 입력 (#820). 백엔드가 계산해 내려준다.
   // 예전 작업판(필드 미제공)은 전부 표시 — 감추는 쪽이 안전한 기본값이 아니다.
@@ -1164,6 +1176,13 @@ function ImageGeneration() {
       // F2: baseInputFields hardcoded 매핑 제거 — customField 값이 raw string 으로 그대로 전달됨.
       // 서비스 코드의 extractValue() 가 string / {key,value} 양쪽 모두 처리하므로 backward compat.
       const processedFormData = { ...formData };
+      if (conditional) {
+        const active = activeInputFields(fields, formData.additionalParams);
+        processedFormData.additionalParams = { ...formData.additionalParams };
+        for (const field of fields) {
+          if (!active.includes(field)) delete processedFormData.additionalParams[field.name];
+        }
+      }
 
       // 태그 병합: 프로젝트 태그 + 계속하기에서 이어받은 태그 (중복 제거)
       const projectTags = projectContext?.tagId?._id ? [projectContext.tagId._id] : [];
@@ -1424,7 +1443,7 @@ function ImageGeneration() {
                   <Typography variant="h6">입력 항목</Typography>
                 </Box>
                 <Grid container spacing={3.5} sx={{ p: 4 }}>
-                  {workboardData.additionalInputFields.map((field) => (
+                  {visible.map((field) => (
                     <Grid item xs={12} sm={FULL_WIDTH_FIELD_TYPES.includes(field.type) ? 12 : 6} key={field.name}>
                       {field.type === 'image' ? (
                         <Controller

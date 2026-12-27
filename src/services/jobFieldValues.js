@@ -136,6 +136,11 @@ class JobValues {
   /** 시드 — 최상위에 적힌 값 그대로 (비었으면 실행기가 무작위로 정한다. 워커는 실제로 쓴 시드를 최상위에 얹어 결과물에 적는다) */
   get seed() { return this.input.seed; }
 
+  fieldEnabled(field) {
+    const rule = field.activeWhen;
+    return !rule || rule.oneOf.includes(String(plain(this.of(rule.field))));
+  }
+
   // 기록에만 쓰는 셋 — 최상위에 적힌 값 그대로
   get stylePreset() { return this.input.stylePreset; }
 
@@ -161,4 +166,15 @@ function jobValuesOf(workboard, inputData) {
   return new JobValues(workboard, inputData);
 }
 
-module.exports = { jobValuesOf, plain, isBlank, PAIRED, FIELD_ALIASES };
+// 선택 칸에 따라 숨긴 값은 첨부 검사·기록·실행에 쓰일 입력을 만들기 전에 제외한다.
+function activeParamsOf(board, params) {
+  if (!board.additionalInputFields?.some((field) => field.activeWhen)) return params;
+  const values = jobValuesOf(board, { additionalParams: params });
+  const result = { ...params };
+  for (const field of values.fields) {
+    if (!values.fieldEnabled(field)) delete result[field.name];
+  }
+  return result;
+}
+
+module.exports = { jobValuesOf, activeParamsOf, plain, isBlank, PAIRED, FIELD_ALIASES };

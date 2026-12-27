@@ -109,6 +109,24 @@ function applyOmitDirectives(workflowObj) {
     if (directive === undefined) continue;
     delete node._vcc;
 
+    // 선택한 경로의 입력만 남기고, 선택되지 않은 링크는 기존 고아 노드 정리에 맡긴다.
+    const route = directive && directive.inputsByValue;
+    if (route) {
+      if (!route.cases || !Object.hasOwn(route.cases, route.value)) {
+        throw Object.assign(new Error('워크플로에 선택한 입력 경로가 없습니다.'), { code: 'UNKNOWN_WORKFLOW_ROUTE' });
+      }
+      for (const inputs of Object.values(route.cases)) {
+        for (const link of Object.values(inputs)) {
+          if (Array.isArray(link) && typeof link[0] === 'string') cutSources.push(link[0]);
+        }
+      }
+      for (const [key, value] of Object.entries(route.cases[route.value])) {
+        const old = node.inputs[key];
+        if (Array.isArray(old) && typeof old[0] === 'string') cutSources.push(old[0]);
+        node.inputs = { ...node.inputs, [key]: value };
+      }
+    }
+
     const rules = directive && directive.omitInputsUnless;
     if (rules && typeof rules === 'object' && node.inputs && typeof node.inputs === 'object') {
       for (const [inputKey, condition] of Object.entries(rules)) {
