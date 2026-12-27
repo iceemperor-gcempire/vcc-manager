@@ -5,6 +5,7 @@
 jest.mock('../services/modelMetadataService', () => ({ searchServerModels: jest.fn() }));
 const { searchServerModels } = require('../services/modelMetadataService');
 jest.mock('../middleware/auth', () => ({
+  buildProjectListFilter: jest.requireActual('../middleware/auth').buildProjectListFilter,
   userHasWorkboardAccess: jest.requireActual('../middleware/auth').userHasWorkboardAccess,
   buildWorkboardAccessFilter: jest.requireActual('../middleware/auth').buildWorkboardAccessFilter,
   accountCanAct: jest.requireActual('../middleware/auth').accountCanAct,
@@ -87,9 +88,9 @@ beforeEach(() => {
   submitGenerationRequest.mockImplementation(async () => ({ _id: id('j'), status: 'pending' }));
 });
 
-test('도구 정의는 다섯 — 이름과 필수 인자', () => {
+test('도구 정의는 여섯 — 이름과 필수 인자', () => {
   expect(TOOL_DEFINITIONS.map((t) => [t.name, t.parameters.required])).toEqual([
-    ['find_workboards', ['output']], ['get_workboard', ['workboardId']], ['find_models', ['workboardId']], ['generate', ['workboardId']], ['get_job', ['jobId']],
+    ['find_projects', []], ['find_workboards', ['output']], ['get_workboard', ['workboardId']], ['find_models', ['workboardId']], ['generate', ['workboardId']], ['get_job', ['jobId']],
   ]);
 });
 
@@ -369,6 +370,7 @@ describe('병합 전 전체 리뷰 반영 (#1340)', () => {
   // 도구는 부를 때마다 대화 상대의 판정부터 지난다 — 모델을 부르기 직전과 같은 판정이다 (#1480). 막히면 어느 도구도 돌지 않는다
   const PARTNER_GONE = '대화 상대 작업판을 더는 쓸 수 없어 이 대화를 이어갈 수 없습니다.';
   const allTools = async (tools) => [
+    await tools.handlers.find_projects(),
     await tools.handlers.find_workboards({ output: 'image' }),
     await tools.handlers.get_workboard({ workboardId: id('a') }),
     await tools.handlers.find_models({ workboardId: id('a') }),
@@ -568,4 +570,20 @@ describe('find_models — 작업판별 베이스 모델 검색과 생성', () =>
     expect(searchServerModels).not.toHaveBeenCalled();
     expect(submitGenerationRequest.mock.calls[0][0].body.additionalParams.base_model).toBe(filename);
   });
+});
+
+test('프로젝트 검색은 계정 범위와 이름을 함께 보고 생성에 선택한 ID를 넘긴다', async () => {
+  const Project = require('../models/Project');
+  const find = jest.spyOn(Project, 'find').mockReturnValue({
+    select() { return this; }, sort() { return this; }, limit() { return this; },
+    lean: async () => [{ _id: id('d'), name: '등대', private: true }],
+  });
+  const tools = make();
+  const result = await tools.handlers.find_projects({ name: '등대' });
+  expect(find.mock.calls[0][0].$or).toContainEqual({ userId: user._id });
+  expect(result.projects).toEqual([{ id: id('d'), name: '등대' }]);
+  find.mockRestore();
+  targetIs(board('a'));
+  await tools.handlers.generate({ workboardId: id('a'), prompt: 'p', projectId: id('d') });
+  expect(submitGenerationRequest.mock.calls[0][0].body.projectId).toBe(id('d'));
 });

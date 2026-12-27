@@ -16,6 +16,7 @@ vi.mock('../services/api', async (importOriginal) => {
   const actual = await importOriginal();
   return {
     ...actual,
+    projectAPI: { getAll: async () => ({ data: { data: { projects: [{ _id: A, name: '등대 프로젝트' }] } } }) },
     workboardAPI: { ...actual.workboardAPI, getById: vi.fn() },
     userAPI: { ...actual.userAPI, getProfile: vi.fn() },
     jobAPI: { ...actual.jobAPI, getQueueStats: vi.fn(), create: vi.fn() },
@@ -82,12 +83,12 @@ function continueFrom(inputData, { cross } = {}) {
     : buildSameWorkboardContinue({ workboardId: BOARD, workboard: board, job }));
 }
 
-function renderPage() {
+function renderPage(query = '') {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
     <QueryClientProvider client={qc}>
       <ConfirmProvider>
-        <MemoryRouter initialEntries={[`/generate/${BOARD}`]}>
+        <MemoryRouter initialEntries={[`/generate/${BOARD}${query}`]}>
           <Routes>
             <Route path="/generate/:id" element={<ImageGeneration />} />
             <Route path="/jobs" element={<div>작업 히스토리 화면</div>} />
@@ -131,6 +132,23 @@ beforeEach(() => {
   userAPI.getProfile.mockResolvedValue({ data: { user: { preferences: {} } } });
   jobAPI.getQueueStats.mockResolvedValue({ data: { stats: { waiting: 0, active: 0 } } });
   jobAPI.create.mockResolvedValue({ data: { job: { _id: 'j'.repeat(24) } } });
+});
+
+test.each([true, false])('프로젝트 진입과 일반 진입에서 선택 변경을 제출에 반영한다 (%s)', async (fromProject) => {
+  serve({ fields: [] });
+  continueFrom({ prompt: 'p', additionalParams: {}, tags: [B] });
+  renderPage(fromProject ? `?projectId=${A}` : '');
+  if (fromProject) {
+    await screen.findByDisplayValue('등대 프로젝트');
+    fireEvent.click(screen.getByTitle('프로젝트 선택 해제'));
+  } else {
+    fireEvent.click(await screen.findByTitle('프로젝트 목록 열기'));
+    fireEvent.click(await screen.findByRole('option', { name: '등대 프로젝트' }));
+  }
+  await submitted();
+  const body = jobAPI.create.mock.calls[0][0];
+  expect(body.projectId).toBe(fromProject ? undefined : A);
+  expect(body.tags).toEqual([B]);
 });
 
 describe('계속하기 — 첨부 칸이 그리는 것과 생성 요청이 보내는 것이 같다 (#1419)', () => {
@@ -314,4 +332,23 @@ describe('다른 작업판으로 이어가기 — 마지막 결과물을 이미�
     await waitFor(() => expect(drawn().images).toEqual([live(G)]));
     expect((await submitted()).images).toEqual([G]);
   });
+});
+
+test('생성 방식을 텍스트로 바꾸면 이전 필수 이미지가 사라지고 제출에서도 빠진다', async () => {
+  serve({
+    fields: [
+      { name: 'mode', type: 'select', label: '생성 방식', defaultValue: 'text',
+        options: [{ key: '텍스트', value: 'text' }, { key: '이미지 변환', value: 'image' }] },
+      { ...IMAGE_FIELD, required: true, activeWhen: { field: 'mode', oneOf: ['image'] } },
+    ],
+    known: { [A]: found(A) },
+  });
+  continueFrom({ prompt: 'p', additionalParams: { mode: 'image', start_image: [storedImage(A)] } });
+  renderPage();
+  await waitFor(() => expect(drawn().images).toContain(live(A)));
+  fireEvent.mouseDown(screen.getByText('이미지 변환'));
+  fireEvent.click(await screen.findByRole('option', { name: '텍스트' }));
+  await waitFor(() => expect(drawn().images).toHaveLength(0));
+  await submitted();
+  expect(jobAPI.create.mock.calls[0][0].additionalParams).toEqual({ mode: 'text' });
 });

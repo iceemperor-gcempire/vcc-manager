@@ -9,6 +9,9 @@
 
 const { findModels } = require('./chatModelSearch');
 const mongoose = require('mongoose');
+const Project = require('../models/Project');
+const { buildProjectListFilter } = require('../middleware/auth');
+const { escapeRegex } = require('../utils/escapeRegex');
 const Workboard = require('../models/Workboard');
 const ImageGenerationJob = require('../models/ImageGenerationJob');
 const { hideAddresses } = require('../utils/hideAddresses');
@@ -33,6 +36,15 @@ const MAX_FOUND_WORKBOARDS = 6;
 const MAX_GENERATIONS_PER_TURN = 2;
 
 const TOOL_DEFINITIONS = Object.freeze([
+  {
+    name: 'find_projects',
+    description: 'Look up accessible project ids when the user wants to save a generation to a project. Ask if the name is ambiguous.',
+    parameters: {
+      type: 'object',
+      properties: { name: { type: 'string', description: 'Part of the project name.' } },
+      required: [],
+    },
+  },
   {
     name: 'find_workboards',
     description: 'List workboards (generation presets) the user can run, most used first. Call this before generate to pick a workboard. Use needsImageInput=true when the user attached an image that must be used as input (e.g. image-to-video, image edit).',
@@ -75,6 +87,7 @@ const TOOL_DEFINITIONS = Object.freeze([
       type: 'object',
       properties: {
         workboardId: { type: 'string', description: 'id from find_workboards' },
+        projectId: { type: 'string', description: 'Optional project id from find_projects. Only when requested.' },
         prompt: { type: 'string', description: 'The generation prompt. Follow the workboard description if it says how prompts should be written.' },
         negativePrompt: { type: 'string', description: 'Optional. Omit to use the workboard default.' },
         params: { type: 'object', description: 'Optional input field values by field name (see get_workboard). Attachment fields take the attachment id, or an array of ids.' },
@@ -106,7 +119,7 @@ function summarizeWorkboard(wb) {
     ...(wb.description ? { description: wb.description } : {}),
     output: wb.outputFormat,
     usageCount: wb.usageCount || 0,
-    imageInputs: imageFields.map((f) => ({ field: f.name, required: Boolean(f.required), max: attachmentLimit(f) })),
+    imageInputs: imageFields.map((f) => ({ field: f.name, required: Boolean(f.required), ...(f.activeWhen && { activeWhen: f.activeWhen }), max: attachmentLimit(f) })),
     ...(attachmentFields(wb, 'video').length > 0 ? { videoInputs: attachmentFields(wb, 'video').map((f) => ({ field: f.name, required: Boolean(f.required) })) } : {}),
     ...(attachmentFields(wb, 'audio').length > 0 ? { audioInputs: attachmentFields(wb, 'audio').map((f) => ({ field: f.name, required: Boolean(f.required) })) } : {}),
   };
@@ -116,6 +129,7 @@ function summarizeWorkboard(wb) {
 function describeWorkboard(wb) {
   const fields = (wb.additionalInputFields || []).filter(Boolean).map((f) => {
     const out = { name: f.name, type: f.type, required: Boolean(f.required) };
+    if (f.activeWhen) out.activeWhen = f.activeWhen;
     if (f.label && f.label !== f.name) out.label = f.label;
     if (f.description) out.description = f.description;
     if (ATTACHMENT_FIELD_TYPES.includes(f.type)) {
@@ -247,6 +261,16 @@ function createChatTools({ user, conversation, partnerNow, onJob, deadlineAt = I
   }
 
   const handlers = {
+    async find_projects({ name } = {}) {
+      const { owner, error } = await turnOwner();
+      if (error) return error;
+      const filter = buildProjectListFilter(owner);
+      const query = typeof name === 'string' ? name.trim().slice(0, 100) : '';
+      if (query) filter.name = { $regex: escapeRegex(query), $options: 'i' };
+      const docs = await Project.find(filter).select('_id name').sort({ name: 1, _id: 1 }).limit(21).lean();
+      return { projects: docs.slice(0, 20).map((p) => ({ id: String(p._id), name: p.name })), more: docs.length > 20 };
+    },
+
     async find_workboards({ output, needsImageInput, name } = {}) {
       if (!GENERATION_OUTPUTS.includes(output)) return { error: `output 은 ${GENERATION_OUTPUTS.join(', ')} 중 하나여야 합니다.` };
       const { owner, error } = await turnOwner();
@@ -266,7 +290,7 @@ function createChatTools({ user, conversation, partnerNow, onJob, deadlineAt = I
         if (fields.some((f) => f.required && (f.type === 'video' || f.type === 'audio'))) return false;
         const imageFields = fields.filter((f) => f.type === 'image');
         // 이미지를 써야 하면 받는 칸이 있는 판만, 아니면 이미지 없이 돌 수 있는 판만
-        return wantsImage ? imageFields.length > 0 : !imageFields.some((f) => f.required);
+        return wantsImage ? imageFields.length > 0 : !imageFields.some((f) => f.required && !f.activeWhen);
       });
       const ready = await filterReady(matched.slice(0, MAX_FOUND_WORKBOARDS * 2), log);
       const picked = ready.slice(0, MAX_FOUND_WORKBOARDS);
@@ -290,7 +314,7 @@ function createChatTools({ user, conversation, partnerNow, onJob, deadlineAt = I
       return findModels(wb, { query, page });
     },
 
-    async generate({ workboardId, prompt, negativePrompt, params } = {}) {
+    async generate({ workboardId, projectId, prompt, negativePrompt, params } = {}) {
       if (state.generations >= MAX_GENERATIONS_PER_TURN) {
         log(`[chatTools] generate 거절 — 턴당 상한 ${val(MAX_GENERATIONS_PER_TURN)} 도달`);
         return { error: `한 번에 ${MAX_GENERATIONS_PER_TURN}개까지만 만들 수 있습니다. 더 만들려면 사용자에게 다시 요청받으세요.` };
@@ -342,6 +366,7 @@ function createChatTools({ user, conversation, partnerNow, onJob, deadlineAt = I
           user: owner,
           body: {
             workboardId: String(wb._id),
+            ...(projectId !== undefined && { projectId }),
             prompt: typeof prompt === 'string' ? prompt : '',
             negativePrompt: typeof negativePrompt === 'string' ? negativePrompt : undefined,
             additionalParams: normalized.additionalParams,

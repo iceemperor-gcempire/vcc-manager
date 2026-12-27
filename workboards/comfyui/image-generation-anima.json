@@ -1,0 +1,478 @@
+{
+  "_exportVersion": 1,
+  "appVersion": {
+    "major": 5,
+    "minor": 1
+  },
+  "exportedAt": "2026-12-24T14:43:16.158Z",
+  "workboard": {
+    "name": "Image Generation - Anima",
+    "description": "텍스트로 새 그림을 만들거나 스케치의 구도를 따라 그리거나 기존 이미지를 변환합니다. 이미지를 넣으면 원본 비율을 유지해 선택한 화소 수에 맞춥니다. 스케치 모드에서만 Anima LLLite 패치가 필요합니다.",
+    "workboardType": "image",
+    "outputFormat": "image",
+    "additionalInputFields": [
+      {
+        "name": "generation_mode",
+        "label": "생성 방식",
+        "type": "select",
+        "required": true,
+        "options": [
+          {
+            "key": "텍스트로 생성",
+            "value": "text"
+          },
+          {
+            "key": "스케치로 구도 제어",
+            "value": "sketch"
+          },
+          {
+            "key": "이미지 변환",
+            "value": "img2img"
+          }
+        ],
+        "defaultValue": "text",
+        "formatString": "{{##generation_mode##}}"
+      },
+      {
+        "imageConfig": {
+          "maxImages": 1
+        },
+        "videoConfig": {
+          "maxVideos": 1
+        },
+        "audioConfig": {
+          "maxAudios": 1
+        },
+        "name": "base_model",
+        "label": "베이스 모델",
+        "type": "baseModel",
+        "required": true,
+        "options": [],
+        "defaultValue": "Anima\\anima_baseV10.safetensors",
+        "description": "Anima 계열 모델 (Base · Aesthetic · 파인튜닝판은 기본 설정 그대로). Turbo 모델을 고르면 스텝을 8~12, CFG 를 1 로 바꾸세요.",
+        "formatString": "{{##base_model##}}"
+      },
+      {
+        "imageConfig": {
+          "maxImages": 1
+        },
+        "videoConfig": {
+          "maxVideos": 1
+        },
+        "audioConfig": {
+          "maxAudios": 1
+        },
+        "name": "source_image",
+        "label": "입력 이미지",
+        "type": "image",
+        "required": true,
+        "options": [],
+        "defaultValue": null,
+        "description": "스케치 모드에서 사진이나 채색 그림을 사용하려면 Canny 윤곽 추출을 켜세요.",
+        "formatString": "{{##source_image##}}",
+        "activeWhen": {
+          "field": "generation_mode",
+          "oneOf": [
+            "sketch",
+            "img2img"
+          ]
+        }
+      },
+      {
+        "imageConfig": {
+          "maxImages": 1
+        },
+        "videoConfig": {
+          "maxVideos": 1
+        },
+        "audioConfig": {
+          "maxAudios": 1
+        },
+        "name": "image_size",
+        "label": "크기",
+        "type": "select",
+        "required": true,
+        "options": [
+          {
+            "key": "1024x1024 (1:1)",
+            "value": "1024x1024"
+          },
+          {
+            "key": "1152x896 (가로 9:7)",
+            "value": "1152x896"
+          },
+          {
+            "key": "1216x832 (가로 3:2)",
+            "value": "1216x832"
+          },
+          {
+            "key": "1344x768 (가로 16:9)",
+            "value": "1344x768"
+          },
+          {
+            "key": "896x1152 (세로 7:9)",
+            "value": "896x1152"
+          },
+          {
+            "key": "832x1216 (세로 2:3)",
+            "value": "832x1216"
+          },
+          {
+            "key": "768x1344 (세로 9:16)",
+            "value": "768x1344"
+          },
+          {
+            "key": "1536x1536 (1:1, 큰 크기)",
+            "value": "1536x1536"
+          },
+          {
+            "key": "2048x1152 (가로 16:9, 큰 크기)",
+            "value": "2048x1152"
+          },
+          {
+            "key": "1152x2048 (세로 9:16, 큰 크기)",
+            "value": "1152x2048"
+          }
+        ],
+        "defaultValue": "1024x1024",
+        "description": "기본은 1MP(1024×1024 계열)입니다. '큰 크기'는 1536×1536 기준(약 2.4MP)으로 더 오래 걸리고 메모리를 더 씁니다. 업스케일을 켜면 결과가 그 2배가 되니, 큰 크기에서는 업스케일을 '없음'으로 두는 편이 좋습니다.",
+        "formatString": "{{##image_size##}}",
+        "activeWhen": {
+          "field": "generation_mode",
+          "oneOf": [
+            "text"
+          ]
+        }
+      },
+      {
+        "imageConfig": {
+          "maxImages": 1
+        },
+        "videoConfig": {
+          "maxVideos": 1
+        },
+        "audioConfig": {
+          "maxAudios": 1
+        },
+        "name": "target_pixels",
+        "label": "생성 크기",
+        "type": "select",
+        "required": true,
+        "options": [
+          {
+            "key": "1M (약 1024×1024)",
+            "value": "1000000"
+          },
+          {
+            "key": "2M (약 1440×1440)",
+            "value": "2000000"
+          },
+          {
+            "key": "4M (약 2048×2048)",
+            "value": "4000000"
+          }
+        ],
+        "defaultValue": "1000000",
+        "description": "입력 이미지의 비율을 유지하면서 가로와 세로를 32픽셀 단위로 맞춥니다.",
+        "formatString": "{{##target_pixels##}}",
+        "activeWhen": {
+          "field": "generation_mode",
+          "oneOf": [
+            "sketch",
+            "img2img"
+          ]
+        }
+      },
+      {
+        "name": "denoise",
+        "label": "변환 강도 (denoise)",
+        "type": "number",
+        "defaultValue": 0.55,
+        "required": true,
+        "validation": {
+          "min": 0.01,
+          "max": 1
+        },
+        "description": "낮을수록 원본에 가깝고 높을수록 프롬프트에 따라 크게 바뀝니다. 0.01~1",
+        "formatString": "{{##denoise##}}",
+        "activeWhen": {
+          "field": "generation_mode",
+          "oneOf": [
+            "img2img"
+          ]
+        }
+      },
+      {
+        "imageConfig": {
+          "maxImages": 1
+        },
+        "videoConfig": {
+          "maxVideos": 1
+        },
+        "audioConfig": {
+          "maxAudios": 1
+        },
+        "name": "control_patch",
+        "label": "컨트롤 패치",
+        "type": "select",
+        "required": true,
+        "options": [
+          {
+            "key": "혼합 v2 (선화·스크리블·그레이스케일 권장)",
+            "value": "anima-lllite-any-test-like-v2.safetensors"
+          }
+        ],
+        "defaultValue": "anima-lllite-any-test-like-v2.safetensors",
+        "description": "Comfy-Org/Anima-LLLite 가중치가 models/model_patches/ 에 설치돼 있어야 합니다.",
+        "formatString": "{{##control_patch##}}",
+        "activeWhen": {
+          "field": "generation_mode",
+          "oneOf": [
+            "sketch"
+          ]
+        }
+      },
+      {
+        "imageConfig": {
+          "maxImages": 1
+        },
+        "videoConfig": {
+          "maxVideos": 1
+        },
+        "audioConfig": {
+          "maxAudios": 1
+        },
+        "name": "control_strength",
+        "label": "컨트롤 강도",
+        "type": "number",
+        "required": false,
+        "options": [],
+        "defaultValue": 0.8,
+        "description": "0.5(느슨) ~ 1.2(엄격)",
+        "formatString": "{{##control_strength##}}",
+        "activeWhen": {
+          "field": "generation_mode",
+          "oneOf": [
+            "sketch"
+          ]
+        }
+      },
+      {
+        "imageConfig": {
+          "maxImages": 1
+        },
+        "videoConfig": {
+          "maxVideos": 1
+        },
+        "audioConfig": {
+          "maxAudios": 1
+        },
+        "name": "invert_lines",
+        "label": "선 반전 (흰 바탕 스케치)",
+        "type": "boolean",
+        "required": false,
+        "options": [],
+        "defaultValue": true,
+        "description": "흰 종이에 그린 스케치면 켜두세요. \"Canny 윤곽 추출\"을 켜면 이 설정에 따른 차이는 거의 없습니다.",
+        "formatString": "{{##invert_lines##}}",
+        "activeWhen": {
+          "field": "generation_mode",
+          "oneOf": [
+            "sketch"
+          ]
+        }
+      },
+      {
+        "imageConfig": {
+          "maxImages": 1
+        },
+        "videoConfig": {
+          "maxVideos": 1
+        },
+        "audioConfig": {
+          "maxAudios": 1
+        },
+        "name": "use_canny",
+        "label": "Canny 윤곽 추출",
+        "type": "boolean",
+        "required": false,
+        "options": [],
+        "defaultValue": false,
+        "description": "스케치 대신 사진·채색 그림을 넣을 때 켭니다. 윤곽만 뽑아 그 구도를 따르고, 색은 프롬프트대로 새로 칠합니다. 흐린 연필 선은 빠질 수 있으니 스케치에는 꺼 두세요.",
+        "formatString": "{{##use_canny##}}",
+        "activeWhen": {
+          "field": "generation_mode",
+          "oneOf": [
+            "sketch"
+          ]
+        }
+      },
+      {
+        "imageConfig": {
+          "maxImages": 1
+        },
+        "videoConfig": {
+          "maxVideos": 1
+        },
+        "audioConfig": {
+          "maxAudios": 1
+        },
+        "name": "steps",
+        "label": "스텝",
+        "type": "select",
+        "required": false,
+        "options": [
+          {
+            "key": "30 (기본)",
+            "value": "30"
+          },
+          {
+            "key": "40",
+            "value": "40"
+          },
+          {
+            "key": "50",
+            "value": "50"
+          },
+          {
+            "key": "8 (Turbo 모델용)",
+            "value": "8"
+          },
+          {
+            "key": "12 (Turbo 모델용)",
+            "value": "12"
+          }
+        ],
+        "defaultValue": "30",
+        "description": "모델 카드 권장 30~50. Turbo 모델은 8~12.",
+        "formatString": "{{##steps##}}"
+      },
+      {
+        "imageConfig": {
+          "maxImages": 1
+        },
+        "videoConfig": {
+          "maxVideos": 1
+        },
+        "audioConfig": {
+          "maxAudios": 1
+        },
+        "name": "cfg",
+        "label": "CFG",
+        "type": "select",
+        "required": false,
+        "options": [
+          {
+            "key": "4 (기본)",
+            "value": "4"
+          },
+          {
+            "key": "5",
+            "value": "5"
+          },
+          {
+            "key": "1 (Turbo 모델용)",
+            "value": "1"
+          }
+        ],
+        "defaultValue": "4",
+        "description": "모델 카드 권장 4~5. Turbo 모델은 1 (부정 프롬프트가 적용되지 않습니다).",
+        "formatString": "{{##cfg##}}"
+      },
+      {
+        "imageConfig": {
+          "maxImages": 1
+        },
+        "videoConfig": {
+          "maxVideos": 1
+        },
+        "audioConfig": {
+          "maxAudios": 1
+        },
+        "name": "sampler",
+        "label": "샘플러",
+        "type": "select",
+        "required": false,
+        "options": [
+          {
+            "key": "er_sde (기본 · 또렷한 선, 평면적인 색)",
+            "value": "er_sde"
+          },
+          {
+            "key": "euler_ancestral (부드럽고 가는 선)",
+            "value": "euler_ancestral"
+          },
+          {
+            "key": "dpmpp_2m_sde_gpu (변화가 큼)",
+            "value": "dpmpp_2m_sde_gpu"
+          },
+          {
+            "key": "euler (Turbo · Aesthetic 모델에 무난)",
+            "value": "euler"
+          }
+        ],
+        "defaultValue": "er_sde",
+        "description": "모델 카드가 드는 샘플러입니다. 스케줄러는 simple 고정.",
+        "formatString": "{{##sampler##}}"
+      },
+      {
+        "imageConfig": {
+          "maxImages": 1
+        },
+        "videoConfig": {
+          "maxVideos": 1
+        },
+        "audioConfig": {
+          "maxAudios": 1
+        },
+        "name": "upscale_model",
+        "label": "업스케일 모델",
+        "type": "select",
+        "required": false,
+        "options": [
+          {
+            "key": "없음 (원본 크기 저장)",
+            "value": "0"
+          },
+          {
+            "key": "AnimeSharp V4 2x (선명, 애니 전용)",
+            "value": "2x-AnimeSharpV4_RCAN.safetensors"
+          },
+          {
+            "key": "AnimeSharp V4 Fast 2x (빠름)",
+            "value": "2x-AnimeSharpV4_Fast_RCAN_PU.safetensors"
+          },
+          {
+            "key": "Remacri 4x",
+            "value": "4x_foolhardy_Remacri.pth"
+          },
+          {
+            "key": "RealESRGAN Anime 4x",
+            "value": "RealESRGAN_x4plus_anime_6B.pth"
+          }
+        ],
+        "defaultValue": "2x-AnimeSharpV4_RCAN.safetensors",
+        "description": "고르면 생성 직후 업스케일한 결과만 저장합니다.",
+        "formatString": "{{##upscale_model##}}"
+      }
+    ],
+    "workflowData": "{\n  \"1\": {\n    \"inputs\": {\n      \"image\": \"{{##source_image##}}\"\n    },\n    \"class_type\": \"LoadImage\",\n    \"_meta\": {\n      \"title\": \"스케치\"\n    }\n  },\n  \"2\": {\n    \"inputs\": {\n      \"image\": [\n        \"1\",\n        0\n      ]\n    },\n    \"class_type\": \"GetImageSize\",\n    \"_meta\": {\n      \"title\": \"스케치 크기\"\n    }\n  },\n  \"3\": {\n    \"inputs\": {\n      \"expression\": \"32*int((a*({{##target_pixels##}}.0/(a*b))**0.5)/32+0.5)\",\n      \"values.a\": [\n        \"2\",\n        0\n      ],\n      \"values.b\": [\n        \"2\",\n        1\n      ]\n    },\n    \"class_type\": \"ComfyMathExpression\",\n    \"_meta\": {\n      \"title\": \"생성 너비 (1MP·32버킷)\"\n    }\n  },\n  \"4\": {\n    \"inputs\": {\n      \"expression\": \"32*int((b*({{##target_pixels##}}.0/(a*b))**0.5)/32+0.5)\",\n      \"values.a\": [\n        \"2\",\n        0\n      ],\n      \"values.b\": [\n        \"2\",\n        1\n      ]\n    },\n    \"class_type\": \"ComfyMathExpression\",\n    \"_meta\": {\n      \"title\": \"생성 높이 (1MP·32버킷)\"\n    }\n  },\n  \"5\": {\n    \"inputs\": {\n      \"image\": [\n        \"1\",\n        0\n      ],\n      \"upscale_method\": \"lanczos\",\n      \"width\": [\n        \"3\",\n        1\n      ],\n      \"height\": [\n        \"4\",\n        1\n      ],\n      \"crop\": \"disabled\"\n    },\n    \"class_type\": \"ImageScale\",\n    \"_meta\": {\n      \"title\": \"스케치 리스케일\"\n    }\n  },\n  \"6\": {\n    \"inputs\": {\n      \"image\": [\n        \"5\",\n        0\n      ]\n    },\n    \"class_type\": \"ImageInvert\",\n    \"_meta\": {\n      \"title\": \"선 반전\"\n    },\n    \"_vcc\": {\n      \"bypassUnless\": {\n        \"condition\": \"{{##invert_lines##}}\",\n        \"passthrough\": {\n          \"0\": \"image\"\n        }\n      }\n    }\n  },\n  \"7\": {\n    \"inputs\": {\n      \"unet_name\": \"{{##base_model##}}\",\n      \"weight_dtype\": \"default\"\n    },\n    \"class_type\": \"UNETLoader\",\n    \"_meta\": {\n      \"title\": \"Anima 모델\"\n    }\n  },\n  \"8\": {\n    \"inputs\": {\n      \"name\": \"{{##control_patch##}}\"\n    },\n    \"class_type\": \"ModelPatchLoader\",\n    \"_meta\": {\n      \"title\": \"LLLite 패치\"\n    }\n  },\n  \"9\": {\n    \"inputs\": {\n      \"model\": [\n        \"7\",\n        0\n      ],\n      \"model_patch\": [\n        \"8\",\n        0\n      ],\n      \"image\": [\n        \"17\",\n        0\n      ],\n      \"strength\": \"{{##control_strength##}}\",\n      \"start_percent\": 0.0,\n      \"end_percent\": 1.0\n    },\n    \"class_type\": \"AnimaLLLiteApply\",\n    \"_meta\": {\n      \"title\": \"컨트롤 적용 (LLLite)\"\n    }\n  },\n  \"10\": {\n    \"inputs\": {\n      \"clip_name\": \"qwen_3_06b_base.safetensors\",\n      \"type\": \"stable_diffusion\",\n      \"device\": \"default\"\n    },\n    \"class_type\": \"CLIPLoader\",\n    \"_meta\": {\n      \"title\": \"텍스트 인코더\"\n    }\n  },\n  \"11\": {\n    \"inputs\": {\n      \"vae_name\": \"qwen\\\\qwen_image_vae.safetensors\"\n    },\n    \"class_type\": \"VAELoader\",\n    \"_meta\": {\n      \"title\": \"VAE\"\n    }\n  },\n  \"12\": {\n    \"inputs\": {\n      \"text\": \"{{##prompt##}}\",\n      \"clip\": [\n        \"10\",\n        0\n      ]\n    },\n    \"class_type\": \"CLIPTextEncode\",\n    \"_meta\": {\n      \"title\": \"긍정\"\n    }\n  },\n  \"13\": {\n    \"inputs\": {\n      \"text\": \"{{##negative_prompt##}}\",\n      \"clip\": [\n        \"10\",\n        0\n      ]\n    },\n    \"class_type\": \"CLIPTextEncode\",\n    \"_meta\": {\n      \"title\": \"부정\"\n    }\n  },\n  \"14\": {\n    \"inputs\": {\n      \"width\": [\n        \"3\",\n        1\n      ],\n      \"height\": [\n        \"4\",\n        1\n      ],\n      \"batch_size\": 1\n    },\n    \"class_type\": \"EmptyLatentImage\",\n    \"_meta\": {\n      \"title\": \"잠재 이미지\"\n    }\n  },\n  \"15\": {\n    \"inputs\": {\n      \"seed\": \"{{##seed##}}\",\n      \"steps\": \"{{##steps##}}\",\n      \"cfg\": \"{{##cfg##}}\",\n      \"sampler_name\": \"{{##sampler##}}\",\n      \"scheduler\": \"simple\",\n      \"denoise\": 1.0,\n      \"model\": [\n        \"7\",\n        0\n      ],\n      \"positive\": [\n        \"12\",\n        0\n      ],\n      \"negative\": [\n        \"13\",\n        0\n      ],\n      \"latent_image\": [\n        \"22\",\n        0\n      ]\n    },\n    \"class_type\": \"KSampler\",\n    \"_meta\": {\n      \"title\": \"샘플러\"\n    },\n    \"_vcc\": {\n      \"inputsByValue\": {\n        \"value\": \"{{##generation_mode##}}\",\n        \"cases\": {\n          \"text\": {},\n          \"sketch\": {\n            \"model\": [\n              \"9\",\n              0\n            ],\n            \"latent_image\": [\n              \"14\",\n              0\n            ]\n          },\n          \"img2img\": {\n            \"latent_image\": [\n              \"21\",\n              0\n            ],\n            \"denoise\": \"{{##denoise##}}\"\n          }\n        }\n      }\n    }\n  },\n  \"16\": {\n    \"inputs\": {\n      \"samples\": [\n        \"15\",\n        0\n      ],\n      \"vae\": [\n        \"11\",\n        0\n      ]\n    },\n    \"class_type\": \"VAEDecode\",\n    \"_meta\": {\n      \"title\": \"디코드\"\n    }\n  },\n  \"17\": {\n    \"inputs\": {\n      \"image\": [\n        \"6\",\n        0\n      ],\n      \"low_threshold\": 0.4,\n      \"high_threshold\": 0.8\n    },\n    \"class_type\": \"Canny\",\n    \"_meta\": {\n      \"title\": \"Canny 윤곽 (사진·그림에서)\"\n    },\n    \"_vcc\": {\n      \"bypassUnless\": {\n        \"condition\": \"{{##use_canny##}}\",\n        \"passthrough\": {\n          \"0\": \"image\"\n        }\n      }\n    }\n  },\n  \"18\": {\n    \"inputs\": {\n      \"model_name\": \"{{##upscale_model##}}\"\n    },\n    \"class_type\": \"UpscaleModelLoader\",\n    \"_meta\": {\n      \"title\": \"업스케일 모델\"\n    }\n  },\n  \"19\": {\n    \"inputs\": {\n      \"upscale_model\": [\n        \"18\",\n        0\n      ],\n      \"image\": [\n        \"16\",\n        0\n      ]\n    },\n    \"class_type\": \"ImageUpscaleWithModel\",\n    \"_meta\": {\n      \"title\": \"업스케일\"\n    },\n    \"_vcc\": {\n      \"bypassUnless\": {\n        \"condition\": \"{{##upscale_model##}}\",\n        \"passthrough\": {\n          \"0\": \"image\"\n        }\n      }\n    }\n  },\n  \"20\": {\n    \"inputs\": {\n      \"filename_prefix\": \"{{##user_id##}}\\\\image\\\\anima\",\n      \"images\": [\n        \"19\",\n        0\n      ]\n    },\n    \"class_type\": \"SaveImage\",\n    \"_meta\": {\n      \"title\": \"저장 (업스케일)\"\n    }\n  },\n  \"21\": {\n    \"class_type\": \"VAEEncode\",\n    \"inputs\": {\n      \"pixels\": [\n        \"5\",\n        0\n      ],\n      \"vae\": [\n        \"11\",\n        0\n      ]\n    }\n  },\n  \"22\": {\n    \"inputs\": {\n      \"width\": \"{{##width##}}\",\n      \"height\": \"{{##height##}}\",\n      \"batch_size\": 1\n    },\n    \"class_type\": \"EmptyLatentImage\",\n    \"_meta\": {\n      \"title\": \"빈 latent\"\n    }\n  }\n}",
+    "allowedModelTypes": [
+      "Anima"
+    ],
+    "allowedModelFolders": [],
+    "modelExposurePolicy": "full",
+    "modelWhitelist": [],
+    "loraExposurePolicy": "full",
+    "loraWhitelist": [],
+    "allowedLoraFolders": [],
+    "promptGeneratorInstructions": "Image Generation - Anima 판 — AI 프롬프트 작성 지침\n\n이 판은 텍스트 생성, 스케치 구도 제어, 이미지 변환을 지원한다. 입력 이미지가 있으면 사용자가 유지할 요소와 변경할 요소를 구분해 완성될 그림을 묘사한다. Anima 는 애니메이션·일러스트 전용 모델이다. 프롬프트 칸에는 품질 태그 \"masterpiece, best quality, score_7, safe,\" 가 기본으로 채워져 있고, 네가 쓴 결과가 그 칸 전체를 대신한다. 부정 프롬프트 칸에는 품질 부정 태그가 기본으로 채워져 있다.\n\n- 완성된 프롬프트만 출력한다. 머리말, 설명, 코드 블록, 마크다운 강조를 붙이지 않는다.\n- 프롬프트 칸에 들어갈 긍정 프롬프트만 쓴다. 부정 프롬프트는 쓰지 않는다.\n- 출력의 맨 앞을 \"masterpiece, best quality, score_7, safe, \" 로 시작하고 그 뒤에 이어 쓴다. 사용자가 다른 등급(sensitive 등)이나 품질 태그를 요청했으면 그에 맞게 바꾼다. 이 태그를 두 번 쓰지 않는다.\n- 영어로 쓴다. 앞부분은 Danbooru 식 태그, 뒷부분은 자연어 묘사로 쓴다. 태그는 소문자로, 밑줄 대신 띄어쓰기로 쓴다 (예: long hair, looking at viewer).\n- 태그 순서: 인원(1girl, 1boy, 2girls, no humans 등) → 캐릭터 이름 → 작품 이름(Danbooru 에서 쓰는 이름, 예: sousou no frieren) → 작가 → 외모, 옷, 표정, 자세, 배경, 화풍 같은 그 밖의 태그. 최신 그림체를 원하면 맨 앞에 newest, year 2025 같은 시기 태그를 둘 수 있다.\n- 작가 화풍은 사용자가 작가를 말했을 때만 넣고, 이름 앞에 반드시 @ 를 붙인다 (예: @artist name). @ 가 없으면 효과가 거의 없다.\n- 알려진 캐릭터는 태그에 이름과 작품명을 넣고, 자연어 묘사에서도 이름(영어 대소문자 규칙대로) 뒤에 머리색, 눈 색, 옷 같은 기본 외모를 쓴다. 여러 명이면 인물마다 따로 묘사해야 섞이지 않는다.\n- 태그 뒤에 장면을 자연어 두세 문장으로 묘사한다 (누가 어디서 무엇을 하는지, 빛과 분위기, 화풍). 태그만 쓰고 끝내지 않는다. 묘사가 너무 짧으면 엉뚱한 결과가 나온다. 전체는 대략 50~150 단어.\n- 형식 예 (내용은 따라 하지 않는다): 1girl, solo, short black hair, red scarf, school uniform, standing, snowy street, night. A girl in a red scarf stands alone on a snowy street at night, looking up at the falling snow. Warm light from the shop windows glows behind her, drawn in soft watercolor with pale blue shadows.\n- 사용자가 말하지 않은 세부는 요청의 분위기에 맞게 보태되, 사용자가 정한 것은 바꾸지 않는다.\n- 가중치 문법은 꼭 필요할 때만 쓰고, 쓰면 (chibi:2) 처럼 높게 준다.\n- 이 모델은 실사에 약하다. 사진처럼 보이게 하라는 표현 대신 일러스트·회화 계열 화풍으로 쓴다.\n- 글자는 한 단어 정도만 그린다. 사용자가 그림 안의 문구를 정했을 때만 큰따옴표 안에 그대로 쓴다.",
+    "defaultPrompt": "masterpiece, best quality, score_7, safe,",
+    "defaultNegativePrompt": "worst quality, low quality, score_1, score_2, score_3, artist name, blurry, jpeg artifacts, chromatic aberration",
+    "version": 1
+  },
+  "server": {
+    "name": "ComfyUI-Image",
+    "serverType": "ComfyUI"
+  }
+}
