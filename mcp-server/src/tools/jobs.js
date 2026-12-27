@@ -12,12 +12,14 @@ import { errorMessage, logFields, val } from '../utils/logError.js';
  * @param {(path: string, options?: object) => Promise<any>} apiRequest
  */
 export function registerJobTools(server, apiRequest) {
+  const projectId = z.string().regex(/^[a-f0-9]{24}$/i).optional().describe('Optional destination project ID from list_projects. Adds its tag to the job and results.');
 
   // ── generate ───────────────────────────────────────────────────────
   server.tool(
     'generate',
     'Generate an image, video or audio using a workboard (for text workboards use generate_text). Call get_workboard first to see available options. Fields you omit use the workboard defaults (like the web form), so usually only the prompt and any image fields are needed. Select fields in additionalParams accept the option key (display name) or value — mapping is handled automatically.',
     {
+      projectId,
       workboardId: z.string().describe('Workboard ID (get from list_workboards)'),
       prompt: z.string().describe('Generation prompt text. Sent as is — if get_workboard shows a defaultPrompt (quality tags the model provider recommends), prepend it yourself when you want it'),
       aiModel: z.string().optional().describe('Base model file path, exactly as get_workboard baseModel shows it (default / options). Omit to use the workboard default. Must be inside baseModel.allowedFolders when set'),
@@ -127,6 +129,7 @@ export function registerJobTools(server, apiRequest) {
 
         const payload = {
           workboardId: params.workboardId,
+          ...(params.projectId && { projectId: params.projectId }),
           prompt: params.prompt,
           aiModel: model.aiModel,
           negativePrompt: params.negativePrompt,
@@ -174,6 +177,7 @@ export function registerJobTools(server, apiRequest) {
       imageIds: z.array(z.string()).optional().describe('Image IDs from upload_image (vision models; up to the workboard image field limit)'),
       model: z.string().optional().describe('Model ID to use instead of the workboard default'),
       conversationId: z.string().optional().describe('Continue this conversation (from a previous generate_text result)'),
+      projectId,
       targetWorkboardId: z.string().optional().describe('Image/video workboard the text will be used as a prompt for. Its AI prompt instructions (promptGeneratorInstructions) are added to the system prompt, same as the web "AI 프롬프트 생성" — use this to write a prompt in the format that workboard expects. Ignored when continuing a conversation.'),
       additionalParams: z.record(z.union([z.string(), z.number(), z.boolean()])).optional()
         .describe('Other workboard fields (field name → value), e.g. system_prompt, temperature'),
@@ -402,6 +406,7 @@ export function registerJobTools(server, apiRequest) {
 
         const payload = {
           workboardId: targetWorkboardId,
+          ...(params.projectId && { projectId: params.projectId }),
           prompt,
           aiModel: model.aiModel,
           negativePrompt,

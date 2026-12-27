@@ -7,6 +7,8 @@
 // 검증에 걸리면 GenerationRequestError(status, message) 를 던진다. 호출자가 상태 코드와 문구를
 // 그대로 돌려준다. 그 밖의 오류는 그대로 올라간다 (라우트는 예전처럼 400 으로 답한다).
 
+const Project = require('../models/Project');
+const { buildProjectAccessFilter } = require('../middleware/auth');
 const { isPromptOptional } = require('../utils/workflowDirectives');
 const { loadWorkboard, refusalOf } = require('./workboardUse');
 const { ATTACHMENT_FIELD_TYPES } = require('../constants/mediaTypes');
@@ -52,6 +54,7 @@ class GenerationRequestError extends Error {
 async function submitGenerationRequest({ user, body, marker }) {
   const {
     workboardId,
+    projectId,
     prompt: rawPrompt,
     negativePrompt,
     referenceImageMethod,
@@ -101,6 +104,17 @@ async function submitGenerationRequest({ user, body, marker }) {
     throw new GenerationRequestError(400, RETIRED_REFERENCE_INPUT_GUIDE);
   }
 
+  // 프로젝트를 명시한 요청은 태그 없이 조용히 실행하지 않는다. 태그의 최종 검사는 대기열 입구가 한다.
+  const requestedTags = Array.isArray(tags) ? [...tags] : [];
+  if (projectId !== undefined) {
+    if (typeof projectId !== 'string' || !/^[a-f0-9]{24}$/i.test(projectId)) {
+      throw new GenerationRequestError(400, '프로젝트 ID가 올바르지 않습니다.');
+    }
+    const project = await Project.findOne({ _id: projectId, ...buildProjectAccessFilter(user) }).select('tagId').lean();
+    if (!project?.tagId) throw new GenerationRequestError(404, '사용할 수 있는 프로젝트를 찾지 못했습니다.');
+    requestedTags.push(String(project.tagId));
+  }
+
   // 작업으로 만들 입력 (#1422 · #1435) — 여기서 한 번 만든다. 본문에서 옮겨 싣는 것은 이 목록의 칸이 전부다 (본문 최상위의 다른 칸은
   // 실리지 않는다). 아래의 검사들(필수 첨부 · 소유 · 무음 영상 · 방향 · 모델 폴더 · LoRA · 칸 값)과 대기열에 넣는 자리가 **이 값 하나**를 읽는다 —
   // 요청 본문을 따로 읽는 검사를 두면 검사한 값과 실행되는 값이 어긋난다.
@@ -118,7 +132,7 @@ async function submitGenerationRequest({ user, body, marker }) {
     additionalParams: ap,
     seed,
     randomSeed,
-    tags: Array.isArray(tags) ? tags : []
+    tags: requestedTags
   });
   // 칸마다 값 하나 (#1435) — 모델 · 크기 · 부정 프롬프트는 실행기가 쓸 그 값을 기록한다: 모델은 칸 값이 먼저이고 비었으면 `aiModel` (#1174),
   // 크기는 빠지면 판 기본값 (#1221), 부정 프롬프트는 안 보냈으면 판의 기본 부정 프롬프트 (#1262 — 계속하기가 그대로 이어받는다).

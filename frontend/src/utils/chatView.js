@@ -7,6 +7,7 @@
 import { attachedBoardShown } from './workboardResponseText';
 
 const TOOL_LABELS = {
+  find_projects: '프로젝트 찾기',
   find_workboards: '작업판 찾기',
   find_models: '베이스 모델 찾기',
   get_workboard: '작업판 살펴보기',

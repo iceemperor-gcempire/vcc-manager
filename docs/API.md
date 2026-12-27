@@ -238,6 +238,8 @@ VCC Manager 의 REST API 엔드포인트 목록. 모든 요청의 기본 URL 은
 
 ### `POST /jobs/generate` 요청 예시
 
+선택 사항인 `projectId`에는 `GET /projects`에서 확인한 프로젝트 ID를 넣습니다. 서버는 읽기 권한을 확인하고 프로젝트 태그를 기존 `tags`에 더해 작업과 결과물에 적용합니다. ID 형식이 잘못되면 400, 없거나 읽을 수 없으면 404를 반환합니다. 지정하지 않으려면 이 키를 생략하세요.
+
 ```json
 {
   "workboardId": "...",
