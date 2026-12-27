@@ -176,8 +176,6 @@ export function WorkboardEditor({ workboard, onSave, onCancel }) {
           additionalCustomFields: (fullData.additionalInputFields || []).map((f) => ({
             ...f,
             defaultValue: f.defaultValue,
-            description: f.description || '',
-            placeholder: f.placeholder || '',
             imageConfig: f.imageConfig || { maxImages: 1 },
             videoConfig: f.videoConfig || { maxVideos: 1 },
           })),
@@ -256,7 +254,10 @@ export function WorkboardEditor({ workboard, onSave, onCancel }) {
         formatString: field.formatString || `{{##${field.name}##}}`,
       };
       // defaultValue / description / placeholder 보존 (#391). boolean 은 false 도 의미 있음.
-      if (field.defaultValue !== undefined && field.defaultValue !== '') {
+      if (field.defaultValue === null || field.defaultValue === '') {
+        // 명시적인 미설정 값은 숫자 0이나 false와 구분한다.
+        fieldData.defaultValue = field.defaultValue;
+      } else if (field.defaultValue !== undefined) {
         if (field.type === 'number') {
           const n = Number(field.defaultValue);
           if (!Number.isNaN(n)) fieldData.defaultValue = n;
@@ -265,14 +266,20 @@ export function WorkboardEditor({ workboard, onSave, onCancel }) {
         } else {
           fieldData.defaultValue = field.defaultValue;
         }
-      } else if (field.type === 'boolean' && field.defaultValue === false) {
-        fieldData.defaultValue = false;
       }
-      if (field.description) fieldData.description = field.description;
-      if (field.placeholder) fieldData.placeholder = field.placeholder;
+      // 편집기에 직접 노출하지 않는 생성 규칙도 해당 필드와 함께 저장한다 (#1563).
+      if (field.activeWhen) fieldData.activeWhen = field.activeWhen;
+      if (field.validation) fieldData.validation = field.validation;
+      if (field.type === 'boolean' && field.audioOfVideoField) {
+        fieldData.audioOfVideoField = field.audioOfVideoField;
+      }
+      if (field.description !== undefined) fieldData.description = field.description;
+      if (field.placeholder !== undefined) fieldData.placeholder = field.placeholder;
       if (field.type === 'select') fieldData.options = field.options || [];
       if (field.type === 'image') {
         fieldData.imageConfig = { maxImages: field.imageConfig?.maxImages || 1 };
+        if (field.anchorSizeField) fieldData.anchorSizeField = field.anchorSizeField;
+        if (field.anchorFitField) fieldData.anchorFitField = field.anchorFitField;
       }
       if (field.type === 'video') {
         fieldData.videoConfig = { maxVideos: field.videoConfig?.maxVideos || 1 };
@@ -298,6 +305,10 @@ export function WorkboardEditor({ workboard, onSave, onCancel }) {
       }
     }
 
+    if (!data.serverType) {
+      toast.error('서버 유형을 확인할 수 없습니다. 서버를 다시 선택해 주세요.');
+      return;
+    }
     const isComfyUIServer = data.serverType === 'ComfyUI';
     onSave({
       name: data.name?.trim(),

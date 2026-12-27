@@ -146,3 +146,14 @@ describe('diffWorkboard (#886)', () => {
     }
   });
 });
+
+test('검증 규칙만 빠진 기존 판도 원본에서 복원할 수 있다 (#1563)', () => {
+  const saved = base();
+  saved.additionalInputFields = [{ name: 'duration', type: 'number', validation: {} }];
+  const original = clone(saved);
+  original.additionalInputFields[0].validation = { min: 1, max: 600 };
+  expect(diffWorkboard(saved, original).identical).toBe(false);
+  expect(diffWorkboard(original, saved).identical).toBe(false);
+  saved.additionalInputFields[0].validation = { max: 600, min: 1 };
+  expect(diffWorkboard(saved, original).identical).toBe(true);
+});

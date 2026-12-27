@@ -33,12 +33,13 @@ function WorkboardBasicInfoForm({ control, setValue, errors, showActiveSwitch = 
 
   // 서버가 바뀌면 폼의 serverType 을 동기화하고, 현재 outputFormat 이 capability 에 없으면 첫 옵션으로 보정.
   React.useEffect(() => {
-    if (!setValue) return;
+    // 목록 로딩 중이거나 비활성 서버이면 상세 조회에서 받은 유형을 보존한다 (#1563).
+    if (!setValue || (selectedServerId && !selectedServerType)) return;
     setValue('serverType', selectedServerType || '');
     if (selectedServerType && capableOutputFormats.length > 0 && !capableOutputFormats.includes(outputFormat)) {
       setValue('outputFormat', capableOutputFormats[0]);
     }
-  }, [setValue, selectedServerType, capableOutputFormats, outputFormat]);
+  }, [setValue, selectedServerId, selectedServerType, capableOutputFormats, outputFormat]);
 
   return (
     <Grid container spacing={2}>
