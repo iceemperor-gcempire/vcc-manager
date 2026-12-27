@@ -147,6 +147,12 @@ function diffWorkboard(existingDoc, incoming) {
     for (const k of ['audioOfVideoField', 'anchorSizeField', 'anchorFitField', 'placeholder', 'activeWhen']) {
       if (!same(of[k], nf[k])) change('field.meta', `${nf.name}.${k}`);
     }
+    // Mongoose가 만든 빈 객체와 누락된 validation, 속성 순서 차이는 무시한다.
+    for (const key of ['min', 'max', 'maxLength', 'pattern']) {
+      if (!same(of.validation?.[key], nf.validation?.[key])) {
+        change('field.meta', `${nf.name}.validation.${key}`);
+      }
+    }
     // formatString 은 서버가 저장 시 `{{##name##}}` 을 기본으로 채운다 (Workboard 스키마 default).
     // 손으로 만든 export 에 이 키가 없으면 그 기본값과 같은 것으로 본다 — 안 그러면 dry-run 이
     // 영원히 would-update 로 남아 신호가 무뎌진다 (#939).
