@@ -30,6 +30,7 @@
 | Text to Image - MOSS-Image · MOSS-Image (빠름) | `openmoss/` |
 | Sketch to Image - Krea2 · Krea 2 - T2I | `Krea2/` |
 | LTX-2.5 - FL2V · FL2V (AV1) | `LTX-2/` |
+| ACE Music V1 Flash - T2M | `Audio/` |
 | MiniMax H3 판 13개(FL2V·R2V·키프레임·긴 영상) · MiniMax-H3-Image 판 2개 · MiniMax Music 3 - T2M | `minimax/` |
 
 H3 영상 판 13개는 모두 모델 선택 목록을 허용 목록으로 좁혀 두었다 (바로 아래 「H3 영상 판의 모델 허용 목록」).
@@ -78,6 +79,7 @@ LoRA 를 다른 폴더에 두었다면 작업판 편집기의 권한 / 노출에
 | 파일 | 작업판 | 출력 | 요구 사항 |
 |---|---|---|---|
 | `comfyui/ltx-2.5-fl2v.json` | LTX-2.5 - FL2V | 영상 + 동기화 오디오 | LTX-2.5 모델 6종 · ComfyUI 0.32+ |
+| [ACE Music V1 Flash - T2M](comfyui/ace-music-v1-flash-t2m.json) | [사용 방법](#ace-music-v1-flash) | **음악 (MP3)** | 체크포인트 1개 · ComfyUI 0.49.0+ |
 | `comfyui/minimax-music-3-t2m.json` | MiniMax Music 3 - T2M | **음악 (mp3)** | MiniMax Music 3 모델 3종 · ComfyUI 0.33+ |
 | `comfyui/minimax-h3-fl2v-av1.json` | MiniMax H3 - FL2V (AV1) | 영상 + 오디오 · **코덱 선택** · 업스케일 옵션⁵ | H3 모델 4종 + VHS 노드팩 · ffmpeg¹ (+ 업스케일 모델²) |
 | `comfyui/minimax-h3-r2v-av1.json` | MiniMax H3 - R2V (AV1) | 〃 | H3 모델 4종 + VHS 노드팩 · ffmpeg¹ (+ 업스케일 모델²) |
@@ -836,6 +838,17 @@ LTX 형식 프롬프트로 늘려준다.
 
 이 작업판에는 프롬프트 가이드(관리자 → 프롬프트 가이드)를 연결할 필요가 없다 — LTX 문법 지식이
 이미 워크플로 안에 있다.
+
+---
+
+## ACE Music V1 Flash
+
+[공식 Text to Music 예제](https://github.com/Comfy-Org/workflow_templates/blob/main/templates/audio_ace_music_flash.json)를 바탕으로 만든 오디오 작업판이다. ComfyUI 0.49.0 이상의 기본 노드를 사용한다.
+
+1. [원본 모델 이용 조건](https://huggingface.co/ACE-Music/ACE-Music-V1-Flash/blob/main/LICENSE)을 확인한 뒤 [supermind의 비공식 BF16 변환본](https://huggingface.co/supermind/ACE-Music-V1-Flash-BF16-comfyui)에서 `ace_music_v1_flash_bf16.safetensors` 파일을 `ComfyUI/models/checkpoints/Audio/`에 둔다. 모델은 약 10.65 GB이며 이 저장소에 포함되지 않는다. 함께 제공되는 커스텀 노드는 필요하지 않다. 같은 이름의 다른 변환본과 구분하려면 SHA-256 `07fb85b6fd122c5de4b8f897548b9d2ecef677ae83eb0d4e3d3b4a33406995dd`를 확인한다.
+2. ComfyUI에서 모델 목록을 새로 고친 뒤 [작업판](comfyui/ace-music-v1-flash-t2m.json)을 가져온다. 서버의 체크포인트 목록에서 해당 파일을 인식하는지 확인한다. 기본 모델과 허용 목록은 이 파일 하나로 맞춰 두었다.
+3. 프롬프트에 장르·분위기·악기와 보컬 언어를 적는다. 예를 들어 연주곡은 “늦은 밤의 느린 재즈, 피아노와 콘트라베이스”처럼 적고 가사를 비운다. 보컬 곡은 가사 칸에 직접 쓴 가사를 넣고 `[Verse]`, `[Chorus]` 같은 구간 표시를 별도 줄에 적는다.
+4. 최대 길이는 1~600초이며 기본값은 120초(2분)다. 실제 곡은 이보다 짧을 수 있다. 악보와 음악 생성에 같은 시드를 사용하고 결과는 MP3 V0으로 저장한다. 긴 곡은 생성 시간과 메모리 사용량이 늘어나므로 처음에는 짧게 시험한다.
 
 ---
 
