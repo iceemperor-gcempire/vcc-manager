@@ -79,6 +79,7 @@ LoRA 를 다른 폴더에 두었다면 작업판 편집기의 권한 / 노출에
 | 파일 | 작업판 | 출력 | 요구 사항 |
 |---|---|---|---|
 | `comfyui/ltx-2.5-fl2v.json` | LTX-2.5 - FL2V | 영상 + 동기화 오디오 | LTX-2.5 모델 6종 · ComfyUI 0.32+ |
+| [MOSS-SoundEffect v2.0 - Text to SFX](comfyui/moss-soundeffect-v2-t2sfx.json) | [사용 방법](#moss-soundeffect-v2) | **효과음 4개 (FLAC)** | 전용 커스텀 노드와 모델 필요 · 실기 검증 전 |
 | [ACE Music V1 Flash - T2M](comfyui/ace-music-v1-flash-t2m.json) | [사용 방법](#ace-music-v1-flash) | **음악 (MP3)** | 체크포인트 1개 · ComfyUI 0.49.0+ |
 | `comfyui/minimax-music-3-t2m.json` | MiniMax Music 3 - T2M | **음악 (mp3)** | MiniMax Music 3 모델 3종 · ComfyUI 0.33+ |
 | `comfyui/minimax-h3-fl2v-av1.json` | MiniMax H3 - FL2V (AV1) | 영상 + 오디오 · **코덱 선택** · 업스케일 옵션⁵ | H3 모델 4종 + VHS 노드팩 · ffmpeg¹ (+ 업스케일 모델²) |
@@ -840,6 +841,18 @@ LTX 형식 프롬프트로 늘려준다.
 
 이 작업판에는 프롬프트 가이드(관리자 → 프롬프트 가이드)를 연결할 필요가 없다 — LTX 문법 지식이
 이미 워크플로 안에 있다.
+
+---
+
+## MOSS-SoundEffect v2
+
+[작업판](comfyui/moss-soundeffect-v2-t2sfx.json)은 텍스트 한 건으로 효과음 후보 4개를 만든다. 현재 노드 소스와 작업판 입력 치환만 검증했다.
+
+1. [ComfyUI-MOSS-SoundEffect-v2](https://github.com/envy-ai/ComfyUI-MOSS-SoundEffect-v2/tree/ad0a24f27c8e6fd7a42576d14fe6a4636a2c29f3)의 안내에 따라 커스텀 노드와 의존성을 설치한다.
+2. [OpenMOSS 모델](https://huggingface.co/OpenMOSS-Team/MOSS-SoundEffect-v2.0)의 디렉터리 구조를 유지해 `ComfyUI/models/moss_soundeffect_v2/MOSS-SoundEffect-v2.0/`에 둔다. 이 폴더 바로 아래에 `model_index.json`이 있어야 한다. 작업판은 자동 다운로드와 가중치 양자화를 끄고 BF16을 지정한다. BF16 지원 GPU를 권장한다.
+3. ComfyUI를 재시작하고 `MOSS_SoundEffectV2Loader`, `MOSS_SoundEffectV2Generate`, `SeedNode`, `ComfyMathExpression`, `SaveAudio`가 있는 서버에 가져온다.
+4. 영어나 중국어로 재질·동작·장소를 묘사한다. 예를 들어 `A single heavy wooden door slams shut in a small empty room, short natural echo.` 처럼 적는다. 후보당 기본 5초이며 0.1~30초로 조절할 수 있다.
+5. 기본 시드부터 1씩 증가한 시드 4개로 각각 100스텝을 실행한다. 한 후보만 생성할 때보다 오래 걸린다. 저장 파일 이름의 `MOSS_SFX_1`부터 `MOSS_SFX_4`까지가 각 후보에 대응한다. 같은 후보 묶음을 다시 만들려면 무작위 시드를 끄고 처음 사용한 기본 시드를 입력한다.
 
 ---
 

@@ -1,0 +1,55 @@
+{
+  "_exportVersion": 1,
+  "appVersion": {
+    "major": 5,
+    "minor": 3
+  },
+  "exportedAt": "2026-12-28T07:26:27.499Z",
+  "workboard": {
+    "name": "MOSS-SoundEffect v2.0 - Text to SFX",
+    "description": "영어나 중국어로 소리의 원인, 재질, 공간을 묘사하세요. 한 번에 서로 다른 시드로 효과음 4개를 생성해 FLAC으로 저장합니다.",
+    "workboardType": "image",
+    "outputFormat": "audio",
+    "additionalInputFields": [
+      {
+        "validation": {
+          "min": 0.1,
+          "max": 30
+        },
+        "imageConfig": {
+          "maxImages": 1
+        },
+        "videoConfig": {
+          "maxVideos": 1
+        },
+        "audioConfig": {
+          "maxAudios": 1
+        },
+        "name": "duration",
+        "label": "효과음 길이 (초)",
+        "type": "number",
+        "required": true,
+        "options": [],
+        "defaultValue": 5,
+        "description": "후보 한 개의 길이입니다. 0.1~30초 사이로 입력하세요.",
+        "formatString": "{{##duration##}}"
+      }
+    ],
+    "workflowData": "{\n  \"1\": {\n    \"class_type\": \"MOSS_SoundEffectV2Loader\",\n    \"inputs\": {\n      \"model\": \"OpenMOSS-Team/MOSS-SoundEffect-v2.0\",\n      \"manual_model_path\": \"\",\n      \"device\": \"auto\",\n      \"dtype\": \"bfloat16\",\n      \"weight_quantization\": \"off\",\n      \"auto_download\": false,\n      \"local_files_only\": true,\n      \"revision\": \"\",\n      \"unload_comfy_models\": false,\n      \"disable_torch_compile\": true\n    }\n  },\n  \"2\": {\n    \"class_type\": \"SeedNode\",\n    \"inputs\": {\n      \"seed\": \"{{##seed##}}\"\n    }\n  },\n  \"10\": {\n    \"class_type\": \"MOSS_SoundEffectV2Generate\",\n    \"inputs\": {\n      \"moss_model\": [\n        \"1\",\n        0\n      ],\n      \"prompt\": \"{{##prompt##}}\",\n      \"negative_prompt\": \"{{##negative_prompt##}}\",\n      \"seconds\": \"{{##duration##}}\",\n      \"num_inference_steps\": 100,\n      \"cfg_scale\": 4,\n      \"sigma_shift\": 5,\n      \"seed\": [\n        \"2\",\n        0\n      ],\n      \"append_duration_suffix\": true,\n      \"preview\": false\n    }\n  },\n  \"20\": {\n    \"class_type\": \"SaveAudio\",\n    \"inputs\": {\n      \"audio\": [\n        \"10\",\n        0\n      ],\n      \"filename_prefix\": \"{{##user_id##}}/audio/MOSS_SFX_1\"\n    }\n  },\n  \"3\": {\n    \"class_type\": \"ComfyMathExpression\",\n    \"inputs\": {\n      \"values.a\": [\n        \"2\",\n        0\n      ],\n      \"expression\": \"a + 1\"\n    }\n  },\n  \"11\": {\n    \"class_type\": \"MOSS_SoundEffectV2Generate\",\n    \"inputs\": {\n      \"moss_model\": [\n        \"1\",\n        0\n      ],\n      \"prompt\": \"{{##prompt##}}\",\n      \"negative_prompt\": \"{{##negative_prompt##}}\",\n      \"seconds\": \"{{##duration##}}\",\n      \"num_inference_steps\": 100,\n      \"cfg_scale\": 4,\n      \"sigma_shift\": 5,\n      \"seed\": [\n        \"3\",\n        1\n      ],\n      \"append_duration_suffix\": true,\n      \"preview\": false\n    }\n  },\n  \"21\": {\n    \"class_type\": \"SaveAudio\",\n    \"inputs\": {\n      \"audio\": [\n        \"11\",\n        0\n      ],\n      \"filename_prefix\": \"{{##user_id##}}/audio/MOSS_SFX_2\"\n    }\n  },\n  \"4\": {\n    \"class_type\": \"ComfyMathExpression\",\n    \"inputs\": {\n      \"values.a\": [\n        \"2\",\n        0\n      ],\n      \"expression\": \"a + 2\"\n    }\n  },\n  \"12\": {\n    \"class_type\": \"MOSS_SoundEffectV2Generate\",\n    \"inputs\": {\n      \"moss_model\": [\n        \"1\",\n        0\n      ],\n      \"prompt\": \"{{##prompt##}}\",\n      \"negative_prompt\": \"{{##negative_prompt##}}\",\n      \"seconds\": \"{{##duration##}}\",\n      \"num_inference_steps\": 100,\n      \"cfg_scale\": 4,\n      \"sigma_shift\": 5,\n      \"seed\": [\n        \"4\",\n        1\n      ],\n      \"append_duration_suffix\": true,\n      \"preview\": false\n    }\n  },\n  \"22\": {\n    \"class_type\": \"SaveAudio\",\n    \"inputs\": {\n      \"audio\": [\n        \"12\",\n        0\n      ],\n      \"filename_prefix\": \"{{##user_id##}}/audio/MOSS_SFX_3\"\n    }\n  },\n  \"5\": {\n    \"class_type\": \"ComfyMathExpression\",\n    \"inputs\": {\n      \"values.a\": [\n        \"2\",\n        0\n      ],\n      \"expression\": \"a + 3\"\n    }\n  },\n  \"13\": {\n    \"class_type\": \"MOSS_SoundEffectV2Generate\",\n    \"inputs\": {\n      \"moss_model\": [\n        \"1\",\n        0\n      ],\n      \"prompt\": \"{{##prompt##}}\",\n      \"negative_prompt\": \"{{##negative_prompt##}}\",\n      \"seconds\": \"{{##duration##}}\",\n      \"num_inference_steps\": 100,\n      \"cfg_scale\": 4,\n      \"sigma_shift\": 5,\n      \"seed\": [\n        \"5\",\n        1\n      ],\n      \"append_duration_suffix\": true,\n      \"preview\": false\n    }\n  },\n  \"23\": {\n    \"class_type\": \"SaveAudio\",\n    \"inputs\": {\n      \"audio\": [\n        \"13\",\n        0\n      ],\n      \"filename_prefix\": \"{{##user_id##}}/audio/MOSS_SFX_4\"\n    }\n  }\n}",
+    "allowedModelTypes": [],
+    "allowedModelFolders": [],
+    "modelExposurePolicy": "full",
+    "modelWhitelist": [],
+    "loraExposurePolicy": "full",
+    "loraWhitelist": [],
+    "allowedLoraFolders": [],
+    "promptGeneratorInstructions": "",
+    "defaultPrompt": "",
+    "defaultNegativePrompt": "",
+    "version": 1
+  },
+  "server": {
+    "name": "ComfyUI-Video",
+    "serverType": "ComfyUI"
+  }
+}
