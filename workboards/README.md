@@ -848,6 +848,8 @@ LTX 형식 프롬프트로 늘려준다.
 
 [작업판](comfyui/moss-soundeffect-v2-t2sfx.json)은 텍스트 한 건으로 효과음 후보 4개를 만든다. 현재 노드 소스와 작업판 입력 치환만 검증했다.
 
+> **설치 전 확인** — [MOSS 추론 패키지](https://github.com/OpenMOSS/MOSS-TTS/blob/6d24d68d3cb785c9ce8b627e18e1ae83c162c7f0/moss_soundeffect_v2/pyproject.toml)는 NumPy 1.26.4와 Transformers 4.57.1을 지정한다. 오디오 디코더에 쓰이는 [descript-audiotools 0.7.2](https://pypi.org/project/descript-audiotools/0.7.2/)도 protobuf 3.20 미만을 요구한다. 기존 ComfyUI 환경에 그대로 설치하면 다른 노드의 의존성이 바뀔 수 있다. 별도 Python 가상환경에서 분리된 ComfyUI 인스턴스로 먼저 호환성을 검증하는 것을 권장한다.
+
 1. [ComfyUI-MOSS-SoundEffect-v2](https://github.com/envy-ai/ComfyUI-MOSS-SoundEffect-v2/tree/ad0a24f27c8e6fd7a42576d14fe6a4636a2c29f3)의 안내에 따라 커스텀 노드와 의존성을 설치한다.
 2. [OpenMOSS 모델](https://huggingface.co/OpenMOSS-Team/MOSS-SoundEffect-v2.0)의 디렉터리 구조를 유지해 `ComfyUI/models/moss_soundeffect_v2/MOSS-SoundEffect-v2.0/`에 둔다. 이 폴더 바로 아래에 `model_index.json`이 있어야 한다. 작업판은 자동 다운로드와 가중치 양자화를 끄고 BF16을 지정한다. BF16 지원 GPU를 권장한다.
 3. ComfyUI를 재시작하고 `MOSS_SoundEffectV2Loader`, `MOSS_SoundEffectV2Generate`, `SeedNode`, `ComfyMathExpression`, `SaveAudio`가 있는 서버에 가져온다.
