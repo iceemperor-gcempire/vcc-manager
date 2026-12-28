@@ -1,8 +1,9 @@
 import React, { useState, useEffect, useMemo } from 'react';
-import { BrowserRouter as Router, Routes, Route, Navigate, useLocation } from 'react-router-dom';
+import { BrowserRouter as Router, Routes, Route, Navigate, Link, useLocation } from 'react-router-dom';
 import { QueryClient, QueryClientProvider, useQueryClient } from '@tanstack/react-query';
 import { ThemeProvider, createTheme } from '@mui/material/styles';
-import { Box } from '@mui/material';
+import { Box, Button } from '@mui/material';
+import EmptyState from './components/common/EmptyState';
 import { buildVccTheme } from './theme';
 import { ColorSchemeProvider, useColorScheme } from './contexts/ColorSchemeContext';
 import CssBaseline from '@mui/material/CssBaseline';
@@ -290,6 +291,20 @@ function MainLayout() {
             <Route
               path="/admin"
               element={<Navigate to="/admin/dashboard" replace />}
+            />
+            <Route
+              path="*"
+              element={
+                <EmptyState
+                  title="페이지를 찾을 수 없습니다"
+                  description="주소가 정확한지 확인해 주세요."
+                  action={
+                    <Button component={Link} to="/dashboard" replace variant="contained">
+                      대시보드로 이동
+                    </Button>
+                  }
+                />
+              }
             />
           </Routes>
         </Box>
