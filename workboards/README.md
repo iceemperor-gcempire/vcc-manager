@@ -79,7 +79,7 @@ LoRA 를 다른 폴더에 두었다면 작업판 편집기의 권한 / 노출에
 | 파일 | 작업판 | 출력 | 요구 사항 |
 |---|---|---|---|
 | `comfyui/ltx-2.5-fl2v.json` | LTX-2.5 - FL2V | 영상 + 동기화 오디오 | LTX-2.5 모델 6종 · ComfyUI 0.32+ |
-| [Stable Audio 3 Small SFX - Text to SFX](comfyui/stable-audio-3-small-sfx.json) | [사용 방법](#stable-audio-3-small-sfx) | **효과음 4개 (FLAC)** | ComfyUI 기본 노드 · 체크포인트와 T5Gemma · 실기 검증 전 |
+| [Stable Audio 3 Small SFX - Text to SFX](comfyui/stable-audio-3-small-sfx.json) | [사용 방법](#stable-audio-3-small-sfx) | **효과음 4개 (FLAC)** | ComfyUI 기본 노드 · 체크포인트와 T5Gemma |
 | [ACE Music V1 Flash - T2M](comfyui/ace-music-v1-flash-t2m.json) | [사용 방법](#ace-music-v1-flash) | **음악 (MP3)** | 체크포인트 1개 · ComfyUI 0.49.0+ |
 | `comfyui/minimax-music-3-t2m.json` | MiniMax Music 3 - T2M | **음악 (mp3)** | MiniMax Music 3 모델 3종 · ComfyUI 0.33+ |
 | `comfyui/minimax-h3-fl2v-av1.json` | MiniMax H3 - FL2V (AV1) | 영상 + 오디오 · **코덱 선택** · 업스케일 옵션⁵ | H3 모델 4종 + VHS 노드팩 · ffmpeg¹ (+ 업스케일 모델²) |
@@ -854,6 +854,7 @@ LTX 형식 프롬프트로 늘려준다.
 2. 모델 목록을 새로 고친다. 체크포인트와 텍스트 인코더가 각각 로더에 표시되고 `CLIPLoader`에 `stable_audio`가 있는 서버에 작업판을 가져온다. 서버가 다른 경로 구분자를 사용하면 기본 모델과 허용 목록을 모두 로더의 표기에 맞춘다.
 3. 소리의 원인, 재질, 장소를 묘사한다. 예를 들어 `A single heavy wooden door slams shut in a small empty room, short natural echo.`처럼 적는다. 기본 길이는 후보당 5초(1~120초)다. 짧은 효과음은 3~5초로 생성하고 필요한 부분을 잘라 쓰는 방법을 권장한다.
 4. 한 시드로 배치 4개를 생성하고 각각 FLAC으로 저장한다. 같은 후보 묶음을 다시 만들려면 무작위 시드를 끄고 같은 시드와 입력값을 사용한다. 긴 환경음은 배치 전체의 메모리 사용량이 커지므로 먼저 짧게 시험한다.
+5. **출력 음량**은 디코딩 후 FLAC으로 저장하기 전에 적용한다. 기본값은 -6 dB이며 0(원음), -3, -6, -9, -12 dB 중에서 고른다. 문이 닫히는 소리처럼 순간적으로 큰 소리는 피크가 잘릴 수 있어 기본값으로 시작한다. 조용한 환경음은 0 dB로 저장할 수 있다. 고정 감쇠이므로 모든 입력에서 잘림을 방지하지는 않는다.
 
 ---
 

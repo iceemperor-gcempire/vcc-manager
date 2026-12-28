@@ -35,7 +35,9 @@ test.each([[{}, 5], [{ duration: { value: '3.5' } }, 3.5]])(
     }
     const [decoder, decode] = node('VAEDecodeAudio');
     expect(decode.inputs).toEqual({ samples: [sampler, 0], vae: [checkpoint, 2] });
-    expect(node('SaveAudioAdvanced')[1].inputs).toMatchObject({ audio: [decoder, 0], format: 'flac' });
+    const [gain, volume] = node('AudioAdjustVolume');
+    expect(volume.inputs).toEqual({ audio: [decoder, 0], volume: '-6' });
+    expect(node('SaveAudioAdvanced')[1].inputs).toMatchObject({ audio: [gain, 0], format: 'flac' });
   }
 );
 
@@ -45,4 +47,18 @@ test('저장 후에도 길이 제한, 허용 모델과 워크플로를 보존한
   const check = duration => findFieldValueViolation(saved, { additionalParams: { duration } });
   for (const n of [1, 3.5, 120]) expect(check(n)).toBeNull();
   for (const n of [0.9, 120.1]) expect(check(n)).toBeTruthy();
+});
+
+test('저장한 음량 선택지는 0 dB도 보존하고 목록 밖의 값은 거부한다', async () => {
+  const saved = new Workboard(JSON.parse(JSON.stringify(new Workboard(workboard))));
+  for (const volume_db of [0, '0', '-3', { value: '-6' }, '-9', '-12']) {
+    const input = { prompt: 'door', seed: 42, userId: 'test', additionalParams: { volume_db } };
+    expect(findFieldValueViolation(saved, input)).toBeNull();
+    const { workflowJson } = await injectInputsIntoWorkflow(saved.workflowData, input, saved);
+    const gain = Object.values(workflowJson).find(n => n.class_type === 'AudioAdjustVolume');
+    expect(gain.inputs.volume).toBe(String(volume_db.value ?? volume_db));
+  }
+  for (const volume_db of ['1', '-2.5', '-101']) {
+    expect(findFieldValueViolation(saved, { additionalParams: { volume_db } })).toBeTruthy();
+  }
 });
