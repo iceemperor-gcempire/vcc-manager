@@ -1,3 +1,4 @@
+import AudioDownloadButton from '../common/AudioDownloadButton';
 import React, { useState } from 'react';
 import { Box, Typography, LinearProgress, Button, ButtonBase, Tooltip, IconButton } from '@mui/material';
 import { AttachFile, PlayArrow, History } from '@mui/icons-material';
@@ -55,9 +56,12 @@ function JobCard({ job, onAttach, canAttach, onView }) {
       {results.length > 0 && (
         <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(96px, 1fr))', gap: 2, mt: 2 }}>
           {results.map(({ type, media }) => (
-            <Box key={media._id} sx={{ position: 'relative', minWidth: 0 }}>
+            <Box key={media._id} sx={{ position: 'relative', minWidth: 0, gridColumn: type === 'audio' ? '1 / -1' : 'auto' }}>
               {type === 'audio' ? (
-                <audio src={media.url} controls style={{ width: '100%' }} />
+                <>
+                  <audio src={media.url} controls style={{ width: '100%' }} />
+                  <AudioDownloadButton audio={media} />
+                </>
               ) : (
                 <ButtonBase
                   aria-label={type === 'video' ? '영상 크게 보기' : '이미지 크게 보기'}

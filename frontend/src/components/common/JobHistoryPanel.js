@@ -1,3 +1,4 @@
+import AudioDownloadButton from './AudioDownloadButton';
 import React, { useState } from 'react';
 import { copyToClipboard } from '../../utils/clipboard';
 import {
@@ -503,14 +504,11 @@ function JobCard({ job, onView, onRetry, onCancel, onDelete, onImageView, onCont
             </Typography>
             <Box sx={{ display: 'flex', flexDirection: 'column', gap: 0.5 }}>
               {job.resultAudios.slice(0, 3).map((audio, index) => (
-                <Box
-                  key={audio._id || index}
-                  component="audio"
-                  controls
-                  preload="none"
-                  src={audio.url}
-                  sx={{ width: '100%', height: 32 }}
-                />
+                <Box key={audio._id || index}>
+                  <Box component="audio" controls preload="none" src={audio.url}
+                    sx={{ width: '100%', height: 32 }} />
+                  <AudioDownloadButton audio={audio} />
+                </Box>
               ))}
               {job.resultAudios.length > 3 && (
                 <Typography variant="caption" color="text.secondary">
