@@ -247,14 +247,17 @@ async function cancelActiveJobsOf(userId) {
 }
 
 /**
- * @param {Object} job — resultImages/resultVideos/resultAudios 가 populate 된 ImageGenerationJob
+ * @param {Object} job — userId와 결과 목록을 포함한 ImageGenerationJob (결과는 id 또는 문서)
  * @param {{ deleteContent: boolean }} opts
  * @returns {Promise<{deletedImagesCount:number, deletedVideosCount:number, deletedAudiosCount:number}>}
  */
 async function deleteJobRecord(job, { deleteContent = false } = {}) {
+  // #1380 작업의 결과 목록은 복원 등으로 어긋날 수 있다. 소유자를 모르면 삭제를 시작하지 않는다.
+  if (!job?._id || !job.userId) throw new Error('Job id and owner are required for deletion');
   // 참조 이미지에 적어 둔 기록을 거둔다 — 입력의 id 로 미디어 문서를 여기서 직접 찾거나 고치지 않는다 (#1422).
   // 실패하면 던진다: 기록을 남긴 채 작업만 지우지 않는다
   await releaseReferenceImages(job);
+  const scope = { userId: job.userId, jobId: job._id };
 
   const counts = { deletedImagesCount: 0, deletedVideosCount: 0, deletedAudiosCount: 0 };
   for (const kind of CONTENT_KINDS) {
@@ -263,17 +266,18 @@ async function deleteJobRecord(job, { deleteContent = false } = {}) {
     if (deleteContent) {
       for (const item of items) {
         const id = item._id || item;
+        // 조건이 맞아 실제로 삭제한 문서의 경로만 사용한다. 옛 jobId 없는 자료도 남는다.
+        const removed = await kind.Model.findOneAndDelete({ _id: id, ...scope });
+        if (!removed) continue;
         try {
-          if (item.path) await deleteFile(item.path);
+          if (removed.path) await deleteFile(removed.path);
         } catch (fileError) {
-          // 파일이 이미 없어도 레코드는 지운다 — 고아 레코드가 남는 쪽이 더 나쁘다
           console.error(`⚠️  ${val(kind.label)} 파일 삭제 실패 ${val(id)}: ${errorMessage(fileError)}`);
         }
-        await kind.Model.findByIdAndDelete(id);
         counts[kind.countKey]++;
       }
     } else {
-      await kind.Model.updateMany({ _id: { $in: items.map((i) => i._id || i) } }, { $unset: { jobId: 1 } });
+      await kind.Model.updateMany({ ...scope, _id: { $in: items.map((i) => i._id || i) } }, { $unset: { jobId: 1 } });
     }
   }
 
