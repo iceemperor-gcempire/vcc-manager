@@ -70,7 +70,8 @@ function appRoutes() {
   return found.filter((m) => m[1] !== '/*').map((m) => {
     const next = found.indexOf(m) + 1;
     const nav = src.slice(m.index, next < found.length ? found[next].index : src.length).match(/<Navigate\s+to="([^"]+)"/);
-    return { path: m[1], public: m.index < boundary, alias: nav ? nav[1] : null };
+    // 없는 주소 안내는 라우트 패턴 대신 실제 잘못된 주소로 방문한다 (#1492).
+    return { path: m[1] === '*' ? '/__missing-page__' : m[1], public: m.index < boundary, alias: nav ? nav[1] : null };
   });
 }
 

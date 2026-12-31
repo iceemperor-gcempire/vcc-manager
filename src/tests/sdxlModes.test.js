@@ -42,7 +42,10 @@ test.each(['text', 'sketch', 'img2img'])('SDXL %s의 활성 입력과 샘플러 
   if (mode === 'img2img') {
     expect(latent.class_type).toBe('VAEEncode');
     expect(source(latent.inputs.pixels).class_type).toBe('ImageScale');
-    expect(latent.inputs.vae).toEqual([inputs.model[0], 2]);
+    const tags = source(inputs.model);
+    const slot = source(tags.inputs.model);
+    expect(source(slot.inputs.model).class_type).toBe('CheckpointLoaderSimple');
+    expect(latent.inputs.vae).toEqual([slot.inputs.model[0], 2]);
   } else {
     expect(latent.class_type).toBe('EmptyLatentImage');
     expect(Array.isArray(latent.inputs.width)).toBe(mode === 'sketch');

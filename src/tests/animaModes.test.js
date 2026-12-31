@@ -23,7 +23,7 @@ test.each([
   const has = (type) => nodes.some((n) => n.class_type === type);
   const sampler = nodes.find((n) => n.class_type === 'KSampler').inputs;
   expect(graph[sampler.latent_image[0]].class_type).toBe(latent);
-  expect(graph[sampler.model[0]].class_type).toBe(control ? 'AnimaLLLiteApply' : 'UNETLoader');
+  expect(graph[sampler.model[0]].class_type).toBe(control ? 'AnimaLLLiteApply' : 'LoraTagLoader');
   expect(sampler.denoise).toBe(strength);
   expect(has('LoadImage')).toBe(image);
   expect(has('ImageScale')).toBe(image);

@@ -26,6 +26,18 @@ function MetadataFieldInput({ kind, field, value, onChange, workboardId, serverI
     }
   }, [value, displayValue]);
 
+  if (kind === 'lora' && field.name === 'pinned_lora' && typeof field.defaultValue === 'string' && field.defaultValue.trim()) {
+    return (
+      <TextField
+        fullWidth
+        label={field.label || '기본 LoRA'}
+        value={field.defaultValue}
+        InputProps={{ readOnly: true }}
+        helperText="작업판에 고정된 LoRA입니다. 프롬프트 태그와 함께 적용됩니다."
+      />
+    );
+  }
+
   const placeholder = kind === 'model' ? '베이스 모델을 선택하세요' : 'LoRA 를 선택하세요';
   const filenameBase = value ? String(value).split(/[/\\]/).pop() : '';
   const shown = displayName || filenameBase;
