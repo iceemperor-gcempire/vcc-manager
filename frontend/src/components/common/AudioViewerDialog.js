@@ -1,3 +1,4 @@
+import AudioDownloadButton from './AudioDownloadButton';
 import React from 'react';
 import {
   Dialog,
@@ -52,6 +53,7 @@ function AudioViewerDialog({ audios = [], open, onClose, title = '생성된 오�
                   src={audio.url}
                   sx={{ display: 'block', width: '100%', mt: 0.5 }}
                 />
+                <AudioDownloadButton audio={audio} />
               </Box>
             ))}
           </Box>

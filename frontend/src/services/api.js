@@ -239,6 +239,7 @@ export const imageAPI = {
   getVideoById: (id) => api.get(`/images/videos/${id}`),
   // 생성 오디오 (#805)
   getAudios: (params) => api.get('/images/audios', { params }),
+  downloadAudio: (id) => api.post(`/images/audios/${id}/download`, {}, { responseType: 'blob' }),
   getAudioById: (id) => api.get(`/images/audios/${id}`),
   updateAudio: (id, data) => api.put(`/images/audios/${id}`, data),
   deleteAudio: (id, deleteJob) => api.delete(`/images/audios/${id}`, { params: { deleteJob } }),
