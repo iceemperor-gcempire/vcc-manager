@@ -44,6 +44,11 @@ import PageHeader from '../common/PageHeader';
 import EmptyState from '../common/EmptyState';
 import { ToneChip } from '../common/ToneChip';
 
+const actionCell = {
+  position: 'sticky', right: 0, zIndex: 1, bgcolor: 'background.paper',
+  borderLeft: 1, borderColor: 'divider', px: 2, whiteSpace: 'nowrap',
+};
+
 function UserManagement() {
   const [search, setSearch] = useState('');
   const [approvalStatus, setApprovalStatus] = useState('');
@@ -185,7 +190,7 @@ function UserManagement() {
                       <TableCell>승인 상태</TableCell>
                       <TableCell>가입일</TableCell>
                       <TableCell>마지막 로그인</TableCell>
-                      <TableCell align="right">작업</TableCell>
+                      <TableCell align="right" sx={actionCell}>작업</TableCell>
                     </TableRow>
                   </TableHead>
                   <TableBody>
@@ -219,28 +224,20 @@ function UserManagement() {
                         <TableCell>
                           {user.lastLogin ? new Date(user.lastLogin).toLocaleDateString() : '-'}
                         </TableCell>
-                        <TableCell align="right">
+                        <TableCell align="right" sx={actionCell}>
                           <Box display="flex" gap={1} justifyContent="flex-end">
                             {user.approvalStatus === 'pending' && (
                               <>
-                                <IconButton aria-label="확인"
-                                  color="success"
-                                  onClick={() => handleApprove(user._id)}
-                                  disabled={approveMutation.isPending}
-                                  size="small"
-                                  title="승인"
-                                >
-                                  <Check />
-                                </IconButton>
-                                <IconButton aria-label="닫기"
-                                  color="error"
-                                  onClick={() => handleReject(user._id)}
-                                  disabled={rejectMutation.isPending}
-                                  size="small"
-                                  title="거절"
-                                >
-                                  <Close />
-                                </IconButton>
+                                <Button size="small" color="success" startIcon={<Check />}
+                                  disabled={approveMutation.isPending || rejectMutation.isPending}
+                                  onClick={() => handleApprove(user._id)}>
+                                  승인
+                                </Button>
+                                <Button size="small" color="error" startIcon={<Close />}
+                                  disabled={approveMutation.isPending || rejectMutation.isPending}
+                                  onClick={() => handleReject(user._id)}>
+                                  거절
+                                </Button>
                               </>
                             )}
                             <IconButton aria-label="삭제"
