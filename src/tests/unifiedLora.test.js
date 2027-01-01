@@ -28,7 +28,7 @@ describe.each(['anima', 'sdxl'])('%s 통합판 LoRA', (family) => {
     const nodes = Object.values(graph);
     const source = (link) => graph[link[0]];
     let model = source(nodes.find((n) => n.class_type === 'KSampler').inputs.model);
-    if (model.class_type === 'AnimaLLLiteApply') model = source(model.inputs.model);
+    if (model.class_type === 'AnimaLLLiteRemapApply') model = source(model.inputs.model);
     expect(model.class_type).toBe('LoraTagLoader');
     expect(model.inputs.text).toBe(prompt);
     const slot = source(model.inputs.model);
@@ -49,8 +49,8 @@ describe.each(['anima', 'sdxl'])('%s 통합판 LoRA', (family) => {
     const tag = Object.values(bare).find((n) => n.class_type === 'LoraTagLoader');
     expect(Object.values(bare).some((n) => n.class_type === 'LoraLoader')).toBe(false);
     expect(tag.inputs.text).toBe('forest');
-    expect(bare[tag.inputs.model[0]].class_type).toBe(family === 'anima' ? 'UNETLoader' : 'CheckpointLoaderSimple');
-    expect(tag.inputs.clip).toEqual(family === 'anima' ? ['10', 0] : ['8', 1]);
+    expect(bare[tag.inputs.model[0]].class_type).toBe(family !== 'sdxl' ? 'UNETLoader' : 'CheckpointLoaderSimple');
+    expect(tag.inputs.clip).toEqual(family !== 'sdxl' ? ['10', 0] : ['8', 1]);
     for (const [board, value] of [[workboard, pinned], [configured(), ''], [configured(), null], [configured(), undefined]]) {
       const graph = await run(board, { pinned_lora: value }, 'forest');
       expect(Object.values(graph).find((n) => n.class_type === 'LoraLoader').inputs.lora_name).toBe(pinned);

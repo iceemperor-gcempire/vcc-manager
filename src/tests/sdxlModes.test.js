@@ -1,5 +1,4 @@
 const { workboard: board } = require('../../workboards/comfyui/image-generation-sdxl.json');
-const { workboard: original } = require('../../workboards/comfyui/sketch-to-image-sdxl.json');
 
 const graph = JSON.parse(board.workflowData);
 const fields = board.additionalInputFields;
@@ -9,15 +8,20 @@ const route = sampler._vcc.inputsByValue;
 const source = (link) => graph[link[0]];
 
 test('SDXL 통합판은 기존 체크포인트·컨트롤넷·샘플링 기본값을 유지한다', () => {
-  expect(board.allowedModelTypes).toEqual(original.allowedModelTypes);
-  for (const f of original.additionalInputFields.filter((f) => f.type !== 'image')) {
-    expect(field(f.name).defaultValue).toEqual(f.defaultValue);
-  }
-  const old = Object.values(JSON.parse(original.workflowData)).find((n) => n.class_type === 'KSampler');
-  expect(sampler.inputs.scheduler).toBe(old.inputs.scheduler);
+  // 퇴역한 스케치 판의 기본값을 기준으로 고정한다 (#1589).
+  expect(board.allowedModelTypes).toEqual(['Illustrious', 'NoobAI', 'SDXL 1.0', 'Pony']);
+  const defaults = {
+    base_model: 'IXL\\waiIllustriousSDXL_v170.safetensors',
+    controlnet: 'noobaiXLControlnet_epsMangaLine.safetensors',
+    control_strength: 0.8, invert_lines: true, use_canny: false,
+    upscale_model: '2x-AnimeSharpV4_RCAN.safetensors',
+  };
+  for (const [name, value] of Object.entries(defaults)) expect(field(name).defaultValue).toEqual(value);
+  const sampling = { scheduler: 'normal', steps: 28, cfg: 5, sampler_name: 'euler' };
+  expect(sampler.inputs.scheduler).toBe(sampling.scheduler);
   for (const [input, name] of [['steps', 'steps'], ['cfg', 'cfg'], ['sampler_name', 'sampler']]) {
     expect(sampler.inputs[input]).toBe(field(name).formatString);
-    expect(field(name).defaultValue).toBe(String(old.inputs[input]));
+    expect(field(name).defaultValue).toBe(String(sampling[input]));
   }
   expect(route.value).toBe(field('generation_mode').formatString);
   expect(Object.keys(route.cases).sort()).toEqual(field('generation_mode').options.map((o) => o.value).sort());
