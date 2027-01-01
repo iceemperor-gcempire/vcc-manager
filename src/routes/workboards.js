@@ -1,4 +1,3 @@
-const { newFieldCollision } = require('../services/fieldCollisions');
 const express = require('express');
 const { internalErrorMessage } = require('../utils/internalError');
 const mongoose = require('mongoose');
@@ -481,8 +480,6 @@ router.post('/import', requireAdmin, async (req, res) => {
     if (mode === 'update' && data.workboard && data.workboard.name) {
       const existing = await Workboard.findOne({ name: data.workboard.name });
       if (existing) {
-        const collision = newFieldCollision(data.workboard.additionalInputFields, existing.additionalInputFields);
-        if (collision) return res.status(400).json({ message: collision });
         const diff = diffWorkboard(existing, data.workboard);
         // 준비 검사 (#1087) — 가져올 판을 그 판의 서버와 맞춰 본다. 승인(409)은 걸지 않는다
         const readiness = await readinessOf(data.workboard, await Server.findById(existing.serverId));
@@ -581,8 +578,6 @@ router.post('/import', requireAdmin, async (req, res) => {
     }
 
     // 새 Workboard 생성
-    const collision = newFieldCollision(data.workboard?.additionalInputFields);
-    if (collision) return res.status(400).json({ message: collision });
     const wb = data.workboard;
     const server = await Server.findById(matchedServerId);
     const readiness = await readinessOf(wb || {}, server);
@@ -762,8 +757,6 @@ router.post('/', requireAdmin, validateBody(workboardCreateSchema), async (req, 
       resolvedAllowedGroupIds = defaultGroup ? [defaultGroup._id] : [];
     }
 
-    const collision = newFieldCollision(additionalInputFields);
-    if (collision) return res.status(400).json({ message: collision });
     const workboard = new Workboard({
       name: name.trim(),
       description: description?.trim(),
@@ -874,8 +867,6 @@ router.put('/:id', requireAdmin, validateBody(workboardUpdateSchema), async (req
     } else if (outputFormat) {
       workboard.workboardType = outputFormat === 'text' ? 'prompt' : 'image';
     }
-    const collision = newFieldCollision(additionalInputFields, workboard.additionalInputFields);
-    if (collision) return res.status(400).json({ message: collision });
     if (additionalInputFields !== undefined) workboard.additionalInputFields = additionalInputFields;
     if (workflowData !== undefined) {
       const wbServer = await Server.findById(workboard.serverId);

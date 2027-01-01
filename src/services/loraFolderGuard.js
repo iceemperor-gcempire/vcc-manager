@@ -3,7 +3,7 @@
 // LoRA 선택 목록은 판의 폴더 제한으로 걸러지지만, 프롬프트에 태그를 직접 적거나 API·MCP 로 부르면
 // 목록을 거치지 않는다. 계열이 다른 LoRA 는 ComfyUI 가 `lora key not loaded` 를 로그에만 남기고
 // LoRA 없이 그려서, 사용자는 LoRA 가 걸린 줄 안다. 태그는 LoRA 태그 로더와 같은 규칙으로 파일로 푼다
-// (utils/loraTags). 허용 목록을 설정하면 서버 캐시에서 확인되지 않는 이름도 거절한다.
+// (utils/loraTags). 직접 입력한 태그는 캐시에서 확인되는 파일의 폴더만 검사한다.
 
 const ServerLoraCache = require('../models/ServerLoraCache');
 const { isInModelFolders } = require('../utils/modelFolders');
@@ -18,8 +18,7 @@ const { jobValuesOf, plain, pinnedLora } = require('./jobFieldValues');
  */
 async function findLoraFolderViolation(workboard, prompt, { loraFilenames, inputData } = {}) {
   const folders = workboard && workboard.allowedLoraFolders;
-  const restricted = workboard?.loraExposurePolicy === 'whitelist';
-  if (!restricted && !folders?.length) return null;
+  if (!folders?.length) return null;
   const names = extractLoraTagNames(prompt);
   if (inputData) {
     const values = jobValuesOf(workboard, inputData);
@@ -35,7 +34,7 @@ async function findLoraFolderViolation(workboard, prompt, { loraFilenames, input
   let filenames = loraFilenames;
   if (!filenames) {
     const serverId = workboard.serverId && workboard.serverId._id ? workboard.serverId._id : workboard.serverId;
-    if (!serverId) return restricted ? 'LoRA 허용 목록을 확인할 수 없습니다.' : null;
+    if (!serverId) return null;
     const cache = await ServerLoraCache.findOne({ serverId }).select('loraModels.filename').lean();
     filenames = (cache && cache.loraModels ? cache.loraModels : []).map((l) => l.filename);
   }
@@ -43,7 +42,6 @@ async function findLoraFolderViolation(workboard, prompt, { loraFilenames, input
   const outside = [];
   for (const name of names) {
     const file = resolveLoraTag(name, filenames);
-    if (restricted && (!file || !workboard.loraWhitelist?.includes(file))) return '허용 목록에 있는 LoRA 태그만 사용할 수 있습니다.';
     if (file && !isInModelFolders(file, folders) && !outside.includes(file)) outside.push(file);
   }
   if (outside.length === 0) return null;

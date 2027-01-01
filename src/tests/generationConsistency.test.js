@@ -36,25 +36,17 @@ test('전용 칸 없이 직접 전달한 모델도 제한을 따른다', () => {
   expect(findModelFolderViolation(wb, { aiModel: 'bad/a' })).toBeTruthy();
   expect(findModelFolderViolation(wb, { aiModel: 'ok/a' })).toBeNull();
 });
-test('LoRA 허용 목록은 선택 칸과 태그에 동일하게 적용한다', async () => {
+test('LoRA 선택 칸은 허용 목록을 따르고 직접 입력한 태그는 목록으로 제한하지 않는다', async () => {
   const wb = { ...board({ name: 'style', type: 'lora' }), loraExposurePolicy: 'whitelist', loraWhitelist: ['ok.safetensors'] };
   expect(findLoraFieldViolation(wb, params({ style: 'bad.safetensors' }))).toBeTruthy();
   expect(findLoraFieldViolation(wb, params({ style: 'ok.safetensors' }))).toBeNull();
-  expect(await findLoraFolderViolation(wb, '<lora:bad:1>', { loraFilenames: ['bad.safetensors'] })).toBeTruthy();
+  expect(await findLoraFolderViolation(wb, '<lora:bad:1>', { loraFilenames: ['bad.safetensors'] })).toBeNull();
+  expect(await findLoraFolderViolation(wb, '<lora:unknown:1>')).toBeNull();
+  const slot = board({ name: 'pinned_lora', type: 'lora', defaultValue: '' });
+  expect(findLoraFieldViolation({ ...wb, ...slot }, params({ pinned_lora: 'bad.safetensors' }))).toBeTruthy();
 });
 
 const { checkLoaderInputs } = require('../services/generationGuard');
-const { newFieldCollision } = require('../services/fieldCollisions');
-
-test('예전 충돌을 보존하고 새 중복과 내장·첨부 자리 충돌을 검출한다', () => {
-  const legacy = [{ name: 'seed' }];
-  expect(newFieldCollision(legacy, legacy)).toBeNull();
-  expect(newFieldCollision(legacy)).toBeTruthy();
-  expect(newFieldCollision([...legacy, ...legacy], legacy)).toBeTruthy();
-  expect(newFieldCollision([{ name: 'a', type: 'image' }, { name: 'a_attached' }])).toBeTruthy();
-  expect(newFieldCollision([{ name: 'a' }, { name: 'b', formatString: '{{##a##}}' }])).toBeTruthy();
-  expect(newFieldCollision([{ name: 'base_model', type: 'baseModel' }])).toBeNull();
-});
 test.each(['unet_name', 'ckpt_name', 'lora_name'])('로더의 일반 선택 칸도 폴더 제한 적용 (%s)', async key => {
   const workflowData = JSON.stringify({ 1: { inputs: { [key]: '{{##name##}}' } } });
   const wb = { workflowData, allowedModelFolders: ['ok'], allowedLoraFolders: ['ok'] };
@@ -64,10 +56,10 @@ test.each(['unet_name', 'ckpt_name', 'lora_name'])('로더의 일반 선택 칸�
 });
 test('글 칸과 그 기본값의 태그 및 고정 LoRA 처리', async () => {
   const wb = { ...board({ name: 'caption', type: 'string', defaultValue: '<lora:bad:1>' },
-    { name: 'pinned_lora', type: 'lora', defaultValue: 'fixed' }),
-  loraExposurePolicy: 'whitelist', loraWhitelist: ['ok'] };
+    { name: 'pinned_lora', type: 'lora', defaultValue: 'styles/fixed' }),
+  allowedLoraFolders: ['styles'], loraExposurePolicy: 'whitelist', loraWhitelist: [] };
   expect(findLoraFieldViolation(wb, params({ pinned_lora: 'bad' }))).toBeNull();
-  const check = caption => findLoraFolderViolation(wb, '', { loraFilenames: ['bad', 'ok'], inputData: params({ caption }) });
+  const check = caption => findLoraFolderViolation(wb, '', { loraFilenames: ['other/bad', 'styles/ok'], inputData: params({ caption }) });
   expect(await check(undefined)).toBeTruthy();
   expect(await check('<lora:bad:1>')).toBeTruthy();
   expect(await check('<lora:ok:1>')).toBeNull();
