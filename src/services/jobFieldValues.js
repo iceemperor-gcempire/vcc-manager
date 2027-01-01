@@ -14,7 +14,6 @@
 //   2. 옛 이름으로 적힌 값 (FIELD_ALIASES — 1 이 없거나 `undefined` 일 때, 비어 있지 않은 값)
 //   3. 그 칸과 짝인 내장 입력의 값 (비어 있지 않을 때)
 //   4. 판의 칸 기본값
-// 예외: pinned_lora(종류 lora)에 기본 파일이 있으면 생성 입력을 받지 않고 4만 쓴다.
 // 1 ~ 3 이 "보낸 값"(`sent`)이고, 4 까지가 "쓰는 값"(`of`)이다.
 //
 // 짝은 둘이다 (PAIRED — docs/API.md 가 약속한 것): 모델 칸 ↔ `aiModel`, 크기 칸(`image_size`, 없으면 옛 표기 `imageSize`) ↔ `imageSize`.
@@ -48,12 +47,6 @@ const PAIRED = Object.freeze({
 // 옛 이름 — OpenAI 이미지 판의 출력 형식 칸은 예전 호출부가 `outputFormat` 으로 보냈다 (#943)
 const FIELD_ALIASES = Object.freeze({ output_format: ['outputFormat'] });
 
-// 관리자가 고정한 슬롯은 생성 입력이나 이전 작업의 값으로 교체할 수 없다.
-function pinnedLora(field) {
-  return field?.type === 'lora' && field.name === 'pinned_lora'
-    && typeof field.defaultValue === 'string' && field.defaultValue.trim() !== '';
-}
-
 class JobValues {
   constructor(workboard, inputData) {
     const input = inputData && typeof inputData === 'object' && !Array.isArray(inputData) ? inputData : {};
@@ -85,7 +78,6 @@ class JobValues {
   sent(name) {
     const field = this.field(name);
     if (!field) return undefined;
-    if (pinnedLora(field)) return undefined;
     const builtIn = this.builtInOf(field);
     const value = own(this.params, field.name) ? this.params[field.name] : undefined;
     if (value !== undefined) {
@@ -181,16 +173,22 @@ function jobValuesOf(workboard, inputData) {
   return new JobValues(workboard, inputData);
 }
 
+// 생략한 LoRA는 생성 시점의 기본 파일을 기록해 계속하기에도 같은 스타일을 쓴다.
+// 사용자가 명시한 빈 문자열은 해제이므로 그대로 남긴다.
+function hasLoraDefault(field) {
+  return field?.type === 'lora' && typeof field.defaultValue === 'string' && field.defaultValue.trim() !== '';
+}
+
 // 선택 칸에 따라 숨긴 값은 첨부 검사·기록·실행에 쓰일 입력을 만들기 전에 제외한다.
 function activeParamsOf(board, params) {
-  if (!board.additionalInputFields?.some((field) => field?.activeWhen || pinnedLora(field))) return params;
+  if (!board.additionalInputFields?.some((field) => field?.activeWhen || hasLoraDefault(field))) return params;
   const values = jobValuesOf(board, { additionalParams: params });
   const result = { ...params };
   for (const field of values.fields) {
     if (!values.fieldEnabled(field)) delete result[field.name];
-    else if (pinnedLora(field)) result[field.name] = values.of(field.name);
+    else if (hasLoraDefault(field) && values.sent(field.name) === undefined) result[field.name] = values.of(field.name);
   }
   return result;
 }
 
-module.exports = { pinnedLora, jobValuesOf, activeParamsOf, plain, isBlank, PAIRED, FIELD_ALIASES };
+module.exports = { jobValuesOf, activeParamsOf, plain, isBlank, PAIRED, FIELD_ALIASES };

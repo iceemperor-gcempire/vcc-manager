@@ -1,7 +1,7 @@
 // 대기열에 기록할 판과 저장 형식의 입력으로 검사한다. 첨부 소유권 검사가 먼저 끝나야 한다.
 const { ATTACHMENT_FIELD_TYPES } = require('../constants/mediaTypes');
 const { attachmentIdsOf } = require('./attachmentOwnership');
-const { jobValuesOf, pinnedLora } = require('./jobFieldValues');
+const { jobValuesOf } = require('./jobFieldValues');
 const { findModelFolderViolation, modelFileViolation } = require('./modelFolderGuard');
 const { loraFileViolation, findLoraFieldViolation, findLoraFolderViolation } = require('./loraFolderGuard');
 const { findFieldValueViolation } = require('./fieldValueGuard');
@@ -49,12 +49,8 @@ async function checkLoaderInputs(workboard, workflow) {
         if (reason) throw new GenerationInputError(reason);
       }
       if (key === 'lora_name') {
-        const fixed = workboard.additionalInputFields?.some(f =>
-          pinnedLora(f) && (f.formatString || '{{##pinned_lora##}}') === template && f.defaultValue === file);
-        if (!fixed) {
-          const reason = loraFileViolation(workboard, file);
-          if (reason) throw new GenerationInputError(reason);
-        }
+        const reason = loraFileViolation(workboard, file);
+        if (reason) throw new GenerationInputError(reason);
       }
     }
   }
