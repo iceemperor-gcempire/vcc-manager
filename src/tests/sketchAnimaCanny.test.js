@@ -2,9 +2,9 @@ const fs = require('fs');
 const path = require('path');
 const { injectInputsIntoWorkflow } = require('../services/queueService');
 
-// Sketch to Image - Anima 판의 "Canny 윤곽 추출" 칸 (#1518).
+// Image Generation - Anima (스케치) 판의 "Canny 윤곽 추출" 칸 (#1518).
 // 켜면 참조 이미지에서 윤곽을 뽑아 LLLite 패치에 넣는다. 끄거나 보내지 않으면 지금까지와 같은 워크플로가 나가야 한다.
-const board = JSON.parse(fs.readFileSync(path.join(__dirname, '../../workboards/comfyui/sketch-to-image-anima.json'), 'utf8')).workboard;
+const board = JSON.parse(fs.readFileSync(path.join(__dirname, '../../workboards/comfyui/image-generation-anima.json'), 'utf8')).workboard;
 const wf = JSON.parse(board.workflowData);
 const field = (name) => board.additionalInputFields.find((f) => f.name === name);
 const nodeOf = (t) => {
@@ -16,15 +16,15 @@ const nodeOf = (t) => {
 const run = async (params) => {
   const { workflowJson } = await injectInputsIntoWorkflow(
     board.workflowData,
-    { prompt: 'p', additionalParams: { sketch: [{ imageId: 'x' }], ...params } },
+    { prompt: 'p', additionalParams: { generation_mode: 'sketch', source_image: [{ imageId: 'x' }], ...params } },
     board,
-    { sketch: 'vcc_sketch.png' },
+    { source_image: 'vcc_sketch.png' },
   );
   return workflowJson;
 };
 // LLLite 적용 노드에 들어가는 이미지를 따라 올라가며 거친 노드의 종류를 적는다
 const chainToPatch = (out) => {
-  const [applyId] = Object.entries(out).find(([, n]) => n.class_type === 'AnimaLLLiteApply');
+  const [applyId] = Object.entries(out).find(([, n]) => n.class_type === 'AnimaLLLiteRemapApply');
   const seen = [];
   let link = out[applyId].inputs.image;
   while (Array.isArray(link)) {
@@ -38,7 +38,7 @@ const chainToPatch = (out) => {
   return seen;
 };
 
-describe('Sketch to Image - Anima — Canny 윤곽 추출 (#1518)', () => {
+describe('Image Generation - Anima (스케치) — Canny 윤곽 추출 (#1518)', () => {
   test('칸은 켬/끔이고 기본은 끔이다 — 선 반전 칸 바로 뒤', () => {
     const f = field('use_canny');
     expect(f).toMatchObject({ type: 'boolean', defaultValue: false, required: false, formatString: '{{##use_canny##}}' });
@@ -49,7 +49,7 @@ describe('Sketch to Image - Anima — Canny 윤곽 추출 (#1518)', () => {
   test('Canny 노드는 선 반전 뒤, 패치 적용 앞에 있고 칸이 꺼지면 빠진다', () => {
     const [cannyId, canny] = nodeOf('Canny');
     const [invertId, invert] = nodeOf('ImageInvert');
-    const [, apply] = nodeOf('AnimaLLLiteApply');
+    const [, apply] = nodeOf('AnimaLLLiteRemapApply');
     expect(canny.inputs).toEqual({ image: [invertId, 0], low_threshold: 0.4, high_threshold: 0.8 });
     expect(canny._vcc.bypassUnless).toEqual({ condition: '{{##use_canny##}}', passthrough: { 0: 'image' } });
     expect(apply.inputs.image).toEqual([cannyId, 0]);

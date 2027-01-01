@@ -17,6 +17,14 @@
 가져오기 시 접근 그룹은 **기본 그룹**이 자동 할당된다. 다른 그룹에도 열려면 등록 후 작업판 편집기에서 조정한다.
 (내보내기 형식에 그룹이 포함되지 않는 이유는 인스턴스마다 그룹 ID 가 달라 매칭이 불가능하기 때문이다.)
 
+### 개별 이미지 작업판에서 전환하기
+
+Anima와 SDXL은 각 계열의 Image Generation 판에서 생성 방식을 고른다. Krea 2의 기존 스케치 판은 이미지 변환 방식이므로 통합판의 **스케치·이미지 변환**으로 옮긴다. 원본 비율에 맞춰 약 1M 픽셀로 그리며 변형 정도 기본값은 0.6이다. 업스케일 기본값은 없음이다. 확대를 켜면 이미지 변환은 원본과 확대본을 모두 저장하고 텍스트 생성은 확대본만 저장한다. 텍스트 모드에서는 프롬프트 보강을 선택할 수 있다. [Krea 2 공식 배포본](https://huggingface.co/Comfy-Org/Krea-2/tree/main/diffusion_models)의 `krea2_turbo_int8_convrot`을 쓰면 베이스 모델 기본값을 설치한 파일명에 맞춘다.
+
+기존 판을 내보내 백업하고 동기화 미리보기에서 퇴역 대상을 확인한다. 새 판을 먼저 설치하려면 `--no-retire`를 사용한다. 기존 판을 가리키는 작업 절차와 API 호출은 새 판의 ID와 입력 이름으로 변경한다. 이미지 입력은 `source_image`, Krea 2 변환은 `generation_mode=img2img`, Anima와 SDXL 스케치는 `generation_mode=sketch`다. 기본 동기화 적용 시 퇴역 판은 비활성화되며 기존 작업과 콘텐츠는 삭제되지 않는다.
+
+**Image Generation - Anima** v3에서 Nova Anime AM을 쓰려면 베이스 모델을 변경한다. 기본값은 Anima Base다. 스케치에서만 `AnimaLLLiteRemapApply`를 사용하므로 혼합 v2 가중치 `anima-lllite-any-test-like-v2.safetensors`를 `models/controlnet/`에서도 읽을 수 있게 한다. 기존 `models/model_patches/` 파일은 유지한다. Auto Remap을 켜고 강도 0.8, 자동 매니페스트, 추가 레이어 확장 끔으로 시작한다. 모델 파일명이 다르면 베이스 모델 기본값을 바꾼다.
+
 ### 기존 판의 이미지 입력 지침 갱신 (#1583)
 
 앱과 작업판을 같은 릴리스에서 갱신한다. 기존 판을 먼저 내보내 백업하고 동기화 미리보기에서 관리자가 바꾼 내용이 있는지 확인한다. 복제본이나 별도 설정이 있는 판은 전체 파일을 덮어쓰지 않고 아래 명령으로 지침만 비교할 수 있다.
@@ -38,7 +46,7 @@ node scripts/vision-instructions.js < board-export.json
 |---|---|
 | Text to Image - Qwen-Image 2.1 · Sketch to Image - Qwen-Image 2.1 | `qwen/` |
 | Text to Image - MOSS-Image · MOSS-Image (빠름) | `openmoss/` |
-| Sketch to Image - Krea2 · Krea 2 - T2I | `Krea2/` |
+| Image Generation - Krea 2 | `Krea2/` |
 | LTX-2.5 - FL2V · FL2V (AV1) | `LTX-2/` |
 | ACE Music V1 Flash - T2M · Stable Audio 3 Small SFX - Text to SFX | `Audio/` |
 | MiniMax H3 판 13개(FL2V·R2V·키프레임·긴 영상) · MiniMax-H3-Image 판 2개 · MiniMax Music 3 - T2M | `minimax/` |
@@ -100,13 +108,9 @@ LoRA 를 다른 폴더에 두었다면 작업판 편집기의 권한 / 노출에
 | `comfyui/minimax-h3-r2v-long-context-turbo.json` | MiniMax H3 - R2V 긴 영상 (Context Windows · Turbo) | 영상 + 오디오 · **20~60초** · 참조 이미지·영상·소리 (모든 창에 들어감) · 구간 프롬프트 최대 4개 · 터보 LoRA 8스텝 · 실험 판 | R2V (Turbo) 판과 같다 + ComfyUI **0.44 이상** (아래 「R2V 긴 영상 Turbo 판」) |
 
 | `comfyui/image-generation-sdxl.json` | Image Generation - SDXL | 텍스트 생성 · 스케치 구도 제어 · 이미지 변환(기본 강도 0.55). 원본 1장과 선택한 확대본 저장 | SDXL 체크포인트 + 스케치용 XL ControlNet + 선택적 업스케일 모델². #1550 조건부 입력 지원 버전 필요 |
-| `comfyui/sketch-to-image-sdxl.json` | Sketch to Image - SDXL | 이미지 ×2 (원본+업스케일) | SDXL 계열 ckpt + XL ControlNet + 업스케일 모델² |
 | `comfyui/image-generation-anima.json` | Image Generation - Anima | 텍스트 생성 · 스케치 구도 제어 · 이미지 변환(기본 강도 0.55) 중 선택. 스케치와 변환은 원본 이미지 1장 필수 | Anima 기본 구성 + 스케치 모드에만 LLLite 패치³ (+ 업스케일 모델²) |
-| `comfyui/sketch-to-image-anima.json` | Sketch to Image - Anima | 이미지 ×1 (업스케일본, "없음"을 고르면 원본) · 스케치 또는 사진·채색 그림(Canny 윤곽 추출) 구도로 생성 | Anima 모델 + **Comfy-Org/Anima-LLLite 패치**³ + 업스케일 모델² |
 | `comfyui/sketch-to-image-qwen-image-21.json` | Sketch to Image - Qwen-Image 2.1 | 이미지 ×1 · 스케치(스크리블) 또는 사진(Canny) 구도로 생성 · 한글 글씨 | Qwen-Image 2.1 판과 같은 모델 + 공식 컨트롤넷 `model_patches/qwen_image_2.1_fun_controlnet_union_int8_convrot` ([🤗 Comfy-Org/Qwen-Image-2.1](https://huggingface.co/Comfy-Org/Qwen-Image-2.1/tree/main/model_patches)) — ComfyUI 0.38 이상. 1024² 약 9초, Turbo 8스텝 약 4초. 제어 강도 0.8~1.0 |
-| `comfyui/sketch-to-image-krea2.json` | Sketch to Image - Krea2 | 〃 | Krea2 Turbo 모델 + qwen3vl_4b TE + 업스케일 모델². 기본 모델 `Krea2\krea2TurboOfficialComfy_krea2TurboInt8` 은 Civitai 배포본으로, [🤗 Comfy-Org/Krea-2](https://huggingface.co/Comfy-Org/Krea-2/tree/main/diffusion_models) 의 `krea2_turbo_int8_convrot` 과 같은 파일이다(SHA256 일치). 공식 이름으로 받았다면 판의 베이스 모델 기본값을 그 이름으로 바꾼다 (허용 모델 폴더 `Krea2/` 안이면 모델 선택 목록에 나온다) |
-| `comfyui/text-to-image-krea2.json` | Krea 2 - T2I | 이미지 ×1 (업스케일을 고르면 업스케일본, 기본 없음) · **프롬프트만** | Krea 2 터보 int8 convrot (`Krea2/krea2TurboOfficialComfy_krea2TurboInt8` — 위 Sketch 판과 같은 파일) + `qwen3vl_4b_fp8_scaled` TE + `qwen/qwen_image_vae` VAE (+ 업스케일 모델²). ComfyUI 공식 템플릿 `image_krea2_turbo_t2i_int8` 을 옮겼다. 판 안의 프롬프트 보강(Qwen3-VL 4B 가 영어로 늘려 씀)은 「프롬프트 보강」 칸으로 켜고 끈다. 공식 템플릿은 기본 켬이지만 이 판은 **기본 꺼짐**이다 — 모델이 작아 요청과 다르게 늘려 쓰는 일이 잦았다. 늘려 쓰기는 실행 화면의 AI 프롬프트 생성을 권한다 (판의 작성 지침이 형식을 정한다). 템플릿의 LoRA 분기는 넣지 않았다. 업스케일은 「업스케일 모델」 칸으로 고른다 — 실사·일반 그림에는 Remacri 4x 를, 애니메이션·일러스트에는 나머지 셋을 권한다 |
-| `comfyui/text-to-image-anima.json` | Text to Image - Anima | 이미지 ×1 (업스케일본, 기본 AnimeSharp 2x) · **프롬프트만** · 애니메이션·일러스트 전용 · 긍정·부정 프롬프트 · 스텝·CFG·샘플러 선택 (기본 30 · 4 · er_sde, Turbo 모델은 8~12 · 1) | Anima 모델 (`Anima/anima_baseV10`) + `qwen_3_06b_base` TE + `qwen/qwen_image_vae` VAE (+ 업스케일 모델²) |
+| `comfyui/image-generation-krea2.json` | Image Generation - Krea 2 | 텍스트 생성 또는 스케치·이미지 변환. 이미지 변환 시 원본과 선택한 확대본 저장 | Krea 2 Turbo + qwen3vl_4b_fp8_scaled + qwen_image_vae |
 | `comfyui/text-to-image-z-image.json` | Text to Image - Z-Image | 이미지 ×1 (업스케일본) · **프롬프트만** | Z-Image 터보 (`Z-Image/z_image_turbo_bf16`) + `qwen_3_4b` TE + `Z-Image/ae` VAE + 업스케일 모델² |
 | `comfyui/text-to-image-z-image-aio.json` | Text to Image - Z-Image (AIO) | 이미지 ×1 (업스케일본) · **프롬프트만** | Z-Image **AIO 체크포인트** (TE·VAE 일체, `checkpoints/Z-Image/…aio…`) + 업스케일 모델² |
 | `comfyui/text-to-image-qwen-image-21.json` | Text to Image - Qwen-Image 2.1 | 이미지 ×1 · 긍정·부정 프롬프트 · 한글 글씨 · 크기 1MP · 1.5MP · 2K(공식 7가지 비율) | Qwen-Image 2.1 (`qwen\qwen_image_2.1_int8_convrot` — 모델은 `diffusion_models/qwen/` 에 둔다) + `qwen3vl_8b_int8_convrot` TE + `qwen_image_2.1_vae_bf16` (+ 업스케일 모델²). 선택 모델(같은 `qwen/` 폴더): **Turbo** `qwen_image_2.1_turbo_int8_convrot` (고르면 스텝 칸과 상관없이 공식 Turbo 템플릿의 8스텝 시그마로 돈다, 1024² 약 2초 — #1278. 공식 Turbo 파일 이름일 때만 자동으로 바뀌고, 이름이 다른 Turbo 병합본은 스텝을 8 로 직접 고른다) · **Uncensored** `qwen-image-2.1-UC-int8_convrot` ([abenzerps](https://huggingface.co/abenzerps/Qwen-Image-2.1-Uncensored-GGUF), 공식 모델 + 검열 해제 LoRA 병합, 설정은 기본과 같음) |
@@ -147,8 +151,7 @@ H.264 만 쓰면 VHS 동봉 바이너리로 충분해 별도 ffmpeg 설치가 �
 - GPU 사용 전 각 영상 서버의 `ComfyUI/custom_nodes/ComfyUI-VideoHelperSuite/video_formats/`에 [전용 프리셋](../comfyui-nodes/video_formats/vcc-av1-nvenc-cq21-mp4.json)을 같은 이름으로 추가하세요. 기존 파일은 유지하세요. VHS 업데이트 후에도 `VHS_VideoCombine`의 format 목록에 `video/vcc-av1-nvenc-cq21-mp4`가 있는지 확인하세요. 없으면 GPU 선택 시 검증에 실패합니다. 기존 작업판의 `video/nvenc_av1-mp4`는 계속 비트레이트 방식을 사용합니다.
 - 기존 기본값은 H.264 MP4입니다. 두 AV1 MP4 모두 재생 장치에 AV1 디코더가 필요합니다. 새 백엔드를 먼저 적용하고 선택지가 추가된 작업판을 가져오세요.
 
-² **Sketch to Image 3종**은 업로드한 스케치의 비율로 **1M 픽셀·32px 버킷** 크기를 자동 계산하고,
-원본 크기와 업스케일본(선택한 모델: AnimeSharp 2x / Remacri 4x / RealESRGAN 4x 등)을 함께 저장한다.
+² SDXL 통합판은 원본을 저장하고 업스케일 모델을 선택하면 확대본도 저장한다.
 Anima 판은 생성 크기를 1M · 2M · 4M 에서 고르고, 업스케일본 한 장만 저장한다. 업스케일 모델을 "없음"으로 고르면 원본 한 장이다 (#1253 · #1349).
 
 **기본 프롬프트 · 기본 부정 프롬프트** (#1262) — 아래 판은 새 작업을 열면 프롬프트·부정 프롬프트 칸에 값이 채워져 나온다.
@@ -156,14 +159,14 @@ Anima 판은 생성 크기를 1M · 2M · 4M 에서 고르고, 업스케일본 �
 
 | 판 | 기본 프롬프트 | 기본 부정 프롬프트 | 출처 |
 |---|---|---|---|
-| Text to Image - Anima · Sketch to Image - Anima | `masterpiece, best quality, score_7, safe,` | `worst quality, low quality, score_1, score_2, score_3, artist name, blurry, jpeg artifacts, chromatic aberration` | Anima 모델 카드 「Prompting」 절의 권장값 (Aesthetic 모델은 score 태그를 빼라고 권한다 — 칸에서 지우면 된다) |
-| Sketch to Image - SDXL | `masterpiece, best quality,` | `worst quality, low quality, watermark` | 이 판이 워크플로에 넣어 두던 값 그대로 (SDXL 은 파인튜닝마다 권장값이 달라 고쳐 쓴다) |
+| Image Generation - Anima | `masterpiece, best quality, score_7, safe,` | `worst quality, low quality, score_1, score_2, score_3, artist name, blurry, jpeg artifacts, chromatic aberration` | Anima 모델 카드 「Prompting」 절의 권장값 (Aesthetic 모델은 score 태그를 빼라고 권한다 — 칸에서 지우면 된다) |
+| Image Generation - SDXL | `masterpiece, best quality,` | `worst quality, low quality, watermark` | 이 판이 워크플로에 넣어 두던 값 그대로 (SDXL 은 파인튜닝마다 권장값이 달라 고쳐 쓴다) |
 
 Qwen-Image 2.1 · Krea 2 판은 비워 둔다 — CFG 1 로 돌아 부정 프롬프트가 계산에 들어가지 않는다 (ComfyUI 는 CFG 가 1 이면 부정 조건을 건너뛴다).
 업스케일 모델은 `models/upscale_models/` 에 있어야 한다.
 
-³ Anima 판은 `AnimaLLLiteApply`(core) 를 쓰며 **가중치 별도 설치 필요**:
-https://huggingface.co/Comfy-Org/Anima-LLLite → `models/model_patches/`.
+³ Anima 스케치는 [ComfyUI-Anima-Remap](https://github.com/shin131002/ComfyUI-Anima-Remap) 설치 후 아래 가중치가 필요하다.
+https://huggingface.co/Comfy-Org/Anima-LLLite → `models/controlnet/`.
 `anima-lllite-any-test-like-v2.safetensors`(혼합 — 선화·스크리블·그레이스케일)를 쓴다. 공식 템플릿과 같은 파일이다.
 같은 저장소의 lineart/scribble/depth/pose 프리뷰판은 판 선택지에서 뺐다 — 공식 템플릿에 없고, 설치하지 않은 서버에서 고르면 실패했다.
 
@@ -234,7 +237,7 @@ NVFP4 쪽이 피사체를 더 멀리 잡는 경향이 보였다 (n=2 — 단정�
 
 ## 통합 이미지 생성판의 LoRA
 
-Anima·SDXL 통합판 v2는 세 가지 생성 방식 모두 [LoraTagLoader](https://github.com/badjeff/comfyui_lora_tag_loader)가 필요하다. 앱에도 #1573이 반영돼 있어야 기본값이 고정된다.
+Anima 통합판 v3와 SDXL 통합판 v2은 세 가지 생성 방식 모두 [LoraTagLoader](https://github.com/badjeff/comfyui_lora_tag_loader)가 필요하다. 앱에도 #1573이 반영돼 있어야 기본값이 고정된다.
 
 - **기본 LoRA** 한 개를 모델과 CLIP에 강도 1로 적용한다. 관리자가 작업판 편집에서 `pinned_lora` 칸의 기본값을 지정하면 태그 없이도 매번 적용된다. 기본값이 없으면 사용자가 선택하거나 비울 수 있다.
 - **프롬프트**에 `<lora:이름:0.7>` 형식으로 여러 개를 추가할 수 있다. 기본 슬롯과 같은 파일을 태그에 넣으면 중복 적용될 수 있다.
