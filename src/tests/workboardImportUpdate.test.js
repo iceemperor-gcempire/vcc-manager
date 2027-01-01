@@ -65,6 +65,20 @@ describe('POST /api/workboards/import mode=update (#886)', () => {
   beforeAll(() => { app = createApp(); });
   beforeEach(() => jest.clearAllMocks());
 
+  test.each([true, false])('새 치환 충돌은 기존 설정을 덮기 전에 거절한다 (dryRun=%s)', async dryRun => {
+    const doc = existingDoc();
+    Workboard.findOne.mockResolvedValue(doc);
+    const before = structuredClone(doc.additionalInputFields);
+    const proposed = incomingSafe();
+    proposed.additionalInputFields.push({ name: 'seed', label: '중복', type: 'number' });
+    const res = await request(app).post('/api/workboards/import').send({
+      data: exportOf(proposed), mode: 'update', dryRun, acknowledge: true,
+    });
+    expect(res.status).toBe(400);
+    expect(doc.additionalInputFields).toEqual(before);
+    expect(doc.save).not.toHaveBeenCalled();
+  });
+
   test('dryRun — 저장 없이 diff 반환', async () => {
     const doc = existingDoc(); Workboard.findOne.mockResolvedValue(doc);
     const res = await request(app).post('/api/workboards/import').send({ data: exportOf(incomingSafe()), mode: 'update', dryRun: true });

@@ -156,6 +156,7 @@ function videoBoard(overrides = {}) {
   return {
     _id: WB_VIDEO, name: 'H3 I2V', outputFormat: 'video', allowedGroupIds: ['g1'], serverId: { isActive: true, serverType: 'ComfyUI' },
     additionalInputFields: [{ name: 'prompt', type: 'string' }, { name: 'first_frame', label: '첫 프레임 (선택)', type: 'image' }, { name: 'last_frame', label: '끝 프레임 (선택)', type: 'image' }],
+    defaultNegativePrompt: 'blur',
     promptGeneratorInstructions: INSTRUCTIONS,
     incrementUsage: jest.fn(),
     ...overrides,
@@ -202,6 +203,7 @@ describe('AI 프롬프트 늘려 쓰기 (#1212)', () => {
     expect(conv.messages.at(-1).content).toBe('고양이 한 마리'); // 시작 프롬프트가 요청
 
     const input = queueService.addImageGenerationJob.mock.calls[0][2];
+    expect(input.negativePrompt).toBe('blur');
     expect(input.prompt).toBe('integrated_multimodal_description: [Shot 1] 늘려 쓴 결과');
     expect(run.steps[0].conversationJobId).toBe('conv1');
     expect(run.steps[0].imageGenerationJobId).toBe('img-job1');
