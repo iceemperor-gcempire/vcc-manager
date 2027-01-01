@@ -87,3 +87,42 @@ test.each([
   expect(nodes('SaveImage')).toHaveLength(count);
   expect(new Set(nodes('SaveImage').map(n => n.images[0])).size).toBe(count);
 });
+
+describe.each(['qwen-image-21', 'moss-image', 'moss-image-fast'])('%s 통합판', family => {
+  const board = require('../../workboards/comfyui/image-generation-' + family + '.json').workboard;
+  const qwen = family === 'qwen-image-21';
+  test('기존 모델 설정과 분기 조건이 저장·재저장 뒤에도 유지된다', () => {
+    const saved = new Workboard(board).toObject();
+    expect(saved).toMatchObject(board);
+    expect(new Workboard(saved).toObject()).toEqual(saved);
+    expect(field(saved, 'source_image')).toMatchObject({ required: true,
+      activeWhen: { field: 'generation_mode', oneOf: qwen ? ['sketch', 'img2img'] : ['img2img'] } });
+  });
+  test('텍스트 기본 모드에서는 입력 이미지와 제어 모델이 빠진다', async () => {
+    const nodes = await run(board, {}, false);
+    for (const type of ['LoadImage', 'VAEEncode', 'ModelPatchLoader']) expect(nodes(type)).toHaveLength(0);
+    expect(nodes(qwen ? 'EmptyLatentImage' : 'EmptyFlux2LatentImage')[0].width).toBe(1024);
+  });
+  test('이미지 변환에서 입력을 사용하고 스케치 제어는 끈다', async () => {
+    const nodes = await run(board, { generation_mode: 'img2img', denoise: 0.7 }, true);
+    expect(nodes('LoadImage')[0].image).toBe('test.png');
+    expect(nodes('ModelPatchLoader')).toHaveLength(0);
+    if (qwen) {
+      expect(nodes('TextEncodeQwenImage21')[0]).toMatchObject({ 'images.image_1': ['45', 0], vae: ['3', 0] });
+      expect(nodes('CFGGuider')[0].model).toEqual(['1', 0]);
+    } else {
+      expect(nodes('EmptyFlux2LatentImage')).toHaveLength(0);
+      expect(nodes('VAEEncode')[0].vae).toEqual(['3', 0]);
+      expect(Number(nodes('KSampler')[0].denoise)).toBe(0.7);
+      expect(nodes('KSampler')[0].sampler_name).toBe(family.endsWith('fast') ? 'er_sde' : 'euler');
+    }
+  });
+  if (qwen) test.each([true, false])('스케치 Canny %s 및 제어 모델 배선', async use_canny => {
+    const nodes = await run(board, { generation_mode: 'sketch', use_canny, invert_lines: !use_canny }, true);
+    expect(nodes('Canny')).toHaveLength(use_canny ? 1 : 0);
+    expect(nodes('ImageInvert')).toHaveLength(use_canny ? 0 : 1);
+    expect(nodes('TextEncodeQwenImage21')[0]['images.image_1']).toBeUndefined();
+    expect(nodes('QwenImageDiffsynthControlnet')).toHaveLength(1);
+    for (const type of ['CFGGuider', 'BasicScheduler']) expect(nodes(type)[0].model).toEqual(['52', 0]);
+  });
+});
