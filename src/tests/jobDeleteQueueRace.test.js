@@ -16,7 +16,7 @@ jest.mock('../middleware/auth', () => ({
 }));
 jest.mock('../services/queueService', () => ({ addImageGenerationJob: jest.fn(), getQueueStats: jest.fn(), cancelQueueJob: jest.fn(), abortActiveJob: jest.fn() }));
 jest.mock('../models/ImageGenerationJob', () => ({ findById: jest.fn(), find: jest.fn(), countDocuments: jest.fn(), updateOne: jest.fn(), findByIdAndDelete: jest.fn(), transitionStatus: jest.fn() }));
-const mockContentModel = () => ({ updateMany: jest.fn().mockResolvedValue({}), findByIdAndDelete: jest.fn().mockResolvedValue({}) });
+const mockContentModel = () => ({ updateMany: jest.fn().mockResolvedValue({}), findOneAndDelete: jest.fn().mockResolvedValue({ path: '/app/uploads/generated/new.png' }) });
 jest.mock('../models/GeneratedImage', () => mockContentModel());
 jest.mock('../models/GeneratedVideo', () => mockContentModel());
 jest.mock('../models/GeneratedAudio', () => mockContentModel());
@@ -47,7 +47,7 @@ const makeJob = (id) => ({
 /** 지우는 쪽이 일으킬 수 있는 모든 쓰기 */
 const sideEffects = () => ({
   jobDeleted: ImageGenerationJob.findByIdAndDelete.mock.calls.map(([id]) => id),
-  contentWrites: [GeneratedImage, GeneratedVideo, GeneratedAudio].reduce((n, M) => n + M.updateMany.mock.calls.length + M.findByIdAndDelete.mock.calls.length, 0),
+  contentWrites: [GeneratedImage, GeneratedVideo, GeneratedAudio].reduce((n, M) => n + M.updateMany.mock.calls.length + M.findOneAndDelete.mock.calls.length, 0),
   refWrites: UploadedImage.findByIdAndUpdate.mock.calls.length,
   files: deleteFile.mock.calls.length,
 });
@@ -142,7 +142,7 @@ describe('DELETE /api/jobs/:id — 대기 중으로 읽은 작업', () => {
     changeAfterRead(ID.racing, { status: 'completed', resultImages: [{ _id: 'img-new', path: '/app/uploads/generated/new.png' }] });
     const res = await request(app).delete(`/api/jobs/${ID.racing}?deleteContent=true`);
     expect(res.status).toBe(200);
-    expect(GeneratedImage.findByIdAndDelete).toHaveBeenCalledWith('img-new');
+    expect(GeneratedImage.findOneAndDelete).toHaveBeenCalledWith({ _id: 'img-new', userId: 'user-1', jobId: ID.racing });
     expect(deleteFile).toHaveBeenCalledWith('/app/uploads/generated/new.png');
     expect(sideEffects().jobDeleted).toEqual([ID.racing]);
     expect(abortActiveJob).not.toHaveBeenCalled();
@@ -151,7 +151,7 @@ describe('DELETE /api/jobs/:id — 대기 중으로 읽은 작업', () => {
   test('읽은 뒤 완료됐고 콘텐츠는 남기라는 요청이면, 다시 읽은 결과의 연결만 끊는다', async () => {
     changeAfterRead(ID.racing, { status: 'completed', resultImages: [{ _id: 'img-new', path: '/app/uploads/generated/new.png' }] });
     await request(app).delete(`/api/jobs/${ID.racing}`);
-    expect(GeneratedImage.updateMany).toHaveBeenCalledWith({ _id: { $in: ['img-new'] } }, { $unset: { jobId: 1 } });
+    expect(GeneratedImage.updateMany).toHaveBeenCalledWith({ userId: 'user-1', jobId: ID.racing, _id: { $in: ['img-new'] } }, { $unset: { jobId: 1 } });
     expect(deleteFile).not.toHaveBeenCalled();
   });
 
