@@ -21,9 +21,9 @@
 
 Anima와 SDXL은 각 계열의 Image Generation 판에서 생성 방식을 고른다. Krea 2의 기존 스케치 판은 이미지 변환 방식이므로 통합판의 **스케치·이미지 변환**으로 옮긴다. 원본 비율에 맞춰 약 1M 픽셀로 그리며 변형 정도 기본값은 0.6이다. 업스케일 기본값은 없음이다. 확대를 켜면 이미지 변환은 원본과 확대본을 모두 저장하고 텍스트 생성은 확대본만 저장한다. 텍스트 모드에서는 프롬프트 보강을 선택할 수 있다. [Krea 2 공식 배포본](https://huggingface.co/Comfy-Org/Krea-2/tree/main/diffusion_models)의 `krea2_turbo_int8_convrot`을 쓰면 베이스 모델 기본값을 설치한 파일명에 맞춘다.
 
-기존 판을 내보내 백업하고 동기화 미리보기에서 퇴역 대상을 확인한다. 새 판을 먼저 설치하려면 `--no-retire`를 사용한다. 기존 판을 가리키는 작업 절차와 API 호출은 새 판의 ID와 입력 이름으로 변경한다. 이미지 입력은 `source_image`, Krea 2 변환은 `generation_mode=img2img`, Anima와 SDXL 스케치는 `generation_mode=sketch`다. 기본 동기화 적용 시 퇴역 판은 비활성화되며 기존 작업과 콘텐츠는 삭제되지 않는다.
+기존 판을 내보내 백업하고 동기화 미리보기에서 퇴역 대상을 확인한다. 새 판을 먼저 설치하려면 `--no-retire`를 사용한다. 기존 판을 가리키는 작업 절차와 API 호출은 새 판의 ID와 입력 이름으로 변경한다. 이미지 입력은 `source_image`, Krea 2 변환은 `generation_mode=img2img`, Anima, Nova Anime AM, SDXL 스케치는 `generation_mode=sketch`다. 기본 동기화 적용 시 퇴역 판은 비활성화되며 기존 작업과 콘텐츠는 삭제되지 않는다.
 
-**Nova Anime AM**은 확장 블록에 맞춰 스케치를 제어하는 전용판이다. 기존 Anima 통합판에는 Remap 노드가 필요 없다. 전용판은 `AnimaLLLiteRemapApply`를 사용하므로 혼합 v2 가중치 `anima-lllite-any-test-like-v2.safetensors`를 `models/controlnet/`에서도 읽을 수 있게 한다. 기존 `models/model_patches/` 파일은 유지한다. Auto Remap을 켜고 강도 0.8, 자동 매니페스트, 추가 레이어 확장 끔으로 시작한다. 모델 파일명이 다르면 기본값과 허용 목록을 함께 바꾼다.
+**Image Generation - Nova Anime AM**은 Nova Anime AM V7.0을 기본 모델로 사용하는 Anima 통합판이다. 텍스트 생성과 이미지 변환은 Anima와 같고, 스케치에서만 확장 블록에 맞게 제어 신호를 배치한다. 기존 Anima 통합판에는 Remap 노드가 필요 없다. 전용판은 `AnimaLLLiteRemapApply`를 사용하므로 혼합 v2 가중치 `anima-lllite-any-test-like-v2.safetensors`를 `models/controlnet/`에서도 읽을 수 있게 한다. 기존 `models/model_patches/` 파일은 유지한다. Auto Remap을 켜고 강도 0.8, 자동 매니페스트, 추가 레이어 확장 끔으로 시작한다. 모델 파일명이 다르면 베이스 모델 기본값을 바꾼다.
 
 ### 기존 판의 이미지 입력 지침 갱신 (#1583)
 
@@ -111,7 +111,7 @@ LoRA 를 다른 폴더에 두었다면 작업판 편집기의 권한 / 노출에
 | `comfyui/image-generation-anima.json` | Image Generation - Anima | 텍스트 생성 · 스케치 구도 제어 · 이미지 변환(기본 강도 0.55) 중 선택. 스케치와 변환은 원본 이미지 1장 필수 | Anima 기본 구성 + 스케치 모드에만 LLLite 패치³ (+ 업스케일 모델²) |
 | `comfyui/sketch-to-image-qwen-image-21.json` | Sketch to Image - Qwen-Image 2.1 | 이미지 ×1 · 스케치(스크리블) 또는 사진(Canny) 구도로 생성 · 한글 글씨 | Qwen-Image 2.1 판과 같은 모델 + 공식 컨트롤넷 `model_patches/qwen_image_2.1_fun_controlnet_union_int8_convrot` ([🤗 Comfy-Org/Qwen-Image-2.1](https://huggingface.co/Comfy-Org/Qwen-Image-2.1/tree/main/model_patches)) — ComfyUI 0.38 이상. 1024² 약 9초, Turbo 8스텝 약 4초. 제어 강도 0.8~1.0 |
 | `comfyui/image-generation-krea2.json` | Image Generation - Krea 2 | 텍스트 생성 또는 스케치·이미지 변환. 이미지 변환 시 원본과 선택한 확대본 저장 | Krea 2 Turbo + qwen3vl_4b_fp8_scaled + qwen_image_vae |
-| `comfyui/nova-anime-am-sketch.json` | Nova Anime AM - Sketch | 선화 또는 Canny 윤곽을 따라 채색. 입력 이미지 1장 필수 | Nova Anime AM V7.0 + Anima 기본 구성 + [ComfyUI-Anima-Remap](https://github.com/shin131002/ComfyUI-Anima-Remap) + LoraTagLoader |
+| `comfyui/image-generation-nova-anime-am.json` | Image Generation - Nova Anime AM | 텍스트 생성 · 스케치 구도 제어(Auto Remap) · 이미지 변환 | Nova Anime AM V7.0 + Anima 기본 구성 + [ComfyUI-Anima-Remap](https://github.com/shin131002/ComfyUI-Anima-Remap) + LoraTagLoader |
 | `comfyui/text-to-image-z-image.json` | Text to Image - Z-Image | 이미지 ×1 (업스케일본) · **프롬프트만** | Z-Image 터보 (`Z-Image/z_image_turbo_bf16`) + `qwen_3_4b` TE + `Z-Image/ae` VAE + 업스케일 모델² |
 | `comfyui/text-to-image-z-image-aio.json` | Text to Image - Z-Image (AIO) | 이미지 ×1 (업스케일본) · **프롬프트만** | Z-Image **AIO 체크포인트** (TE·VAE 일체, `checkpoints/Z-Image/…aio…`) + 업스케일 모델² |
 | `comfyui/text-to-image-qwen-image-21.json` | Text to Image - Qwen-Image 2.1 | 이미지 ×1 · 긍정·부정 프롬프트 · 한글 글씨 · 크기 1MP · 1.5MP · 2K(공식 7가지 비율) | Qwen-Image 2.1 (`qwen\qwen_image_2.1_int8_convrot` — 모델은 `diffusion_models/qwen/` 에 둔다) + `qwen3vl_8b_int8_convrot` TE + `qwen_image_2.1_vae_bf16` (+ 업스케일 모델²). 선택 모델(같은 `qwen/` 폴더): **Turbo** `qwen_image_2.1_turbo_int8_convrot` (고르면 스텝 칸과 상관없이 공식 Turbo 템플릿의 8스텝 시그마로 돈다, 1024² 약 2초 — #1278. 공식 Turbo 파일 이름일 때만 자동으로 바뀌고, 이름이 다른 Turbo 병합본은 스텝을 8 로 직접 고른다) · **Uncensored** `qwen-image-2.1-UC-int8_convrot` ([abenzerps](https://huggingface.co/abenzerps/Qwen-Image-2.1-Uncensored-GGUF), 공식 모델 + 검열 해제 LoRA 병합, 설정은 기본과 같음) |
@@ -238,7 +238,7 @@ NVFP4 쪽이 피사체를 더 멀리 잡는 경향이 보였다 (n=2 — 단정�
 
 ## 통합 이미지 생성판의 LoRA
 
-Anima·SDXL 통합판 v2는 세 가지 생성 방식 모두 [LoraTagLoader](https://github.com/badjeff/comfyui_lora_tag_loader)가 필요하다. 앱에도 #1573이 반영돼 있어야 기본값이 고정된다.
+Anima·SDXL 통합판 v2와 Nova Anime AM 통합판은 세 가지 생성 방식 모두 [LoraTagLoader](https://github.com/badjeff/comfyui_lora_tag_loader)가 필요하다. 앱에도 #1573이 반영돼 있어야 기본값이 고정된다.
 
 - **기본 LoRA** 한 개를 모델과 CLIP에 강도 1로 적용한다. 관리자가 작업판 편집에서 `pinned_lora` 칸의 기본값을 지정하면 태그 없이도 매번 적용된다. 기본값이 없으면 사용자가 선택하거나 비울 수 있다.
 - **프롬프트**에 `<lora:이름:0.7>` 형식으로 여러 개를 추가할 수 있다. 기본 슬롯과 같은 파일을 태그에 넣으면 중복 적용될 수 있다.
