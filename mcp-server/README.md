@@ -22,8 +22,8 @@ curl http://localhost:3100/health
 ### Claude Code 등록
 
 ```bash
-# HTTP 모드
-claude mcp add --transport http vcc-manager http://your-server:3100/mcp
+# HTTP 모드 — 키를 Bearer 로 싣는다. 다른 머신에서 붙을 때는 https 주소로만 등록한다 (http 로는 키가 그대로 지나간다). 세션을 연 뒤의 요청에도 같은 키가 실려야 한다 (클라이언트가 알아서 싣는다)
+claude mcp add --transport http vcc-manager https://your-server/mcp --header "Authorization: Bearer <VCC API Key>"
 
 # stdio 모드
 claude mcp add --transport stdio vcc-manager -- node /absolute/path/to/mcp-server/index.js
@@ -35,8 +35,8 @@ claude mcp add --transport stdio vcc-manager -- node /absolute/path/to/mcp-serve
 |---|---|
 | `list_workboards` | 작업판 목록 조회 |
 | `get_workboard` | 작업판 상세 조회 (모델, 크기, 필드 가이드) |
-| `generate` | 이미지/비디오 생성 요청 |
-| `continue_job` | 기존 작업을 같은/다른 작업판에서 이어가기 (스마트 필드 매칭) |
+| `generate` | 이미지/비디오/오디오 생성 요청. 선택 사항인 `projectId`는 `list_projects`에서 조회 |
+| `continue_job` | 기존 작업을 같은/다른 작업판에서 이어가기 (스마트 필드 매칭). `projectId`를 지정하면 기존 태그에 해당 프로젝트 태그를 추가 |
 | `get_job_status` | 생성 작업 상태 확인 |
 | `list_jobs` | 생성 작업 목록 조회 |
 | `download_result` | 결과 다운로드 |
@@ -62,8 +62,8 @@ npx @modelcontextprotocol/inspector --url http://localhost:3100/mcp
 `test/integration.mjs` — 실제 MCP 서버에 접속해 도구를 부른다. 도구 15개 노출, 작업판 목록·상세(`baseModel`), `generate` 가 기본 모델 없는 판에서 작업을 만들기 전에 막히는지, 그리고 프로젝트·파이프라인 흐름을 본다. 저장소에서 실행한다 (컨테이너 이미지에는 `test/` 가 없다).
 
 ```bash
-# 알파 — MCP 용 키(vccm_)로
-MCP_TEST_URL=https://alpha-vccm-mcp.gcempire.net/mcp \
+# 알파 — MCP 용 키(vccm_)로. 주소는 시험할 MCP 서버 주소로 바꾼다
+MCP_TEST_URL=https://mcp.example.com/mcp \
 MCP_TEST_API_KEY=<vccm_ 키> pnpm --dir mcp-server test:integration
 
 # 실제 생성 1건까지 (릴리스 때)

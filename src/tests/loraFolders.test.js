@@ -149,9 +149,37 @@ describe('findLoraFieldViolation — LoRA 선택 칸 값 (#1157)', () => {
     expect(findLoraFieldViolation(wb, {})).toBeNull();
   });
 
-  test('top-level 값과 { value } 꼴도 본다', () => {
-    expect(findLoraFieldViolation(wb, { style_lora: REF })).toContain(REF);
+  test('{ value } 꼴도 본다', () => {
     expect(findLoraFieldViolation(wb, { additionalParams: { style_lora: { value: REF } } })).toContain(REF);
+  });
+
+  // 실행기는 칸 값(additionalParams)을 워크플로에 넣는다. 검사가 다른 자리를 먼저 읽으면 검사는 통과하고 실행은 폴더 밖 LoRA 로 된다 (#1435)
+  test('입력 최상위에 칸 이름으로 적힌 값은 읽지 않는다 — 검사도 실행도 칸 값을 본다', () => {
+    expect(findLoraFieldViolation(wb, { style_lora: FL, additionalParams: { style_lora: REF } })).toContain(REF);
+    expect(findLoraFieldViolation(wb, { style_lora: '', additionalParams: { style_lora: REF } })).toContain(REF);
+    expect(findLoraFieldViolation(wb, { style_lora: REF, additionalParams: { style_lora: FL } })).toBeNull();
+    expect(findLoraFieldViolation(wb, { style_lora: REF })).toBeNull();
+  });
+
+  test.each([
+    ['배열', [REF]],
+    ['허용된 파일이 든 배열', [FL]],
+    ['값이 객체인 { key, value }', { key: 'k', value: { x: 1 } }],
+    ['값 없는 객체', { name: REF }],
+    ['true', true],
+    ['숫자', 7],
+  ])('LoRA 값이 문자열이 아니면(%s) 거절한다 — 워크플로에 넣을 때 문자열로 바뀌어 판정을 비켜 간다', (_n, value) => {
+    expect(findLoraFieldViolation(wb, { additionalParams: { style_lora: value } })).toMatch(/형식이 올바르지 않습니다/);
+  });
+
+  test.each([['빈 글', ''], ['null', null], ['false', false], ['0', 0]])('빈 값(%s)은 LoRA 를 걸지 않는 것이다', (_n, value) => {
+    expect(findLoraFieldViolation(wb, { additionalParams: { style_lora: value } })).toBeNull();
+  });
+
+  test('칸을 보내지 않으면 판 기본값을 본다 — 실행기가 그 값으로 돈다', () => {
+    const withDefault = { ...wb, additionalInputFields: [{ ...field, defaultValue: REF }] };
+    expect(findLoraFieldViolation(withDefault, { additionalParams: {} })).toContain(REF);
+    expect(findLoraFieldViolation(withDefault, { additionalParams: { style_lora: FL } })).toBeNull();
   });
 
   test('lora 칸이 여럿이면 모두 본다', () => {

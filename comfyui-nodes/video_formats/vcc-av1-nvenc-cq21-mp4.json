@@ -1,0 +1,16 @@
+{
+  "extension": "mp4",
+  "main_pass": [
+    "-n", "-c:v", "av1_nvenc",
+    "-preset", "p5", "-tune", "hq",
+    "-rc", "vbr", "-cq", "21", "-b:v", "0",
+    "-spatial-aq", "1", "-rc-lookahead", "20",
+    "-pix_fmt", "yuv420p",
+    "-vf", "scale=out_color_matrix=bt709",
+    "-color_range", "tv", "-colorspace", "bt709",
+    "-color_primaries", "bt709", "-color_trc", "bt709"
+  ],
+  "fake_trc": "bt709",
+  "audio_pass": ["-c:a", "aac", "-b:a", "192k", "-movflags", "use_metadata_tags"],
+  "save_metadata": ["save_metadata", "BOOLEAN", {"default": true}]
+}

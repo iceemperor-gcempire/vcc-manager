@@ -72,23 +72,38 @@ describe('servers 라우트 admin 게이트 (#691)', () => {
     mockCurrentUser = { _id: 'user-1', isAdmin: false };
   });
 
-  test('GET / — 일반 사용자도 목록 조회 가능, API 키는 select 에서 제외', async () => {
-    const chain = chainable([{ _id: 's1', name: 'ComfyUI-1' }]);
+  // 싣는 꼴 (#1437) — 일반 사용자에게는 이름 · 종류 · 상태만 읽어 싣는다 (무엇이 실리는지는 responseShapeRoutes.test.js 가 본다)
+  test('GET / — 일반 사용자도 목록 조회 가능, 이름 · 종류 · 상태만 읽는다', async () => {
+    const chain = chainable([{ _id: 's1', name: 'ComfyUI-1', serverUrl: 'http://comfy.invalid', configuration: { timeout: 1 } }]);
     Server.find.mockReturnValue(chain);
 
     const res = await request(app).get('/api/servers');
 
     expect(res.status).toBe(200);
-    expect(res.body.data.servers).toHaveLength(1);
-    expect(chain.select).toHaveBeenCalledWith('-configuration.apiKey');
+    expect(res.body.data.servers).toEqual([{ _id: 's1', name: 'ComfyUI-1' }]);
+    expect(chain.select.mock.calls).toEqual([['name serverType healthCheck.status healthCheck.responseTime']]);
   });
 
-  test('GET / — 기본은 활성 서버만, includeInactive=true 면 필터 해제', async () => {
+  test('GET / — 관리자의 목록은 문서를 읽되 API 키는 select 에서 제외', async () => {
+    mockCurrentUser = { _id: 'admin-1', isAdmin: true };
+    const chain = chainable([{ _id: 's1', name: 'ComfyUI-1', serverUrl: 'http://comfy.invalid' }]);
+    Server.find.mockReturnValue(chain);
+
+    const res = await request(app).get('/api/servers');
+
+    expect(res.status).toBe(200);
+    expect(res.body.data.servers).toEqual([{ _id: 's1', name: 'ComfyUI-1', serverUrl: 'http://comfy.invalid' }]);
+    expect(chain.select.mock.calls).toEqual([['-configuration.apiKey']]);
+  });
+
+  // 꺼진 서버까지 싣는 목록은 관리자의 것이다 (#1431) — 일반 사용자가 청했을 때는 listInactiveOption.test.js 가 본다
+  test('GET / — 기본은 활성 서버만, 관리자의 includeInactive=true 면 필터 해제', async () => {
     Server.find.mockReturnValue(chainable([]));
 
     await request(app).get('/api/servers');
     expect(Server.find).toHaveBeenCalledWith(expect.objectContaining({ isActive: true }));
 
+    mockCurrentUser = { _id: 'admin-1', isAdmin: true };
     await request(app).get('/api/servers').query({ includeInactive: 'true' });
     expect(Server.find).toHaveBeenLastCalledWith(
       expect.not.objectContaining({ isActive: true })

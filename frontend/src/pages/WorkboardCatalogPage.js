@@ -47,35 +47,31 @@ import WorkflowImportDialog from '../components/admin/WorkflowImportDialog';
 import { copyToClipboard } from '../utils/clipboard';
 import { invalidateWorkboardQueries } from '../utils/queryInvalidation';
 import { workboardRunPath } from '../utils/workboardFavorites';
+import { workboardCreatorText } from '../utils/workboardResponseText';
 import { useWorkboardFavorites } from '../hooks/useWorkboardFavorites';
 import { usePersistedState } from '../hooks/usePersistedState';
 import { MONO } from '../theme';
 import PageHeader from '../components/common/PageHeader';
 import EmptyState from '../components/common/EmptyState';
 import { useConfirm } from '../components/common/ConfirmDialog';
+import { readContinueJobData, storeContinueJobData } from '../utils/continueJob';
 
 
 // ── 사용자: 작업판 선택(실행) ────────────────────────────────
 function selectWorkboard(workboard, projectId, navigate) {
-  const continueJobData = localStorage.getItem('continueJobData');
-  if (continueJobData) {
-    try {
-      const parsed = JSON.parse(continueJobData);
-      if (parsed.fromJobHistory) {
-        // 작업판을 특정하지 못해 선택 페이지를 경유한 경우 — 원래 작업판과 같다는 보장이 없으므로
-        // sameWorkboard 를 붙이지 않는다 (크로스로 취급, #673 안전 조건 유지). utils/continueJob 미사용 (#792)
-        localStorage.setItem('continueJobData', JSON.stringify({
-          workboardId: workboard._id, inputData: parsed.inputData, workboard,
-        }));
-        toast.success('작업 히스토리 데이터와 작업판이 연결되었습니다');
-      }
-    } catch (e) { console.warn('Failed to parse continue job data:', e); }
+  const parsed = readContinueJobData();
+  if (parsed?.fromJobHistory) {
+    // 작업판을 특정하지 못해 선택 페이지를 경유한 경우 — 원래 작업판과 같다는 보장이 없으므로
+    // sameWorkboard 를 붙이지 않는다 (크로스로 취급, #673 안전 조건 유지, #792)
+    storeContinueJobData({ workboardId: workboard._id, inputData: parsed.inputData, workboard });
+    toast.success('작업 히스토리 데이터와 작업판이 연결되었습니다');
   }
   navigate(workboardRunPath(workboard, projectId));
 }
 
-function WorkboardDetailDialog({ workboard, open, onClose, onSelect }) {
+export function WorkboardDetailDialog({ workboard, open, onClose, onSelect }) {
   if (!workboard) return null;
+  const creatorText = workboardCreatorText(workboard);
   const copyId = async () => {
     try { await copyToClipboard(workboard._id); toast.success('작업판 ID를 복사했습니다.'); }
     catch { toast.error('작업판 ID 복사에 실패했습니다.'); }
@@ -96,7 +92,10 @@ function WorkboardDetailDialog({ workboard, open, onClose, onSelect }) {
           <IconButton aria-label="복사" size="small" onClick={copyId}><ContentCopy fontSize="inherit" /></IconButton>
         </Box>
         <Typography variant="caption" color="text.secondary" display="block">서버: {workboard.serverId?.name || '미설정'}</Typography>
-        <Typography variant="caption" color="text.secondary" display="block">생성자: {workboard.createdBy?.nickname || '알 수 없음'}</Typography>
+        {/* 만든 사람은 관리자가 받는 목록에만 실린다 (#1437) — 실리지 않은 응답에는 줄을 그리지 않는다 */}
+        {creatorText !== null && (
+          <Typography variant="caption" color="text.secondary" display="block">생성자: {creatorText}</Typography>
+        )}
         <Typography variant="caption" color="text.secondary" display="block">버전: v{workboard.version || 1}</Typography>
         {workboard.createdAt && (
           <Typography variant="caption" color="text.secondary" display="block">생성일: {new Date(workboard.createdAt).toLocaleDateString()}</Typography>

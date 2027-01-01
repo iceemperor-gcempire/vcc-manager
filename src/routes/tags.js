@@ -1,10 +1,12 @@
 const express = require('express');
+const { internalErrorMessage } = require('../utils/internalError');
 const { requireAuth } = require('../middleware/auth');
 const Tag = require('../models/Tag');
 const GeneratedImage = require('../models/GeneratedImage');
 const UploadedImage = require('../models/UploadedImage');
 const PromptData = require('../models/PromptData');
 const { escapeRegex } = require('../utils/escapeRegex');
+const { logError } = require('../utils/logError');
 const router = express.Router();
 
 // Builtin (well-known name) 태그 조회 / 자동 생성 헬퍼 (#400 — flag-free).
@@ -24,6 +26,9 @@ async function ensureBuiltinTag(userId, name, color = '#1976d2') {
 
 const { BUILTIN_TAG_NAMES, BUILTIN_TAG_META } = require('../constants/builtinTags');
 const { validateBody, tagCreateSchema, tagUpdateSchema } = require('../utils/validation');
+const { isBuiltinTagName } = require('../services/deletionGuards');
+const { removeTagFromOwnedItems } = require('../services/tagCleanup');
+const { promptDataShown } = require('../services/mediaById');
 
 // 세계관 역할 태그 (#396) — 이제는 단순히 name="세계관" 인 태그 조회/생성 (#400 일반화)
 router.get('/worldview', requireAuth, async (req, res) => {
@@ -32,8 +37,8 @@ router.get('/worldview', requireAuth, async (req, res) => {
     const tag = await ensureBuiltinTag(req.user._id, BUILTIN_TAG_NAMES.WORLDVIEW, meta.color);
     res.json({ tag });
   } catch (error) {
-    console.error('Worldview tag fetch error:', error);
-    res.status(500).json({ message: error.message });
+    logError(`Worldview tag fetch error:`, error);
+    res.status(500).json({ message: internalErrorMessage(error) });
   }
 });
 
@@ -44,8 +49,8 @@ router.get('/system-prompt', requireAuth, async (req, res) => {
     const tag = await ensureBuiltinTag(req.user._id, BUILTIN_TAG_NAMES.SYSTEM_PROMPT, meta.color);
     res.json({ tag });
   } catch (error) {
-    console.error('System prompt tag fetch error:', error);
-    res.status(500).json({ message: error.message });
+    logError(`System prompt tag fetch error:`, error);
+    res.status(500).json({ message: internalErrorMessage(error) });
   }
 });
 
@@ -57,8 +62,8 @@ router.get('/by-name/:name', requireAuth, async (req, res) => {
     const tag = await ensureBuiltinTag(req.user._id, name);
     res.json({ tag });
   } catch (error) {
-    console.error('Tag by-name fetch error:', error);
-    res.status(500).json({ message: error.message });
+    logError(`Tag by-name fetch error:`, error);
+    res.status(500).json({ message: internalErrorMessage(error) });
   }
 });
 
@@ -77,7 +82,7 @@ router.get('/', requireAuth, async (req, res) => {
     
     res.json({ tags });
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    res.status(500).json({ message: internalErrorMessage(error) });
   }
 });
 
@@ -126,6 +131,11 @@ router.put('/:id', requireAuth, validateBody(tagUpdateSchema), async (req, res) 
     }
 
     const oldName = tag.name;
+
+    // 기본 태그는 시스템이 이름으로 찾아 쓴다 — 이름을 바꾸면 그 태그의 문서가 주입되지 않는다 (#1316). 색은 바꿀 수 있다
+    if (isBuiltinTagName(oldName) && name && name.trim().toLowerCase() !== oldName) {
+      return res.status(400).json({ message: `"${oldName}" 은 기본 태그라 이름을 바꿀 수 없습니다. 이 이름으로 문서를 찾아 넣습니다` });
+    }
     
     if (name && name.trim() !== oldName) {
       const existingTag = await Tag.findOne({ 
@@ -162,26 +172,19 @@ router.delete('/:id', requireAuth, async (req, res) => {
       return res.status(400).json({ message: '프로젝트 태그는 프로젝트 삭제를 통해서만 삭제할 수 있습니다' });
     }
 
-    await Promise.all([
-      GeneratedImage.updateMany(
-        { userId: req.user._id, tags: req.params.id },
-        { $pull: { tags: req.params.id } }
-      ),
-      UploadedImage.updateMany(
-        { userId: req.user._id, tags: req.params.id },
-        { $pull: { tags: req.params.id } }
-      ),
-      PromptData.updateMany(
-        { createdBy: req.user._id, tags: req.params.id },
-        { $pull: { tags: req.params.id } }
-      )
-    ]);
-    
+    // 기본 태그는 지우지 않는다 — 지우면 그 태그가 붙은 문서가 조용히 주입되지 않는다 (#1316)
+    if (isBuiltinTagName(tag.name)) {
+      return res.status(400).json({ message: `"${tag.name}" 은 기본 태그라 지울 수 없습니다. 이 이름으로 문서를 찾아 넣습니다` });
+    }
+
+    // 태그를 달 수 있는 모든 종류에서 뗀다 (예전에는 이미지 · 프롬프트 데이터에서만 뗐다)
+    await removeTagFromOwnedItems(req.user._id, tag._id);
+
     await Tag.findByIdAndDelete(req.params.id);
     
     res.json({ message: 'Tag deleted and removed from all items' });
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    res.status(500).json({ message: internalErrorMessage(error) });
   }
 });
 
@@ -219,11 +222,11 @@ router.get('/search', requireAuth, async (req, res) => {
       results: {
         generatedImages,
         uploadedImages,
-        promptData
+        promptData: await promptDataShown(req.user._id, promptData)
       }
     });
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    res.status(500).json({ message: internalErrorMessage(error) });
   }
 });
 
@@ -237,7 +240,7 @@ router.get('/my', requireAuth, async (req, res) => {
     
     res.json({ tags, totalTags });
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    res.status(500).json({ message: internalErrorMessage(error) });
   }
 });
 

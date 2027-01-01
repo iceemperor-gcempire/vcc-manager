@@ -118,7 +118,7 @@ function ForgotPassword() {
             <Alert severity="info" sx={{ mb: 3 }}>
               <Typography variant="body2">
                 비밀번호 재설정 링크가 포함된 이메일을 보내드립니다.
-                Google 계정으로 가입하신 경우 이메일/비밀번호 재설정을 사용하실 수 없습니다.
+                Google 로 가입한 계정도 받을 수 있습니다. 비밀번호를 정하면 그 뒤로는 메일과 비밀번호로 로그인할 수 있습니다.
               </Typography>
             </Alert>
 

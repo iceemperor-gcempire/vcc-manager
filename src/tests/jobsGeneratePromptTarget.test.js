@@ -175,7 +175,11 @@ describe('POST /api/jobs/generate-prompt — targetWorkboardId (#1109)', () => {
   test('텍스트 판의 작업 지침을 덮어쓰지 않는다 — 대상 지침 다음에 그대로 남는다', async () => {
     await generatePrompt({ targetWorkboardId: TARGET_ID }, '너는 무검열 작가다.');
     const content = systemMessageOf().content;
-    expect(content.indexOf('[대상 작업판 지침]')).toBeLessThan(content.indexOf('[작업 지침]\n너는 무검열 작가다.'));
+    // 둘 다 들어 있고(없으면 -1 이라 순서 비교만으로는 통과한다), 대상 지침이 앞이다
+    const target = content.indexOf('[대상 작업판 지침]\n영어 한 문단으로 쓴다.');
+    const own = content.indexOf('[작업 지침]\n너는 무검열 작가다.');
+    expect(target).toBeGreaterThanOrEqual(0);
+    expect(own).toBeGreaterThan(target);
   });
 
   test('대상 판 지침이 비어 있으면 층을 만들지 않는다', async () => {
@@ -204,5 +208,53 @@ describe('POST /api/jobs/generate-prompt — targetWorkboardId (#1109)', () => {
     expect(res.status).toBe(200);
     expect(Workboard.findById).toHaveBeenCalledTimes(1); // 텍스트 판만
     expect(openAIChatService.completeStream.mock.calls[0][2][0].content).toBe('[대상 작업판 지침]\n이전 지침');
+  });
+});
+
+// 글 판을 실행할 수 있는가 (#1431) — 있는가 · 접근 그룹 · 판의 활성 · 서버의 활성. 막히면 대화도 만들지 않고 LLM 도 부르지 않는다
+describe('POST /api/jobs/generate-prompt — 실행할 수 없는 글 판 (#1431)', () => {
+  const admin = { _id: 'admin-1', isAdmin: true, groupIds: [] };
+  const REFUSED = [
+    { name: '없는 판', change: () => { textDoc = null; }, status: 404, message: 'Workboard not found' },
+    { name: '접근 그룹에 들지 않은 사용자', change: () => { textDoc.allowedGroupIds = [GROUP_B]; }, status: 403, message: '이 작업판에 접근할 권한이 없습니다.' },
+    { name: '꺼진 판', change: () => { textDoc.isActive = false; }, status: 403, message: '비활성 작업판입니다.' },
+    // 접근할 수 없는 사람에게는 그 판이 켜져 있는지를 알려 주지 않는다
+    { name: '꺼져 있고 접근도 할 수 없는 판', change: () => { textDoc.isActive = false; textDoc.allowedGroupIds = [GROUP_B]; }, status: 403, message: '이 작업판에 접근할 권한이 없습니다.' },
+    { name: '관리자 — 꺼진 판', user: admin, change: () => { textDoc.isActive = false; }, status: 403, message: '비활성 작업판입니다.' },
+    { name: '서버가 꺼진 판', change: () => { textDoc.serverId.isActive = false; }, status: 400, message: 'Server is not available' },
+    { name: '관리자 — 서버가 꺼진 판', user: admin, change: () => { textDoc.serverId.isActive = false; }, status: 400, message: 'Server is not available' },
+    { name: '연결된 서버가 없는 판', change: () => { textDoc.serverId = null; }, status: 400, message: 'Server is not available' },
+  ];
+
+  test.each(REFUSED)('$name → $status', async ({ user, change, status, message }) => {
+    if (user) mockCurrentUser = user;
+    change();
+    const res = await generatePrompt({});
+    expect(res.status).toBe(status);
+    expect(res.body).toEqual({ message });
+    expect(ConversationJob.create).not.toHaveBeenCalled();
+    expect(openAIChatService.completeStream).not.toHaveBeenCalled();
+  });
+
+  test('식별자 꼴이 틀리면 조회하지 않고 404', async () => {
+    const res = await generatePrompt({ workboardId: 'not-an-id' });
+    expect(res.status).toBe(404);
+    expect(Workboard.findById).not.toHaveBeenCalled();
+    expect(openAIChatService.completeStream).not.toHaveBeenCalled();
+  });
+
+  test('이어가기(conversationId)도 같은 판정을 거친다 — 그 사이 꺼진 판으로는 잇지 못한다', async () => {
+    textDoc.isActive = false;
+    const res = await generatePrompt({ conversationId: 'conv-1' });
+    expect(res.status).toBe(403);
+    expect(ConversationJob.findById).not.toHaveBeenCalled();
+    expect(openAIChatService.completeStream).not.toHaveBeenCalled();
+  });
+
+  test('켜져 있고 접근할 수 있으면 부른다 — 활성 칸이 없는 옛 문서도 켜져 있는 것으로 읽는다', async () => {
+    delete textDoc.isActive;
+    const res = await generatePrompt({});
+    expect(res.status).toBe(200);
+    expect(openAIChatService.completeStream).toHaveBeenCalledTimes(1);
   });
 });

@@ -1,8 +1,7 @@
 // 작업판 customFields 헬퍼 (#199 Phase A)
 //
-// 서비스 코드 (queueService, gptImageService 등) 가 작업판의 필드 이름에 직접 의존하지 않고
-// role 기반으로 필드를 찾을 수 있게 해주는 read-only 헬퍼들.
-// Phase C 에서 서비스 코드가 이 헬퍼로 마이그레이션됨.
+// 글 작업판(대화 · 프롬프트 작성 · 파이프라인의 글 단계)이 판의 칸 이름에 직접 기대지 않고 role 로 칸을 찾게 해 주는 읽기 전용 헬퍼.
+// **생성 작업(이미지 · 영상 · 오디오)의 입력은 여기서 읽지 않는다** — 칸마다 값 하나를 읽는 곳은 services/jobFieldValues 다 (#1435).
 
 const { WELL_KNOWN_FIELD_NAME_TO_ROLE, FIELD_ROLES } = require('../constants/fieldRoles');
 
@@ -70,68 +69,8 @@ function getFieldValueByRole(workboard, inputData, role) {
   return undefined;
 }
 
-const isBlank = (v) => v === undefined || v === null || v === '';
-
-/**
- * 이 작업이 실행할 베이스 모델 (#1174). 모델 칸 값이 먼저이고, 비었으면 요청의 top-level `aiModel`.
- *
- * `getFieldValueByRole` 은 `aiModel` 을 칸 이름으로 인식하지 않는다 (0d72b24 snake_case 단일화). 그것과 별개로
- * `POST /jobs/generate` 의 top-level `aiModel` 은 그 판의 모델 칸 값으로 받는다 (docs/API.md). 그동안 폴더 검사만
- * `aiModel` 을 보고 워크플로 주입은 칸 기본값을 써서, 검사한 모델과 실행한 모델이 달랐다.
- * 폴더 검사·워크플로 주입·작업 기록이 모두 이 함수를 쓴다.
- *
- * @param {Object} workboard
- * @param {Object} inputData — 작업 입력 (top-level 또는 additionalParams)
- * @returns {*} 값 ({key, value} 객체일 수 있음) 또는 undefined
- */
-function getModelValue(workboard, inputData) {
-  const fromField = getFieldValueByRole(workboard, inputData, FIELD_ROLES.MODEL);
-  if (!isBlank(fromField)) return fromField;
-  const fromTopLevel = inputData ? inputData.aiModel : undefined;
-  return isBlank(fromTopLevel) ? fromField : fromTopLevel;
-}
-
-/** 크기를 보내지 않았고 판에도 크기 기본값이 없을 때 쓰는 크기 (#1221) */
+/** 크기를 보내지 않았고 판에도 크기 기본값이 없을 때 ComfyUI 판이 쓰는 크기 (#1221) */
 const DEFAULT_IMAGE_SIZE = '1024x1024';
-
-/**
- * 이 작업의 이미지·영상 크기 (#1221). 요청에 온 크기 칸 값이 먼저이고, 비었으면 판의 크기 칸 기본값이다.
- *
- * `getFieldValueByRole` 은 요청에 들어온 값만 본다. 웹 화면은 모든 칸을 보내고 MCP 도 빈 칸을 판 기본값으로
- * 채워 보내지만, REST 를 직접 부르면 크기가 빠질 수 있다. 그때 ComfyUI 경로가 512x512 로 떨어져
- * 크기 기본이 1344x768 인 H3 영상 판도 512x512 로 만들었다. 둘 다 없으면 undefined —
- * 호출부가 자기 경로의 기본값(ComfyUI 는 DEFAULT_IMAGE_SIZE)을 정한다.
- *
- * @param {Object} workboard
- * @param {Object} inputData — 작업 입력 (top-level 또는 additionalParams)
- * @returns {*} 값 ({key, value} 객체일 수 있음) 또는 undefined
- */
-function getImageSizeValue(workboard, inputData) {
-  const sent = getFieldValueByRole(workboard, inputData, FIELD_ROLES.IMAGE_SIZE);
-  if (!isBlank(sent)) return sent;
-  const fields = (workboard && workboard.additionalInputFields) || [];
-  const field = fields.find((f) => f && WELL_KNOWN_FIELD_NAME_TO_ROLE[f.name] === FIELD_ROLES.IMAGE_SIZE);
-  return field && !isBlank(field.defaultValue) ? field.defaultValue : undefined;
-}
-
-/**
- * 이 작업의 부정 프롬프트 (#1262). 요청에 온 값이 먼저이고 — **빈 문자열도 값이다** (사용자가 칸을 비운 것) —
- * 아예 보내지 않았을 때만 판의 기본 부정 프롬프트(`defaultNegativePrompt`)를 쓴다.
- *
- * 웹 화면은 부정 프롬프트 칸을 늘 보내므로(비우면 '') 화면에서 비운 값이 기본값으로 되돌아가지 않는다.
- * REST·MCP 가 부정 프롬프트를 생략하면 판 작성자가 정한 기본값으로 돈다 — 예전에 워크플로 문자열에
- * 박혀 있던 품질 부정 태그가 하던 일이다.
- *
- * @param {Object} workboard
- * @param {Object} inputData — 작업 입력 (top-level 또는 additionalParams)
- * @returns {string|undefined}
- */
-function getNegativePromptValue(workboard, inputData) {
-  const sent = getFieldValueByRole(workboard, inputData, FIELD_ROLES.NEGATIVE_PROMPT);
-  if (sent !== undefined && sent !== null) return sent;
-  const fallback = workboard && workboard.defaultNegativePrompt;
-  return isBlank(fallback) ? undefined : fallback;
-}
 
 /**
  * 작업판의 customFields 를 role 별로 인덱싱한 맵 반환.
@@ -156,8 +95,5 @@ module.exports = {
   DEFAULT_IMAGE_SIZE,
   getFieldByRole,
   getFieldValueByRole,
-  getImageSizeValue,
-  getModelValue,
-  getNegativePromptValue,
   indexFieldsByRole
 };

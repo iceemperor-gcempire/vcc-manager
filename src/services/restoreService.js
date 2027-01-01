@@ -5,6 +5,8 @@ const readline = require('readline');
 const unzipper = require('unzipper');
 const RestoreJob = require('../models/RestoreJob');
 const backupService = require('./backupService');
+const { errorMessage, logFields, val } = require('../utils/logError');
+const { jsonErrorPlace } = require('../utils/outsideText');
 const { ENCRYPTION_KEY } = backupService;
 
 // 복원 대상 컬렉션 — backup/restore 공유 단일 소스 (#588).
@@ -94,6 +96,19 @@ function recordError(statistics, detail) {
   if (statistics.errorDetails.length < MAX_ERROR_DETAILS) statistics.errorDetails.push(detail);
 }
 
+/** 고유 색인 충돌이 Google 계정 번호(googleId) 색인에서 났는가 (#1506) */
+function isGoogleIdConflict(err) {
+  if (!err || err.code !== 11000) return false;
+  // 서버가 겹친 색인의 칸을 알려 주면 그것만 본다. 알려 주지 않을 때만 문구의 색인 이름(googleId_1)을 본다
+  if (err.keyPattern && typeof err.keyPattern === 'object') {
+    const fields = Object.keys(err.keyPattern);
+    return fields.length === 1 && fields[0] === 'googleId';
+  }
+  // 문구의 첫 "index: <이름> dup key" 가 겹친 색인이다 (뒤에 붙는 겹친 값의 글은 보지 않는다)
+  const index = /index: (\S+) dup key/.exec(String(err.message || ''));
+  return !!index && index[1] === 'googleId_1';
+}
+
 async function restoreOneDoc(doc, config, options, statistics) {
   let docId;
   try {
@@ -105,25 +120,48 @@ async function restoreOneDoc(doc, config, options, statistics) {
 
     docId = processedDoc._id;
 
+    // 사용자 문서는 넣는 그 쓰기에서 이번 복원의 세대를 적는다 (#1413) — 복원 전에 발급한 로그인 토큰이
+    // 들어온 문서에 한순간도 통하지 않게. 백업에는 이 값이 없다 (복원할 때마다 새로 만든다)
+    if (config.name === 'User' && options.sessionEpoch) {
+      processedDoc = { ...processedDoc, sessionEpoch: options.sessionEpoch };
+    }
+
     // 캐스팅(string→ObjectId/Date)은 mongoose 로, 저장은 native driver 로.
     // pre('save') 훅(User 비밀번호 bcrypt 재해싱 등)을 우회해 백업 원본을 그대로 보존 (#655).
     // native insert 라 timestamps 자동설정도 없음 → 원본 createdAt/updatedAt 유지 (#646).
-    if (options.overwriteExisting) {
-      const { _id, ...rest } = processedDoc;
-      await config.model.findByIdAndUpdate(docId, rest, { upsert: true, new: true, timestamps: false });
-    } else {
+    /** 쓴다. 합치기에서 같은 _id 가 이미 있어 건너뛰면 false */
+    const write = async (d) => {
+      if (options.overwriteExisting) {
+        const { _id, ...rest } = d;
+        await config.model.findByIdAndUpdate(docId, rest, { upsert: true, new: true, timestamps: false });
+        return true;
+      }
       const existing = await config.model.findById(docId);
-      if (!existing) {
-        // new Model() 은 캐스팅/기본값만 적용(저장 아님) → toObject 후 native insert 로 훅 우회
-        const casted = new config.model(processedDoc).toObject({ depopulate: true });
-        await config.model.collection.insertOne(casted);
-      } else {
+      if (existing) {
         statistics.skipped++;
+        return false;
+      }
+      // new Model() 은 캐스팅/기본값만 적용(저장 아님) → toObject 후 native insert 로 훅 우회
+      const casted = new config.model(d).toObject({ depopulate: true });
+      await config.model.collection.insertOne(casted);
+      return true;
+    };
+    try {
+      await write(processedDoc);
+    } catch (writeError) {
+      // 백업에 적힌 Google 계정 번호를 이 서버의 다른 계정이 이미 쓰고 있다 (#1506) — 합치기 · 덮어쓰기에서 생긴다.
+      // 백업의 번호만 빼고 다시 쓴다: 이 서버에 있던 연결은 어느 계정 것이든 그대로 둔다 (번호를 백업하지 않던 때와
+      // 같은 결과 — 새로 들어온 계정은 비밀번호 재설정 메일로 되찾는다). 번호 때문에 사용자 문서 하나를 잃지 않는다
+      if (config.name !== 'User' || !processedDoc.googleId || !isGoogleIdConflict(writeError)) throw writeError;
+      const { googleId, ...withoutGoogleId } = processedDoc;
+      if (await write(withoutGoogleId)) {
+        statistics.googleIdConflicts = (statistics.googleIdConflicts || 0) + 1;
+        console.warn(`사용자 문서 복원: 백업의 Google 계정 번호가 이 서버의 다른 계정과 겹쳐 그 번호를 넣지 않았다 (${logFields({ docId: String(docId) })})`);
       }
     }
     return true;
   } catch (docError) {
-    console.error(`${config.name} 문서 복구 오류:`, docError.message);
+    console.error(`${val(config.name)} 문서 복구 오류: ${errorMessage(docError)}`);
     recordError(statistics, { type: 'db', collection: config.name, docId: docId ? String(docId) : undefined, message: docError.message });
     return false;
   }
@@ -164,8 +202,10 @@ async function restoreCollection(config, tempExtractDir, options, statistics) {
       try {
         doc = JSON.parse(trimmed);
       } catch (parseErr) {
-        console.error(`${config.name} NDJSON 파싱 오류:`, parseErr.message);
-        recordError(statistics, { type: 'db', collection: config.name, message: `NDJSON 파싱 오류: ${parseErr.message}` });
+        // 문구에는 읽던 줄(문서 원문)의 조각이 들어간다 — 위치만 남긴다
+        const place = jsonErrorPlace(parseErr);
+        console.error(`${val(config.name)} NDJSON 파싱 오류 ${val(place)}`);
+        recordError(statistics, { type: 'db', collection: config.name, message: `NDJSON 파싱 오류${place ? ` (${place})` : ''}` });
         continue;
       }
       await restoreOneDoc(doc, config, options, statistics);
@@ -217,7 +257,7 @@ async function extractZipToDir(zipPath, destDir) {
     if (entry.type !== 'File') continue; // 디렉토리 엔트리 skip
     const dest = safeExtractPath(destDir, entry.path);
     if (!dest) {
-      console.error('zip-slip 차단:', entry.path);
+      console.error(`zip-slip 차단: ${logFields({ path: entry.path })}`);
       continue;
     }
     fs.mkdirSync(path.dirname(dest), { recursive: true });
@@ -309,6 +349,9 @@ async function validateBackup(zipPath, userId) {
  * 복구 실행
  */
 async function executeRestore(jobId, zipPath, options = {}) {
+  const restoreStartedAt = new Date();   // 이 시각 뒤에 만들어진 작업은 복원이 건드리지 않는다 (#1338)
+  // 이번 복원의 세대 — 들어오는 사용자 문서마다 적는다. 호출한 쪽의 옵션 객체를 고치지 않는다
+  options = { ...options, sessionEpoch: require('crypto').randomUUID() };
   const job = await RestoreJob.findById(jobId);
 
   if (!job) {
@@ -328,11 +371,11 @@ async function executeRestore(jobId, zipPath, options = {}) {
       await backupService.executeBackup(snapshot._id);
       job.preRestoreSnapshotId = snapshot._id;
       await job.save();
-      console.log(`📸 복원 전 스냅샷 생성 완료: ${snapshot._id}`);
+      console.log(`📸 복원 전 스냅샷 생성 완료: ${val(snapshot._id)}`);
     } catch (snapErr) {
       job.snapshotWarning = `복원 전 스냅샷 생성 실패: ${snapErr.message} (롤백 스냅샷 없이 복원이 진행됩니다)`;
       await job.save();
-      console.error(`⚠️ 복원 전 스냅샷 생성 실패: ${snapErr.message}`);
+      console.error(`⚠️ 복원 전 스냅샷 생성 실패: ${errorMessage(snapErr)}`);
     }
   }
 
@@ -366,6 +409,9 @@ async function executeRestore(jobId, zipPath, options = {}) {
 
     // 데이터베이스 복구
     if (!options.skipDatabase) {
+      // 원본을 쓰기 전에 "히스토리를 전부 다시 써야 한다"고 적어 둔다 (#1348). 복원이 도중에 죽거나 다시 쓰기가
+      // 실패해도 표시가 남아 다음 서버 시작이 다시 쓴다. 표시는 백업에 없는 컬렉션에 있어 복원이 덮지 못한다
+      await require('./historyService').requireFullRebuild();
       for (const config of BACKUP_COLLECTIONS) {
         const name = config.name;
         currentStep++;
@@ -377,7 +423,7 @@ async function executeRestore(jobId, zipPath, options = {}) {
             statistics.collectionsRestored[name] = restoredCount;
           }
         } catch (colError) {
-          console.error(`${name} 컬렉션 복구 오류:`, colError.message);
+          console.error(`${val(name)} 컬렉션 복구 오류: ${errorMessage(colError)}`);
           recordError(statistics, { type: 'db', collection: name, message: `컬렉션 복구 오류: ${colError.message}` });
         }
       }
@@ -414,7 +460,7 @@ async function executeRestore(jobId, zipPath, options = {}) {
                 statistics.skipped++;
               }
             } catch (fileError) {
-              console.error(`파일 복구 오류 (${file}):`, fileError.message);
+              console.error(`파일 복구 오류 (${val(file)}): ${errorMessage(fileError)}`);
               recordError(statistics, { type: 'file', dir, file, message: fileError.message });
             }
           }
@@ -431,21 +477,46 @@ async function executeRestore(jobId, zipPath, options = {}) {
       for (const c of CACHE_COLLECTIONS) {
         try {
           await c.model.deleteMany({});
-          console.log(`🧹 캐시 컬렉션 비움(완전 교체): ${c.name}`);
+          console.log(`🧹 캐시 컬렉션 비움(완전 교체): ${val(c.name)}`);
         } catch (cacheErr) {
-          console.error(`캐시 컬렉션 ${c.name} 정리 실패:`, cacheErr.message);
+          console.error(`캐시 컬렉션 ${val(c.name)} 정리 실패: ${errorMessage(cacheErr)}`);
         }
       }
     }
 
     // 복원 후 작업 큐 비우기 (#650) — 복원 중 전면 차단이라 in-flight 없음.
     // 옛 큐 작업/이력이 복원된 새 DB 와 안 맞으므로 정리. best-effort, 지연 require 로 순환 회피.
+    let imageQueueCleared = false;
     try {
-      await require('./queueService').clearImageGenerationQueue();
+      const cleared = await require('./queueService').clearImageGenerationQueue();
+      imageQueueCleared = !!cleared?.cleared;
       await require('./pipelineRunService').clearPipelineRunQueue();
     } catch (queueErr) {
-      console.error('복원 후 큐 정리 실패:', queueErr.message);
+      console.error(`복원 후 큐 정리 실패: ${errorMessage(queueErr)}`);
     }
+
+    // 복원된 작업 기록 가운데 "대기 중 · 처리 중"인 것은 실행될 길이 없다 — 실패로 정리한다 (#1338).
+    // **대기열을 실제로 비웠을 때만** 한다. 비우지 못했으면 대기열에 살아 있는 작업을 실패로 바꾸게 된다.
+    // 복원을 시작한 뒤에 만들어진 작업은 건드리지 않는다
+    try {
+      if (imageQueueCleared) await require('./jobReconcileService').failInterruptedAfterRestore({ before: restoreStartedAt });
+      else console.warn('복원 후 작업 정리 건너뜀: 이미지 대기열을 비우지 못했다 (다음 백엔드 시작 때 정리된다)');
+    } catch (reconcileErr) {
+      console.error(`복원 후 작업 정리 실패: ${errorMessage(reconcileErr)}`);
+    }
+
+    // 복원은 mongoose 를 거치지 않고 넣으므로 히스토리 줄이 따라오지 않는다 — 원본대로 전부 다시 쓴다 (#1348).
+    // 같은 id 의 원본이 다른 주인 · 다른 내용으로 바뀌었을 수 있어, 빠진 줄만 채우지 않는다
+    try {
+      // 복원을 시작하기 전에 쓴 줄은 기다릴 원본이 없다 — 원본이 없으면 유예 없이 지운다 (#1388)
+      if (!options.skipDatabase) await require('./historyService').rebuild({ full: true, settledBefore: restoreStartedAt });
+    } catch (historyErr) {
+      console.error(`복원 후 히스토리 맞추기 실패: ${errorMessage(historyErr)}`);
+    }
+
+    // 들어온 사용자 문서의 관리자 상태를 지금 설정에 맞추고, 복원 전의 로그인 토큰을 끊는다 (#1413)
+    // 실패하면 복원을 끝난 것으로 적지 않는다 — 백업의 관리자 표시와 옛 로그인이 그대로 남은 채 쓰이면 안 된다
+    if (!options.skipDatabase) await require('../migrations/verifyExistingAdmins').reconcileAdminsAfterRestore(options.sessionEpoch);
 
     await job.complete(statistics);
 

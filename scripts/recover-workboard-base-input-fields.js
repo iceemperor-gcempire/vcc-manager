@@ -22,6 +22,7 @@ const unzipper = require('unzipper');
 const mongoose = require('mongoose');
 const { buildEntryFromLegacy } = require('../src/migrations/backfillCustomFieldRoles');
 const { LEGACY_BASE_FIELD_TO_ROLE, WELL_KNOWN_FIELD_NAME_TO_ROLE } = require('../src/constants/fieldRoles');
+const { logError } = require('../src/utils/logError');
 
 const TYPE_TO_ROLE = { baseModel: 'model', lora: 'lora' };
 
@@ -149,6 +150,6 @@ async function run() {
 }
 
 run().catch((e) => {
-  console.error('[Recover] Fatal:', e);
+  logError(`[Recover] Fatal:`, e);
   process.exit(1);
 });

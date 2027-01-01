@@ -1,5 +1,6 @@
 const BackupJob = require('../models/BackupJob');
 const RestoreJob = require('../models/RestoreJob');
+const { errorMessage, val } = require('../utils/logError');
 
 // #620: 백업/복원은 in-memory 락 + 단일 프로세스 실행이라 서버 재시작을 넘어 이어질 수 없다.
 // 디스크 부족 등으로 프로세스(또는 Mongo)가 죽으면 BackupJob.status 가 'processing' 에
@@ -15,7 +16,7 @@ async function cleanupStuckBackupRestoreJobs() {
       { $set: { status: 'failed', completedAt: now, error: { message: '서버 재시작으로 중단된 백업입니다 (디스크 부족 등으로 중단됐을 수 있습니다).' } } }
     );
     if (backupResult.modifiedCount > 0) {
-      console.log(`[Migration] 중단된 백업 작업 정리: ${backupResult.modifiedCount}건 (processing/pending → failed)`);
+      console.log(`[Migration] 중단된 백업 작업 정리: ${val(backupResult.modifiedCount)}건 (processing/pending → failed)`);
     }
 
     const restoreResult = await RestoreJob.updateMany(
@@ -23,14 +24,14 @@ async function cleanupStuckBackupRestoreJobs() {
       { $set: { status: 'failed', completedAt: now, error: { message: '서버 재시작으로 중단된 복원입니다.' } } }
     );
     if (restoreResult.modifiedCount > 0) {
-      console.log(`[Migration] 중단된 복원 작업 정리: ${restoreResult.modifiedCount}건 (processing/validating → failed)`);
+      console.log(`[Migration] 중단된 복원 작업 정리: ${val(restoreResult.modifiedCount)}건 (processing/validating → failed)`);
     }
 
     if (backupResult.modifiedCount === 0 && restoreResult.modifiedCount === 0) {
       console.log('[Migration] 중단된 백업/복원 작업 정리 불필요 (대상 없음)');
     }
   } catch (error) {
-    console.error('[Migration] 중단된 백업/복원 작업 정리 오류:', error.message);
+    console.error(`[Migration] 중단된 백업/복원 작업 정리 오류: ${errorMessage(error)}`);
   }
 }
 

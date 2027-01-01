@@ -10,23 +10,19 @@ const request = require('supertest');
 let mockCurrentUser;
 
 jest.mock('../middleware/auth', () => ({
+  // 접근 판정은 실물을 쓴다 — 여기서 흉내 내면 라우트가 실제 규칙으로 가리는지 알 수 없다 (#1431)
+  ...jest.requireActual('../middleware/auth'),
   requireNonApiKeyAuth: (req, res, next) => next(),
   requireAuth: (req, res, next) => { req.user = mockCurrentUser; next(); },
   requireAdmin: (req, res, next) => { req.user = mockCurrentUser; next(); },
-  buildWorkboardAccessFilter: jest.fn(() => ({})),
-  // 실제 규칙과 같다: admin 은 전부, 그 외는 allowedGroupIds ∩ groupIds
-  userHasWorkboardAccess: (user, wb) => {
-    if (!user || !wb) return false;
-    if (user.isAdmin) return true;
-    const allowed = (wb.allowedGroupIds || []).map(String);
-    return (user.groupIds || []).map(String).some((g) => allowed.includes(g));
-  },
 }));
 jest.mock('../models/Workboard', () => ({ find: jest.fn(), findById: jest.fn(), findByIdAndDelete: jest.fn() }));
 jest.mock('../models/User', () => ({ findById: jest.fn(), updateOne: jest.fn(), updateMany: jest.fn() }));
 jest.mock('../models/Server', () => ({ findById: jest.fn(), findOne: jest.fn(), find: jest.fn() }));
 jest.mock('../models/Group', () => ({ findDefault: jest.fn().mockResolvedValue(null) }));
 jest.mock('../models/ImageGenerationJob', () => ({ countDocuments: jest.fn().mockResolvedValue(0) }));
+// 판을 지우기 전에 쓰는 곳을 찾는다 (#1316) — 여기서는 아무도 쓰지 않는 판이다
+jest.mock('../services/deletionGuards', () => ({ findWorkboardUsers: jest.fn().mockResolvedValue({ inUse: false, pipelines: { count: 0, names: [] }, sequences: { count: 0, names: [] } }), describeUsers: jest.fn(() => '') }));
 jest.mock('../models/ServerLoraCache', () => ({}));
 jest.mock('../services/loraMetadataService', () => ({}));
 jest.mock('../services/openAIChatService', () => ({}));
@@ -37,11 +33,11 @@ jest.mock('../services/workflowConverterService', () => ({}));
 const Workboard = require('../models/Workboard');
 const User = require('../models/User');
 
-// mongoose 쿼리 체인 흉내 — await 하면 result
+// mongoose 쿼리 체인 흉내 — await 하면 result. 무엇을 골라 읽고 무엇을 붙였는지 적어 둔다
 const chainable = (result) => {
-  const chain = {};
-  chain.populate = () => chain;
-  chain.select = () => chain;
+  const chain = { selected: [], populated: [] };
+  chain.populate = (...args) => { chain.populated.push(args); return chain; };
+  chain.select = (arg) => { chain.selected.push(arg); return chain; };
   chain.lean = () => chain;
   chain.then = (res, rej) => Promise.resolve(result).then(res, rej);
   return chain;
@@ -100,6 +96,33 @@ describe('작업판 즐겨찾기 (#1216)', () => {
       User.findById.mockReturnValue(chainable({ favoriteWorkboards: [ID.c, ID.a, ID.b] }));
       res = await request(app).get('/api/workboards/favorites');
       expect(res.body.data.favoriteIds).toEqual([ID.c, ID.a]);
+    });
+
+    test('목록에 실을 칸만 읽고, 서버는 이름 · 종류만 붙인다', async () => {
+      User.findById.mockReturnValue(chainable({ favoriteWorkboards: [ID.a] }));
+      const query = chainable([board(ID.a)]);
+      Workboard.find.mockReturnValue(query);
+      const res = await request(app).get('/api/workboards/favorites');
+      expect(res.body.data.favoriteIds).toEqual([ID.a]);
+      expect(Workboard.find.mock.calls).toEqual([[{ _id: { $in: [ID.a] } }]]);
+      expect(query.selected).toEqual(['name description outputFormat workboardType serverId version usageCount isActive allowedGroupIds updatedAt']);
+      expect(query.populated).toEqual([['serverId', 'name serverType']]);
+    });
+
+    // 싣는 것은 카드 꼴이다 (#1437) — 판정에 쓰려고 읽은 접근 그룹은 싣지 않는다. 관리자에게도 같다 (관리 화면이 읽는 응답이 아니다)
+    test.each([
+      ['일반 사용자', { _id: 'user-1', isAdmin: false, groupIds: ['grp-1'] }],
+      ['관리자', { _id: 'admin-1', isAdmin: true }],
+    ])('%s 에게 카드 꼴로 싣는다', async (_name, user) => {
+      mockCurrentUser = user;
+      User.findById.mockReturnValue(chainable({ favoriteWorkboards: [ID.a] }));
+      Workboard.find.mockReturnValue(chainable([
+        board(ID.a, { serverId: { _id: ID.b, name: '서버', serverType: 'ComfyUI', serverUrl: 'http://comfy.invalid', isActive: true } }),
+      ]));
+      const res = await request(app).get('/api/workboards/favorites');
+      expect(res.body.data.workboards).toEqual([
+        { _id: ID.a, name: '판 1', isActive: true, outputFormat: 'image', serverId: { _id: ID.b, name: '서버', serverType: 'ComfyUI' } },
+      ]);
     });
 
     test('지워진 판이 없으면 저장 목록을 건드리지 않는다', async () => {
@@ -174,5 +197,70 @@ describe('작업판 즐겨찾기 (#1216)', () => {
     const res = await request(app).delete(`/api/workboards/${ID.a}`);
     expect(res.status).toBe(200);
     expect(User.updateMany).toHaveBeenCalledWith({ favoriteWorkboards: ID.a }, { $pull: { favoriteWorkboards: ID.a } });
+  });
+});
+
+describe('작업판 삭제 — 단계로 쓰이는 판은 지우지 않는다 (#1316)', () => {
+  const { findWorkboardUsers, describeUsers } = require('../services/deletionGuards');
+  const ImageGenerationJob = require('../models/ImageGenerationJob');
+  const free = { inUse: false, pipelines: { count: 0, names: [] }, sequences: { count: 0, names: [] } };
+  let app;
+  beforeAll(() => { app = createApp(); });
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockCurrentUser = { _id: 'admin-1', isAdmin: true };
+    Workboard.findById.mockResolvedValue(board(ID.a));
+    Workboard.findByIdAndDelete.mockResolvedValue({});
+    ImageGenerationJob.countDocuments.mockResolvedValue(0);
+    findWorkboardUsers.mockResolvedValue(free);
+    describeUsers.mockImplementation((label, { count }) => (count ? `${label} ${count}개` : ''));
+  });
+  const untouched = () => {
+    expect(Workboard.findByIdAndDelete).not.toHaveBeenCalled();
+    expect(User.updateMany).not.toHaveBeenCalled();
+  };
+
+  test.each([
+    ['파이프라인이', { pipelines: { count: 2, names: ['A', 'B'] }, sequences: { count: 0, names: [] } }, /파이프라인 2개/],
+    ['작업 절차가', { pipelines: { count: 0, names: [] }, sequences: { count: 1, names: ['S'] } }, /작업 절차 1개/],
+    ['둘 다', { pipelines: { count: 1, names: ['A'] }, sequences: { count: 3, names: ['S'] } }, /파이프라인 1개, 작업 절차 3개/],
+  ])('%s 쓰고 있으면 409 이고 판도 즐겨찾기도 그대로다', async (_n, users, pattern) => {
+    findWorkboardUsers.mockResolvedValue({ inUse: true, ...users });
+    const res = await request(app).delete(`/api/workboards/${ID.a}`);
+    expect(res.status).toBe(409);
+    expect(res.body.message).toMatch(pattern);
+    expect(res.body.message).toMatch(/비활성화/);
+    expect(res.body.inUse).toEqual(users);
+    untouched();
+  });
+
+  test('그 판의 id 로 쓰는 곳을 찾는다', async () => {
+    await request(app).delete(`/api/workboards/${ID.a}`);
+    expect(findWorkboardUsers).toHaveBeenCalledTimes(1);
+    expect(String(findWorkboardUsers.mock.calls[0][0])).toBe(ID.a);
+  });
+
+  test('아무도 안 쓰면 지운다', async () => {
+    expect((await request(app).delete(`/api/workboards/${ID.a}`)).status).toBe(200);
+    expect(Workboard.findByIdAndDelete).toHaveBeenCalledWith(ID.a);
+  });
+
+  test('쓰는 곳을 찾다가 실패하면 지우지 않는다', async () => {
+    findWorkboardUsers.mockRejectedValue(new Error('db down'));
+    expect((await request(app).delete(`/api/workboards/${ID.a}`)).status).toBe(500);
+    untouched();
+  });
+
+  test('진행 중인 작업이 있으면 쓰는 곳을 찾기 전에 거절한다 (기존 동작)', async () => {
+    ImageGenerationJob.countDocuments.mockResolvedValueOnce(1);
+    expect((await request(app).delete(`/api/workboards/${ID.a}`)).status).toBe(400);
+    expect(findWorkboardUsers).not.toHaveBeenCalled();
+    untouched();
+  });
+
+  test('없는 판은 404 이고 아무것도 찾지 않는다', async () => {
+    Workboard.findById.mockResolvedValue(null);
+    expect((await request(app).delete(`/api/workboards/${ID.a}`)).status).toBe(404);
+    expect(findWorkboardUsers).not.toHaveBeenCalled();
   });
 });

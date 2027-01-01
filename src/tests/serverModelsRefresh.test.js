@@ -9,7 +9,8 @@ const request = require('supertest');
 jest.mock('axios');
 jest.mock('../middleware/auth', () => ({
   requireNonApiKeyAuth: jest.requireActual('../middleware/auth').requireNonApiKeyAuth,
-  requireAuth: (req, res, next) => { req.user = { _id: 'u1', isAdmin: false }; next(); },
+  // 기본 모드(가벼운 재조회 포함)는 관리자만 부른다 (#1431)
+  requireAuth: (req, res, next) => { req.user = { _id: 'u1', isAdmin: true }; next(); },
   requireAdmin: (req, res) => res.status(403).json({ success: false }),
   userHasWorkboardAccess: jest.fn().mockReturnValue(true),
 }));

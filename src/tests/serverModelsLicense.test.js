@@ -7,7 +7,8 @@ const request = require('supertest');
 
 jest.mock('../middleware/auth', () => ({
   requireNonApiKeyAuth: jest.requireActual('../middleware/auth').requireNonApiKeyAuth,
-  requireAuth: (req, res, next) => { req.user = { _id: 'u1', isAdmin: false }; next(); },
+  // 판 없이 서버의 모델 목록을 읽는 것은 관리자다 (#1431)
+  requireAuth: (req, res, next) => { req.user = { _id: 'u1', isAdmin: true }; next(); },
   requireAdmin: (req, res) => res.status(403).json({ success: false }),
   userHasWorkboardAccess: jest.fn().mockReturnValue(true),
 }));

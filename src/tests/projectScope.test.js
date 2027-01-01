@@ -21,7 +21,10 @@ jest.mock('../models/Tag', () => {
 });
 jest.mock('../models/Project', () => {
   const Project = jest.fn().mockImplementation((doc) => {
-    const inst = { ...doc, _id: 'proj-new', save: jest.fn().mockResolvedValue(undefined), populate: jest.fn().mockResolvedValue(undefined) };
+    const inst = {
+      ...doc, _id: 'proj-new', save: jest.fn().mockResolvedValue(undefined), populate: jest.fn().mockResolvedValue(undefined),
+      toJSON() { return { ...doc, _id: 'proj-new' }; },
+    };
     Project.__last = inst;
     return inst;
   });
@@ -113,7 +116,10 @@ describe('projects 라우트 게이트 (#924)', () => {
 
   test('PUT — admin 은 scope/isPublic 변경 가능', async () => {
     mockCurrentUser = admin;
-    const doc = { _id: 'p1', userId: 'adm', scope: 'personal', isPublic: false, save: jest.fn(), populate: jest.fn() };
+    const doc = {
+      _id: 'p1', userId: 'adm', scope: 'personal', isPublic: false, save: jest.fn(), populate: jest.fn(),
+      toJSON() { return { _id: this._id, userId: this.userId, scope: this.scope, isPublic: this.isPublic }; },
+    };
     Project.findOne.mockResolvedValue(doc);
     const res = await request(app).put('/api/projects/p1').send({ scope: 'server', isPublic: true });
     expect(res.status).toBe(200);
@@ -123,9 +129,9 @@ describe('projects 라우트 게이트 (#924)', () => {
   test('GET 목록 — 접근 필터로 조회하고 access 마커를 붙인다', async () => {
     mockCurrentUser = owner;
     Project.find.mockReturnValue(chainable([
-      { _id: 'a', userId: 'u1', isPublic: false, tagId: { _id: 'ta' }, toObject() { return { _id: 'a', userId: 'u1' }; } },
-      { _id: 'b', userId: 'adm', isPublic: true, tagId: { _id: 'tb' }, toObject() { return { _id: 'b', userId: 'adm', isPublic: true }; } },
-      { _id: 'c', userId: 'u9', isPublic: false, tagId: { _id: 'tc' }, toObject() { return { _id: 'c', userId: 'u9' }; } },
+      { _id: 'a', userId: 'u1', isPublic: false, tagId: { _id: 'ta' }, toJSON() { return { _id: 'a', userId: 'u1' }; } },
+      { _id: 'b', userId: 'adm', isPublic: true, tagId: { _id: 'tb' }, toJSON() { return { _id: 'b', userId: 'adm', isPublic: true }; } },
+      { _id: 'c', userId: 'u9', isPublic: false, tagId: { _id: 'tc' }, toJSON() { return { _id: 'c', userId: 'u9' }; } },
     ]));
     const res = await request(app).get('/api/projects');
     expect(res.status).toBe(200);

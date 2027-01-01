@@ -39,6 +39,7 @@ import { conversationAPI, textAPI } from '../../services/api';
 import Pagination from './Pagination';
 import { useConfirm } from './ConfirmDialog';
 import { relativeTime } from '../../utils/relativeTime';
+import { attachedBoardName, attachedBoardShown } from '../../utils/workboardResponseText';
 
 // LLM 대화 히스토리 패널 (#373).
 // JobHistory 페이지의 \"텍스트\" 탭에서 사용. 카드 리스트 + 상세 다이얼로그.
@@ -100,7 +101,7 @@ function ConversationHistoryPanel({ fetchFn, queryKey = 'conversations' }) {
             <Card key={conv._id} variant="outlined">
               <CardContent sx={{ pb: 1 }}>
                 <Stack direction="row" alignItems="center" spacing={1} sx={{ mb: 0.5, flexWrap: 'wrap' }}>
-                  <Chip label={conv.workboardId?.name || '(작업판 없음)'} color="primary" variant="outlined" />
+                  <Chip label={attachedBoardName(conv.workboardId, '(작업판 없음)')} color="primary" variant="outlined" />
                   {conv.model && <Chip label={conv.model} variant="outlined" />}
                   {conv.serverType && <Chip label={conv.serverType} variant="outlined" />}
                   <Chip
@@ -166,7 +167,8 @@ function ConversationHistoryPanel({ fetchFn, queryKey = 'conversations' }) {
                 >
                   상세
                 </Button>
-                {conv.workboardId?._id && (
+                {/* 지금 접근할 수 없는 판(식별자만 붙어 온다)으로는 잇지 못한다 (#1437) */}
+                {attachedBoardShown(conv.workboardId) && conv.workboardId._id && (
                   <Button
                     color="success"
                     variant="contained"
@@ -220,7 +222,7 @@ function ConversationHistoryPanel({ fetchFn, queryKey = 'conversations' }) {
           {detailItem && (
             <Stack spacing={1.5}>
               <Stack direction="row" spacing={1} flexWrap="wrap">
-                <Chip label={detailItem.workboardId?.name || '(작업판 없음)'} color="primary" variant="outlined" />
+                <Chip label={attachedBoardName(detailItem.workboardId, '(작업판 없음)')} color="primary" variant="outlined" />
                 {detailItem.model && <Chip label={detailItem.model} variant="outlined" />}
                 {detailItem.serverType && <Chip label={detailItem.serverType} variant="outlined" />}
                 <Box sx={{ flexGrow: 1 }} />
@@ -322,7 +324,7 @@ function ConversationHistoryPanel({ fetchFn, queryKey = 'conversations' }) {
           )}
         </DialogContent>
         <DialogActions>
-          {detailItem?.workboardId?._id && (
+          {attachedBoardShown(detailItem?.workboardId) && detailItem.workboardId._id && (
             <Button
               variant="contained"
               color="secondary"

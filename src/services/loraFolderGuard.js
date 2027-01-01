@@ -8,6 +8,7 @@
 const ServerLoraCache = require('../models/ServerLoraCache');
 const { isInModelFolders } = require('../utils/modelFolders');
 const { extractLoraTagNames, resolveLoraTag } = require('../utils/loraTags');
+const { jobValuesOf, plain } = require('./jobFieldValues');
 
 /**
  * @param {Object} workboard — allowedLoraFolders · serverId 를 가진 작업판
@@ -38,26 +39,25 @@ async function findLoraFolderViolation(workboard, prompt, { loraFilenames } = {}
   return `이 작업판은 ${folders.join(', ')} 폴더의 LoRA 만 쓸 수 있습니다 (받은 LoRA: ${outside.join(', ')}). LoRA 목록에서 다시 골라 주세요.`;
 }
 
-const valueOf = (v) => (v && typeof v === 'object' && v.value !== undefined ? v.value : v);
-
 /**
  * `lora` 타입 입력 칸의 값이 판의 LoRA 폴더 밖이면 막는다 (#1157).
  * 칸 값은 파일 경로 그대로라 서버 LoRA 목록 없이 판단한다. 판에 칸이 여럿이면 모두 본다.
+ * 보는 값은 실행기가 쓰는 그 값이다 (#1435) — 칸마다 값 하나를 읽는 곳(jobFieldValues)이 돌려준 값이다.
  *
  * @param {Object} workboard — allowedLoraFolders · additionalInputFields 를 가진 작업판
- * @param {Object} inputLike — 작업 입력 (top-level 또는 additionalParams 에 칸 값)
+ * @param {Object} inputData — 생성 작업의 입력 (대기열에 넣으려고 만든 값, 또는 저장된 작업의 입력)
  * @returns {string|null} 막을 때 사용자에게 보일 메시지, 통과면 null
  */
-function findLoraFieldViolation(workboard, inputLike) {
+function findLoraFieldViolation(workboard, inputData) {
   const folders = workboard && workboard.allowedLoraFolders;
   if (!Array.isArray(folders) || folders.length === 0) return null;
-  const input = inputLike || {};
-  const params = input.additionalParams || {};
-  for (const field of workboard.additionalInputFields || []) {
-    if (!field || field.type !== 'lora' || !field.name) continue;
-    const raw = Object.prototype.hasOwnProperty.call(input, field.name) ? input[field.name] : params[field.name];
-    const file = valueOf(raw);
-    if (!file || typeof file !== 'string') continue; // 비었으면 LoRA 를 걸지 않는다
+  const values = jobValuesOf(workboard, inputData);
+  for (const field of values.fields) {
+    if (field.type !== 'lora') continue;
+    const file = plain(values.of(field.name));
+    if (!file) continue; // 비었으면 LoRA 를 걸지 않는다 (실행기도 빈 글로 넣는다)
+    // 배열 · 객체는 워크플로에 넣을 때 문자열로 바뀐다 — 판정을 비켜 갈 수 있으므로 받지 않는다 (모델 칸과 같다)
+    if (typeof file !== 'string') return `「${field.label || field.name}」 칸의 값 형식이 올바르지 않습니다. LoRA 파일 이름 하나를 문자열로 보내 주세요.`;
     if (isInModelFolders(file, folders)) continue;
     return `이 작업판의 「${field.label || field.name}」 칸에는 ${folders.join(', ')} 폴더의 LoRA 만 쓸 수 있습니다 (받은 LoRA: ${file}). LoRA 목록에서 다시 골라 주세요.`;
   }

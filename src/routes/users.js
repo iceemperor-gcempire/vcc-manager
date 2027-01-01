@@ -1,5 +1,9 @@
 const express = require('express');
-const { requireAuth, requireNonApiKeyAuth } = require('../middleware/auth');
+const { internalErrorMessage } = require('../utils/internalError');
+const mongoose = require('mongoose');
+const jwt = require('jsonwebtoken');
+const { generateJWT, sessionIdOf, requireAuth, requireNonApiKeyAuth } = require('../middleware/auth');
+const { setSessionCookie, clearSessionCookie } = require('../middleware/sessionCookie');
 const User = require('../models/User');
 const ApiKey = require('../models/ApiKey');
 const { deleteUserAndContent } = require('../services/userDeletionService');
@@ -112,11 +116,35 @@ router.put('/password', requireAuth, async (req, res) => {
     }
 
     user.password = newPassword; // pre-save 미들웨어가 bcrypt 해시
-    await user.save();
+    // 지금까지 발급한 로그인 토큰을 전부 끊고(다른 기기), 이 화면이 계속 쓸 새 토큰을 쿠키로 준다 (#1413 · #1417).
+    // 비밀번호 저장과 같은 쓰기다: 하나만 되고 하나는 안 되는 일이 없다.
+    // 읽은 뒤에 세대가 바뀌었으면(다른 요청이 먼저 끊었다) 저장하지 않는다 — 그대로 저장하면 돌려주는 새 토큰의
+    // 번호가 저장된 번호와 어긋나고, 그 사이의 끊기를 새 토큰이 덮게 된다
+    const readVersion = Number.isInteger(user.tokenVersion) ? user.tokenVersion : 0;
+    // 복원 세대도 같아야 한다 — 읽은 뒤에 백업이 복원됐으면 이 문서는 이미 다른 것이다
+    user.$where = { tokenVersion: readVersion, sessionEpoch: typeof user.sessionEpoch === 'string' ? user.sessionEpoch : '' };
+    user.revokeAllSessionsOnSave();
+    try {
+      await user.save();
+    } catch (saveError) {
+      // 조건에 맞는 문서가 없었다 = 읽은 뒤에 세대가 바뀌었다 (Mongoose 는 이것을 두 가지 이름으로 알린다)
+      if (saveError instanceof mongoose.Error.VersionError || saveError instanceof mongoose.Error.DocumentNotFoundError) {
+        return res.status(409).json({ message: '로그인 상태가 바뀌었습니다. 다시 로그인한 뒤 시도해 주세요.' });
+      }
+      throw saveError;
+    }
 
-    res.json({ message: '비밀번호가 변경되었습니다' });
+    // 이 브라우저는 계속 로그인돼 있게 새 토큰으로 쿠키를 바꾼다 (#1417). 키로 온 요청에는 쿠키를 심지 않는다
+    // 로그인이 새것으로 바뀌므로 그 번호도 같이 알려 준다 (화면이 이어서 보낼 요청에 싣는다)
+    let session;
+    if (req.authMethod === 'cookie') {
+      const token = generateJWT(user);
+      setSessionCookie(res, token);
+      session = sessionIdOf(jwt.decode(token).jti);
+    }
+    res.json({ message: '비밀번호가 변경되었습니다', session });
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    res.status(500).json({ message: internalErrorMessage(error) });
   }
 });
 
@@ -156,18 +184,21 @@ router.get('/stats', requireAuth, async (req, res) => {
     
     res.json(stats);
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    res.status(500).json({ message: internalErrorMessage(error) });
   }
 });
 
 router.delete('/account', requireAuth, requireNonApiKeyAuth, async (req, res) => {
   try {
     // 개인 콘텐츠 cascade 삭제 — 단일 헬퍼로 통합 (영상/대화/텍스트 등 누락 방지, #660)
-    await deleteUserAndContent(req.user._id);
+    const { filesNotDeleted } = await deleteUserAndContent(req.user._id);
 
-    res.json({ message: 'Account deleted successfully' });
+    clearSessionCookie(res);
+    res.json({ message: 'Account deleted successfully', filesNotDeleted });
   } catch (error) {
-    res.status(error.status || 500).json({ message: error.message });
+    // 삭제할 수 없는 까닭(409 등)은 그 안내를 싣고, 그 밖의 오류는 일반 문구를 싣는다 (#1460)
+    const status = error.status || 500;
+    res.status(status).json({ message: status === 500 ? internalErrorMessage(error) : error.message });
   }
 });
 

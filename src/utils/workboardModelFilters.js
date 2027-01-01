@@ -13,6 +13,7 @@ const { getFieldByRole } = require('./customFieldHelpers');
 const { FIELD_ROLES } = require('../constants/fieldRoles');
 const { inferBaseModelSource } = require('./workboardModelSource');
 const { isInModelFolders } = require('./modelFolders');
+const { comparableModelPath } = require('./modelPath');
 
 // 노출 목록 정책인데 목록이 비면 0개 노출 — 빈 배열은 "제약 없음" 이라 매칭 안 되는 값으로 막는다
 const EMPTY_WHITELIST_SENTINEL = '__no_models_in_whitelist__';
@@ -51,7 +52,10 @@ function workboardFilterReason(model, { source, allowedFolders, allowedBaseModel
   if (source && model.source && model.source !== source) return 'source';
   if (Array.isArray(allowedFolders) && allowedFolders.length > 0 && !isInModelFolders(model.filename, allowedFolders)) return 'folders';
   if (Array.isArray(allowedBaseModels) && allowedBaseModels.length > 0 && !allowedBaseModels.includes(model.civitai?.baseModel)) return 'modelTypes';
-  if (Array.isArray(whitelist) && whitelist.length > 0 && !whitelist.includes(model.filename)) return 'whitelist';
+  // 실행 요청을 막는 쪽(modelFolderGuard)과 같은 비교다 — 경로 구분자 · 대소문자는 가리지 않는다 (#1261).
+  // 다르게 견주면 "선택 목록에는 없는데 실행은 된다"가 생긴다
+  if (Array.isArray(whitelist) && whitelist.length > 0
+    && !whitelist.some((allowed) => comparableModelPath(allowed) === comparableModelPath(model.filename))) return 'whitelist';
   return null;
 }
 

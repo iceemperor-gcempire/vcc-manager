@@ -81,6 +81,12 @@ importers:
         specifier: ^8.21.0
         version: 8.21.0
     devDependencies:
+      '@babel/parser':
+        specifier: 7.29.7
+        version: 7.29.7
+      '@babel/traverse':
+        specifier: 7.29.7
+        version: 7.29.7(supports-color@5.5.0)
       '@playwright/test':
         specifier: ^1.61.1
         version: 1.61.1

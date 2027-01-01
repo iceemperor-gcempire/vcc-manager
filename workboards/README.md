@@ -17,6 +17,24 @@
 가져오기 시 접근 그룹은 **기본 그룹**이 자동 할당된다. 다른 그룹에도 열려면 등록 후 작업판 편집기에서 조정한다.
 (내보내기 형식에 그룹이 포함되지 않는 이유는 인스턴스마다 그룹 ID 가 달라 매칭이 불가능하기 때문이다.)
 
+### 개별 이미지 작업판에서 전환하기
+
+Anima와 SDXL은 각 계열의 Image Generation 판에서 생성 방식을 고른다. Krea 2의 기존 스케치 판은 이미지 변환 방식이므로 통합판의 **스케치·이미지 변환**으로 옮긴다. 원본 비율에 맞춰 약 1M 픽셀로 그리며 변형 정도 기본값은 0.6이다. 업스케일 기본값은 없음이다. 확대를 켜면 이미지 변환은 원본과 확대본을 모두 저장하고 텍스트 생성은 확대본만 저장한다. 텍스트 모드에서는 프롬프트 보강을 선택할 수 있다. [Krea 2 공식 배포본](https://huggingface.co/Comfy-Org/Krea-2/tree/main/diffusion_models)의 `krea2_turbo_int8_convrot`을 쓰면 베이스 모델 기본값을 설치한 파일명에 맞춘다.
+
+기존 판을 내보내 백업하고 동기화 미리보기에서 퇴역 대상을 확인한다. 새 판을 먼저 설치하려면 `--no-retire`를 사용한다. 기존 판을 가리키는 작업 절차와 API 호출은 새 판의 ID와 입력 이름으로 변경한다. 이미지 입력은 `source_image`, Krea 2 변환은 `generation_mode=img2img`, Anima와 SDXL 스케치는 `generation_mode=sketch`다. 기본 동기화 적용 시 퇴역 판은 비활성화되며 기존 작업과 콘텐츠는 삭제되지 않는다.
+
+**Image Generation - Anima** v3에서 Nova Anime AM을 쓰려면 베이스 모델을 변경한다. 기본값은 Anima Base다. 스케치에서만 `AnimaLLLiteRemapApply`를 사용하므로 혼합 v2 가중치 `anima-lllite-any-test-like-v2.safetensors`를 `models/controlnet/`에서도 읽을 수 있게 한다. 기존 `models/model_patches/` 파일은 유지한다. Auto Remap을 켜고 강도 0.8, 자동 매니페스트, 추가 레이어 확장 끔으로 시작한다. 모델 파일명이 다르면 베이스 모델 기본값을 바꾼다.
+
+### 기존 판의 이미지 입력 지침 갱신 (#1583)
+
+앱과 작업판을 같은 릴리스에서 갱신한다. 기존 판을 먼저 내보내 백업하고 동기화 미리보기에서 관리자가 바꾼 내용이 있는지 확인한다. 복제본이나 별도 설정이 있는 판은 전체 파일을 덮어쓰지 않고 아래 명령으로 지침만 비교할 수 있다.
+
+```sh
+node scripts/vision-instructions.js < board-export.json
+```
+
+출력이 없으면 일치하는 기존 문장이 없다. 출력이 있으면 기존 지침과 차이를 검토한 뒤 해당 판의 `PUT /api/workboards/:id` 요청 본문으로 사용한다. 명령은 서버에 접속하지 않는다. 수정 전 내보낸 내용이 여전히 같은지 확인하고, 저장 후 다시 내보내 지침 외 설정이 같은지 비교한다.
+
 ### 모델 폴더
 
 베이스 모델은 **계열마다 폴더를 나눠 둔다** — `diffusion_models/qwen/`, `diffusion_models/Krea2/`,
@@ -28,8 +46,9 @@
 |---|---|
 | Text to Image - Qwen-Image 2.1 · Sketch to Image - Qwen-Image 2.1 | `qwen/` |
 | Text to Image - MOSS-Image · MOSS-Image (빠름) | `openmoss/` |
-| Sketch to Image - Krea2 · Krea 2 - T2I | `Krea2/` |
+| Image Generation - Krea 2 | `Krea2/` |
 | LTX-2.5 - FL2V · FL2V (AV1) | `LTX-2/` |
+| ACE Music V1 Flash - T2M · Stable Audio 3 Small SFX - Text to SFX | `Audio/` |
 | MiniMax H3 판 13개(FL2V·R2V·키프레임·긴 영상) · MiniMax-H3-Image 판 2개 · MiniMax Music 3 - T2M | `minimax/` |
 
 H3 영상 판 13개는 모두 모델 선택 목록을 허용 목록으로 좁혀 두었다 (바로 아래 「H3 영상 판의 모델 허용 목록」).
@@ -78,6 +97,8 @@ LoRA 를 다른 폴더에 두었다면 작업판 편집기의 권한 / 노출에
 | 파일 | 작업판 | 출력 | 요구 사항 |
 |---|---|---|---|
 | `comfyui/ltx-2.5-fl2v.json` | LTX-2.5 - FL2V | 영상 + 동기화 오디오 | LTX-2.5 모델 6종 · ComfyUI 0.32+ |
+| [Stable Audio 3 Small SFX - Text to SFX](comfyui/stable-audio-3-small-sfx.json) | [사용 방법](#stable-audio-3-small-sfx) | **효과음 4개 (FLAC)** | ComfyUI 기본 노드 · 체크포인트와 T5Gemma |
+| [ACE Music V1 Flash - T2M](comfyui/ace-music-v1-flash-t2m.json) | [사용 방법](#ace-music-v1-flash) | **음악 (MP3)** | 체크포인트 1개 · ComfyUI 0.49.0+ |
 | `comfyui/minimax-music-3-t2m.json` | MiniMax Music 3 - T2M | **음악 (mp3)** | MiniMax Music 3 모델 3종 · ComfyUI 0.33+ |
 | `comfyui/minimax-h3-fl2v-av1.json` | MiniMax H3 - FL2V (AV1) | 영상 + 오디오 · **코덱 선택** · 업스케일 옵션⁵ | H3 모델 4종 + VHS 노드팩 · ffmpeg¹ (+ 업스케일 모델²) |
 | `comfyui/minimax-h3-r2v-av1.json` | MiniMax H3 - R2V (AV1) | 〃 | H3 모델 4종 + VHS 노드팩 · ffmpeg¹ (+ 업스케일 모델²) |
@@ -86,15 +107,13 @@ LoRA 를 다른 폴더에 두었다면 작업판 편집기의 권한 / 노출에
 | `comfyui/minimax-h3-i2v-long-context-turbo.json` | MiniMax H3 - I2V 긴 영상 (Context Windows · Turbo) | 〃 · **터보 LoRA 8스텝 가속** (1344x768 · 20초 약 6분) | 위 판 + Turbo LoRA⁴ (아래 「Turbo 판」) |
 | `comfyui/minimax-h3-r2v-long-context-turbo.json` | MiniMax H3 - R2V 긴 영상 (Context Windows · Turbo) | 영상 + 오디오 · **20~60초** · 참조 이미지·영상·소리 (모든 창에 들어감) · 구간 프롬프트 최대 4개 · 터보 LoRA 8스텝 · 실험 판 | R2V (Turbo) 판과 같다 + ComfyUI **0.44 이상** (아래 「R2V 긴 영상 Turbo 판」) |
 
-| `comfyui/sketch-to-image-sdxl.json` | Sketch to Image - SDXL | 이미지 ×2 (원본+업스케일) | SDXL 계열 ckpt + XL ControlNet + 업스케일 모델² |
-| `comfyui/sketch-to-image-anima.json` | Sketch to Image - Anima | 〃 | Anima 모델 + **Comfy-Org/Anima-LLLite 패치**³ + 업스케일 모델² |
+| `comfyui/image-generation-sdxl.json` | Image Generation - SDXL | 텍스트 생성 · 스케치 구도 제어 · 이미지 변환(기본 강도 0.55). 원본 1장과 선택한 확대본 저장 | SDXL 체크포인트 + 스케치용 XL ControlNet + 선택적 업스케일 모델². #1550 조건부 입력 지원 버전 필요 |
+| `comfyui/image-generation-anima.json` | Image Generation - Anima | 텍스트 생성 · 스케치 구도 제어 · 이미지 변환(기본 강도 0.55) 중 선택. 스케치와 변환은 원본 이미지 1장 필수 | Anima 기본 구성 + 스케치 모드에만 LLLite 패치³ (+ 업스케일 모델²) |
 | `comfyui/sketch-to-image-qwen-image-21.json` | Sketch to Image - Qwen-Image 2.1 | 이미지 ×1 · 스케치(스크리블) 또는 사진(Canny) 구도로 생성 · 한글 글씨 | Qwen-Image 2.1 판과 같은 모델 + 공식 컨트롤넷 `model_patches/qwen_image_2.1_fun_controlnet_union_int8_convrot` ([🤗 Comfy-Org/Qwen-Image-2.1](https://huggingface.co/Comfy-Org/Qwen-Image-2.1/tree/main/model_patches)) — ComfyUI 0.38 이상. 1024² 약 9초, Turbo 8스텝 약 4초. 제어 강도 0.8~1.0 |
-| `comfyui/sketch-to-image-krea2.json` | Sketch to Image - Krea2 | 〃 | Krea2 Turbo 모델 + qwen3vl_4b TE + 업스케일 모델². 기본 모델 `Krea2\krea2TurboOfficialComfy_krea2TurboInt8` 은 Civitai 배포본으로, [🤗 Comfy-Org/Krea-2](https://huggingface.co/Comfy-Org/Krea-2/tree/main/diffusion_models) 의 `krea2_turbo_int8_convrot` 과 같은 파일이다(SHA256 일치). 공식 이름으로 받았다면 판의 베이스 모델 기본값을 그 이름으로 바꾼다 (허용 모델 폴더 `Krea2/` 안이면 모델 선택 목록에 나온다) |
-| `comfyui/text-to-image-krea2.json` | Krea 2 - T2I | 이미지 ×1 · **프롬프트만** | Krea 2 터보 int8 convrot (`Krea2/krea2TurboOfficialComfy_krea2TurboInt8` — 위 Sketch 판과 같은 파일) + `qwen3vl_4b_fp8_scaled` TE + `qwen/qwen_image_vae` VAE. ComfyUI 공식 템플릿 `image_krea2_turbo_t2i_int8` 을 옮겼다. 판 안의 프롬프트 보강(Qwen3-VL 4B 가 영어로 늘려 씀)은 「프롬프트 보강」 칸으로 켜고 끈다. 공식 템플릿은 기본 켬이지만 이 판은 **기본 꺼짐**이다 — 모델이 작아 요청과 다르게 늘려 쓰는 일이 잦았다. 늘려 쓰기는 실행 화면의 AI 프롬프트 생성을 권한다 (판의 작성 지침이 형식을 정한다). 템플릿의 LoRA 분기는 넣지 않았다 |
-| `comfyui/text-to-image-anima.json` | Text to Image - Anima | 이미지 ×1 (업스케일본, 기본 AnimeSharp 2x) · **프롬프트만** · 애니메이션·일러스트 전용 · 긍정·부정 프롬프트 · 스텝·CFG·샘플러 선택 (기본 30 · 4 · er_sde, Turbo 모델은 8~12 · 1) | Anima 모델 (`Anima/anima_baseV10`) + `qwen_3_06b_base` TE + `qwen/qwen_image_vae` VAE (+ 업스케일 모델²) |
+| `comfyui/image-generation-krea2.json` | Image Generation - Krea 2 | 텍스트 생성 또는 스케치·이미지 변환. 이미지 변환 시 원본과 선택한 확대본 저장 | Krea 2 Turbo + qwen3vl_4b_fp8_scaled + qwen_image_vae |
 | `comfyui/text-to-image-z-image.json` | Text to Image - Z-Image | 이미지 ×1 (업스케일본) · **프롬프트만** | Z-Image 터보 (`Z-Image/z_image_turbo_bf16`) + `qwen_3_4b` TE + `Z-Image/ae` VAE + 업스케일 모델² |
 | `comfyui/text-to-image-z-image-aio.json` | Text to Image - Z-Image (AIO) | 이미지 ×1 (업스케일본) · **프롬프트만** | Z-Image **AIO 체크포인트** (TE·VAE 일체, `checkpoints/Z-Image/…aio…`) + 업스케일 모델² |
-| `comfyui/text-to-image-qwen-image-21.json` | Text to Image - Qwen-Image 2.1 | 이미지 ×1 · 긍정·부정 프롬프트 · 한글 글씨 | Qwen-Image 2.1 (`qwen\qwen_image_2.1_int8_convrot` — 모델은 `diffusion_models/qwen/` 에 둔다) + `qwen3vl_8b_int8_convrot` TE + `qwen_image_2.1_vae_bf16` (+ 업스케일 모델²). 선택 모델(같은 `qwen/` 폴더): **Turbo** `qwen_image_2.1_turbo_int8_convrot` (고르면 스텝 칸과 상관없이 공식 Turbo 템플릿의 8스텝 시그마로 돈다, 1024² 약 2초 — #1278. 공식 Turbo 파일 이름일 때만 자동으로 바뀌고, 이름이 다른 Turbo 병합본은 스텝을 8 로 직접 고른다) · **Uncensored** `qwen-image-2.1-UC-int8_convrot` ([abenzerps](https://huggingface.co/abenzerps/Qwen-Image-2.1-Uncensored-GGUF), 공식 모델 + 검열 해제 LoRA 병합, 설정은 기본과 같음) |
+| `comfyui/text-to-image-qwen-image-21.json` | Text to Image - Qwen-Image 2.1 | 이미지 ×1 · 긍정·부정 프롬프트 · 한글 글씨 · 크기 1MP · 1.5MP · 2K(공식 7가지 비율) | Qwen-Image 2.1 (`qwen\qwen_image_2.1_int8_convrot` — 모델은 `diffusion_models/qwen/` 에 둔다) + `qwen3vl_8b_int8_convrot` TE + `qwen_image_2.1_vae_bf16` (+ 업스케일 모델²). 선택 모델(같은 `qwen/` 폴더): **Turbo** `qwen_image_2.1_turbo_int8_convrot` (고르면 스텝 칸과 상관없이 공식 Turbo 템플릿의 8스텝 시그마로 돈다, 1024² 약 2초 — #1278. 공식 Turbo 파일 이름일 때만 자동으로 바뀌고, 이름이 다른 Turbo 병합본은 스텝을 8 로 직접 고른다) · **Uncensored** `qwen-image-2.1-UC-int8_convrot` ([abenzerps](https://huggingface.co/abenzerps/Qwen-Image-2.1-Uncensored-GGUF), 공식 모델 + 검열 해제 LoRA 병합, 설정은 기본과 같음) |
 | `comfyui/text-to-image-moss-image.json` | Text to Image - MOSS-Image | 이미지 ×1 · 긍정·부정 프롬프트 · 중국어·영어 글씨 · 긴 프롬프트(약 4천 토큰) | ComfyUI **0.42 이상** + Comfy-Org 모델 3개 `openmoss/…` (아래 「MOSS-Image」) (+ 업스케일 모델²). 1024² 50스텝 약 25초 (int8 모델 약 14초). LoRA 는 LoRA 태그 로더 노드 + `loras/style/openmoss/` (아래 「MOSS-Image」 LoRA) |
 | `comfyui/text-to-image-moss-image-fast.json` | Text to Image - MOSS-Image (빠름) | 이미지 ×1 · ComfyUI 공식 템플릿 설정 · **프롬프트 늘려 쓰기**(기본 켬) · 긍정·부정 프롬프트 | 위 판과 같은 폴더의 int8 모델 · w4a8 인코더 · VAE (아래 「MOSS-Image」) (+ 업스케일 모델²). 1024² 25스텝 약 9초 (늘려 쓰기를 끄면 약 7.5초). LoRA 는 위 판과 같다 |
 
@@ -102,10 +121,10 @@ LoRA 를 다른 폴더에 두었다면 작업판 편집기의 권한 / 노출에
 | `comfyui/minimax-h3-keyframe-turbo.json` | MiniMax H3 - 키프레임 앵커 (Turbo) | 영상+오디오 · 키 이미지 1~3장을 시간축에 앵커 | FL2V Turbo 와 동일 (H3 int8 + 터보 LoRA) |
 | `comfyui/minimax-h3-r2v-turbo.json` | MiniMax H3 - R2V (Turbo) | 〃 | H3 non-pruned 모델 + Turbo LoRA⁴ + VHS 노드팩 · ffmpeg¹ (+ 업스케일 모델²) |
 | `comfyui/minimax-h3-fl2v-pika-flex.json` | MiniMax H3 - FL2V (Pika Flex) | 영상 + 오디오 · **6스텝** (Pika H3 Flex 공식 어댑터) · 코덱 선택 · 업스케일 옵션⁵ | H3 non-pruned 모델 + Pika Flex LoRA (아래 「Pika H3 Flex」) + VHS 노드팩 · ffmpeg¹ (+ 업스케일 모델²) |
-| `comfyui/minimax-h3-fl2v-pi-h3.json` | MiniMax H3 - FL2V (pi-H3) | 영상 + 오디오 · 첫·끝 프레임 · **2~4스텝** (pi-H3 어댑터, 영상 VAE 디코드 없음) · 코덱 선택 · 업스케일 옵션⁵ | H3 **pruned** fl2va 모델 + `ComfyUI-piFlow` 노드 + pi-H3 DWD 어댑터 (+ Spark-H3 노드, 아래 「pi-H3」) + VHS 노드팩 · ffmpeg¹ (+ 업스케일 모델²) |
+| `comfyui/minimax-h3-fl2v-pi-h3.json` | MiniMax H3 - FL2V (pi-H3) | 영상 + 오디오 · 첫·끝 프레임 · **2~4스텝** (pi-H3 1.5 어댑터, 영상 VAE 디코드 없음) · 코덱 선택 · 업스케일 옵션⁵ | H3 **pruned** fl2va 모델 + `ComfyUI-piFlow` 노드 + pi-H3 DWD 어댑터 (+ Spark-H3 노드, 아래 「pi-H3」) + VHS 노드팩 · ffmpeg¹ (+ 업스케일 모델²) |
 | `comfyui/minimax-h3-fl2v-prism.json` | MiniMax H3 - FL2V (PRISM) | 영상 + 오디오 · 첫·끝 프레임 · 8스텝 가속이 병합된 커뮤니티 모델용, **8스텝 · 시프트 12/3** (가속 LoRA 없음) · 샘플링 선택 (기본 lcm · simple) | 8스텝 가속이 병합된 H3 모델 (직접 준비, 아래 「8스텝 병합 모델용 판」) + H3 TE·VAE + VHS 노드팩 · ffmpeg¹ (+ 업스케일 모델²) |
 | `comfyui/minimax-h3-r2v-pika-flex.json` | MiniMax H3 - R2V (Pika Flex) | 〃 | 〃 (ref2va 용 Pika Flex LoRA) |
-| `comfyui/minimax-h3-r2v-pi-h3.json` | MiniMax H3 - R2V (pi-H3) | 영상+오디오 · 참조 이미지·영상·소리 · **2~4스텝** (pi-H3 어댑터, 영상 VAE 디코드 없음) · **프롬프트에 참조 태그 필요** | H3 **pruned** ref2va 모델 + `ComfyUI-piFlow` 노드 + pi-H3 DWD 어댑터 (+ Spark-H3 노드, 아래 「pi-H3」) + VHS 노드팩 · ffmpeg¹ (+ 업스케일 모델²) |
+| `comfyui/minimax-h3-r2v-pi-h3.json` | MiniMax H3 - R2V (pi-H3) | 영상+오디오 · 참조 이미지·영상·소리 · **2~4스텝** (pi-H3 1.5 어댑터, 영상 VAE 디코드 없음) · **프롬프트에 참조 태그 필요** | H3 **pruned** ref2va 모델 + `ComfyUI-piFlow` 노드 + pi-H3 DWD 어댑터 (+ Spark-H3 노드, 아래 「pi-H3」) + VHS 노드팩 · ffmpeg¹ (+ 업스케일 모델²) |
 | `comfyui/minimax-h3-r2v-fasth3-omni.json` | MiniMax H3 - R2V (FastH3 Omni) | 영상+오디오 · 참조 이미지·영상·소리, 8스텝 (FastVideo 증류) · 5·10·15초 | `minimax/fasth3_omniref_8step_pruned_int8_convrot` ([🤗 FastVideo/FastH3-Omni-Comfy](https://huggingface.co/FastVideo/FastH3-Omni-Comfy), 22.2 GB) + H3 TE·VAE + VHS 노드팩 · ffmpeg¹ (+ 업스케일 모델²). ComfyUI **0.42 이상**. 1344x768 5초 약 68초 (참조 영상을 넣으면 크게 늘어난다) |
 | `comfyui/minimax-h3-r2v-prism.json` | MiniMax H3 - R2V (PRISM) | 영상+오디오 · 참조 이미지·영상·소리 · 8스텝 가속이 병합된 커뮤니티 모델용, 가속 LoRA 없이 8스텝 · 샘플링 선택 (기본 euler · beta57) · **프롬프트에 참조 태그 필요** | 8스텝 가속이 병합된 H3 모델 (직접 준비, 아래 「8스텝 병합 모델용 판」) + H3 TE·VAE + VHS 노드팩 · ffmpeg¹ (+ 업스케일 모델²) |
 | `comfyui/text-to-image-minimax-h3-image.json` | Text to Image - MiniMax-H3-Image | 이미지 ×1 · **MiniMax 공식 이미지 모델** · 4/8/16MP · 비율 8가지 · **AI 프롬프트 생성 권장** (판 안 늘려 쓰기는 기본 끔) | H3-Image 본체·VAE + H3 텍스트 인코더 + Qwen3.5 9B 보강 모델 (아래 「MiniMax-H3-Image」). **H3 영상 판과 같은 서버에 연결한다.** ComfyUI 0.45.0 이상. 4MP 약 7초 |
@@ -114,32 +133,40 @@ LoRA 를 다른 폴더에 두었다면 작업판 편집기의 권한 / 노출에
 | `comfyui/video-upscale-ltx-iclora.json` | 영상 업스케일 (LTX IC-LoRA x2) | 영상 (원본 오디오 유지) · **재작화 2x 업스케일** | LTX-2.5 distilled + IC-LoRA 업스케일러⁶ + VHS 노드팩 · ffmpeg¹ |
 | `comfyui/video-upscale-h3-upsampler.json` | 영상 업스케일 (H3 업샘플러 x2) | 영상 (원본 오디오 유지) · **정확히 2배, 세부를 다시 그려 선명하게** · 프롬프트 없음 | H3 fl2va int8 + H3 Video Upsampler 노드(0.7 이상) + Regen2K LoRA + latent 업스케일러 (아래 「H3 업샘플러」) + VHS 노드팩 · ffmpeg¹ |
 
-¹ **(AV1) 판**은 출력 코덱을 생성 시점에 고른다 (H.264 mp4 / VP9 webm / AV1 webm). 저장을
+¹ **(AV1) 판**은 출력 코덱을 생성 시점에 고른다 (H.264 MP4 기본, AV1 WebM, AV1 MP4 CPU·GPU). 저장을
 core `SaveVideo` 대신 `VHS_VideoCombine`(VideoHelperSuite) 이 담당하므로 ComfyUI 머신에
-**외부 ffmpeg** 이 필요하다 — H.264·VP9 는 아무 빌드나 되지만(VHS 의 pip 의존성이 최소
-바이너리를 깔아줌), **AV1 은 `libsvtav1` 포함 full 빌드**가 필요하다. Windows 는
+**외부 ffmpeg** 이 필요하다 — H.264는 기본 빌드로도 되지만(VHS 의 pip 의존성이 최소
+바이너리를 깔아줌), **CPU AV1은 `libsvtav1` 포함 full 빌드**가 필요하다. Windows 는
 `VHS_FORCE_FFMPEG_PATH` 환경변수로 경로를 못박는 것을 권장. 코덱 없는 ffmpeg 을 만나면
 저장 단계에서 `[Errno 22]` 로 실패한다. **H3 는 코덱 선택 판으로 일원화됐다** (#866) —
 H.264 만 쓰면 VHS 동봉 바이너리로 충분해 별도 ffmpeg 설치가 필요 없다. 무코덱-스위치
 판은 LTX-2.5 기본판만 남아 있다.
 
-² **Sketch to Image 3종**은 업로드한 스케치의 비율로 **1M 픽셀·32px 버킷** 크기를 자동 계산하고,
-원본 크기와 업스케일본(선택한 모델: AnimeSharp 2x / Remacri 4x / RealESRGAN 4x 등)을 함께 저장한다.
-Anima 판은 업스케일본 한 장만 저장한다 (#1253).
+기존 VP9 WebM 결과는 그대로 열 수 있습니다. 작업판을 갱신한 뒤에는 이전 VP9 작업에서 **계속하기**를 눌러 출력 코덱을 확인하고 생성하세요. 재시도는 중단됩니다.
+
+**AV1 MP4 선택** (#1549)
+
+- CPU (`vcc/svt-av1-mp4`)를 선택하면 ComfyUI는 기존 `video/av1-webm`으로 출력합니다. VCC 백엔드가 영상은 재인코딩 없이 복사하고 Opus 오디오는 AAC 192 kbps로 변환해 MP4로 저장합니다. 무음 영상에는 오디오를 추가하지 않습니다. 백엔드에 FFmpeg·FFprobe 및 임시 디스크 공간이 필요합니다. 오디오 변환 손실을 피하려면 기존 WebM을 선택하세요.
+- GPU (`video/vcc-av1-nvenc-cq21-mp4`)는 NVENC AV1 P5/HQ, VBR CQ 21로 MP4를 저장합니다. 영상에 따라 비트레이트와 용량이 달라집니다. 오디오가 있으면 AAC 192 kbps로 저장합니다. 지원 GPU와 드라이버, `av1_nvenc`를 지원하는 FFmpeg가 필요합니다. 녹화와 인코더 자원을 공유하며 CPU로 자동 전환하지 않습니다.
+- GPU 사용 전 각 영상 서버의 `ComfyUI/custom_nodes/ComfyUI-VideoHelperSuite/video_formats/`에 [전용 프리셋](../comfyui-nodes/video_formats/vcc-av1-nvenc-cq21-mp4.json)을 같은 이름으로 추가하세요. 기존 파일은 유지하세요. VHS 업데이트 후에도 `VHS_VideoCombine`의 format 목록에 `video/vcc-av1-nvenc-cq21-mp4`가 있는지 확인하세요. 없으면 GPU 선택 시 검증에 실패합니다. 기존 작업판의 `video/nvenc_av1-mp4`는 계속 비트레이트 방식을 사용합니다.
+- 기존 기본값은 H.264 MP4입니다. 두 AV1 MP4 모두 재생 장치에 AV1 디코더가 필요합니다. 새 백엔드를 먼저 적용하고 선택지가 추가된 작업판을 가져오세요.
+
+² SDXL 통합판은 원본을 저장하고 업스케일 모델을 선택하면 확대본도 저장한다.
+Anima 판은 생성 크기를 1M · 2M · 4M 에서 고르고, 업스케일본 한 장만 저장한다. 업스케일 모델을 "없음"으로 고르면 원본 한 장이다 (#1253 · #1349).
 
 **기본 프롬프트 · 기본 부정 프롬프트** (#1262) — 아래 판은 새 작업을 열면 프롬프트·부정 프롬프트 칸에 값이 채워져 나온다.
 워크플로가 몰래 붙이지 않으므로 보고 고치거나 지울 수 있다. API·MCP 는 프롬프트를 보낸 그대로 쓰고, 부정 프롬프트를 생략했을 때만 기본값을 쓴다.
 
 | 판 | 기본 프롬프트 | 기본 부정 프롬프트 | 출처 |
 |---|---|---|---|
-| Text to Image - Anima · Sketch to Image - Anima | `masterpiece, best quality, score_7, safe,` | `worst quality, low quality, score_1, score_2, score_3, artist name, blurry, jpeg artifacts, chromatic aberration` | Anima 모델 카드 「Prompting」 절의 권장값 (Aesthetic 모델은 score 태그를 빼라고 권한다 — 칸에서 지우면 된다) |
-| Sketch to Image - SDXL | `masterpiece, best quality,` | `worst quality, low quality, watermark` | 이 판이 워크플로에 넣어 두던 값 그대로 (SDXL 은 파인튜닝마다 권장값이 달라 고쳐 쓴다) |
+| Image Generation - Anima | `masterpiece, best quality, score_7, safe,` | `worst quality, low quality, score_1, score_2, score_3, artist name, blurry, jpeg artifacts, chromatic aberration` | Anima 모델 카드 「Prompting」 절의 권장값 (Aesthetic 모델은 score 태그를 빼라고 권한다 — 칸에서 지우면 된다) |
+| Image Generation - SDXL | `masterpiece, best quality,` | `worst quality, low quality, watermark` | 이 판이 워크플로에 넣어 두던 값 그대로 (SDXL 은 파인튜닝마다 권장값이 달라 고쳐 쓴다) |
 
 Qwen-Image 2.1 · Krea 2 판은 비워 둔다 — CFG 1 로 돌아 부정 프롬프트가 계산에 들어가지 않는다 (ComfyUI 는 CFG 가 1 이면 부정 조건을 건너뛴다).
 업스케일 모델은 `models/upscale_models/` 에 있어야 한다.
 
-³ Anima 판은 `AnimaLLLiteApply`(core) 를 쓰며 **가중치 별도 설치 필요**:
-https://huggingface.co/Comfy-Org/Anima-LLLite → `models/model_patches/`.
+³ Anima 스케치는 [ComfyUI-Anima-Remap](https://github.com/shin131002/ComfyUI-Anima-Remap) 설치 후 아래 가중치가 필요하다.
+https://huggingface.co/Comfy-Org/Anima-LLLite → `models/controlnet/`.
 `anima-lllite-any-test-like-v2.safetensors`(혼합 — 선화·스크리블·그레이스케일)를 쓴다. 공식 템플릿과 같은 파일이다.
 같은 저장소의 lineart/scribble/depth/pose 프리뷰판은 판 선택지에서 뺐다 — 공식 템플릿에 없고, 설치하지 않은 서버에서 고르면 실패했다.
 
@@ -207,6 +234,14 @@ NVFP4 쪽이 피사체를 더 멀리 잡는 경향이 보였다 (n=2 — 단정�
 줄어든다. 절차·미검증 항목·재개 조건은 **이슈 #988 (보류 — 프로덕션 서비스 중)**.
 
 ---
+
+## 통합 이미지 생성판의 LoRA
+
+Anima 통합판 v3와 SDXL 통합판 v2은 세 가지 생성 방식 모두 [LoraTagLoader](https://github.com/badjeff/comfyui_lora_tag_loader)가 필요하다. 앱에도 #1573이 반영돼 있어야 기본값이 고정된다.
+
+- **기본 LoRA** 한 개를 모델과 CLIP에 강도 1로 적용한다. 관리자가 작업판 편집에서 `pinned_lora` 칸의 기본값을 지정하면 태그 없이도 매번 적용된다. 기본값이 없으면 사용자가 선택하거나 비울 수 있다.
+- **프롬프트**에 `<lora:이름:0.7>` 형식으로 여러 개를 추가할 수 있다. 기본 슬롯과 같은 파일을 태그에 넣으면 중복 적용될 수 있다.
+- 특정 조합을 유지하려면 통합판을 별도 이름으로 복제해 기본값을 지정하고 해당 모델에 맞는 LoRA 폴더를 설정한다.
 
 ## MiniMax H3
 
@@ -347,12 +382,19 @@ R2V 판에서 아래 **업스케일 (인코딩 전)** 픽셀 업스케일과 함
 
 ### pi-H3 — 2~4스텝 FL2V · R2V 판
 
-**MiniMax H3 - FL2V (pi-H3)** 판은 [`ComfyUI-piFlow`](https://github.com/Lakonik/ComfyUI-piFlow) 의 pi-H3 어댑터로 FL2V 를 2스텝 또는 4스텝에 만든다.
+**MiniMax H3 - FL2V (pi-H3)** 판은 [`ComfyUI-piFlow`](https://github.com/Lakonik/ComfyUI-piFlow) 의 pi-H3 1.5 어댑터로 FL2V 를 2스텝 또는 4스텝에 만든다.
 어댑터가 마지막 스텝에서 프레임을 바로 내놓아(DWD) 영상 VAE 디코드를 건너뛴다. 소리는 다른 판처럼 오디오 VAE 로 푼다.
-구성은 piFlow 가 배포하는 `pi-H3-DWD-Spark-SM120` 워크플로를 따랐다 (euler · 시프트 12/3 · pi-Flow Scheduler).
+구성은 piFlow 가 배포하는 `pi-H3-1_5-DWD-Spark-SM120` 워크플로를 따랐다 (euler · 시프트 12/3 · pi-Flow Scheduler).
 
-- **샘플링 스텝** (기본 4) — 2스텝용과 4스텝용 어댑터가 따로 있다. 칸 하나가 어댑터 파일, 스케줄러 스텝, `max_raw_t`
-  (4스텝 0.96 · 2스텝 0.93, piFlow 권장값), Spark-Attn 스텝을 함께 바꾼다
+처음에는 pi-H3 1.0 어댑터로 만들었고 2026-12 에 1.5 로 바꿨다 (#1522). 업스트림 설명으로는 1.5 가 이미지→영상에서 입력 이미지와 덜 어긋나고
+깜빡임이 조금 줄었다. 대신 프롬프트에 더 민감해서, H3 공식 형식으로 자세히 쓴 프롬프트에서 가장 좋고 짧거나 형식이 느슨한 프롬프트는
+1.0 보다 못할 수 있다고 적었다. 두 판의 AI 프롬프트 지침은 H3 형식으로 쓴다.
+
+- **길이는 5초 고정** — 1344×768 · 15초 작업에서 ComfyUI 의 동적 VRAM 관리(comfy-aimdo)가 예외를 내고, 이어지는 큰 작업에서 ComfyUI 가 종료되는 것을 확인해
+  3초 · 10초 · 15초 선택지를 뺐다 (ComfyUI 0.46.0 · comfy-aimdo 0.6.0, Windows). 업스트림:
+  [comfy-aimdo#125](https://github.com/Comfy-Org/comfy-aimdo/issues/125) · [#138](https://github.com/Comfy-Org/comfy-aimdo/issues/138). 수정이 나오면 긴 길이를 되살린다 (#1303)
+- **샘플링 스텝** (기본 2) — 2스텝용과 4스텝용 어댑터가 따로 있다. 칸 하나가 어댑터 파일, 스케줄러 스텝, Spark-Attn 스텝을 함께 바꾼다.
+  스케줄은 1.5 권장값대로 두 스텝 모두 `max_raw_t` 1.0 · `final_step_size_scale` 0.5 다 (1.0 어댑터는 2스텝 0.93 · 4스텝 0.96, 배율 0.6 이었다)
 - **가속 — Spark-Attn** (기본 켬) — [Spark-H3](https://github.com/zechengtang/Spark-H3) 의 희소 어텐션. 이 노드는 GPU 구조마다 따로 나오고,
   판에는 RTX 50 시리즈 · RTX PRO Blackwell 용 `MiniMaxH3SparkAttentionSM120` 이 들어 있다. 노드가 없거나 GPU 가 다르면 칸을 끈다 — 노드를 빼고 돈다.
   RTX 30 · 40 시리즈용 노드(SM86 · SM89)는 시험하지 않았다 — piFlow 가 GPU 별로 배포하는 워크플로를 참고한다
@@ -361,14 +403,41 @@ R2V 판에서 아래 **업스케일 (인코딩 전)** 픽셀 업스케일과 함
 - **스타일 LoRA** 는 어댑터 앞에 건다. LoRA 하나로 걸리는 것만 확인했다 (같은 시드에서 결과가 달라짐)
 
 필요한 것 (영상 ComfyUI, 0.45 이상):
-- 커스텀 노드 [`ComfyUI-piFlow`](https://github.com/Lakonik/ComfyUI-piFlow) (검증 v1.4.2 `e0ca46f`, pip 의존성 없음)
-- 어댑터 `loras/pi_h3_4step_dwd_adapter_int8_convrot.safetensors` · `loras/pi_h3_2step_dwd_adapter_int8_convrot.safetensors` —
+- 커스텀 노드 [`ComfyUI-piFlow`](https://github.com/Lakonik/ComfyUI-piFlow) (검증 v1.4.3 `f259c78`, pip 의존성 없음)
+- 어댑터 `loras/pi_h3_1_5_4step_dwd_adapter_int8_convrot.safetensors` · `loras/pi_h3_1_5_2step_dwd_adapter_int8_convrot.safetensors` —
   [🤗 Lakonik/pi-H3](https://huggingface.co/Lakonik/pi-H3). **`loras` 폴더 바로 아래에 이 이름 그대로** 둔다
 - `diffusion_models/minimax/minimax_h3_fl2va_pruned_int8_convrot.safetensors` (기본) 또는 `minimax_h3_fl2va_pruned_w6a8.safetensors`
-- (Spark-Attn 을 켤 때) Spark-H3 — 운영체제 · GPU 에 맞는 배포본을 받아 설치한다 (검증 v0.2.0 SM120).
-  Spark-H3 는 ComfyUI 0.44 까지를 지원 범위로 적어 두었고, 여기서는 0.46.0 에서 돌렸다
+- (Spark-Attn 을 켤 때) Spark-H3 — 운영체제 · GPU 에 맞는 배포본을 받아 설치한다 (검증 v0.2.1 SM120).
+  **ComfyUI 0.47 이상에서는 0.2.1 이상이어야 한다** — 0.2.0 은 `spark_attn` 인자가 없다는 오류로 멈춘다
+  ([Spark-H3#16](https://github.com/zechengtang/Spark-H3/issues/16)). 0.2.1 은 ComfyUI 0.48.x 까지를 지원 범위로 적어 두었고, 여기서는 0.49.0 에서 돌렸다
 
-실측 (RTX PRO 6000, 1344×768, 첫 프레임 1장, 모델이 올라온 뒤 ComfyUI 실행 시간):
+**pi-H3 1.5 로 바꾸며 잰 것** (ComfyUI 0.49.0 · Spark-H3 0.2.1 · piFlow 1.4.3, RTX PRO 6000, 1344×768 · 5초, 판으로 생성):
+
+| 구성 | FL2V | R2V |
+|---|---|---|
+| pi-H3 1.5 4스텝 · Spark-Attn | 28.7초 | 30.0초 |
+| pi-H3 1.5 2스텝 · Spark-Attn | 18.3초 | 19.2초 |
+
+모델이 올라온 뒤 같은 구성을 이어서 돌린 ComfyUI 실행 시간의 3회 중앙값이다. 어댑터(와 베이스 모델)가 바뀐 직후의 첫 실행은 7~8초 더 걸렸다.
+1.0 어댑터로 잰 아래 표(ComfyUI 0.46.0 이라 같은 조건은 아니다)와 거의 같다.
+
+- 1.0 과 같은 장면 · 같은 시드로 나란히 돌렸다 (FL2V · R2V, 2 · 4스텝, 프롬프트 두 가지 — 쌍 8개). 구도와 움직임은 거의 같았다
+- 첫 프레임과 입력 이미지(R2V 는 참조 이미지)의 PSNR 은 8쌍 모두 1.5 가 높았다 (FL2V 0.7~2.3 dB, R2V 1.4~1.9 dB).
+  업스트림이 말한 "입력 이미지와 덜 어긋남"과 같은 방향이다
+- 프롬프트는 판의 AI 프롬프트 생성으로 만든 H3 형식과 한 문장짜리 두 가지를 썼다. 이 장면에서는 짧은 프롬프트에서도 1.5 가 1.0 보다
+  눈에 띄게 못하지 않았다 — 한 장면 · 시드 하나라서 업스트림 설명을 뒤집는 근거로 쓰지는 않는다
+- 4스텝이 2스텝보다 또렷했다 (1.5 의 `blurdetect` 4쌍 모두 4스텝이 낮음). 1.0 과 1.5 사이에서는 8쌍 중 7쌍에서 1.0 이 조금 낮았지만(0.03~0.4)
+  원본 크기로 봐서는 차이를 알아보지 못했다
+- 빠르게 움직이는 얼굴(FL2V · H3 형식 프롬프트, 60~65번째 프레임, 원본 크기 크롭)은 1.5 2스텝에서 2프레임 일그러졌고,
+  같은 구간의 1.5 4스텝은 안정적이었다. 1.0 4스텝은 그 구간에서 얼굴 생김새가 바뀌었다.
+  R2V (H3 형식 프롬프트, 100~105번째 프레임)는 4스텝에서 1.0 이 2프레임 크게 일그러진 구간을 1.5 는 유지했고, 2스텝은 둘 다 몇 프레임 무르거나 일그러졌다
+- Spark-Attn 을 끈 실행(4스텝, 1회)도 됐다. 같은 서버 구성에서 1.0 판도 FL2V · R2V 모두 돌았다
+- 소리는 모두 트랙이 있었다 (평균 음량 −14 ~ −22.5 dB, 한 건은 −28 dB). 내용은 듣고 평가하지 않았다
+
+아래 실측과 화질 관찰은 **pi-H3 1.0 어댑터**로 한 것이다 (ComfyUI 0.46.0).
+
+실측 (RTX PRO 6000, 1344×768, 첫 프레임 1장, 모델이 올라온 뒤 ComfyUI 실행 시간). 길이를 5초로 줄이기 전에 잰 것이라 10초 열과
+아래 15초 · 3초 항목은 지금 판에서는 고를 수 없다:
 
 | 구성 | 5초 | 10초 |
 |---|---|---|
@@ -389,9 +458,9 @@ R2V 판에서 아래 **업스케일 (인코딩 전)** 픽셀 업스케일과 함
 **MiniMax H3 - R2V (pi-H3)** 판은 같은 DWD 어댑터를 REF2VA 베이스에 걸고 조건 노드만 R2V 용으로 바꾼 구성이다.
 어댑터는 FL2VA 용으로 공개됐고 모델 카드는 REF2VA 를 말하지 않는다 — 돌려 보니 되는 구성이지 제작자가 안내한 쓰임은 아니다.
 
-- 칸은 R2V (Pika Flex) 판과 같고(참조 이미지 3 · 영상 2 · 소리 2, H3 업샘플러, 스타일 LoRA), Sol-Attn 칸 대신 **샘플링 스텝** 과 **가속 — Spark-Attn** 이 있다
+- 칸은 R2V (Pika Flex) 판과 같고(참조 이미지 3 · 영상 2 · 소리 2, H3 업샘플러, 스타일 LoRA), 길이만 5초 고정이며, Sol-Attn 칸 대신 **샘플링 스텝** 과 **가속 — Spark-Attn** 이 있다
 - **베이스 모델은 `minimax_h3_ref2va_pruned_w6a8`** — non-pruned `ref2va_int8_convrot` 는 어댑터 모양이 맞지 않아 로드에서 실패한다
-- 판으로 돌려 본 것 (알파, RTX PRO 6000, 1344×768, 각 1회, VCC 작업 시간): 참조 이미지 1장 4스텝 49초 · 2스텝 32초 · Spark-Attn 끔 56초,
+- 판으로 돌려 본 것 (pi-H3 1.0 어댑터, 알파, RTX PRO 6000, 1344×768, 각 1회, VCC 작업 시간): 참조 이미지 1장 4스텝 49초 · 2스텝 32초 · Spark-Attn 끔 56초,
   이미지 2장 40초, 참조 영상 170초, 참조 영상 + 영상 소리 178초, 참조 오디오 41초, 10초 81초, 스타일 LoRA 49초, H3 업샘플러 2배(3초 영상) 186초.
   모두 지정한 크기 · 프레임 수로 나왔고 참조 인물이 유지됐다 (줄인 프레임 묶음으로 봄, 업샘플러와 연속 프레임은 원본 크기 크롭). 참조 영상을 넣으면 다른 R2V 판처럼 시간이 크게 는다
 - 참조 오디오 시험에서는 프롬프트의 장소(빈 아케이드)가 반영되지 않고 참조 이미지의 장소가 그대로 나왔다 (1회)
@@ -636,7 +705,7 @@ H3 판의 실행 화면에서 AI 프롬프트 생성을 열면 어느 텍스트 
 
 - FL2V: "그림 1에서 시작해서 그림 2로 끝나는 10초 영상. 그림 1은 현관 앞에 선 남자, 그림 2는 소파에 앉은 남자"
 - R2V: "그림 1의 여자가 영상 1처럼 춤춘다. 목소리는 오디오 1"
-- 길이를 말하지 않으면 5초로 본다. 생성기는 첨부한 그림을 보지 못하므로, 그림에 무엇이 있는지는 적어 준 만큼만 반영된다
+- 길이를 말하지 않으면 5초로 본다. AI가 실제로 받은 그림은 해당 그림을 기준으로 묘사한다. 그림이 전달되지 않았거나 ID만 있는 경우에는 유지할 특징을 요청에 적어 둔다
 
 지침은 MiniMax 공식 스킬의 구조(필드 이름 · 섹션 순서 · 참조 라벨 · 정렬 문장)를 따라 판마다 **새로 쓴 요약**이다.
 공식 원문은 이 저장소에 동봉하지 않는다 — 해당 문서가 MiniMax H3 Community License Agreement 아래 배포되고, 그
@@ -796,6 +865,31 @@ LTX 형식 프롬프트로 늘려준다.
 
 ---
 
+## Stable Audio 3 Small SFX
+
+[ComfyUI 공식 Medium 예제](https://docs.comfy.org/tutorials/audio/stable-audio/stable-audio-3)를 효과음 전용 Small SFX에 맞춘 [작업판](comfyui/stable-audio-3-small-sfx.json)이다. 영어 프롬프트를 그대로 인코딩한다. Qwen 프롬프트 확장과 별도 커스텀 노드는 사용하지 않는다.
+
+1. [모델 이용 조건](https://huggingface.co/stabilityai/stable-audio-3-small-sfx)을 확인하고 [Comfy-Org 배포본](https://huggingface.co/Comfy-Org/stable-audio-3/tree/main)의 두 파일을 아래 위치에 둔다. 8스텝 설정은 파일명에 `_base`가 없는 체크포인트용이다.
+   - `ComfyUI/models/checkpoints/Audio/stable_audio_3_small_sfx.safetensors`
+   - `ComfyUI/models/text_encoders/t5gemma_b_b_ul2.safetensors`
+2. 모델 목록을 새로 고친다. 체크포인트와 텍스트 인코더가 각각 로더에 표시되고 `CLIPLoader`에 `stable_audio`가 있는 서버에 작업판을 가져온다. 서버가 다른 경로 구분자를 사용하면 기본 모델과 허용 목록을 모두 로더의 표기에 맞춘다.
+3. 소리의 원인, 재질, 장소를 묘사한다. 예를 들어 `A single heavy wooden door slams shut in a small empty room, short natural echo.`처럼 적는다. 기본 길이는 후보당 5초(1~120초)다. 짧은 효과음은 3~5초로 생성하고 필요한 부분을 잘라 쓰는 방법을 권장한다.
+4. 한 시드로 배치 4개를 생성하고 각각 FLAC으로 저장한다. 같은 후보 묶음을 다시 만들려면 무작위 시드를 끄고 같은 시드와 입력값을 사용한다. 긴 환경음은 배치 전체의 메모리 사용량이 커지므로 먼저 짧게 시험한다.
+5. **출력 음량**은 디코딩 후 FLAC으로 저장하기 전에 적용한다. 기본값은 -6 dB이며 0(원음), -3, -6, -9, -12 dB 중에서 고른다. 문이 닫히는 소리처럼 순간적으로 큰 소리는 피크가 잘릴 수 있어 기본값으로 시작한다. 조용한 환경음은 0 dB로 저장할 수 있다. 고정 감쇠이므로 모든 입력에서 잘림을 방지하지는 않는다.
+
+---
+
+## ACE Music V1 Flash
+
+[공식 Text to Music 예제](https://github.com/Comfy-Org/workflow_templates/blob/main/templates/audio_ace_music_flash.json)를 바탕으로 만든 오디오 작업판이다. ComfyUI 0.49.0 이상의 기본 노드를 사용한다.
+
+1. [원본 모델 이용 조건](https://huggingface.co/ACE-Music/ACE-Music-V1-Flash/blob/main/LICENSE)을 확인한 뒤 [supermind의 비공식 BF16 변환본](https://huggingface.co/supermind/ACE-Music-V1-Flash-BF16-comfyui)에서 `ace_music_v1_flash_bf16.safetensors` 파일을 `ComfyUI/models/checkpoints/Audio/`에 둔다. 모델은 약 10.65 GB이며 이 저장소에 포함되지 않는다. 함께 제공되는 커스텀 노드는 필요하지 않다. 같은 이름의 다른 변환본과 구분하려면 SHA-256 `07fb85b6fd122c5de4b8f897548b9d2ecef677ae83eb0d4e3d3b4a33406995dd`를 확인한다.
+2. ComfyUI에서 모델 목록을 새로 고친 뒤 [작업판](comfyui/ace-music-v1-flash-t2m.json)을 가져온다. 서버의 체크포인트 목록에서 해당 파일을 인식하는지 확인한다. 기본 모델과 허용 목록은 이 파일 하나로 맞춰 두었다.
+3. 프롬프트에 장르·분위기·악기와 보컬 언어를 적는다. 예를 들어 연주곡은 “늦은 밤의 느린 재즈, 피아노와 콘트라베이스”처럼 적고 가사를 비운다. 보컬 곡은 가사 칸에 직접 쓴 가사를 넣고 `[Verse]`, `[Chorus]` 같은 구간 표시를 별도 줄에 적는다.
+4. 최대 길이는 1~600초이며 기본값은 120초(2분)다. 실제 곡은 이보다 짧을 수 있다. 악보와 음악 생성에 같은 시드를 사용하고 결과는 MP3 V0으로 저장한다. 긴 곡은 생성 시간과 메모리 사용량이 늘어나므로 처음에는 짧게 시험한다.
+
+---
+
 ## MiniMax Music 3
 
 설명과 가사로 **완성곡**을 만든다. VCC 의 오디오 출력 작업판이며 결과는 mp3 로 저장된다.
@@ -949,6 +1043,11 @@ v4.11.0 의 판은 커스텀 노드 `moss-image` 와 HF 조각을 직접 합친 
 - 워크플로나 필드를 고쳤으면 **작업판을 다시 내보내 이 디렉토리의 파일을 교체**한다. 그러지 않으면
   배포본과 실제 동작이 어긋난다
 - `appVersion` 은 내보낸 시점의 앱 버전이다. `package.json` 의 version 에서 파생된다
+- **앱의 major 를 올리면 이 디렉토리의 판 파일 `appVersion` 도 그 major 로 맞춘다.** major 가 다르면 동기화
+  도구(`scripts/sync-workboards.js`)는 판을 건너뛰고, 화면의 가져오기는 "호환되지 않을 수 있습니다" 경고를
+  붙인다. 올리기 전에 `appVersion` 만 바꾼 임시 사본을 만들어, 새 버전 서버에서 그 사본으로 동기화 dry-run 을
+  돌려 판마다 확인한다 — 원래 파일은 major 가 달라 도구가 검사 전에 건너뛴다 (v5.0.0 에서 빠뜨렸다 — #1497).
+  `workboardFilesAppVersion.test.js` 가 major 가 다른 판 파일을 막는다
 - 새 작업판을 추가할 때는 이 README 의 목록과 요구 사항도 함께 갱신한다
 - 작업판을 새로 만들거나 워크플로·설정값을 고칠 때는 그 이슈에 **`## 설계 근거` 표**를 남긴다
   - 설정마다 기준: 공식 템플릿(저장소·커밋), 모델 카드·체크포인트 메타데이터(링크), 기존 판

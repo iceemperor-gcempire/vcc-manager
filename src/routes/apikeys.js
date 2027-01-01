@@ -1,4 +1,5 @@
 const express = require('express');
+const { internalErrorMessage } = require('../utils/internalError');
 const { requireAuth, requireNonApiKeyAuth } = require('../middleware/auth');
 const ApiKey = require('../models/ApiKey');
 const { API_KEY_SCOPES, DEFAULT_API_KEY_SCOPE } = require('../constants/apiKeyScopes');
@@ -19,7 +20,7 @@ router.get('/', async (req, res) => {
 
     res.json({ success: true, data: apiKeys });
   } catch (error) {
-    res.status(500).json({ success: false, message: error.message });
+    res.status(500).json({ success: false, message: internalErrorMessage(error) });
   }
 });
 
@@ -72,7 +73,7 @@ router.post('/', async (req, res) => {
       message: 'API key created. Please save the key now — it cannot be shown again.'
     });
   } catch (error) {
-    res.status(500).json({ success: false, message: error.message });
+    res.status(500).json({ success: false, message: internalErrorMessage(error) });
   }
 });
 
@@ -98,7 +99,7 @@ router.delete('/:id', async (req, res) => {
 
     res.json({ success: true, message: 'API key revoked successfully' });
   } catch (error) {
-    res.status(500).json({ success: false, message: error.message });
+    res.status(500).json({ success: false, message: internalErrorMessage(error) });
   }
 });
 

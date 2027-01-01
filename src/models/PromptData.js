@@ -11,6 +11,7 @@ const promptDataSchema = new mongoose.Schema({
     type: String,
     trim: true
   },
+  // 대표 이미지 — 이미지의 id 와 종류 (#1419). 응답의 주소는 읽을 때마다 만든 사람의 이미지로 풀어 얻는다 (services/mediaById)
   representativeImage: {
     imageId: {
       type: mongoose.Schema.Types.ObjectId,
@@ -19,8 +20,7 @@ const promptDataSchema = new mongoose.Schema({
     imageType: {
       type: String,
       enum: ['UploadedImage', 'GeneratedImage']
-    },
-    url: String
+    }
   },
   prompt: {
     type: String,

@@ -3,7 +3,7 @@ const PromptGuide = require('../models/PromptGuide');
 // 작업판에 연결된 프롬프트 가이드 로드 (#766).
 //
 // **의도적으로 요청자(userId) 를 받지 않는다.** 가이드는 소유자가 없는 전역 문서이며,
-// 접근 통제는 호출 지점에서 이미 끝난 작업판 접근 검사(userHasWorkboardAccess) 가 담당한다.
+// 접근 통제는 호출 지점에서 이미 끝난 작업판 판정(판정 파일 — services/workboardUse)이 담당한다.
 // 여기에 사용자 필터를 넣으면 UploadedText 와 같은 함정 — 사용자에 따라 가이드가 조용히
 // 빠지는 상태 — 이 재현된다.
 //

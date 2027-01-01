@@ -1,20 +1,23 @@
 const express = require('express');
+const { logError } = require('../utils/logError');
 const {
-  requireAuth, userHasProjectAccess, userHasSequenceAccess, userHasWorkboardAccess,
+  requireAuth, userHasProjectAccess, userHasSequenceAccess,
 } = require('../middleware/auth');
 const Sequence = require('../models/Sequence');
 const SequenceRun = require('../models/SequenceRun');
-const Workboard = require('../models/Workboard');
 const Project = require('../models/Project');
-const ImageGenerationJob = require('../models/ImageGenerationJob');
-const ConversationJob = require('../models/ConversationJob');
 const { startSequenceRun, retrySequenceRun } = require('../services/pipelineRunService');
-const { deleteJobRecord } = require('../services/jobDeletionService');
 const { findUnusableAttachments, describeUnusableAttachments } = require('../services/attachmentOwnership');
+const { loadWorkboards } = require('../services/workboardUse');
 const { checkRunnable, describeBlockedSteps } = require('../utils/sequenceSteps');
 const { validateRunInputs, firstPromptOf, stepFields } = require('../utils/sequenceInputs');
 const { reverseUploadUrls } = require('../utils/signedUrl');
 
+const historyService = require('../services/historyService');
+const { deleteSequenceRunById } = require('../services/historyDeletion');
+const { withSequenceRunListFields } = require('../services/historyItems');
+const { attachBoards } = require('../services/attachedBoards');
+const { signedMediaAt } = require('../utils/mediaAddress');
 const router = express.Router();
 
 // 작업 절차 실행 기록 (#952). mounted at /api/sequence-runs
@@ -35,22 +38,19 @@ router.get('/', requireAuth, async (req, res) => {
     if (isId(req.query.sequenceId)) filter.sequenceId = req.query.sequenceId;
     if (RUN_STATUSES.includes(req.query.status)) filter.status = req.query.status;
     const [runs, total] = await Promise.all([
-      SequenceRun.find(filter)
+      withSequenceRunListFields(SequenceRun.find(filter)
         .sort({ createdAt: -1 })
         .skip((page - 1) * limit)
-        .limit(limit)
-        .select('-runInputs')
-        .populate('steps.workboardId', 'name outputFormat')
-        .populate('targetProjectId', 'name')
-        .lean(),
+        .limit(limit)),
       SequenceRun.countDocuments(filter),
     ]);
     res.json({
       success: true,
-      data: { runs, pagination: { current: page, pages: Math.ceil(total / limit), total } },
+      // 단계에 적힌 판은 요청한 사람의 판정으로 붙인다 (#1437)
+      data: { runs: await attachBoards(req.user, runs, 'label', ['steps.workboardId']), pagination: { current: page, pages: Math.ceil(total / limit), total } },
     });
   } catch (error) {
-    console.error('작업 절차 실행 목록 오류:', error);
+    logError(`작업 절차 실행 목록 오류:`, error);
     res.status(500).json({ success: false, message: '실행 기록을 불러오지 못했습니다' });
   }
 });
@@ -59,7 +59,6 @@ router.get('/:runId', requireAuth, async (req, res) => {
   try {
     if (!isId(req.params.runId)) return res.status(404).json({ success: false, message: NOT_FOUND });
     const run = await SequenceRun.findOne({ _id: req.params.runId, userId: req.user._id })
-      .populate('steps.workboardId', 'name description outputFormat additionalInputFields')
       // 단계 결과 표시 + 계속하기 (작업판·입력값이 필요하다)
       .populate({
         path: 'steps.imageGenerationJobId',
@@ -75,25 +74,38 @@ router.get('/:runId', requireAuth, async (req, res) => {
       .lean();
     if (!run) return res.status(404).json({ success: false, message: NOT_FOUND });
 
-    // 실행 입력의 표시 이름 — 단계 작업판의 필드 정의에서 (#953). 필드 정의 자체는 응답에서 뺀다.
+    // 실행 입력의 표시 이름 — 단계 작업판의 필드 정의에서 (#953). 필드 정의 자체는 응답에 싣지 않는다.
+    // 판은 요청한 사람의 적기 판정으로 읽는다 (#1437) — 지금 접근할 수 없는 판의 입력 이름은 싣지 않는다 (화면은 입력의 이름으로 그린다)
+    const judged = await loadWorkboards(req.user, (run.steps || []).map((step) => step.workboardId), 'reference', {
+      fields: 'outputFormat additionalInputFields',
+      lean: true,
+    });
     const inputLabels = {};
     for (const step of run.steps || []) {
-      const wb = step.workboardId && typeof step.workboardId === 'object' ? step.workboardId : null;
-      if (step.stepId && wb) {
-        inputLabels[String(step.stepId)] = Object.fromEntries(stepFields(wb).map((f) => [f.name, { label: f.label, type: f.type }]));
+      const { workboard, block } = judged.of(step.workboardId);
+      if (step.stepId && !block) {
+        inputLabels[String(step.stepId)] = Object.fromEntries(stepFields(workboard).map((f) => [f.name, { label: f.label, type: f.type }]));
       }
-      if (wb) delete wb.additionalInputFields;
     }
 
-    // 지금도 이 작업 절차를 실행할 수 있는지 — "다시 실행" 노출용. 정의가 사라졌거나 권한이 빠졌을 수 있다.
+    // 지금도 이 작업 절차에 접근할 수 있는지 — "다시 실행" 노출용. 정의가 사라졌거나 권한이 빠졌을 수 있다.
+    // (단계의 판을 실행할 수 있는지는 여기서 보지 않는다 — 실행을 시작할 때 판정한다)
     const sequence = await Sequence.findById(run.sequenceId).select('name isActive allowedGroupIds').lean();
     const available = !!sequence && userHasSequenceAccess(req.user, sequence);
+    // lean 으로 읽은 값은 스키마의 변환을 지나지 않는다 — 단계 작업에 붙여 읽은 결과물의 주소를 싣는 줄에서 서명한다 (#1419)
     res.json({
       success: true,
-      data: { run, inputLabels, sequence: available ? { _id: sequence._id, name: sequence.name } : null },
+      data: {
+        run: signedMediaAt(
+          await attachBoards(req.user, run, 'label', ['steps.workboardId']),
+          ['steps.imageGenerationJobId.resultImages', 'steps.imageGenerationJobId.resultVideos', 'steps.imageGenerationJobId.resultAudios'],
+        ),
+        inputLabels,
+        sequence: available ? { _id: sequence._id, name: sequence.name } : null,
+      },
     });
   } catch (error) {
-    console.error('작업 절차 실행 조회 오류:', error);
+    logError(`작업 절차 실행 조회 오류:`, error);
     res.status(500).json({ success: false, message: '실행 기록을 불러오지 못했습니다' });
   }
 });
@@ -111,15 +123,19 @@ router.post('/', requireAuth, async (req, res) => {
       return res.status(400).json({ success: false, message: '단계가 비어 있는 작업 절차입니다' });
     }
 
-    // 작업판 접근은 작업 절차 권한과 따로 판정한다 (#802). 실행 중에도 단계마다 다시 본다.
-    const workboards = await Workboard.find({ _id: { $in: sequence.steps.map((s) => s.workboardId) } })
-      .select('name isActive allowedGroupIds outputFormat additionalInputFields')
-      .lean();
-    const workboardsById = new Map(workboards.map((w) => [String(w._id), w]));
-    const { runnable, blockedSteps } = checkRunnable(req.user, sequence, workboardsById, userHasWorkboardAccess);
+    // 작업판은 작업 절차 권한과 따로, 실행 판정으로 본다 (#802 · #1431) — 접근 · 활성 · 서버. 실행 중에도 단계마다 다시 본다.
+    const judged = await loadWorkboards(req.user, sequence.steps.map((s) => s.workboardId), 'run', {
+      fields: 'name outputFormat additionalInputFields',
+      serverFields: '_id',
+      lean: true,
+    });
+    const { runnable, blockedSteps } = checkRunnable(sequence, judged);
     if (!runnable) {
       return res.status(400).json({ success: false, message: describeBlockedSteps(blockedSteps), data: { blockedSteps } });
     }
+    // 여기부터 쓰는 판은 모두 위 판정을 지난 것이다. 이 라우트는 단계의 판을 판정에 물어 찾는다 (judged.of) — 식별자를
+    // 여기서 글로 바꿔 찾지 않는다. 입력 검사(validateRunInputs)는 판정이 읽은 식별자로 만든 아래 표에서 찾는다
+    const workboardsById = new Map(judged.all.map(({ id, workboard }) => [id, workboard]));
 
     // 실행 입력 (#953) — 노출된 필드만, 필수·형식 검사. initialPrompt 는 첫 단계 프롬프트의 호환 별칭
     const legacyPrompt = typeof initialPrompt === 'string' ? initialPrompt : '';
@@ -134,7 +150,7 @@ router.post('/', requireAuth, async (req, res) => {
         const stepInputs = checked.inputs[String(step._id)];
         if (!stepInputs) continue;
         const unusable = await findUnusableAttachments({
-          workboard: workboardsById.get(String(step.workboardId)),
+          workboard: judged.of(step.workboardId).workboard,
           inputData: { additionalParams: stepInputs },
           ownerIds: [req.user._id],
           label: `sequence-run step${i}`,
@@ -158,7 +174,7 @@ router.post('/', requireAuth, async (req, res) => {
       }
     }
 
-    const run = await SequenceRun.create({
+    const run = await historyService.create(SequenceRun, {
       userId: req.user._id,
       sequenceId: sequence._id,
       sequenceName: sequence.name,
@@ -167,7 +183,8 @@ router.post('/', requireAuth, async (req, res) => {
       initialPrompt: firstPromptOf({ steps: sequence.steps, runInputs: checked.inputs, initialPrompt: legacyPrompt }),
       runInputs: reverseUploadUrls(checked.inputs), // 첨부 주소는 서명을 떼고 저장 (#966)
       triggerCount: 1,
-      steps: sequence.steps.map((s) => ({ workboardId: s.workboardId, stepId: s._id, status: 'pending' })),
+      // 실행 기록에는 판정이 읽은 식별자를 적는다
+      steps: sequence.steps.map((s) => ({ workboardId: judged.of(s.workboardId).id, stepId: s._id, status: 'pending' })),
     });
 
     try {
@@ -183,7 +200,7 @@ router.post('/', requireAuth, async (req, res) => {
 
     res.status(201).json({ success: true, data: { run } });
   } catch (error) {
-    console.error('작업 절차 실행 시작 오류:', error);
+    logError(`작업 절차 실행 시작 오류:`, error);
     res.status(500).json({ success: false, message: '실행을 시작하지 못했습니다' });
   }
 });
@@ -227,7 +244,7 @@ router.post('/:runId/retry', requireAuth, async (req, res) => {
     await retrySequenceRun(run._id, fromStep);
     res.json({ success: true, data: { run } });
   } catch (error) {
-    console.error('작업 절차 재실행 오류:', error);
+    logError(`작업 절차 재실행 오류:`, error);
     res.status(500).json({ success: false, message: '재실행하지 못했습니다' });
   }
 });
@@ -237,32 +254,12 @@ router.post('/:runId/retry', requireAuth, async (req, res) => {
 // 생성된 콘텐츠는 보존한다 — 작업과의 연결(jobId)만 끊는다 (jobDeletionService, #902 규칙).
 router.delete('/:runId', requireAuth, async (req, res) => {
   try {
-    if (!isId(req.params.runId)) return res.status(404).json({ success: false, message: NOT_FOUND });
-    const run = await SequenceRun.findOne({ _id: req.params.runId, userId: req.user._id });
-    if (!run) return res.status(404).json({ success: false, message: NOT_FOUND });
-    if (isInProgress(run)) {
-      return res.status(400).json({ success: false, message: '진행 중인 실행은 삭제할 수 없습니다' });
-    }
-
-    const marker = { sequenceRunId: run._id, userId: req.user._id };
-    const imageJobs = await ImageGenerationJob.find(marker)
-      .select('status inputData resultImages resultVideos resultAudios');
-    // 실행은 끝났어도(예: 10분 대기 초과) 생성 큐에서 아직 도는 작업이 있을 수 있다
-    if (imageJobs.some((j) => j.status === 'pending' || j.status === 'processing')) {
-      return res.status(400).json({ success: false, message: '아직 처리 중인 단계 작업이 있습니다 — 끝난 뒤 삭제하세요' });
-    }
-    for (const job of imageJobs) {
-      await deleteJobRecord(job, { deleteContent: false });
-    }
-    const conversations = await ConversationJob.deleteMany(marker);
-    await SequenceRun.deleteOne({ _id: run._id });
-
-    res.json({
-      success: true,
-      data: { deletedImageJobs: imageJobs.length, deletedConversations: conversations.deletedCount || 0 },
-    });
+    // 규칙은 services/historyDeletion 에 있다 — 히스토리 일괄 삭제와 같다
+    const out = await deleteSequenceRunById(req.params.runId, req.user);
+    if (!out.ok) return res.status(out.status).json({ success: false, message: out.status === 404 ? NOT_FOUND : out.reason });
+    res.json({ success: true, data: { deletedImageJobs: out.deletedImageJobs, deletedConversations: out.deletedConversations } });
   } catch (error) {
-    console.error('작업 절차 실행 삭제 오류:', error);
+    logError(`작업 절차 실행 삭제 오류:`, error);
     res.status(500).json({ success: false, message: '실행 기록을 삭제하지 못했습니다' });
   }
 });

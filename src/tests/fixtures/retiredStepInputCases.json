@@ -1,0 +1,294 @@
+[
+  {
+    "name": "그 이름의 값이 없다",
+    "fields": [
+      {
+        "name": "start_image",
+        "type": "image"
+      },
+      {
+        "name": "steps",
+        "type": "number"
+      }
+    ],
+    "inputs": {
+      "prompt": "p"
+    },
+    "carries": false
+  },
+  {
+    "name": "null",
+    "fields": [
+      {
+        "name": "start_image",
+        "type": "image"
+      },
+      {
+        "name": "steps",
+        "type": "number"
+      }
+    ],
+    "inputs": {
+      "prompt": "p",
+      "referenceImages": null
+    },
+    "carries": false
+  },
+  {
+    "name": "빈 목록",
+    "fields": [
+      {
+        "name": "start_image",
+        "type": "image"
+      },
+      {
+        "name": "steps",
+        "type": "number"
+      }
+    ],
+    "inputs": {
+      "prompt": "p",
+      "referenceImages": []
+    },
+    "carries": false
+  },
+  {
+    "name": "id 가 든 목록",
+    "fields": [
+      {
+        "name": "start_image",
+        "type": "image"
+      },
+      {
+        "name": "steps",
+        "type": "number"
+      }
+    ],
+    "inputs": {
+      "prompt": "p",
+      "referenceImages": [
+        {
+          "imageId": "aaaaaaaaaaaaaaaaaaaaaaaa"
+        }
+      ]
+    },
+    "carries": true
+  },
+  {
+    "name": "객체 하나",
+    "fields": [
+      {
+        "name": "start_image",
+        "type": "image"
+      },
+      {
+        "name": "steps",
+        "type": "number"
+      }
+    ],
+    "inputs": {
+      "referenceImages": {
+        "imageId": "aaaaaaaaaaaaaaaaaaaaaaaa"
+      }
+    },
+    "carries": true
+  },
+  {
+    "name": "글",
+    "fields": [
+      {
+        "name": "start_image",
+        "type": "image"
+      },
+      {
+        "name": "steps",
+        "type": "number"
+      }
+    ],
+    "inputs": {
+      "referenceImages": "aaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    "carries": true
+  },
+  {
+    "name": "빈 글",
+    "fields": [
+      {
+        "name": "start_image",
+        "type": "image"
+      },
+      {
+        "name": "steps",
+        "type": "number"
+      }
+    ],
+    "inputs": {
+      "referenceImages": ""
+    },
+    "carries": true
+  },
+  {
+    "name": "0",
+    "fields": [
+      {
+        "name": "start_image",
+        "type": "image"
+      },
+      {
+        "name": "steps",
+        "type": "number"
+      }
+    ],
+    "inputs": {
+      "referenceImages": 0
+    },
+    "carries": true
+  },
+  {
+    "name": "false",
+    "fields": [
+      {
+        "name": "start_image",
+        "type": "image"
+      },
+      {
+        "name": "steps",
+        "type": "number"
+      }
+    ],
+    "inputs": {
+      "referenceImages": false
+    },
+    "carries": true
+  },
+  {
+    "name": "빈 객체",
+    "fields": [
+      {
+        "name": "start_image",
+        "type": "image"
+      },
+      {
+        "name": "steps",
+        "type": "number"
+      }
+    ],
+    "inputs": {
+      "referenceImages": {}
+    },
+    "carries": true
+  },
+  {
+    "name": "읽을 id 가 없는 목록",
+    "fields": [
+      {
+        "name": "start_image",
+        "type": "image"
+      },
+      {
+        "name": "steps",
+        "type": "number"
+      }
+    ],
+    "inputs": {
+      "referenceImages": [
+        null
+      ]
+    },
+    "carries": true
+  },
+  {
+    "name": "빈 객체가 든 목록",
+    "fields": [
+      {
+        "name": "start_image",
+        "type": "image"
+      },
+      {
+        "name": "steps",
+        "type": "number"
+      }
+    ],
+    "inputs": {
+      "referenceImages": [
+        {}
+      ]
+    },
+    "carries": true
+  },
+  {
+    "name": "판에 칸이 하나도 없다",
+    "fields": [],
+    "inputs": {
+      "prompt": "p",
+      "referenceImages": [
+        {
+          "imageId": "aaaaaaaaaaaaaaaaaaaaaaaa"
+        }
+      ]
+    },
+    "carries": true
+  },
+  {
+    "name": "판의 칸 목록에 빈 원소가 섞여 있다",
+    "fields": [
+      null,
+      {
+        "name": "start_image",
+        "type": "image"
+      }
+    ],
+    "inputs": {
+      "referenceImages": [
+        {
+          "imageId": "aaaaaaaaaaaaaaaaaaaaaaaa"
+        }
+      ]
+    },
+    "carries": true
+  },
+  {
+    "name": "판에 그 이름의 이미지 칸이 있다 — 그 칸의 값이다",
+    "fields": [
+      {
+        "name": "referenceImages",
+        "type": "image"
+      }
+    ],
+    "inputs": {
+      "prompt": "p",
+      "referenceImages": [
+        {
+          "imageId": "aaaaaaaaaaaaaaaaaaaaaaaa"
+        }
+      ]
+    },
+    "carries": false
+  },
+  {
+    "name": "판에 그 이름의 칸이 있다 (이미지 칸이 아니다) — 그 칸의 값이다",
+    "fields": [
+      {
+        "name": "referenceImages",
+        "type": "string"
+      }
+    ],
+    "inputs": {
+      "referenceImages": "글 값"
+    },
+    "carries": false
+  },
+  {
+    "name": "판에 그 이름의 칸이 있고 값은 없다",
+    "fields": [
+      {
+        "name": "referenceImages",
+        "type": "image"
+      }
+    ],
+    "inputs": {
+      "prompt": "p"
+    },
+    "carries": false
+  }
+]

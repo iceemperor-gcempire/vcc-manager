@@ -1,6 +1,27 @@
+# 접근 로그의 주소에서 쿼리 값과 토큰 모양의 경로 조각을 가린다 (#1402).
+# 그대로 남기면 파일 · 백업 다운로드의 서명(?expires=…&sig=…)이 컨테이너 로그에 평문으로 남는다 — 이 서명만으로 내려받을 수 있다.
+# 재설정 토큰은 이제 주소의 조각(#)으로 와서 서버에 오지 않지만, 옛 메일의 링크(/reset-password/<토큰>)를 여는 요청은 올 수 있다.
+# 백엔드의 접근 로그도 같은 식으로 가린다
+# (src/utils/accessLog.js). 변수 이름은 ${…} 로 적어도 envsubst 가 건드리지 않는다 (치환 대상은 NGINX_ 접두 변수뿐이다).
+map $request_uri $log_request_uri {
+    # 경로에 든 긴 불투명 조각(재설정 토큰 등)을 가린다 — 경로 이름이나 대소문자에 기대지 않는다.
+    # 처음 나오는 그런 조각부터 뒤는 통째로 뺀다 (뒤에 조각이 더 있어도 남지 않게). 쿼리도 뺀다
+    "~^(?<lr_head>[^?]*?/)[A-Za-z0-9_%-]{40,}"  "${lr_head}<masked>";
+    "~^(?<lr_path>[^?]*)\?"  "${lr_path}?<args>";
+    default  $request_uri;
+}
+map $http_referer $log_referer {
+    "~^(?<lf_head>[^?#]*?/)[A-Za-z0-9_%-]{40,}"  "${lf_head}<masked>";
+    "~^(?<lf_path>[^?#]*)[?#]"  "${lf_path}";
+    default  $http_referer;
+}
+log_format vcc_access '$remote_addr - $remote_user [$time_local] "$request_method $log_request_uri $server_protocol" '
+                      '$status $body_bytes_sent "$log_referer" "$http_user_agent"';
+
 server {
     listen 80;
     server_name localhost;
+    access_log /var/log/nginx/access.log vcc_access;
 
     # 업로드 상한 — 백엔드 MAX_FILE_SIZE 와 짝을 이룬다 (#815).
     # 이 값이 더 작으면 nginx 가 먼저 413 으로 잘라내고, 그 오류는 앱 로그에 남지 않아
@@ -16,6 +37,10 @@ server {
     location / {
         try_files $uri $uri/ /index.html;
         add_header Cache-Control "no-cache, no-store, must-revalidate" always;
+        # 화면 주소를 다른 요청의 Referer 로 보내지 않는다 (#1402). 새 재설정 링크는 토큰이 조각에 있어 Referer 에 실리지
+        # 않지만, 옛 메일의 링크(/reset-password/<토큰>)는 토큰이 경로에 있고 만료 전(발급 뒤 1시간)에는 아직 쓸 수 있다 —
+        # 그 화면에서 나가는 요청의 Referer 가 오류 로그 · 앞단 프록시의 로그에 남지 않게 한다
+        add_header Referrer-Policy "no-referrer" always;
     }
 
     location /api {
@@ -36,6 +61,17 @@ server {
         # 한 번에 내보내 스트리밍이 무력화된다. 토큰이 생성 즉시 클라이언트로 흐르도록 함.
         proxy_buffering off;
         proxy_cache off;
+
+        # 주소의 쿼리에 자격 증명이 실리는 두 경로 (#1402): 파일 · 백업 다운로드(서명 ?expires=…&sig=…)와
+        # Google 로그인 콜백(인가 코드 ?code=…). 오류 로그는 형식을 바꿀 수 없어 업스트림 오류(연결 실패 · 시간 초과) 때
+        # 요청 줄이 그대로 남으므로, **이 경로들만** 오류 로그를 crit 로 올려 그런 줄을 남기지 않는다 — 실패는 접근 로그의
+        # 상태 코드(502 · 504)와 백엔드 로그로 본다. 다른 경로의 오류 로그는 그대로 남는다.
+        # 주소로 자격 증명을 받는 경로를 새로 만들면 여기에 넣는다.
+        # proxy_pass 는 물려받지 않아 다시 적고, 나머지 proxy 설정은 물려받는다
+        location ~* ^/api/(files/|auth/google/callback) {
+            error_log /var/log/nginx/error.log crit;
+            proxy_pass http://backend:3000;
+        }
     }
 
     # Block direct access to uploads — all media served via signed URLs (/api/files/*)

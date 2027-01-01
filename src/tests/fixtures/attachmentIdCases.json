@@ -1,0 +1,38 @@
+[
+  { "name": "글 — 그 글이 id 다", "type": "image", "entry": "aaaaaaaaaaaaaaaaaaaaaaaa", "id": "aaaaaaaaaaaaaaaaaaaaaaaa" },
+  { "name": "빈 글", "type": "image", "entry": "", "id": null },
+  { "name": "null", "type": "image", "entry": null, "id": null },
+  { "name": "수", "type": "image", "entry": 123, "id": null },
+  { "name": "참 · 거짓", "type": "image", "entry": true, "id": null },
+  { "name": "목록", "type": "image", "entry": ["aaaaaaaaaaaaaaaaaaaaaaaa"], "id": null },
+  { "name": "빈 객체", "type": "image", "entry": {}, "id": null },
+
+  { "name": "이미지 칸 — imageId", "type": "image", "entry": { "imageId": "aaaaaaaaaaaaaaaaaaaaaaaa" }, "id": "aaaaaaaaaaaaaaaaaaaaaaaa" },
+  { "name": "이미지 칸 — 화면이 저장한 꼴 (딸린 문서의 _id 는 읽지 않는다)", "type": "image", "entry": { "imageId": "aaaaaaaaaaaaaaaaaaaaaaaa", "image": { "_id": "bbbbbbbbbbbbbbbbbbbbbbbb", "url": "/uploads/reference/a.png" } }, "id": "aaaaaaaaaaaaaaaaaaaaaaaa" },
+  { "name": "이미지 칸 — _id", "type": "image", "entry": { "_id": "aaaaaaaaaaaaaaaaaaaaaaaa" }, "id": "aaaaaaaaaaaaaaaaaaaaaaaa" },
+  { "name": "이미지 칸 — id", "type": "image", "entry": { "id": "aaaaaaaaaaaaaaaaaaaaaaaa" }, "id": "aaaaaaaaaaaaaaaaaaaaaaaa" },
+  { "name": "이미지 칸 — 앞 칸이 빈 글이면 다음 칸", "type": "image", "entry": { "imageId": "", "_id": "aaaaaaaaaaaaaaaaaaaaaaaa" }, "id": "aaaaaaaaaaaaaaaaaaaaaaaa" },
+  { "name": "이미지 칸 — 앞 칸이 null 이면 다음 칸", "type": "image", "entry": { "imageId": null, "id": "aaaaaaaaaaaaaaaaaaaaaaaa" }, "id": "aaaaaaaaaaaaaaaaaaaaaaaa" },
+  { "name": "이미지 칸 — 앞 칸이 글로 바꾸면 비는 값(빈 목록)이면 다음 칸", "type": "image", "entry": { "imageId": [], "_id": "aaaaaaaaaaaaaaaaaaaaaaaa" }, "id": "aaaaaaaaaaaaaaaaaaaaaaaa" },
+  { "name": "이미지 칸 — 글로 바꾸면 비는 값뿐이면 첨부가 아니다", "type": "image", "entry": { "imageId": [] }, "id": null },
+  { "name": "영상 칸 — 앞 칸이 글로 바꾸면 비는 값([null])이면 다음 칸", "type": "video", "entry": { "videoId": [null], "_id": "aaaaaaaaaaaaaaaaaaaaaaaa" }, "id": "aaaaaaaaaaaaaaaaaaaaaaaa" },
+  { "name": "오디오 칸 — 앞 칸이 글로 바꾸면 비는 값([[]])이면 다음 칸", "type": "audio", "entry": { "audioId": [[]], "id": "aaaaaaaaaaaaaaaaaaaaaaaa" }, "id": "aaaaaaaaaaaaaaaaaaaaaaaa" },
+  { "name": "이미지 칸 — 칸의 순서 (imageId 가 _id 보다 먼저)", "type": "image", "entry": { "_id": "bbbbbbbbbbbbbbbbbbbbbbbb", "imageId": "aaaaaaaaaaaaaaaaaaaaaaaa" }, "id": "aaaaaaaaaaaaaaaaaaaaaaaa" },
+  { "name": "이미지 칸 — 글이 아닌 값은 글로 바꾼다", "type": "image", "entry": { "imageId": 12345 }, "id": "12345" },
+  { "name": "이미지 칸 — videoId 는 읽지 않는다", "type": "image", "entry": { "videoId": "aaaaaaaaaaaaaaaaaaaaaaaa" }, "id": null },
+  { "name": "이미지 칸 — audioId 는 읽지 않는다", "type": "image", "entry": { "audioId": "aaaaaaaaaaaaaaaaaaaaaaaa" }, "id": null },
+
+  { "name": "영상 칸 — videoId", "type": "video", "entry": { "videoId": "aaaaaaaaaaaaaaaaaaaaaaaa" }, "id": "aaaaaaaaaaaaaaaaaaaaaaaa" },
+  { "name": "영상 칸 — 옛 화면이 imageId 로 저장한 값", "type": "video", "entry": { "imageId": "aaaaaaaaaaaaaaaaaaaaaaaa" }, "id": "aaaaaaaaaaaaaaaaaaaaaaaa" },
+  { "name": "영상 칸 — 칸의 순서 (videoId 가 imageId 보다 먼저)", "type": "video", "entry": { "imageId": "bbbbbbbbbbbbbbbbbbbbbbbb", "videoId": "aaaaaaaaaaaaaaaaaaaaaaaa" }, "id": "aaaaaaaaaaaaaaaaaaaaaaaa" },
+  { "name": "영상 칸 — _id", "type": "video", "entry": { "_id": "aaaaaaaaaaaaaaaaaaaaaaaa" }, "id": "aaaaaaaaaaaaaaaaaaaaaaaa" },
+  { "name": "영상 칸 — audioId 는 읽지 않는다", "type": "video", "entry": { "audioId": "aaaaaaaaaaaaaaaaaaaaaaaa" }, "id": null },
+
+  { "name": "오디오 칸 — audioId", "type": "audio", "entry": { "audioId": "aaaaaaaaaaaaaaaaaaaaaaaa" }, "id": "aaaaaaaaaaaaaaaaaaaaaaaa" },
+  { "name": "오디오 칸 — 옛 화면이 imageId 로 저장한 값", "type": "audio", "entry": { "imageId": "aaaaaaaaaaaaaaaaaaaaaaaa" }, "id": "aaaaaaaaaaaaaaaaaaaaaaaa" },
+  { "name": "오디오 칸 — 칸의 순서 (audioId 가 imageId 보다 먼저)", "type": "audio", "entry": { "imageId": "bbbbbbbbbbbbbbbbbbbbbbbb", "audioId": "aaaaaaaaaaaaaaaaaaaaaaaa" }, "id": "aaaaaaaaaaaaaaaaaaaaaaaa" },
+  { "name": "오디오 칸 — id", "type": "audio", "entry": { "id": "aaaaaaaaaaaaaaaaaaaaaaaa" }, "id": "aaaaaaaaaaaaaaaaaaaaaaaa" },
+  { "name": "오디오 칸 — videoId 는 읽지 않는다", "type": "audio", "entry": { "videoId": "aaaaaaaaaaaaaaaaaaaaaaaa" }, "id": null },
+
+  { "name": "첨부가 아닌 종류의 칸", "type": "string", "entry": { "imageId": "aaaaaaaaaaaaaaaaaaaaaaaa" }, "id": null }
+]

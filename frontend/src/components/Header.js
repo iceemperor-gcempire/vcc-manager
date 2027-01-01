@@ -120,8 +120,9 @@ function Header({ onMobileToggle, onOpenPalette }) {
   };
 
   const handleLogout = async () => {
+    // 서버가 로그아웃을 처리하지 못했으면 화면을 옮기지 않는다 (AuthContext 가 알린다).
+    // 처리됐으면 AuthContext 가 화면을 새로 연다 (앞 사람이 누른 뒤 끝나지 않은 일을 남기지 않는다)
     await logout();
-    navigate('/login');
     handleMenuClose();
   };
 

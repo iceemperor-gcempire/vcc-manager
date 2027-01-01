@@ -1,4 +1,5 @@
 const express = require('express');
+const { logError } = require('../utils/logError');
 const router = express.Router();
 const ModelLicense = require('../models/ModelLicense');
 const { requireAdmin, requireAuth } = require('../middleware/auth');
@@ -79,7 +80,7 @@ router.get('/', requireAuth, async (req, res) => {
     const licenses = await ModelLicense.find({}).sort({ name: 1 }).lean();
     res.json({ success: true, data: { licenses } });
   } catch (error) {
-    console.error('모델 라이선스 목록 오류:', error);
+    logError(`모델 라이선스 목록 오류:`, error);
     res.status(500).json({ success: false, message: '라이선스 목록을 불러오지 못했습니다.' });
   }
 });
@@ -94,7 +95,7 @@ router.get('/resolve', requireAuth, async (req, res) => {
     const licenses = await ModelLicense.find({}).lean();
     res.json({ success: true, data: { license: resolveModelLicense(filename, licenses) } });
   } catch (error) {
-    console.error('모델 라이선스 조회 오류:', error);
+    logError(`모델 라이선스 조회 오류:`, error);
     res.status(500).json({ success: false, message: '라이선스를 불러오지 못했습니다.' });
   }
 });
@@ -108,7 +109,7 @@ router.post('/', requireAdmin, async (req, res) => {
     const license = await ModelLicense.create({ ...value, createdBy: req.user.id || req.user._id });
     res.status(201).json({ success: true, data: { license }, message: '라이선스를 등록했습니다.' });
   } catch (error) {
-    console.error('모델 라이선스 등록 오류:', error);
+    logError(`모델 라이선스 등록 오류:`, error);
     res.status(500).json({ success: false, message: '라이선스 등록에 실패했습니다.' });
   }
 });
@@ -125,7 +126,7 @@ router.put('/:id', requireAdmin, async (req, res) => {
     await license.save();
     res.json({ success: true, data: { license }, message: '라이선스를 수정했습니다.' });
   } catch (error) {
-    console.error('모델 라이선스 수정 오류:', error);
+    logError(`모델 라이선스 수정 오류:`, error);
     res.status(500).json({ success: false, message: '라이선스 수정에 실패했습니다.' });
   }
 });
@@ -137,7 +138,7 @@ router.delete('/:id', requireAdmin, async (req, res) => {
     if (!license) return res.status(404).json({ success: false, message: '라이선스를 찾을 수 없습니다.' });
     res.json({ success: true, message: '라이선스를 삭제했습니다.' });
   } catch (error) {
-    console.error('모델 라이선스 삭제 오류:', error);
+    logError(`모델 라이선스 삭제 오류:`, error);
     res.status(500).json({ success: false, message: '라이선스 삭제에 실패했습니다.' });
   }
 });

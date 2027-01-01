@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { Container, Box, CircularProgress, Typography, Alert } from '@mui/material';
 import { useAuth } from '../contexts/AuthContext';
@@ -9,44 +9,20 @@ function AuthCallback() {
   const { login } = useAuth();
   const [error, setError] = useState(null);
 
+  // Google 에서 돌아온 응답이 이미 로그인 쿠키를 심었다 (#1417) — 주소에서는 아무것도 읽지 않고, 로그인됐는지만 확인한다
+  const started = useRef(false);
+
   useEffect(() => {
-    const handleCallback = async () => {
-      // Error is still passed via query parameter (not sensitive)
-      const queryError = searchParams.get('error');
-      if (queryError) {
-        setError(queryError);
-        setTimeout(() => navigate('/login'), 3000);
-        return;
-      }
-
-      // Token is now passed via URL fragment (#token=...) for security
-      const hash = window.location.hash;
-      let token = null;
-      if (hash) {
-        const hashParams = new URLSearchParams(hash.substring(1));
-        token = hashParams.get('token');
-      }
-
-      if (token) {
-        // Remove token from URL immediately to prevent exposure via history/referrer
-        window.history.replaceState(null, '', window.location.pathname);
-
-        try {
-          login(token);
-          navigate('/dashboard');
-        } catch (err) {
-          console.error('Login failed:', err);
-          setError('login_failed');
-          setTimeout(() => navigate('/login'), 3000);
-        }
-      } else {
-        console.error('No token received');
-        setError('no_token');
-        setTimeout(() => navigate('/login'), 3000);
-      }
+    const fail = (code) => {
+      setError(code);
+      setTimeout(() => navigate('/login'), 3000);
     };
+    const queryError = searchParams.get('error');
+    if (queryError) { fail(queryError); return; }
+    if (started.current) return;
+    started.current = true;
 
-    handleCallback();
+    login().then(() => navigate('/dashboard'), () => fail('login_failed'));
   }, [searchParams, login, navigate]);
 
   return (

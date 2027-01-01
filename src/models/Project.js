@@ -23,10 +23,12 @@ const projectSchema = new mongoose.Schema({
     ref: 'User',
     required: true
   },
+  // 표지 — 이미지의 id 와 종류, 그리고 걸어 둔 사람 (#1419). 응답의 표지 주소는 읽을 때마다 걸어 둔 사람의 이미지로
+  // 풀어 얻는다 (services/mediaById). 걸어 둔 사람이 적히지 않은 표지는 프로젝트 주인이 건 것으로 읽는다
   coverImage: {
-    url: String,
     imageId: mongoose.Schema.Types.ObjectId,
-    imageType: { type: String, enum: ['uploaded', 'generated'] }
+    imageType: { type: String, enum: ['uploaded', 'generated'] },
+    setBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' }
   },
   // 프로젝트에 속한 작업판 목록 (#396).
   // 단방향 참조 — 작업판은 자기가 어떤 프로젝트에 속하는지 모름. 한 작업판이 여러 프로젝트에 들어갈 수 있음.

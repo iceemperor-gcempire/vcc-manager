@@ -61,6 +61,8 @@ import { BRAND_GRADIENTS } from '../utils/brandGradients';
 import { downloadBlob } from '../utils/download';
 import { useAuth } from '../contexts/AuthContext';
 import { useConfirm } from '../components/common/ConfirmDialog';
+import { keptJobsNote, describeBulkDeleteResult, RUNNING_JOB_KEPT_HINT } from '../utils/bulkDeleteByFilter';
+import { storeContinueJobData } from '../utils/continueJob';
 
 // 이미지/비디오 편집 다이얼로그
 function ImageEditDialog({ image, open, onClose, isVideo = false, projectId }) {
@@ -159,8 +161,8 @@ function ImagesTab({ projectId }) {
   const userPreferences = profileData?.data?.user?.preferences || {};
 
   const deleteGeneratedMutation = useMutation({ mutationFn: ({ id, deleteJob }) => imageAPI.deleteGenerated(id, deleteJob),
-      onSuccess: () => {
-        toast.success('이미지가 삭제되었습니다');
+      onSuccess: (response) => {
+        toast.success(`이미지가 삭제되었습니다${keptJobsNote(response?.data?.keptJobs)}`);
         queryClient.invalidateQueries({ queryKey: [`projectImages-${projectId}`] });
         queryClient.invalidateQueries({ queryKey: ['generatedImages'] });
         queryClient.invalidateQueries({ queryKey: ['project', projectId] });
@@ -169,8 +171,8 @@ function ImagesTab({ projectId }) {
 
   // 오디오 (#838) — 썸네일이 없어 MediaGrid 가 목록형(AudioList)으로 그린다. 일괄 선택은 미지원(단건 삭제만)
   const deleteAudioMutation = useMutation({ mutationFn: ({ id, deleteJob }) => imageAPI.deleteAudio(id, deleteJob),
-      onSuccess: () => {
-        toast.success('오디오가 삭제되었습니다');
+      onSuccess: (response) => {
+        toast.success(`오디오가 삭제되었습니다${keptJobsNote(response?.data?.keptJobs)}`);
         queryClient.invalidateQueries({ queryKey: [`projectAudios-${projectId}`] });
         queryClient.invalidateQueries({ queryKey: ['generatedAudios'] });
         queryClient.invalidateQueries({ queryKey: ['project', projectId] });
@@ -178,8 +180,8 @@ function ImagesTab({ projectId }) {
       onError: () => toast.error('삭제 실패') });
 
   const deleteVideoMutation = useMutation({ mutationFn: ({ id, deleteJob }) => imageAPI.deleteVideo(id, deleteJob),
-      onSuccess: () => {
-        toast.success('동영상이 삭제되었습니다');
+      onSuccess: (response) => {
+        toast.success(`동영상이 삭제되었습니다${keptJobsNote(response?.data?.keptJobs)}`);
         queryClient.invalidateQueries({ queryKey: [`projectVideos-${projectId}`] });
         queryClient.invalidateQueries({ queryKey: ['generatedVideos'] });
         queryClient.invalidateQueries({ queryKey: ['project', projectId] });
@@ -189,7 +191,7 @@ function ImagesTab({ projectId }) {
   const bulkDeleteMutation = useMutation({ mutationFn: ({ items, deleteJob }) => imageAPI.bulkDelete(items, deleteJob),
       onSuccess: (response) => {
         const result = response.data?.data || response.data;
-        toast.success(`${result.deleted}개 항목이 삭제되었습니다${result.failed ? ` (${result.failed}개 실패)` : ''}`);
+        toast.success(describeBulkDeleteResult(result));
         queryClient.invalidateQueries({ queryKey: [`projectImages-${projectId}`] });
         queryClient.invalidateQueries({ queryKey: [`projectVideos-${projectId}`] });
         queryClient.invalidateQueries({ queryKey: ['generatedImages'] });
@@ -217,7 +219,7 @@ function ImagesTab({ projectId }) {
   const handleDeleteImage = async (item) => {
     const withHistory = !!userPreferences.deleteHistoryWithContent && !!item.jobId;
     const ok = await confirm(withHistory
-      ? { title: '이미지와 작업 히스토리를 함께 삭제하시겠습니까?', description: '이미지를 만든 작업 기록도 같이 사라집니다.', danger: true, confirmLabel: '모두 삭제' }
+      ? { title: '이미지와 작업 히스토리를 함께 삭제하시겠습니까?', description: `이미지를 만든 작업 기록도 같이 사라집니다. ${RUNNING_JOB_KEPT_HINT}`, danger: true, confirmLabel: '모두 삭제' }
       : { title: '이미지를 삭제하시겠습니까?', description: '작업 히스토리는 보존됩니다.', confirmLabel: '삭제' });
     if (ok) deleteGeneratedMutation.mutate({ id: item._id, deleteJob: withHistory });
   };
@@ -225,7 +227,7 @@ function ImagesTab({ projectId }) {
   const handleDeleteVideo = async (item) => {
     const withHistory = !!userPreferences.deleteHistoryWithContent && !!item.jobId;
     const ok = await confirm(withHistory
-      ? { title: '동영상과 작업 히스토리를 함께 삭제하시겠습니까?', description: '동영상을 만든 작업 기록도 같이 사라집니다.', danger: true, confirmLabel: '모두 삭제' }
+      ? { title: '동영상과 작업 히스토리를 함께 삭제하시겠습니까?', description: `동영상을 만든 작업 기록도 같이 사라집니다. ${RUNNING_JOB_KEPT_HINT}`, danger: true, confirmLabel: '모두 삭제' }
       : { title: '동영상을 삭제하시겠습니까?', description: '작업 히스토리는 보존됩니다.', confirmLabel: '삭제' });
     if (ok) deleteVideoMutation.mutate({ id: item._id, deleteJob: withHistory });
   };
@@ -233,7 +235,7 @@ function ImagesTab({ projectId }) {
   const handleDeleteAudio = async (item) => {
     const withHistory = !!userPreferences.deleteHistoryWithContent && !!item.jobId;
     const ok = await confirm(withHistory
-      ? { title: '오디오와 작업 히스토리를 함께 삭제하시겠습니까?', description: '오디오를 만든 작업 기록도 같이 사라집니다.', danger: true, confirmLabel: '모두 삭제' }
+      ? { title: '오디오와 작업 히스토리를 함께 삭제하시겠습니까?', description: `오디오를 만든 작업 기록도 같이 사라집니다. ${RUNNING_JOB_KEPT_HINT}`, danger: true, confirmLabel: '모두 삭제' }
       : { title: '오디오를 삭제하시겠습니까?', description: '작업 히스토리는 보존됩니다.', confirmLabel: '삭제' });
     if (ok) deleteAudioMutation.mutate({ id: item._id, deleteJob: withHistory });
   };
@@ -296,7 +298,9 @@ function ImagesTab({ projectId }) {
             선택 모드 종료
           </Button>
           <Chip label={`${totalSelected}개 선택됨`} color="primary" variant="outlined" />
-          <Button startIcon={<SelectAll />} onClick={() => {
+          <Button startIcon={<SelectAll />} disabled={!!imageMediaState.isStale || !!videoMediaState.isStale} onClick={() => {
+            // 페이지를 넘긴 직후에는 예전 목록이 잠깐 남는다 — 그걸 고르지 않는다 (#1314)
+            if (imageMediaState.isStale || videoMediaState.isStale) return;
             const nextImg = new Set(imageSelectedIds);
             imageMediaState.items.forEach(item => nextImg.add(item._id));
             setImageSelectedIds(nextImg);
@@ -406,7 +410,7 @@ function ImagesTab({ projectId }) {
                 onChange={(e) => setDeleteJobChecked(e.target.checked)}
               />
             }
-            label="연관된 작업 히스토리도 함께 삭제"
+            label={`연관된 작업 히스토리도 함께 삭제 (${RUNNING_JOB_KEPT_HINT.replace(/\.$/, '')})`}
           />
           <Alert severity="warning" sx={{ mt: 2 }}>
             이 작업은 되돌릴 수 없습니다.
@@ -483,14 +487,14 @@ function PromptDataTab({ projectId }) {
   const handleWorkboardSelect = (workboard) => {
     if (selectedPromptData) {
       // 프롬프트 데이터로 새로 생성 — 히스토리 계속하기가 아니라 base_model 복원 대상이 없다 (#792)
-      localStorage.setItem('continueJobData', JSON.stringify({
+      storeContinueJobData({
         workboardId: workboard._id,
         inputData: {
           prompt: selectedPromptData.prompt,
           negativePrompt: selectedPromptData.negativePrompt,
           seed: selectedPromptData.seed
         }
-      }));
+      });
       promptDataAPI.use(selectedPromptData._id);
       navigate(`/generate/${workboard._id}?projectId=${projectId}`);
     }
@@ -1108,7 +1112,8 @@ function ProjectDetail() {
             "<strong>{project.name}</strong>" 프로젝트를 삭제하시겠습니까?
           </Typography>
           <Typography variant="body2" color="error" sx={{ mt: 2 }}>
-            프로젝트 전용 태그도 함께 삭제되며, 관련 콘텐츠에서 태그가 해제됩니다.
+            이 프로젝트의 파이프라인과 실행 기록, 프로젝트 전용 태그가 함께 사라집니다. 되돌릴 수 없습니다.
+            이미지 · 영상 · 음악 · 글 같은 콘텐츠는 지워지지 않고, 프로젝트 태그만 떼어집니다.
           </Typography>
         </DialogContent>
         <DialogActions>

@@ -4,7 +4,8 @@ import { refreshListsOnEnter, invalidateWorkboardQueries, WORKBOARD_QUERY_ROOTS 
 
 // 화면들이 실제로 쓰는 키 모양 그대로 심는다 — prefix 매칭까지 확인하려고.
 const CONTENT_LIST_KEYS = [
-  ['historyJobs', { page: 1 }],
+  ['history', 'list', 'all', ''],
+  ['history', 'counts', ''],
   ['generatedImages', '', 1, 24, undefined],   // MediaGrid: [키, search, page, pageSize, extra]
   ['uploadedImages', '', 1, 24, undefined],
   ['generatedVideos', '', 1, 24, undefined],

@@ -1,5 +1,6 @@
 const Tag = require('../models/Tag');
 const { BUILTIN_TAG_NAMES, BUILTIN_TAG_META } = require('../constants/builtinTags');
+const { val } = require('../utils/logError');
 
 // #546 — 태그 색을 v2 팔레트로 정렬.
 // 구 기본값과 "정확히 일치" 하는 색만 변경한다 — 사용자가 직접 고른 커스텀 색은 보존.
@@ -17,7 +18,7 @@ async function alignTagColorsV2() {
     total += res.modifiedCount || 0;
   }
   if (total > 0) {
-    console.log(`🎨 alignTagColorsV2: ${total}개 태그 색을 v2 팔레트로 이전`);
+    console.log(`🎨 alignTagColorsV2: ${val(total)}개 태그 색을 v2 팔레트로 이전`);
   }
   return total;
 }

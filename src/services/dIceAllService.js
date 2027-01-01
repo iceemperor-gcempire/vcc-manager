@@ -1,4 +1,6 @@
 const axios = require('axios');
+require('../utils/outboundGuard');
+const { NO_REDIRECT, outsideText, sentSecrets } = require('../utils/outsideText');
 
 // d-ice-all 게이트웨이 이미지 생성 (#747).
 //
@@ -41,6 +43,7 @@ const generateImage = async (serverUrl, apiKey, prompt, options = {}) => {
       requestBody,
       {
         headers,
+        ...NO_REDIRECT,
         // codex exec 에이전트 세션은 건당 수십 초~수 분 — 서버 timeout 설정을 그대로 쓰되 기본은 넉넉히
         timeout: options.timeout || 600000,
         signal: options.signal,
@@ -51,7 +54,7 @@ const generateImage = async (serverUrl, apiKey, prompt, options = {}) => {
     if (err.response?.status === 401) {
       throw new Error('d-ice-all: API key 인증 실패 — 서버 설정의 apiKey 를 확인하세요.');
     }
-    if (apiMessage) throw new Error(`d-ice-all: ${apiMessage}`);
+    if (apiMessage) throw new Error(`d-ice-all: ${outsideText(apiMessage, { secrets: sentSecrets(resolvedServerUrl, apiKey) })}`);
     throw err;
   }
 

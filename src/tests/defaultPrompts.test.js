@@ -8,7 +8,8 @@
 const Workboard = require('../models/Workboard');
 const { diffWorkboard, UPDATABLE_FIELDS } = require('../utils/workboardDiff');
 const { buildWorkboardExportEntry } = require('../utils/workboardExport');
-const { getNegativePromptValue } = require('../utils/customFieldHelpers');
+const { jobValuesOf } = require('../services/jobFieldValues');
+const getNegativePromptValue = (workboard, inputData) => jobValuesOf(workboard, inputData).negativePrompt;
 
 const base = {
   description: '', workboardType: 'image', outputFormat: 'image',
@@ -62,7 +63,7 @@ describe('export · 제자리 갱신 (#1262)', () => {
   });
 });
 
-describe('getNegativePromptValue — 실행에 쓸 부정 프롬프트 (#1262)', () => {
+describe('실행에 쓸 부정 프롬프트 (#1262) — 값을 읽는 곳(jobFieldValues)의 negativePrompt', () => {
   const wb = { additionalInputFields: [], defaultNegativePrompt: 'worst quality' };
 
   test('보낸 값이 먼저다', () => {

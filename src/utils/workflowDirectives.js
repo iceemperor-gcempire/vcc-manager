@@ -39,6 +39,8 @@
 // falsy 판정 — 플레이스홀더 치환 결과는 number(1/0) 또는 string 일 수 있다.
 // `_attached` 는 number 로 치환되지만, 사용자가 select 값 등을 조건으로 쓸 수도 있어
 // 문자열 "0" / "false" / "" 도 falsy 로 본다.
+const { val } = require('./logError');
+
 function isFalsy(value) {
   if (value === undefined || value === null) return true;
   if (typeof value === 'boolean') return !value;
@@ -107,6 +109,24 @@ function applyOmitDirectives(workflowObj) {
     if (directive === undefined) continue;
     delete node._vcc;
 
+    // 선택한 경로의 입력만 남기고, 선택되지 않은 링크는 기존 고아 노드 정리에 맡긴다.
+    const route = directive && directive.inputsByValue;
+    if (route) {
+      if (!route.cases || !Object.hasOwn(route.cases, route.value)) {
+        throw Object.assign(new Error('워크플로에 선택한 입력 경로가 없습니다.'), { code: 'UNKNOWN_WORKFLOW_ROUTE' });
+      }
+      for (const inputs of Object.values(route.cases)) {
+        for (const link of Object.values(inputs)) {
+          if (Array.isArray(link) && typeof link[0] === 'string') cutSources.push(link[0]);
+        }
+      }
+      for (const [key, value] of Object.entries(route.cases[route.value])) {
+        const old = node.inputs[key];
+        if (Array.isArray(old) && typeof old[0] === 'string') cutSources.push(old[0]);
+        node.inputs = { ...node.inputs, [key]: value };
+      }
+    }
+
     const rules = directive && directive.omitInputsUnless;
     if (rules && typeof rules === 'object' && node.inputs && typeof node.inputs === 'object') {
       for (const [inputKey, condition] of Object.entries(rules)) {
@@ -146,7 +166,7 @@ function applyOmitDirectives(workflowObj) {
       entries.push([`${nodeId}:${outputIndex}`, source]);
     }
     if (!resolvable || entries.length === 0) {
-      console.warn(`⚠️ bypassUnless 무시 — #${nodeId} ${node.class_type}: passthrough 입력이 링크가 아닙니다`);
+      console.warn(`⚠️ bypassUnless 무시 — #${val(nodeId)} ${val(node.class_type)}: passthrough 입력이 링크가 아닙니다`);
       continue;
     }
 

@@ -23,7 +23,6 @@ jest.mock('../middleware/auth', () => ({
   userCanManageProject: () => true,
   userHasWorkboardAccess: () => true,
 }));
-jest.mock('../utils/signedUrl', () => ({ reverseSignedUrl: (u) => u, convertToSignedUrls: (x) => x, generateSignedUrl: (u) => u }));
 
 const chainable = (result) => {
   const chain = {};

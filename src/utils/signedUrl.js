@@ -21,6 +21,28 @@ function createSignature(filePath, expires) {
     .digest('hex');
 }
 
+// 받은 서명의 형식: 16진수 64자 (HMAC-SHA256 을 16진수로 적은 글)
+const SIGNATURE_SHAPE = /^[0-9a-f]{64}$/i;
+// 받은 만료 시각의 형식: 숫자만으로 된 글 (초 단위 시각 — 발급하는 쪽이 정수를 글로 적은 것)
+const EXPIRES_SHAPE = /^[0-9]+$/;
+
+/** 받은 만료 시각이 읽을 수 있는 값인가 — 숫자만으로 된 글이거나 0 이상의 정수다. 그 밖의 값(목록 · 객체 등)은 수로도 글로도 바꾸지 않는다 */
+function readableExpires(expires) {
+  if (typeof expires === 'string') return EXPIRES_SHAPE.test(expires);
+  return Number.isSafeInteger(expires) && expires >= 0;
+}
+
+/**
+ * 받은 서명이 기대한 서명과 같은가.
+ * 받은 값은 요청이 적어 보낸 것이라 글이 아닐 수도(목록 · 객체), 16진수가 아닐 수도 있다.
+ * **형식을 먼저 보고**, 형식이 맞는 값만 바이트로 바꿔 견준다 — `crypto.timingSafeEqual` 은 두 값의 길이가 다르면 예외를 던진다.
+ * 미디어 주소와 백업 주소의 확인이 둘 다 이 함수 하나로 견준다. 만료 시각도 같은 까닭으로 형식부터 본다 (`readableExpires`)
+ */
+function sameSignature(expected, given) {
+  if (typeof given !== 'string' || !SIGNATURE_SHAPE.test(given)) return false;
+  return crypto.timingSafeEqual(Buffer.from(expected, 'hex'), Buffer.from(given, 'hex'));
+}
+
 /**
  * Convert an /uploads/... path to a signed /api/files/... URL.
  *
@@ -48,79 +70,37 @@ function generateSignedUrl(uploadPath, expirySeconds = DEFAULT_EXPIRY) {
  * @returns {{ valid: boolean, expired: boolean }}
  */
 function verifySignature(filePath, expires, signature) {
+  if (!readableExpires(expires)) return { valid: false, expired: false };
   const now = Math.floor(Date.now() / 1000);
   if (now > Number(expires)) {
     return { valid: false, expired: true };
   }
-  const expected = createSignature(filePath, expires);
-  // Reject if signature length doesn't match (timingSafeEqual requires same length)
-  if (expected.length !== signature.length) {
-    return { valid: false, expired: false };
-  }
-  const valid = crypto.timingSafeEqual(
-    Buffer.from(expected, 'hex'),
-    Buffer.from(signature, 'hex')
-  );
-  return { valid, expired: false };
+  return { valid: sameSignature(createSignature(filePath, expires), signature), expired: false };
 }
 
-/**
- * Recursively walk an object/array and replace all '/uploads/...' strings
- * with signed '/api/files/...' URLs.
- *
- * @param {any} obj
- * @returns {any} transformed copy
- */
-// 백업 ZIP 은 같은 /api/files 아래지만 서명 키가 다르다 (createBackupSignature) — 재서명·되돌리기 대상에서 뺀다.
+// 백업 ZIP 은 같은 /api/files 아래지만 서명 키가 다르다 (createBackupSignature) — 되돌리기 대상에서 뺀다.
 const BACKUP_URL_PREFIX = '/api/files/backup/';
 
-function isRefreshableFileUrl(value) {
+// 미디어 파일의 서명 주소 꼴인가 (`/api/files/…` — 백업 주소는 아니다)
+function isMediaFileUrl(value) {
   return value.startsWith('/api/files/') && !value.startsWith(BACKUP_URL_PREFIX);
-}
-
-function transformUploadUrls(obj) {
-  if (obj === null || obj === undefined) return obj;
-
-  if (typeof obj === 'string') {
-    if (obj.startsWith('/uploads/')) {
-      return generateSignedUrl(obj);
-    }
-    // DB 에 서명째 저장된 주소는 이미 만료돼 있을 수 있다 (#966 — 첨부가 inputData 에 서명 포함으로 저장됨).
-    // 응답 시점 기준으로 다시 서명해야 계속하기의 미리보기가 깨지지 않는다.
-    if (isRefreshableFileUrl(obj)) {
-      return generateSignedUrl(reverseSignedUrl(obj));
-    }
-    return obj;
-  }
-
-  if (Array.isArray(obj)) {
-    return obj.map(transformUploadUrls);
-  }
-
-  if (typeof obj === 'object') {
-    // Handle Date, ObjectId, etc. — don't recurse into non-plain objects
-    if (obj.constructor && obj.constructor !== Object) {
-      return obj;
-    }
-    const result = {};
-    for (const [key, value] of Object.entries(obj)) {
-      result[key] = transformUploadUrls(value);
-    }
-    return result;
-  }
-
-  return obj;
 }
 
 /**
  * 저장 직전에 서명 주소를 /uploads/... 경로로 되돌린다 (#966).
- * 만료되는 서명이 DB·백업에 남지 않게 한다 — 응답에서는 transformUploadUrls 가 다시 서명한다.
+ * 부르는 자리가 저장하는 값에, 화면이 들고 있다가 다시 보낸 서명 주소를 그대로 적지 않으려는 것이다. 응답의 서명은 미디어 문서의
+ * 주소 칸에서 새로 만든다 (utils/mediaAddress.js) — 여기서 되돌려 저장한 사본은 저장된 글 그대로 응답에 실린다.
+ *
+ * 글은 `/api/files/<경로>` 로 시작하면 되돌린다 (백업 주소는 그대로 둔다 — 바꾸는 식은 아래 `reverseSignedUrl`).
+ * 목록과 일반 객체(원형이 `Object.prototype` 이거나 없는 객체)는 안으로 들어가 새 목록 · 새 객체로 돌려준다.
+ * 그 밖의 값(수 · 참거짓 · Date · ObjectId 등)은 받은 그대로 돌려준다.
+ * 이 이름이 적힌 파일과 파일마다 쓰는 자리의 수는 mediaAddressGuard.test.js 가 적어 둔다
  */
 function reverseUploadUrls(obj) {
   if (obj === null || obj === undefined) return obj;
 
   if (typeof obj === 'string') {
-    return isRefreshableFileUrl(obj) ? reverseSignedUrl(obj) : obj;
+    return isMediaFileUrl(obj) ? reverseSignedUrl(obj) : obj;
   }
 
   if (Array.isArray(obj)) {
@@ -128,7 +108,9 @@ function reverseUploadUrls(obj) {
   }
 
   if (typeof obj === 'object') {
-    if (obj.constructor && obj.constructor !== Object) {
+    // 일반 객체인가는 원형으로 본다 — 객체의 `constructor` 칸은 요청이 적어 보낼 수 있는 값이다
+    const proto = Object.getPrototypeOf(obj);
+    if (proto !== Object.prototype && proto !== null) {
       return obj;
     }
     const result = {};
@@ -180,25 +162,17 @@ function generateBackupSignedUrl(backupId, expirySeconds = DEFAULT_EXPIRY) {
 }
 
 function verifyBackupSignature(backupId, expires, signature) {
+  if (!readableExpires(expires)) return { valid: false, expired: false };
   const now = Math.floor(Date.now() / 1000);
   if (now > Number(expires)) {
     return { valid: false, expired: true };
   }
-  const expected = createBackupSignature(backupId, expires);
-  if (expected.length !== signature.length) {
-    return { valid: false, expired: false };
-  }
-  const valid = crypto.timingSafeEqual(
-    Buffer.from(expected, 'hex'),
-    Buffer.from(signature, 'hex')
-  );
-  return { valid, expired: false };
+  return { valid: sameSignature(createBackupSignature(backupId, expires), signature), expired: false };
 }
 
 module.exports = {
   generateSignedUrl,
   verifySignature,
-  transformUploadUrls,
   reverseSignedUrl,
   reverseUploadUrls,
   generateBackupSignedUrl,

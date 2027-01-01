@@ -1,6 +1,7 @@
 const ImageGenerationJob = require('../models/ImageGenerationJob');
 const GeneratedImage = require('../models/GeneratedImage');
 const GeneratedVideo = require('../models/GeneratedVideo');
+const { logError, val } = require('../utils/logError');
 
 async function migrateMediaOrderIndex() {
   try {
@@ -17,7 +18,7 @@ async function migrateMediaOrderIndex() {
       return;
     }
 
-    console.log(`[Migration] Media orderIndex: 미설정 이미지 ${unindexedImageCount}개, 비디오 ${unindexedVideoCount}개 발견`);
+    console.log(`[Migration] Media orderIndex: 미설정 이미지 ${val(unindexedImageCount)}개, 비디오 ${val(unindexedVideoCount)}개 발견`);
 
     // resultImages/resultVideos가 있는 Job들을 조회
     const jobs = await ImageGenerationJob.find({
@@ -64,9 +65,9 @@ async function migrateMediaOrderIndex() {
       { $set: { orderIndex: 0 } }
     );
 
-    console.log(`[Migration] Media orderIndex 완료: 이미지 ${updatedImages}개 + 고아 ${orphanImageResult.modifiedCount}개, 비디오 ${updatedVideos}개 + 고아 ${orphanVideoResult.modifiedCount}개 업데이트`);
+    console.log(`[Migration] Media orderIndex 완료: 이미지 ${val(updatedImages)}개 + 고아 ${val(orphanImageResult.modifiedCount)}개, 비디오 ${val(updatedVideos)}개 + 고아 ${val(orphanVideoResult.modifiedCount)}개 업데이트`);
   } catch (error) {
-    console.error('[Migration] Media orderIndex 실패:', error);
+    logError(`[Migration] Media orderIndex 실패:`, error);
   }
 }
 

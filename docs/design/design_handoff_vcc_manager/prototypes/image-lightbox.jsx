@@ -157,7 +157,7 @@ function ImageLightbox({ open, image, onClose, onPrev, onNext }) {
                   ["단계", "30"],
                   ["CFG", "7.0"],
                   ["시드", "7598157339176202"],
-                  ["서버", "comfy-01 · 192.168.1.51"],
+                  ["서버", "comfy-01 · comfy-01.example.com"],
                   ["생성 시각", image.meta?.split("·").slice(-1)[0]?.trim() || "방금"],
                   ["소요 시간", "18.4초"],
                 ].map(([k, v]) => (

@@ -1,6 +1,7 @@
 const express = require('express');
+const { logError, val } = require('../utils/logError');
 const {
-  requireAuth, requireAdmin, userHasWorkboardAccess, userHasSequenceAccess, buildSequenceAccessFilter
+  requireAuth, requireAdmin, userHasSequenceAccess, buildSequenceAccessFilter
 } = require('../middleware/auth');
 const Sequence = require('../models/Sequence');
 const SequenceDoc = require('../models/SequenceDoc');
@@ -10,6 +11,7 @@ const { idOf } = require('../utils/runSteps');
 const { normalizeSequenceSteps, computeGroupCoverage, checkRunnable } = require('../utils/sequenceSteps');
 const { resolveStepInputs, defaultValueOf, maxItemsOf } = require('../utils/sequenceInputs');
 const { ATTACHMENT_FIELD_TYPES } = require('../constants/mediaTypes');
+const { loadWorkboards, describeBlock } = require('../services/workboardUse');
 
 const router = express.Router();
 
@@ -24,14 +26,31 @@ const router = express.Router();
 const NOT_FOUND = '작업 절차를 찾을 수 없습니다';
 const isId = (v) => /^[a-f0-9]{24}$/i.test(String(v));
 
+// 단계의 작업판을 읽는 길은 둘이다.
+//  - 관리 보기 · 편집 미리보기(관리자): 판을 있는 그대로 읽는다 — 어느 그룹에 열려 있는지까지 보여 주는 화면이다
+//  - 사용자 보기: 보는 사람의 실행 판정으로 읽는다 — 판정은 판정 파일이 한다
+const STEP_BOARD_FIELDS = 'name description outputFormat';
+const STEP_BOARD_INPUT_FIELDS = 'additionalInputFields allowedModelTypes';
+
+// 관리 보기 · 편집 미리보기용 — 판의 식별자 → 문서
 async function loadStepWorkboards(sequences, { withFields = false } = {}) {
   const ids = [...new Set(sequences.flatMap((s) => (s.steps || []).map((st) => idOf(st.workboardId))))].filter(isId);
   if (ids.length === 0) return new Map();
-  const fields = `name description outputFormat isActive allowedGroupIds serverId${withFields ? ' additionalInputFields allowedModelTypes' : ''}`;
+  const fields = `${STEP_BOARD_FIELDS} isActive allowedGroupIds serverId${withFields ? ` ${STEP_BOARD_INPUT_FIELDS}` : ''}`;
   let query = Workboard.find({ _id: { $in: ids } }).select(fields);
   if (withFields) query = query.populate('serverId', 'name serverType');
   const workboards = await query.lean();
   return new Map(workboards.map((w) => [String(w._id), w]));
+}
+
+// 사용자 보기용 — 단계의 판을 그 사용자의 실행 판정으로 읽는다. 돌려주는 것은 판정 파일의 결과 그대로다
+function judgeStepWorkboards(user, sequences, { withFields = false } = {}) {
+  const ids = sequences.flatMap((s) => (s.steps || []).map((st) => st.workboardId));
+  return loadWorkboards(user, ids, 'run', {
+    fields: withFields ? `${STEP_BOARD_FIELDS} ${STEP_BOARD_INPUT_FIELDS}` : STEP_BOARD_FIELDS,
+    serverFields: 'name serverType',
+    lean: true,
+  });
 }
 
 function presentField(field) {
@@ -49,17 +68,21 @@ function presentField(field) {
   };
 }
 
-function resolvedFor(steps, stepIndex, workboardsById) {
+// boardOf — 단계의 작업판 식별자로 읽어 둔 문서를 준다 (없으면 null). 읽은 길에 따라 다르다
+const boardFromMap = (workboardsById) => (id) => workboardsById.get(idOf(id)) || null;
+const boardFromJudged = (judged) => (id) => judged.of(id).workboard;
+
+function resolvedFor(steps, stepIndex, boardOf) {
   const step = steps[stepIndex];
-  const workboard = workboardsById.get(idOf(step.workboardId));
+  const workboard = boardOf(step.workboardId);
   if (!workboard) return null;
-  const previousWorkboard = stepIndex > 0 ? workboardsById.get(idOf(steps[stepIndex - 1].workboardId)) : null;
+  const previousWorkboard = stepIndex > 0 ? boardOf(steps[stepIndex - 1].workboardId) : null;
   return resolveStepInputs({ workboard, step, stepIndex, previousWorkboard });
 }
 
 // 실행 화면용 — 노출·앞 단계 필드만. 잠긴 필드는 개수만 (작성자 값은 싣지 않는다)
-function runnerFields(steps, stepIndex, workboardsById) {
-  const resolved = resolvedFor(steps, stepIndex, workboardsById);
+function runnerFields(steps, stepIndex, boardOf) {
+  const resolved = resolvedFor(steps, stepIndex, boardOf);
   if (!resolved) return { fields: [], lockedCount: 0 };
   const step = steps[stepIndex];
   const fields = resolved
@@ -83,10 +106,12 @@ function fieldModes(resolved) {
   }));
 }
 
-function toUserView(seq, user, workboardsById, { withFields = false } = {}) {
-  const { runnable, blockedSteps } = checkRunnable(user, seq, workboardsById, userHasWorkboardAccess);
+// judged — judgeStepWorkboards 가 돌려준 것. 실행할 수 있는지와 막힌 이유는 거기서 나온다
+function toUserView(seq, judged, { withFields = false } = {}) {
+  const { runnable, blockedSteps } = checkRunnable(seq, judged);
   const blockedByIndex = new Map(blockedSteps.map((b) => [b.stepIndex, b.reason]));
   const steps = seq.steps || [];
+  const boardOf = boardFromJudged(judged);
   return {
     _id: seq._id,
     name: seq.name,
@@ -95,21 +120,28 @@ function toUserView(seq, user, workboardsById, { withFields = false } = {}) {
     updatedAt: seq.updatedAt,
     runnable,
     steps: steps.map((st, i) => {
-      const wb = workboardsById.get(idOf(st.workboardId));
+      const wb = boardOf(st.workboardId);
+      const blocked = blockedByIndex.get(i) || null;
       const view = {
         _id: st._id,
-        workboard: wb ? { _id: wb._id, name: wb.name, description: wb.description, outputFormat: wb.outputFormat } : null,
+        // 판의 이름 · 설명 · 입력 칸은 판정이 내준 문서에서만 읽는다. 접근할 수 없는 판은 문서가 돌아오지 않는다 —
+        // 그 단계에는 식별자만 싣고(없는 판은 null), 왜 막혔는지는 아래 blocked 가 알린다
+        workboard: wb
+          ? { _id: wb._id, name: wb.name, description: wb.description, outputFormat: wb.outputFormat }
+          : (blocked === 'no_access' ? { _id: judged.of(st.workboardId).id } : null),
         note: st.note || '',
         autoInject: st.autoInject !== false,
         docCount: (st.contextDocIds || []).length + (st.systemPromptDocId ? 1 : 0),
-        blocked: blockedByIndex.get(i) || null,
+        blocked,
+        // 화면은 이 글을 그대로 보여 준다 — 이유마다의 말을 화면이 따로 갖지 않는다
+        blockedText: blocked ? describeBlock(blocked) : null,
       };
       if (withFields && wb) {
         // 모델·LoRA 선택기와 첨부 안내에 필요한 것만
         view.workboard.serverId = idOf(wb.serverId);
         view.workboard.serverType = wb.serverId?.serverType;
         view.workboard.allowedModelTypes = wb.allowedModelTypes || [];
-        Object.assign(view, runnerFields(steps, i, workboardsById));
+        Object.assign(view, runnerFields(steps, i, boardOf));
       }
       return view;
     }),
@@ -125,13 +157,14 @@ function toManageView(seq, workboardsById, { withFields = false } = {}) {
     missingGroups: c.missingGroupIds.map((id) => ({ _id: id, name: groupNames.get(id) || null })),
   }));
   const steps = seq.steps || [];
+  const boardOf = boardFromMap(workboardsById);
   return {
     ...seq,
     // 관리 보기는 작업판의 접근 그룹까지 싣는다 — 편집기가 그룹 공백을 바로 계산한다
     steps: steps.map((st, i) => ({
       ...st,
-      workboard: workboardsById.get(idOf(st.workboardId)) || null,
-      ...(withFields ? { fieldModes: fieldModes(resolvedFor(steps, i, workboardsById)) } : {}),
+      workboard: boardOf(st.workboardId),
+      ...(withFields ? { fieldModes: fieldModes(resolvedFor(steps, i, boardOf)) } : {}),
     })),
     coverage,
   };
@@ -174,7 +207,7 @@ function handleError(res, error, message) {
   if (error.name === 'ValidationError' || error.name === 'CastError') {
     return res.status(400).json({ success: false, message: error.message });
   }
-  console.error(`${message}:`, error);
+  logError(`${val(message)}:`, error);
   return res.status(500).json({ success: false, message });
 }
 
@@ -189,13 +222,15 @@ router.get('/', requireAuth, async (req, res) => {
     let query = Sequence.find(filter).sort({ updatedAt: -1 });
     if (manage) query = query.populate('allowedGroupIds', 'name isDefault').populate('createdBy', 'nickname email');
     const sequences = await query.lean();
-    const workboardsById = await loadStepWorkboards(sequences);
-    res.json({
-      success: true,
-      data: {
-        sequences: sequences.map((s) => (manage ? toManageView(s, workboardsById) : toUserView(s, req.user, workboardsById))),
-      },
-    });
+    let views;
+    if (manage) {
+      const workboardsById = await loadStepWorkboards(sequences);
+      views = sequences.map((s) => toManageView(s, workboardsById));
+    } else {
+      const judged = await judgeStepWorkboards(req.user, sequences);
+      views = sequences.map((s) => toUserView(s, judged));
+    }
+    res.json({ success: true, data: { sequences: views } });
   } catch (error) {
     handleError(res, error, '작업 절차 목록을 불러오지 못했습니다');
   }
@@ -212,10 +247,10 @@ router.post('/preview-inputs', requireAdmin, async (req, res) => {
       inputSources: s?.inputSources,
       inputs: s?.inputs,
     }));
-    const workboardsById = await loadStepWorkboards([{ steps }], { withFields: true });
+    const boardOf = boardFromMap(await loadStepWorkboards([{ steps }], { withFields: true }));
     res.json({
       success: true,
-      data: { steps: steps.map((_, i) => ({ fieldModes: fieldModes(resolvedFor(steps, i, workboardsById)) })) },
+      data: { steps: steps.map((_, i) => ({ fieldModes: fieldModes(resolvedFor(steps, i, boardOf)) })) },
     });
   } catch (error) {
     handleError(res, error, '입력 출처를 계산하지 못했습니다');
@@ -235,15 +270,10 @@ router.get('/:id', requireAuth, async (req, res) => {
     if (!seq || (!manage && !userHasSequenceAccess(req.user, seq))) {
       return res.status(404).json({ success: false, message: NOT_FOUND });
     }
-    const workboardsById = await loadStepWorkboards([seq], { withFields: true });
-    res.json({
-      success: true,
-      data: {
-        sequence: manage
-          ? toManageView(seq, workboardsById, { withFields: true })
-          : toUserView(seq, req.user, workboardsById, { withFields: true }),
-      },
-    });
+    const sequence = manage
+      ? toManageView(seq, await loadStepWorkboards([seq], { withFields: true }), { withFields: true })
+      : toUserView(seq, await judgeStepWorkboards(req.user, [seq], { withFields: true }), { withFields: true });
+    res.json({ success: true, data: { sequence } });
   } catch (error) {
     handleError(res, error, '작업 절차를 불러오지 못했습니다');
   }

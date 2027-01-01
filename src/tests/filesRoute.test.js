@@ -10,10 +10,13 @@ const { generateSignedUrl } = require('../utils/signedUrl');
  * supertest로 HTTP 요청을 검증합니다.
  */
 
+// 서버(src/server.js)와 같은 순서로 건다: 비동기 처리기의 실패를 넘기는 장치 → 라우트 → 오류 처리기
 function createApp() {
+  require('../utils/asyncHandlerErrors').install();
   const app = express();
   const filesRoutes = require('../routes/files');
   app.use('/api/files', filesRoutes);
+  app.use(require('../middleware/errorHandler'));
   return app;
 }
 
@@ -191,6 +194,86 @@ describe('GET /api/files/* - 파일 서빙 라우트', () => {
       // 서명은 유효하지만 파일이 없으므로 404
       expect(res.status).toBe(404);
       expect(res.body.message).toBe('File not found');
+    });
+  });
+
+  // ── 받은 서명의 형식 (#1429) ──
+  // 서명 칸은 요청이 적어 보낸 값이다. 어떤 형식으로 와도 두 주소(미디어 · 백업) 모두 거절(403)로 답한다
+
+  describe('받은 서명의 형식', () => {
+    const FAR = String(Math.floor(Date.now() / 1000) + 3600);
+    const ADDRESSES = [
+      ['미디어 주소', '/api/files/generated/test.png'],
+      ['백업 주소', '/api/files/backup/0123456789abcdef01234567'],
+    ];
+    const WRONG_SHAPES = [
+      ['64자인데 16진수가 아닌 글', `sig=${'z'.repeat(64)}`],
+      ['같은 이름으로 64번 보낸 값', Array(64).fill('sig=a').join('&')],
+      ['같은 이름으로 두 번 보낸 값', `sig=${'a'.repeat(64)}&sig=${'a'.repeat(64)}`],
+      ['글 하나가 든 목록으로 읽히는 값', `sig[]=${'a'.repeat(64)}`],
+      ['length 칸을 가진 객체로 읽히는 값', 'sig[length]=64'],
+      ['형식이 맞고 값이 다른 서명', `sig=${'a'.repeat(64)}`],
+    ];
+    const cases = ADDRESSES.flatMap(([where, address]) => WRONG_SHAPES.map(([shape, query]) => [where, shape, address, query]));
+
+    test.each(cases)('%s — %s: 403', async (_where, _shape, address, query) => {
+      const res = await request(app).get(`${address}?expires=${FAR}&${query}`).timeout({ deadline: 2000 });
+      expect(res.status).toBe(403);
+      expect(res.body).toEqual({ success: false, message: 'Invalid signature' });
+    });
+
+    // 만료 시각 칸의 형식
+    const WRONG_EXPIRES = [
+      ['객체로 읽히는 값', `expires[a]=1`],
+      ['같은 이름으로 두 번 보낸 값', `expires=${FAR}&expires=${FAR}`],
+      ['글 하나가 든 목록으로 읽히는 값', `expires[]=${FAR}`],
+      ['숫자가 아닌 글', 'expires=abc'],
+      ['지수로 적은 글', 'expires=1e12'],
+    ];
+    const expiresCases = ADDRESSES.flatMap(([where, address]) => WRONG_EXPIRES.map(([shape, query]) => [where, shape, address, query]));
+
+    test.each(expiresCases)('%s — 만료 시각이 %s: 403', async (_where, _shape, address, query) => {
+      const res = await request(app).get(`${address}?${query}&sig=${'a'.repeat(64)}`).timeout({ deadline: 2000 });
+      expect(res.status).toBe(403);
+      expect(res.body).toEqual({ success: false, message: 'Invalid signature' });
+    });
+  });
+
+  // ── 이미지 · 영상 · 오디오가 아닌 파일 (#1460) ──
+  // 정해 둔 확장자가 아닌 파일은 브라우저가 문서로 열지 않게 내려받기로 답한다. 헤더는 파일을 찾기 전에 붙는다 — 서명만으로 확인한다
+
+  describe('정해 둔 확장자가 아닌 파일은 내려받기로 답한다', () => {
+    const headersOf = async (uploadPath) => {
+      const { path: urlPath, expires, sig } = parseSignedUrl(generateSignedUrl(uploadPath));
+      const res = await request(app).get(urlPath).query({ expires, sig });
+      expect(res.status).toBe(404);   // 서명은 맞고 파일이 없다
+      return res.headers;
+    };
+
+    test.each([
+      ['html', '/uploads/generated/generated_1_0_ab12cd34.html'],
+      ['htm', '/uploads/generated/x.htm'],
+      ['xhtml', '/uploads/reference/x.xhtml'],
+      ['js', '/uploads/generated/x.js'],
+      ['xml', '/uploads/videos/x.xml'],
+      ['pdf', '/uploads/audios/x.pdf'],
+      ['확장자 없음', '/uploads/generated/noextension'],
+      ['이미지 확장자 뒤에 다른 확장자', '/uploads/generated/x.png.html'],
+    ])('%s: 내려받기 · 샌드박스 · 형식을 추측하지 않게', async (_name, uploadPath) => {
+      const headers = await headersOf(uploadPath);
+      expect(headers['content-disposition']).toMatch(/^attachment; filename="/);
+      expect(headers['content-security-policy']).toBe("default-src 'none'; sandbox");
+      expect(headers['x-content-type-options']).toBe('nosniff');
+    });
+
+    test.each([
+      ['png', '/uploads/generated/x.png'], ['jpg', '/uploads/reference/x.jpg'], ['jpeg', '/uploads/reference/x.jpeg'], ['대문자 확장자', '/uploads/generated/x.PNG'],
+      ['webp', '/uploads/generated/x.webp'], ['gif', '/uploads/generated/x.gif'], ['mp4', '/uploads/videos/x.mp4'], ['webm', '/uploads/videos/x.webm'],
+      ['mov', '/uploads/videos/x.mov'], ['flac', '/uploads/audios/x.flac'], ['mp3', '/uploads/audios/x.mp3'], ['wav', '/uploads/audios/x.wav'],
+    ])('%s: 내려받기 헤더를 붙이지 않는다', async (_name, uploadPath) => {
+      const headers = await headersOf(uploadPath);
+      expect(headers['content-disposition']).toBeUndefined();
+      expect(headers['content-security-policy']).toBeUndefined();
     });
   });
 

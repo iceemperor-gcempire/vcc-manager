@@ -1,21 +1,38 @@
 // 작업 히스토리 멀티셀렉트 (#902) — 순수 로직. 화면은 Set 을 들고 여기 함수로만 바꾼다.
 //
-// 선택 대상은 "삭제할 수 있는 항목"이다: 이미지·영상·오디오 job 과 텍스트(대화) 중 처리 중이 아닌 것.
-// 처리 중 작업은 서버가 거부한다. 파이프라인 실행은 히스토리에서 지우는 경로가 없어 제외한다.
-// 대화는 #902 때 삭제 API 가 달라 뺐다가 #1188 에서 넣었다 (대화 삭제는 conversations API 로 따로 보낸다).
+// 선택 대상은 "지울 수 있는 항목"이다: 생성 작업 · 대화 · 실행(파이프라인 · 작업 절차) 가운데 진행 중이 아닌 것.
+// 진행 중인 것은 서버가 건너뛴다. 실행은 대기 중이어도 지울 수 없다 (곧 돌기 시작한다).
+// 일괄 삭제는 종류가 섞여도 한 API 로 간다 (#1378 — 그전에는 실행을 히스토리에서 지우는 경로가 없어 뺐었다).
 
 import { MEDIA_ITEM_TYPES } from './historyItems';
+
+const RUN_KINDS = ['run', 'seqrun'];
 
 export function isSelectable(item) {
   if (!item || item.status === 'running') return false;
   if (item.kind === 'job') return MEDIA_ITEM_TYPES.includes(item.type);
+  if (RUN_KINDS.includes(item.kind)) return item.status !== 'queued';
   return item.kind === 'conv';
 }
 
+/**
+ * 선택을 가리키는 열쇠 — 종류와 id 를 함께 쓴다. id 만 쓰면 다른 종류의 같은 id 가 한 번의 체크로 함께 골라져,
+ * 고르지 않은 것(진행 중이라 체크가 막힌 것까지)이 삭제 요청에 들어간다 (#1388)
+ */
+// 서버의 종류(historyKind)가 있으면 그것으로 — 화면의 종류는 프롬프트 대화와 채팅이 같아(conv), 목록이 갱신되며
+// 같은 id 가 다른 종류로 바뀌었을 때 체크가 넘어간다
+export const selectionKey = (item) => `${item.historyKind || item.kind}:${item.id}`;
+
 export function selectableIds(items) {
-  return (items || []).filter(isSelectable).map((i) => i.id);
+  return (items || []).filter(isSelectable).map(selectionKey);
 }
 
+/** 고른 것 가운데 지금 보이고 지울 수 있는 항목만 — 삭제 요청은 이것으로만 만든다 */
+export function pickSelected(selected, items) {
+  return (items || []).filter((i) => isSelectable(i) && selected.has(selectionKey(i)));
+}
+
+/** id 자리에는 selectionKey 를 넣는다 */
 export function toggleId(selected, id) {
   const next = new Set(selected);
   if (next.has(id)) next.delete(id); else next.add(id);

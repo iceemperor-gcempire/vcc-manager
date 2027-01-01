@@ -1,4 +1,5 @@
 const SystemSettings = require('../models/SystemSettings');
+const { errorMessage } = require('../utils/logError');
 
 // #293 Phase B: settings.lora.civitaiApiKey → settings.external.civitaiApiKey 이전.
 // 멱등 — external.civitaiApiKey 가 비어있고 lora.civitaiApiKey 가 설정돼 있을 때만 복사.
@@ -25,7 +26,7 @@ async function relocateCivitaiApiKey() {
     await settings.save();
     console.log('[Migration] Civitai API 키 이전 완료 (lora → external)');
   } catch (error) {
-    console.error('[Migration] Civitai API 키 이전 실패:', error.message);
+    console.error(`[Migration] Civitai API 키 이전 실패: ${errorMessage(error)}`);
   }
 }
 

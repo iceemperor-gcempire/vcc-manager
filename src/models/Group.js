@@ -26,6 +26,11 @@ const groupSchema = new mongoose.Schema({
     type: Boolean,
     default: false
   },
+  // 서버가 기본 그룹을 만들 때 false 로 적고, 그때 있던 일반 사용자를 넣은 뒤 true 로 바꾼다 (#1460 — migrations/initializeDefaultGroup).
+  // 기본값을 두지 않는다: 이 칸이 없는 그룹(관리자가 만든 그룹 · 이 칸이 생기기 전의 기본 그룹)은 채울 것이 없는 그룹이다
+  membersSeeded: {
+    type: Boolean
+  },
   createdBy: {
     type: mongoose.Schema.Types.ObjectId,
     ref: 'User'

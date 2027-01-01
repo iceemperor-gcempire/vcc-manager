@@ -7,9 +7,13 @@
  *
  * 발동 조건: 맞춤 방식(anchorFitField)이 '늘리기'(disabled)일 때만. 크롭(center) 등
  * 비율 보존 모드는 의도적 사용이므로 막지 않는다. 판정 불가(메타데이터 없음)는 허용.
+ *
+ * 이미지 문서는 attachmentOwnership 의 loadAttachmentDoc 으로만 받는다 (#1422) — 이 요청이 쓸 수 있는 소유자의 이미지일 때만 나온다.
+ * 여기서 미디어 모델을 직접 찾지 않는다.
  */
-const UploadedImage = require('../models/UploadedImage');
-const GeneratedImage = require('../models/GeneratedImage');
+const { logFields, val } = require('../utils/logError');
+const { attachmentIdsOf, loadAttachmentDoc } = require('./attachmentOwnership');
+const { jobValuesOf, plain } = require('./jobFieldValues');
 
 // 'WxH' → { w, h } (파싱 불가 시 null)
 const parseSize = (value) => {
@@ -23,22 +27,9 @@ const orientationOf = (w, h) => {
   return w > h ? 'landscape' : 'portrait';
 };
 
-const fieldValueOf = (inputLike, name) => {
-  const ap = inputLike.additionalParams || {};
-  return ap[name] !== undefined ? ap[name] : inputLike[name];
-};
-
-const firstImageId = (value) => {
-  const entry = Array.isArray(value) ? value[0] : value;
-  if (!entry) return null;
-  return entry.imageId || entry;
-};
-
-const imageDimensionsOf = async (imageId) => {
+const imageDimensionsOf = async (imageId, ownerIds) => {
   if (!imageId) return null;
-  const doc =
-    (await UploadedImage.findById(imageId).catch(() => null)) ||
-    (await GeneratedImage.findById(imageId).catch(() => null));
+  const doc = await loadAttachmentDoc('image', imageId, ownerIds).catch(() => null);
   const meta = doc?.metadata;
   if (!meta?.width || !meta?.height) return null;
   return { w: meta.width, h: meta.height };
@@ -48,27 +39,26 @@ const imageDimensionsOf = async (imageId) => {
  * 위반 시 사용자용 사유 문자열, 문제없으면 null.
  * @param workboard additionalInputFields 를 가진 Workboard 문서 (lean 가능)
  * @param inputLike { additionalParams, ...top-level } — generate 요청 body 또는 job.inputData
+ * @param ownerIds 이 요청이 첨부로 쓸 수 있는 미디어의 소유자 — 소유 확인 · 대기열과 같은 값을 넘긴다
  */
-const findOrientationViolation = async (workboard, inputLike) => {
+const findOrientationViolation = async (workboard, inputLike, ownerIds) => {
   const fields = workboard.additionalInputFields || [];
   const checked = [];
+  // 맞춤 방식 · 크기는 실행기가 쓰는 그 값으로 본다 (#1435) — 보내지 않았으면 판의 기본값이다
+  const values = jobValuesOf(workboard, inputLike);
 
   for (const field of fields) {
     if (field.type !== 'image' || !field.anchorSizeField) continue;
 
     // 맞춤 방식이 비율 보존 모드면 왜곡이 없다 — 늘리기(disabled)일 때만 검사
-    if (field.anchorFitField) {
-      const fit = fieldValueOf(inputLike, field.anchorFitField);
-      const fitField = fields.find((f) => f.name === field.anchorFitField);
-      const effective = fit !== undefined && fit !== null && fit !== '' ? fit : fitField?.defaultValue;
-      if (effective !== 'disabled') continue;
-    }
+    if (field.anchorFitField && plain(values.of(field.anchorFitField)) !== 'disabled') continue;
 
-    const imageId = firstImageId(fieldValueOf(inputLike, field.name));
+    // 첨부 값에서 id 를 꺼내는 규칙은 attachmentOwnership 한 곳에 있다 (#1422) — 여기서 따로 꺼내지 않는다
+    const [imageId] = attachmentIdsOf(inputLike, field);
     if (!imageId) continue;
 
-    const size = parseSize(fieldValueOf(inputLike, field.anchorSizeField));
-    const dims = await imageDimensionsOf(imageId);
+    const size = parseSize(plain(values.of(field.anchorSizeField)));
+    const dims = await imageDimensionsOf(imageId, ownerIds);
     if (!size || !dims) {
       checked.push({ field: field.name, verdict: 'unknown' });
       continue; // 판정 불가 — 오판으로 막지 않는다
@@ -80,7 +70,7 @@ const findOrientationViolation = async (workboard, inputLike) => {
 
     if (imgOri && canvasOri && imgOri !== canvasOri) {
       const sizeField = fields.find((f) => f.name === field.anchorSizeField);
-      console.log('📐 방향 불일치 차단 (#862):', JSON.stringify(checked));
+      console.log(`📐 방향 불일치 차단 (#862): ${val(checked.map((c) => logFields({ field: c.field, image: c.image, canvas: c.canvas, verdict: c.verdict })).join(' | '))}`);
       const dir = imgOri === 'portrait' ? '세로' : '가로';
       const canvasDir = canvasOri === 'portrait' ? '세로' : '가로';
       return `"${field.label}"의 이미지(${dims.w}x${dims.h}, ${dir})와 ` +
@@ -89,8 +79,7 @@ const findOrientationViolation = async (workboard, inputLike) => {
     }
   }
 
-  console.log(`📐 방향 검사 (#862): ${checked.length}건 확인, 위반 없음`,
-    checked.length ? JSON.stringify(checked) : '');
+  console.log(`📐 방향 검사 (#862): ${val(checked.length)}건 확인, 위반 없음 ${val(checked.map((c) => logFields({ field: c.field, image: c.image, canvas: c.canvas, verdict: c.verdict })).join(' | '))}`);
   return null;
 };
 

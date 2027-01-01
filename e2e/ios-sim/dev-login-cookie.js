@@ -5,7 +5,7 @@
  *   node e2e/ios-sim/dev-login-cookie.js --email <계정 이메일> [--udid <UDID>] [--port 18999] [--to /dashboard] [--no-open]
  *
  * 로컬 docker-compose 백엔드 컨테이너에서 그 계정의 JWT 를 발급해 **메모리에만** 들고 있다 (파일·출력에 남기지 않는다).
- * 프런트는 토큰을 JS 쿠키 `token` 으로 쓰고 쿠키는 포트를 가리지 않으므로, localhost:<port> 에서 심은 쿠키가
+ * 서버는 로그인을 쿠키 `vcc_session` 으로 읽고(#1417) 쿠키는 포트를 가리지 않으므로, localhost:<port> 에서 심은 쿠키가
  * localhost:8136 에도 간다. 그래서 앱 주소가 localhost 가 아니면 거부한다 — 외부에 열린 인스턴스에는 쓰지 않는다.
  * 쿠키는 1시간 뒤 만료된다. Ctrl+C 로 끄면 부팅된 시뮬레이터에서 /clear 를 열어 쿠키를 지운 뒤 종료한다.
  *
@@ -69,9 +69,10 @@ function main() {
     let js;
     if (u.pathname === '/set') {
       const to = (u.searchParams.get('to') || opt.to).replace(/[^\w\-/?=&.]/g, '');
-      js = `document.cookie = "token=${token}; path=/; max-age=3600"; location.replace(${JSON.stringify(opt.app + to)});`;
+      // 개발용(http)이라 스크립트로 심는다 — 서버가 심는 것과 같은 이름 · 경로라 서버가 그대로 읽고, 로그아웃하면 서버가 지운다
+      js = `document.cookie = "vcc_session=${token}; path=/api; max-age=3600"; location.replace(${JSON.stringify(opt.app + to)});`;
     } else if (u.pathname === '/clear') {
-      js = `document.cookie = "token=; path=/; max-age=0"; document.body.textContent = document.cookie.includes("token=") ? "쿠키가 남아 있습니다" : "개발용 로그인 쿠키를 지웠습니다";`;
+      js = `document.cookie = "vcc_session=; path=/api; max-age=0"; document.body.textContent = "개발용 로그인 쿠키를 지웠습니다";`;
     } else { res.writeHead(404); res.end(); return; }
     res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
     res.end(`<!doctype html><meta charset="utf-8"><body><script>${js}</script></body>`);

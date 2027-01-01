@@ -1,4 +1,5 @@
 const express = require('express');
+const { logError } = require('../utils/logError');
 const router = express.Router();
 const Group = require('../models/Group');
 const User = require('../models/User');
@@ -18,7 +19,7 @@ router.get('/me', requireAuth, async (req, res) => {
       }
     });
   } catch (error) {
-    console.error('내 그룹 조회 오류:', error);
+    logError(`내 그룹 조회 오류:`, error);
     res.status(500).json({ success: false, message: '그룹 조회 실패' });
   }
 });
@@ -41,7 +42,7 @@ router.get('/', requireAdmin, async (req, res) => {
     }));
     res.json({ success: true, data: { groups: enriched } });
   } catch (error) {
-    console.error('그룹 목록 조회 오류:', error);
+    logError(`그룹 목록 조회 오류:`, error);
     res.status(500).json({ success: false, message: '그룹 목록 조회 실패' });
   }
 });
@@ -55,7 +56,7 @@ router.get('/:id', requireAdmin, async (req, res) => {
     }
     res.json({ success: true, data: { group } });
   } catch (error) {
-    console.error('그룹 상세 조회 오류:', error);
+    logError(`그룹 상세 조회 오류:`, error);
     res.status(500).json({ success: false, message: '그룹 조회 실패' });
   }
 });
@@ -86,7 +87,7 @@ router.post('/', requireAdmin, async (req, res) => {
 
     res.status(201).json({ success: true, data: { group }, message: '그룹이 생성되었습니다.' });
   } catch (error) {
-    console.error('그룹 생성 오류:', error);
+    logError(`그룹 생성 오류:`, error);
     res.status(400).json({ success: false, message: error.message || '그룹 생성 실패' });
   }
 });
@@ -115,7 +116,7 @@ router.put('/:id', requireAdmin, async (req, res) => {
     await group.save();
     res.json({ success: true, data: { group }, message: '그룹이 수정되었습니다.' });
   } catch (error) {
-    console.error('그룹 수정 오류:', error);
+    logError(`그룹 수정 오류:`, error);
     res.status(400).json({ success: false, message: error.message || '그룹 수정 실패' });
   }
 });
@@ -169,7 +170,7 @@ router.delete('/:id', requireAdmin, async (req, res) => {
       }
     });
   } catch (error) {
-    console.error('그룹 삭제 오류:', error);
+    logError(`그룹 삭제 오류:`, error);
     res.status(500).json({ success: false, message: '그룹 삭제 실패' });
   }
 });
@@ -202,7 +203,7 @@ router.post('/:id/members', requireAdmin, async (req, res) => {
       message: action === 'remove' ? '사용자가 그룹에서 제거되었습니다.' : '사용자가 그룹에 추가되었습니다.'
     });
   } catch (error) {
-    console.error('그룹 멤버 변경 오류:', error);
+    logError(`그룹 멤버 변경 오류:`, error);
     res.status(500).json({ success: false, message: '그룹 멤버 변경 실패' });
   }
 });
