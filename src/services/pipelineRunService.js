@@ -1,3 +1,4 @@
+const { jobValuesOf } = require('./jobFieldValues');
 const Queue = require('bull');
 const PipelineRun = require('../models/PipelineRun');
 const Pipeline = require('../models/Pipeline');
@@ -406,7 +407,7 @@ async function runImageStep(userId, run, workboard, inputData, ctx = {}) {
   // 실었다 — 이제 옮기지 않는다 (#1422, v5). 그 값이 실린 단계를 멈추는 판정은 이 함수를 부르는 실행 루프에 있다
   const jobInput = {
     prompt: (inputData.prompt || inputData.userPrompt || '').toString(),
-    negativePrompt: inputData.negativePrompt,
+    negativePrompt: jobValuesOf(workboard, inputData).negativePrompt,
     referenceImageMethod: inputData.referenceImageMethod,
     stylePreset: inputData.stylePreset,
     upscaleMethod: inputData.upscaleMethod,

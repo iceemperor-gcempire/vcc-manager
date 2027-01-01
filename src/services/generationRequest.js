@@ -1,8 +1,9 @@
+const { GenerationInputError } = require('./generationGuard');
 // 생성 요청의 검증과 작업 등록 (#1269).
 //
 // `POST /api/jobs/generate` 핸들러 안에 있던 것을 그대로 옮겼다. 생성 작업을 만드는 경로가
 // 라우트 말고도 생기므로(채팅 도구 #1267), 검증을 한 곳에 둔다 — 큐 함수(addImageGenerationJob)를
-// 직접 부르면 아래 검증을 전부 건너뛴다.
+// 직접 부르는 경로도 입구에서 저장될 값과 판을 다시 검사한다.
 //
 // 검증에 걸리면 GenerationRequestError(status, message) 를 던진다. 호출자가 상태 코드와 문구를
 // 그대로 돌려준다. 그 밖의 오류는 그대로 올라간다 (라우트는 예전처럼 400 으로 답한다).
@@ -24,7 +25,7 @@ const {
   ANY_OWNER, attachmentIdsOf, findUnusableAttachments, describeUnusableAttachments, AttachmentRefusedError,
   carriesRetiredReferenceInput, RETIRED_REFERENCE_INPUT_GUIDE,
 } = require('./attachmentOwnership');
-const { logFields, val } = require('../utils/logError');
+const { logFields, val, errorMessage } = require('../utils/logError');
 const { TagShapeError, TAG_SHAPE_MESSAGE } = require('./tagAccess');
 
 // 첨부 거절 문구의 뒷부분 — 확인하는 자리가 둘(아래 확인 · 대기열에 넣는 자리)이라 한 곳에 둔다
@@ -221,6 +222,7 @@ async function submitGenerationRequest({ user, body, marker }) {
     job = await addImageGenerationJob(user._id, wb._id, queued, { ...chatLink, attachmentOwnerIds: attachmentOwners });
   } catch (error) {
     // 대기열에 넣는 자리의 첨부 거절도 검증 실패다 (위의 확인 뒤에 첨부가 지워진 경우 등) — 호출자(라우트 · 채팅 도구)가 검증 실패로 다루게 한다
+    if (error instanceof GenerationInputError) throw new GenerationRequestError(400, errorMessage(error));
     if (error instanceof AttachmentRefusedError) {
       throw new GenerationRequestError(400, `${describeUnusableAttachments(error.unusable)} — ${OWN_MEDIA_ONLY}`);
     }

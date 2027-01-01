@@ -112,6 +112,13 @@ class JobValues {
     return sent !== undefined ? sent : field.defaultValue;
   }
 
+  // OpenAI 이미지 어댑터가 빈 입력을 판 기본값으로 채우는 칸만 여기서 처리한다.
+  openAIParam(name) {
+    const value = this.of(name);
+    const empty = plain(value) == null || (['quality', 'output_format'].includes(name) && isBlank(value));
+    return empty ? this.field(name)?.defaultValue : value;
+  }
+
   // 모델 · 크기의 값 — 짝인 칸이 있으면 그 칸에서, 없으면 최상위에서
   paired(key, { withDefault = false } = {}) {
     const field = this.pairs[key];
@@ -186,4 +193,4 @@ function activeParamsOf(board, params) {
   return result;
 }
 
-module.exports = { jobValuesOf, activeParamsOf, plain, isBlank, PAIRED, FIELD_ALIASES };
+module.exports = { pinnedLora, jobValuesOf, activeParamsOf, plain, isBlank, PAIRED, FIELD_ALIASES };

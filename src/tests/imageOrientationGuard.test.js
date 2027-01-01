@@ -74,6 +74,7 @@ describe('#862 findOrientationViolation', () => {
     expect(msg).toContain('1664x2432');
     expect(msg).toContain('864x480');
     expect(msg).toContain('크롭');
+    await expect(require('../services/generationGuard').checkGenerationInput(WB, input(), OWNERS)).rejects.toThrow(/시작 프레임/);
   });
 
   test('크롭 모드면 방향이 어긋나도 통과', async () => {

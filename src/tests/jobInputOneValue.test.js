@@ -398,6 +398,16 @@ describe('결과물의 기록(generationParams) — 실행기가 쓴 그 값이 
   });
   afterEach(() => GeneratedImage.prototype.save.mockRestore());
 
+  test('서버가 확정한 모델과 출력 크기를 기록하고 원본 입력을 유지한다', async () => {
+    const input = { imageSize: 'auto', additionalParams: { base_model: 'requested' } };
+    const image = { buffer: Buffer.from('made'), mimeType: 'image/png', width: 896, height: 512 };
+    await queueService.saveGeneratedMedia('c'.repeat(24), [image], input, 'image', board, 'resolved');
+    expect(saved[0].generationParams).toMatchObject({
+      model: 'resolved', imageSize: '896x512', additionalParams: { base_model: 'requested' },
+    });
+    expect(input.imageSize).toBe('auto');
+  });
+
   test.each([
     ['칸 값으로 보낸 모델 · 크기, 보내지 않은 부정 프롬프트', { additionalParams: { base_model: 'ok/a', image_size: '1344x768' }, seed: 5 }],
     ['top-level 로 보낸 모델 · 크기 · 부정 프롬프트', { aiModel: 'ok/b', imageSize: '1344x768', negativePrompt: '보낸 부정' }],

@@ -15,13 +15,8 @@ const { logFields, val } = require('../utils/logError');
 const { attachmentIdsOf, loadAttachmentDoc } = require('./attachmentOwnership');
 const { jobValuesOf, plain } = require('./jobFieldValues');
 
-// 'WxH' → { w, h } (파싱 불가 시 null)
-const parseSize = (value) => {
-  const m = /^(\d+)\s*[xX]\s*(\d+)$/.exec(String(value || '').trim());
-  return m ? { w: Number(m[1]), h: Number(m[2]) } : null;
-};
+const { parseSize } = require('../utils/imageDimensions');
 
-// 세로/가로 방향. 정사각형은 null (어느 쪽과도 충돌로 안 본다)
 const orientationOf = (w, h) => {
   if (!w || !h || w === h) return null;
   return w > h ? 'landscape' : 'portrait';

@@ -14,7 +14,7 @@
 // 보는 값은 실행기가 쓰는 그 값이다 — 칸마다 값 하나를 읽는 곳(jobFieldValues, #1435)에서 읽는다.
 // 칸을 보내지 않으면 판 기본값이 쓰이므로 기본값도 본다 — 판을 고치며 선택지에서 기본값을 빼 두면, 칸을 생략한
 // API 호출만 그 값으로 도는 일이 생긴다.
-// 빈 값('' · null)을 직접 보낸 것은 여기서 보지 않는다. 작업 절차 · 파이프라인의 사전 입력에서 빈 값은
+// 빈 값은 OpenAI 이미지 처리기가 사용하는 기본값이 있으면 그 값을 검사한다. 작업 절차 · 파이프라인의 사전 입력에서 빈 값은
 // "선택 없음" 이고, 그 처리는 예전 그대로다.
 
 const { jobValuesOf, plain } = require('./jobFieldValues');
@@ -34,16 +34,23 @@ const describe = (field, value) => {
  */
 function findFieldValueViolation(workboard, inputData) {
   const values = jobValuesOf(workboard, inputData);
+  const openAI = ['OpenAI', 'OpenAI Compatible'].includes(workboard?.serverId?.serverType || workboard?.serverType);
   for (const field of values.fields) {
+    if (field.type === 'boolean') {
+      const raw = plain(values.of(field.name));
+      if (raw !== null && typeof raw === 'object') return describe(field, raw);
+    }
     if (field.type !== 'select' && field.type !== 'number') continue;
     // 싸인 값은 실행기처럼 한 겹만 벗긴다. 빈 값인지는 벗긴 그 값으로 본다 — 두 겹으로 싼 값을 빈 값으로 읽지 않는다
-    const value = plain(values.of(field.name));
+    const useDefault = openAI && ['quality', 'output_format', 'background', 'output_compression',
+      'complexity', 'frame_count', 'frame_duration_ms', 'svg_model'].includes(field.name);
+    const value = plain(useDefault ? values.openAIParam(field.name) : values.of(field.name));
     if (value === undefined || value === null || value === '') continue;
 
     if (field.type === 'select') {
+      if (typeof value === 'object') return describe(field, value);
       const options = field.options || [];
       if (options.length === 0) continue; // 선택지를 정하지 않은 칸은 범위가 없다
-      if (typeof value === 'object') return describe(field, value);
       // 선택지 값은 글자로 저장된다 — 숫자 4 와 "4" 는 같은 값으로 본다
       if (!options.some((o) => String(o.value) === String(value))) return describe(field, value);
       continue;

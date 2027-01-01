@@ -986,3 +986,14 @@ describe('입력에 적힌 첨부를 읽지 못하면 작업을 실패로 끝낸
     });
   });
 });
+
+describe('작업을 적기 직전 현재 판으로 재검사 (#1456)', () => {
+  test('사전 검사 뒤 선택지가 바뀌었으면 거절한다', async () => {
+    await expect(enqueue({ additionalParams: { style: 'old' } }, {}, [
+      { type: 'select', name: 'style', options: [{ value: 'new' }] },
+    ])).rejects.toThrow(/style/);
+  });
+  test('실행 단계도 필수 입력이 비면 작업을 만들지 않는다', async () => {
+    await expect(enqueue({}, {}, [{ ...END_FIELD, required: true }])).rejects.toThrow(/필수 첨부/);
+  });
+});
