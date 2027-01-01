@@ -163,7 +163,7 @@ node scripts/sync-workboards.js workboards/comfyui/*.json
 node scripts/sync-workboards.js --apply workboards/comfyui/*.json
 
 # 3) 경고를 읽고 감수하기로 했으면 그 판만 승인 적용
-node scripts/sync-workboards.js --apply --yes workboards/comfyui/text-to-image-krea2.json   # 승인할 판 파일
+node scripts/sync-workboards.js --apply --yes --no-retire workboards/comfyui/image-generation-krea2.json   # 승인할 판 파일
 ```
 
 - 갱신은 설명 · 입력 칸 · 워크플로 · 출력 형식 · 모델/LoRA 정책 · AI 프롬프트 생성 지침 · 기본 프롬프트 · 기본 부정 프롬프트를 덮어씁니다. **`_id` · 서버 · 허용 그룹 · 활성 여부 · 사용 횟수 · 작성자는 유지**합니다. 내용이 실제로 바뀐 판만 저장하고 version 을 올립니다.
