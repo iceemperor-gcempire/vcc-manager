@@ -24,7 +24,7 @@ const run = async (params) => {
 };
 // LLLite 적용 노드에 들어가는 이미지를 따라 올라가며 거친 노드의 종류를 적는다
 const chainToPatch = (out) => {
-  const [applyId] = Object.entries(out).find(([, n]) => n.class_type === 'AnimaLLLiteApply');
+  const [applyId] = Object.entries(out).find(([, n]) => n.class_type === 'AnimaLLLiteRemapApply');
   const seen = [];
   let link = out[applyId].inputs.image;
   while (Array.isArray(link)) {
@@ -49,7 +49,7 @@ describe('Image Generation - Anima (스케치) — Canny 윤곽 추출 (#1518)',
   test('Canny 노드는 선 반전 뒤, 패치 적용 앞에 있고 칸이 꺼지면 빠진다', () => {
     const [cannyId, canny] = nodeOf('Canny');
     const [invertId, invert] = nodeOf('ImageInvert');
-    const [, apply] = nodeOf('AnimaLLLiteApply');
+    const [, apply] = nodeOf('AnimaLLLiteRemapApply');
     expect(canny.inputs).toEqual({ image: [invertId, 0], low_threshold: 0.4, high_threshold: 0.8 });
     expect(canny._vcc.bypassUnless).toEqual({ condition: '{{##use_canny##}}', passthrough: { 0: 'image' } });
     expect(apply.inputs.image).toEqual([cannyId, 0]);

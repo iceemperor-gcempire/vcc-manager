@@ -8,7 +8,7 @@ const Workboard = require('../models/Workboard');
 const pinned = 'styles\\base.safetensors';
 const prompt = 'forest <lora:first:0.7> <lora:second:0.4>';
 
-describe.each(['anima', 'nova-anime-am', 'sdxl'])('%s 통합판 LoRA', (family) => {
+describe.each(['anima', 'sdxl'])('%s 통합판 LoRA', (family) => {
   const { workboard } = require(`../../workboards/comfyui/image-generation-${family}.json`);
   function configured() {
     const board = JSON.parse(JSON.stringify(workboard));
@@ -28,7 +28,7 @@ describe.each(['anima', 'nova-anime-am', 'sdxl'])('%s 통합판 LoRA', (family) 
     const nodes = Object.values(graph);
     const source = (link) => graph[link[0]];
     let model = source(nodes.find((n) => n.class_type === 'KSampler').inputs.model);
-    if (['AnimaLLLiteApply', 'AnimaLLLiteRemapApply'].includes(model.class_type)) model = source(model.inputs.model);
+    if (model.class_type === 'AnimaLLLiteRemapApply') model = source(model.inputs.model);
     expect(model.class_type).toBe('LoraTagLoader');
     expect(model.inputs.text).toBe(prompt);
     const slot = source(model.inputs.model);

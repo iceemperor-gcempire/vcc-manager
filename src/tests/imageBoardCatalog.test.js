@@ -3,7 +3,7 @@ const path = require('path');
 const { injectInputsIntoWorkflow } = require('../services/queueService');
 const Workboard = require('../models/Workboard');
 const { workboard: krea } = require('../../workboards/comfyui/image-generation-krea2.json');
-const { workboard: nova } = require('../../workboards/comfyui/image-generation-nova-anime-am.json');
+const { workboard: anima } = require('../../workboards/comfyui/image-generation-anima.json');
 
 const field = (board, key) => board.additionalInputFields.find(f => f.name === key);
 async function run(board, params, image) {
@@ -49,20 +49,19 @@ test('Krea 2 변환은 입력 이미지를 사용하고 텍스트 보강을 실�
   expect(Number(nodes('KSampler')[0].denoise)).toBe(0.75);
 });
 
-test('Nova는 Anima 통합판의 입력 조건과 설정을 유지하고 기본 모델을 바꾼다', () => {
-  const { workboard: anima } = require('../../workboards/comfyui/image-generation-anima.json');
-  const saved = new Workboard(nova).toObject();
-  expect(field(saved, 'base_model').defaultValue).toBe('Anima\\NovaAnimeAMV70.safetensors');
-  const settings = board => board.additionalInputFields.map(({ name, description, defaultValue, ...rest }) =>
-    ({ name, ...rest, defaultValue: name === 'base_model' ? undefined : defaultValue }));
-  expect(settings(nova)).toEqual(settings(anima));
-  expect(saved.modelExposurePolicy).toBe(anima.modelExposurePolicy);
-  expect(saved.allowedModelTypes).toEqual(anima.allowedModelTypes);
+test('Anima 통합판 저장 시 기존 기본 모델과 스케치 설정을 보존한다', () => {
+  const saved = new Workboard(anima).toObject();
+  expect(field(saved, 'base_model').defaultValue).toBe('Anima\\anima_baseV10.safetensors');
+  for (const key of ['control_patch', 'control_strength', 'invert_lines', 'use_canny']) {
+    expect(field(saved, key).defaultValue).toEqual(field(anima, key).defaultValue);
+  }
+  expect(fs.existsSync(path.join(__dirname, '../../workboards/comfyui/image-generation-nova-anime-am.json'))).toBe(false);
 });
 
+const novaModel = 'Anima\\NovaAnimeAMV70.safetensors';
 test.each(['text', 'img2img', 'sketch'])('Nova %s에서는 스케치에만 Auto Remap을 적용한다', async mode => {
-  const nodes = await run(nova, { generation_mode: mode, use_canny: true, pinned_lora: 'style.safetensors' }, mode !== 'text');
-  expect(nodes('UNETLoader').map(n => n.unet_name)).toEqual([field(nova, 'base_model').defaultValue]);
+  const nodes = await run(anima, { base_model: novaModel, generation_mode: mode, use_canny: true, pinned_lora: 'style.safetensors' }, mode !== 'text');
+  expect(nodes('UNETLoader').map(n => n.unet_name)).toEqual([novaModel]);
   expect(nodes('ModelPatchLoader')).toHaveLength(0);
   expect(nodes('AnimaLLLiteApply')).toHaveLength(0);
   expect(nodes('LoadImage')).toHaveLength(mode === 'text' ? 0 : 1);
@@ -73,7 +72,7 @@ test.each(['text', 'img2img', 'sketch'])('Nova %s에서는 스케치에만 Auto 
   if (mode !== 'sketch') return;
   expect(nodes('AnimaLLLiteRemapApply')[0]).toMatchObject({
     auto_remap: true, manifest: 'Auto (Recommended)', extend_to_new_layers: false,
-    preserve_wrapper: true, lllite_name: field(nova, 'control_patch').defaultValue,
+    preserve_wrapper: true, lllite_name: field(anima, 'control_patch').defaultValue,
   });
   for (const type of ['Canny', 'LoraLoader', 'LoraTagLoader']) expect(nodes(type)).toHaveLength(1);
 });
