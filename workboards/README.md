@@ -922,7 +922,7 @@ models/
 
 ## 이미지 생성 방식
 
-기본값은 `generation_mode=text`다. Qwen-Image 2.1의 `sketch`는 기존 스크리블·Canny 제어를 사용하고 `img2img`는 참조 이미지를 인코더와 VAE에 전달해 편집한다. MOSS 두 판의 `img2img`는 VAE로 원본을 인코딩한 뒤 `denoise`(기본 0.6)로 변형 정도를 정한다. 이미지 모드는 `source_image` 한 장이 필요하며 원본 비율을 따라 약 1MP로 맞춘다. 기존 스케치 판의 `sketch` 입력은 새 판에서 `source_image`로 전달한다.
+기본값은 `generation_mode=text`다. Qwen-Image 2.1의 `sketch`는 기존 스크리블·Canny 제어를 사용하고 `img2img`는 참조 이미지를 인코더와 VAE에 전달해 편집한다. MOSS 두 판의 `img2img`는 VAE로 원본을 인코딩한 뒤 `denoise`(기본 0.75)로 변형 정도를 정한다. 이미지 모드는 `source_image` 한 장이 필요하며 원본 비율을 따라 약 1MP로 맞춘다. 기존 스케치 판의 `sketch` 입력은 새 판에서 `source_image`로 전달한다.
 
 ## MOSS-Image
 

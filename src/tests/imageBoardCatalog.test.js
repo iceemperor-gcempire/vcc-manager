@@ -117,6 +117,13 @@ describe.each(['qwen-image-21', 'moss-image', 'moss-image-fast'])('%s 통합판'
       expect(nodes('KSampler')[0].sampler_name).toBe(family.endsWith('fast') ? 'er_sde' : 'euler');
     }
   });
+  if (!qwen) test('변환 강도를 생략하면 0.75를 쓰고 텍스트 생성은 1을 유지한다', async () => {
+    const saved = new Workboard(board).toObject();
+    const converted = await run(saved, { generation_mode: 'img2img' }, true);
+    expect(Number(converted('KSampler')[0].denoise)).toBe(0.75);
+    const text = await run(saved, {}, false);
+    expect(text('KSampler')[0].denoise).toBe(1);
+  });
   if (qwen) test.each([true, false])('스케치 Canny %s 및 제어 모델 배선', async use_canny => {
     const nodes = await run(board, { generation_mode: 'sketch', use_canny, invert_lines: !use_canny }, true);
     expect(nodes('Canny')).toHaveLength(use_canny ? 1 : 0);

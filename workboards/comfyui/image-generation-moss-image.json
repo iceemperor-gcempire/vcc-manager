@@ -142,7 +142,7 @@
         "type": "number",
         "required": false,
         "options": [],
-        "defaultValue": 0.6,
+        "defaultValue": 0.75,
         "description": "낮을수록 원본을 유지하고 높을수록 크게 바꿉니다.",
         "formatString": "{{##denoise##}}",
         "validation": {
