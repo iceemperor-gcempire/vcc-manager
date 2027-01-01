@@ -1,0 +1,317 @@
+{
+  "_exportVersion": 1,
+  "appVersion": {
+    "major": 5,
+    "minor": 0
+  },
+  "exportedAt": "2026-10-31T16:53:11.940Z",
+  "workboard": {
+    "name": "Image Generation - MOSS-Image (빠름)",
+    "description": "텍스트 생성 또는 원본 한 장을 약 1MP로 맞춘 뒤 변환합니다. MOSS-Image 를 ComfyUI 공식 템플릿 설정(int8 모델 · w4a8 인코더 · 25스텝 · CFG 2.5 · er_sde)으로 빠르게 돌리는 판입니다. 프롬프트 늘려 쓰기가 기본으로 켜져 있어 짧은 프롬프트도 자세한 장면 설명으로 바꿔 그립니다. 1024x1024 한 장에 약 9초(늘려 쓰기를 끄면 약 7.5초)입니다. 부정 프롬프트는 템플릿 권장 문구(nsfw, worst quality, bad anatomy, watermark, jpeg artifact)에 이어 붙습니다. 업스케일을 고르면 업스케일본만 저장됩니다. OpenMOSS 공식 권장값으로 그리려면 Image Generation - MOSS-Image 판을 쓰세요. LoRA 는 MOSS-Image 용 LoRA 만 고를 수 있고, 걸면 한 장에 약 1초 더 걸립니다.",
+    "workboardType": "image",
+    "outputFormat": "image",
+    "additionalInputFields": [
+      {
+        "name": "generation_mode",
+        "label": "생성 방식",
+        "type": "select",
+        "required": true,
+        "options": [
+          {
+            "key": "텍스트로 생성",
+            "value": "text"
+          },
+          {
+            "key": "스케치·이미지 변환",
+            "value": "img2img"
+          }
+        ],
+        "defaultValue": "text",
+        "formatString": "{{##generation_mode##}}"
+      },
+      {
+        "imageConfig": {
+          "maxImages": 1
+        },
+        "videoConfig": {
+          "maxVideos": 1
+        },
+        "audioConfig": {
+          "maxAudios": 1
+        },
+        "name": "base_model",
+        "label": "베이스 모델",
+        "type": "baseModel",
+        "required": true,
+        "options": [],
+        "defaultValue": "openmoss\\moss_image_sft_int8_convrot.safetensors",
+        "description": "MOSS-Image SFT 의 int8 변환본으로, ComfyUI 공식 템플릿의 기본값입니다. bf16 원본(moss_image_sft_bf16)도 고를 수 있지만 더 느리고 그림이 조금 달라집니다. Base 체크포인트는 파인튜닝용이라 그대로 쓰면 품질이 떨어집니다.",
+        "formatString": "{{##base_model##}}"
+      },
+      {
+        "imageConfig": {
+          "maxImages": 1
+        },
+        "videoConfig": {
+          "maxVideos": 1
+        },
+        "audioConfig": {
+          "maxAudios": 1
+        },
+        "name": "source_image",
+        "label": "입력 이미지",
+        "type": "image",
+        "required": true,
+        "options": [],
+        "defaultValue": null,
+        "description": "원본 스케치나 이미지를 한 장 선택하세요.",
+        "formatString": "{{##source_image##}}",
+        "activeWhen": {
+          "field": "generation_mode",
+          "oneOf": [
+            "img2img"
+          ]
+        }
+      },
+      {
+        "imageConfig": {
+          "maxImages": 1
+        },
+        "videoConfig": {
+          "maxVideos": 1
+        },
+        "audioConfig": {
+          "maxAudios": 1
+        },
+        "name": "image_size",
+        "label": "크기",
+        "type": "select",
+        "required": true,
+        "options": [
+          {
+            "key": "1024x1024 (1:1 · 공식 권장)",
+            "value": "1024x1024"
+          },
+          {
+            "key": "1152x896 (가로 9:7)",
+            "value": "1152x896"
+          },
+          {
+            "key": "1216x832 (가로 3:2)",
+            "value": "1216x832"
+          },
+          {
+            "key": "1344x768 (가로 16:9)",
+            "value": "1344x768"
+          },
+          {
+            "key": "896x1152 (세로 7:9)",
+            "value": "896x1152"
+          },
+          {
+            "key": "832x1216 (세로 2:3)",
+            "value": "832x1216"
+          },
+          {
+            "key": "768x1344 (세로 9:16)",
+            "value": "768x1344"
+          }
+        ],
+        "defaultValue": "1024x1024",
+        "description": "전부 16 의 배수입니다. 공식 권장은 1024x1024.",
+        "formatString": "{{##image_size##}}",
+        "activeWhen": {
+          "field": "generation_mode",
+          "oneOf": [
+            "text"
+          ]
+        }
+      },
+      {
+        "imageConfig": {
+          "maxImages": 1
+        },
+        "videoConfig": {
+          "maxVideos": 1
+        },
+        "audioConfig": {
+          "maxAudios": 1
+        },
+        "name": "denoise",
+        "label": "원본 변형 정도",
+        "type": "number",
+        "required": false,
+        "options": [],
+        "defaultValue": 0.75,
+        "description": "낮을수록 원본을 유지하고 높을수록 크게 바꿉니다.",
+        "formatString": "{{##denoise##}}",
+        "validation": {
+          "min": 0.01,
+          "max": 1
+        },
+        "activeWhen": {
+          "field": "generation_mode",
+          "oneOf": [
+            "img2img"
+          ]
+        }
+      },
+      {
+        "imageConfig": {
+          "maxImages": 1
+        },
+        "videoConfig": {
+          "maxVideos": 1
+        },
+        "audioConfig": {
+          "maxAudios": 1
+        },
+        "name": "prompt_upsampler",
+        "label": "프롬프트 늘려 쓰기",
+        "type": "boolean",
+        "required": false,
+        "options": [],
+        "defaultValue": true,
+        "description": "켜면 프롬프트를 읽는 Qwen 이 먼저 프롬프트를 자세한 영어 장면 설명으로 늘려 쓰고, 그 글로 그립니다 (ComfyUI 공식 템플릿 기본값). 따옴표 안의 글씨는 원문 그대로 둡니다. 한 장에 약 2초 더 걸리고, 같은 프롬프트면 같은 글로 늘려 써서 시드가 같으면 같은 그림이 나옵니다. 늘려 쓴 글은 vcc 에 남지 않습니다. 끄면 프롬프트를 그대로 씁니다.",
+        "formatString": "{{##prompt_upsampler##}}"
+      },
+      {
+        "imageConfig": {
+          "maxImages": 1
+        },
+        "videoConfig": {
+          "maxVideos": 1
+        },
+        "audioConfig": {
+          "maxAudios": 1
+        },
+        "name": "steps",
+        "label": "스텝",
+        "type": "select",
+        "required": false,
+        "options": [
+          {
+            "key": "25 (공식 템플릿)",
+            "value": "25"
+          },
+          {
+            "key": "35",
+            "value": "35"
+          },
+          {
+            "key": "50 (OpenMOSS 권장)",
+            "value": "50"
+          }
+        ],
+        "defaultValue": "25",
+        "description": "공식 템플릿은 25. 늘리면 시간이 비례해 늘고 디테일과 글씨가 또렷해질 수 있습니다.",
+        "formatString": "{{##steps##}}"
+      },
+      {
+        "imageConfig": {
+          "maxImages": 1
+        },
+        "videoConfig": {
+          "maxVideos": 1
+        },
+        "audioConfig": {
+          "maxAudios": 1
+        },
+        "name": "cfg",
+        "label": "CFG",
+        "type": "select",
+        "required": false,
+        "options": [
+          {
+            "key": "2.5 (공식 템플릿)",
+            "value": "2.5"
+          },
+          {
+            "key": "3 (OpenMOSS 권장)",
+            "value": "3"
+          }
+        ],
+        "defaultValue": "2.5",
+        "description": "프롬프트를 얼마나 강하게 따를지입니다. 부정 프롬프트도 이 값만큼 적용됩니다.",
+        "formatString": "{{##cfg##}}"
+      },
+      {
+        "imageConfig": {
+          "maxImages": 1
+        },
+        "videoConfig": {
+          "maxVideos": 1
+        },
+        "audioConfig": {
+          "maxAudios": 1
+        },
+        "name": "skip_layer_guidance",
+        "label": "SLG (디테일 보강)",
+        "type": "boolean",
+        "required": false,
+        "options": [],
+        "defaultValue": false,
+        "description": "공식 템플릿에서 꺼져 있는 옵션입니다. 켜면 앞쪽 절반 스텝에 layer 22 를 건너뛴 가이던스를 더해 디테일을 붙잡습니다. 애니 그림체는 과해질 수 있습니다.",
+        "formatString": "{{##skip_layer_guidance##}}"
+      },
+      {
+        "imageConfig": {
+          "maxImages": 1
+        },
+        "videoConfig": {
+          "maxVideos": 1
+        },
+        "audioConfig": {
+          "maxAudios": 1
+        },
+        "name": "upscale_model",
+        "label": "업스케일 모델",
+        "type": "select",
+        "required": false,
+        "options": [
+          {
+            "key": "없음 (원본 크기 저장)",
+            "value": "0"
+          },
+          {
+            "key": "AnimeSharp V4 2x (선명, 애니 전용)",
+            "value": "2x-AnimeSharpV4_RCAN.safetensors"
+          },
+          {
+            "key": "AnimeSharp V4 Fast 2x (빠름)",
+            "value": "2x-AnimeSharpV4_Fast_RCAN_PU.safetensors"
+          },
+          {
+            "key": "Remacri 4x",
+            "value": "4x_foolhardy_Remacri.pth"
+          },
+          {
+            "key": "RealESRGAN Anime 4x",
+            "value": "RealESRGAN_x4plus_anime_6B.pth"
+          }
+        ],
+        "defaultValue": "0",
+        "description": "고르면 생성 직후 업스케일한 결과만 저장합니다.",
+        "formatString": "{{##upscale_model##}}"
+      }
+    ],
+    "workflowData": "{\n  \"1\": {\n    \"class_type\": \"UNETLoader\",\n    \"inputs\": {\n      \"unet_name\": \"{{##base_model##}}\",\n      \"weight_dtype\": \"default\"\n    },\n    \"_meta\": {\n      \"title\": \"MOSS-Image 모델\"\n    }\n  },\n  \"20\": {\n    \"class_type\": \"LoraTagLoader\",\n    \"inputs\": {\n      \"model\": [\n        \"1\",\n        0\n      ],\n      \"clip\": [\n        \"2\",\n        0\n      ],\n      \"text\": [\n        \"14\",\n        0\n      ]\n    }\n  },\n  \"2\": {\n    \"class_type\": \"CLIPLoader\",\n    \"inputs\": {\n      \"clip_name\": \"openmoss\\\\qwen3.5_9b_w4a8_gptq.safetensors\",\n      \"type\": \"moss_image\",\n      \"device\": \"default\"\n    },\n    \"_meta\": {\n      \"title\": \"텍스트 인코더 (Qwen3.5-9B w4a8)\"\n    }\n  },\n  \"3\": {\n    \"class_type\": \"VAELoader\",\n    \"inputs\": {\n      \"vae_name\": \"openmoss\\\\flux2-vae_small.safetensors\"\n    },\n    \"_meta\": {\n      \"title\": \"VAE (FLUX.2 small)\"\n    }\n  },\n  \"14\": {\n    \"class_type\": \"PrimitiveStringMultiline\",\n    \"inputs\": {\n      \"value\": \"{{##prompt##}}\"\n    },\n    \"_meta\": {\n      \"title\": \"프롬프트\"\n    }\n  },\n  \"15\": {\n    \"class_type\": \"TextGenerate\",\n    \"inputs\": {\n      \"clip\": [\n        \"2\",\n        0\n      ],\n      \"prompt\": [\n        \"20\",\n        2\n      ],\n      \"max_length\": 4096,\n      \"sampling_mode\": \"on\",\n      \"sampling_mode.temperature\": 0.7,\n      \"sampling_mode.top_k\": 64,\n      \"sampling_mode.top_p\": 0.95,\n      \"sampling_mode.min_p\": 0.05,\n      \"sampling_mode.repetition_penalty\": 1.0,\n      \"sampling_mode.seed\": 0,\n      \"sampling_mode.presence_penalty\": 0.0,\n      \"thinking\": false,\n      \"use_default_template\": true,\n      \"mtp\": \"auto\",\n      \"system_prompt\": \"You turn a user's image idea into one detailed caption for a text-to-image model. The model learned from captions that describe finished images, so write the caption as a description of the image itself, not as instructions.\\n\\nKeep the request\\n- Keep everything the user specified: subjects, counts, actions, relationships, medium, style, mood, colors and anything they excluded. Never contradict or drop it.\\n- Fill in what they left open with concrete visual choices: setting, composition and framing, viewpoint, lighting, materials and textures, color palette, and the artistic medium.\\n- Describe only what can be seen. Leave out sounds, smells, backstory and intentions.\\n- Do not invent real-world facts the user did not give, such as specific dates, prices, names or specifications.\\n\\nText in the image\\n- Quote every piece of visible text exactly, in double quotes. Keep the user's wording, language, spelling, capitalization, punctuation and line breaks; never translate it.\\n- If the user asks for a designed image (poster, cover, menu, label, sign, infographic) without giving its text, write short, specific copy that fits instead of placeholders.\\n- Describe where each text sits and how it looks: position, reading order, alignment, line breaks, relative size, font style, color and spacing.\\n- Do not mention watermarks or artist signatures.\\n\\nWriting\\n- Write in English, in plain prose: one to three paragraphs, usually 80 to 200 words, longer only when there is a lot of text to place.\\n- Open with the medium and the main subject, then the setting and composition, then lighting, colors and finer details.\\n- Give positions with words such as left, right, top, bottom, foreground and background. No coordinates, lists, headings, JSON or Markdown.\\n- No quality keywords such as \\\"masterpiece\\\", \\\"best quality\\\", \\\"8k\\\" or \\\"highly detailed\\\", and no negative prompt.\\n\\nReply with the caption only: no title, introduction, explanation or surrounding quotes.\"\n    },\n    \"_meta\": {\n      \"title\": \"프롬프트 늘려 쓰기 (공식 템플릿)\"\n    },\n    \"_vcc\": {\n      \"bypassUnless\": {\n        \"condition\": \"{{##prompt_upsampler##}}\",\n        \"passthrough\": {\n          \"0\": \"prompt\"\n        }\n      }\n    }\n  },\n  \"16\": {\n    \"class_type\": \"PreviewAny\",\n    \"inputs\": {\n      \"source\": [\n        \"15\",\n        0\n      ]\n    },\n    \"_meta\": {\n      \"title\": \"실제로 쓴 프롬프트\"\n    }\n  },\n  \"4\": {\n    \"class_type\": \"CLIPTextEncode\",\n    \"inputs\": {\n      \"clip\": [\n        \"2\",\n        0\n      ],\n      \"text\": [\n        \"15\",\n        0\n      ]\n    },\n    \"_meta\": {\n      \"title\": \"긍정 프롬프트\"\n    }\n  },\n  \"17\": {\n    \"class_type\": \"PrimitiveStringMultiline\",\n    \"inputs\": {\n      \"value\": \"nsfw, worst quality, bad anatomy, watermark, jpeg artifact\"\n    },\n    \"_meta\": {\n      \"title\": \"권장 부정 프롬프트 (공식 템플릿)\"\n    }\n  },\n  \"18\": {\n    \"class_type\": \"StringConcatenate\",\n    \"inputs\": {\n      \"string_a\": [\n        \"17\",\n        0\n      ],\n      \"string_b\": \"{{##negative_prompt##}}\",\n      \"delimiter\": \", \"\n    },\n    \"_meta\": {\n      \"title\": \"사용자 부정 프롬프트 이어 붙이기\"\n    },\n    \"_vcc\": {\n      \"bypassUnless\": {\n        \"condition\": \"{{##negative_prompt##}}\",\n        \"passthrough\": {\n          \"0\": \"string_a\"\n        }\n      }\n    }\n  },\n  \"5\": {\n    \"class_type\": \"CLIPTextEncode\",\n    \"inputs\": {\n      \"clip\": [\n        \"2\",\n        0\n      ],\n      \"text\": [\n        \"18\",\n        0\n      ]\n    },\n    \"_meta\": {\n      \"title\": \"부정 프롬프트\"\n    }\n  },\n  \"6\": {\n    \"class_type\": \"EmptyFlux2LatentImage\",\n    \"inputs\": {\n      \"width\": \"{{##width##}}\",\n      \"height\": \"{{##height##}}\",\n      \"batch_size\": 1\n    },\n    \"_meta\": {\n      \"title\": \"빈 잠재 이미지\"\n    }\n  },\n  \"8\": {\n    \"class_type\": \"SkipLayerGuidanceDiTSimple\",\n    \"inputs\": {\n      \"model\": [\n        \"20\",\n        0\n      ],\n      \"double_layers\": \"\",\n      \"single_layers\": \"22\",\n      \"start_percent\": 0.0,\n      \"end_percent\": 0.5\n    },\n    \"_meta\": {\n      \"title\": \"SLG layer 22 (공식 템플릿, 기본 끔)\"\n    },\n    \"_vcc\": {\n      \"bypassUnless\": {\n        \"condition\": \"{{##skip_layer_guidance##}}\",\n        \"passthrough\": {\n          \"0\": \"model\"\n        }\n      }\n    }\n  },\n  \"9\": {\n    \"class_type\": \"KSampler\",\n    \"inputs\": {\n      \"model\": [\n        \"8\",\n        0\n      ],\n      \"positive\": [\n        \"4\",\n        0\n      ],\n      \"negative\": [\n        \"5\",\n        0\n      ],\n      \"latent_image\": [\n        \"6\",\n        0\n      ],\n      \"seed\": \"{{##seed##}}\",\n      \"steps\": \"{{##steps##}}\",\n      \"cfg\": \"{{##cfg##}}\",\n      \"sampler_name\": \"er_sde\",\n      \"scheduler\": \"simple\",\n      \"denoise\": 1.0\n    },\n    \"_meta\": {\n      \"title\": \"샘플링 (er_sde · simple, 시프트는 모델 기본 5)\"\n    },\n    \"_vcc\": {\n      \"inputsByValue\": {\n        \"value\": \"{{##generation_mode##}}\",\n        \"cases\": {\n          \"text\": {},\n          \"img2img\": {\n            \"latent_image\": [\n              \"46\",\n              0\n            ],\n            \"denoise\": \"{{##denoise##}}\"\n          }\n        }\n      }\n    }\n  },\n  \"10\": {\n    \"class_type\": \"VAEDecode\",\n    \"inputs\": {\n      \"samples\": [\n        \"9\",\n        0\n      ],\n      \"vae\": [\n        \"3\",\n        0\n      ]\n    },\n    \"_meta\": {\n      \"title\": \"디코드\"\n    }\n  },\n  \"11\": {\n    \"class_type\": \"UpscaleModelLoader\",\n    \"inputs\": {\n      \"model_name\": \"{{##upscale_model##}}\"\n    },\n    \"_meta\": {\n      \"title\": \"업스케일 모델\"\n    }\n  },\n  \"12\": {\n    \"class_type\": \"ImageUpscaleWithModel\",\n    \"inputs\": {\n      \"upscale_model\": [\n        \"11\",\n        0\n      ],\n      \"image\": [\n        \"10\",\n        0\n      ]\n    },\n    \"_meta\": {\n      \"title\": \"업스케일\"\n    },\n    \"_vcc\": {\n      \"bypassUnless\": {\n        \"condition\": \"{{##upscale_model##}}\",\n        \"passthrough\": {\n          \"0\": \"image\"\n        }\n      }\n    }\n  },\n  \"13\": {\n    \"class_type\": \"SaveImage\",\n    \"inputs\": {\n      \"images\": [\n        \"12\",\n        0\n      ],\n      \"filename_prefix\": \"{{##user_id##}}\\\\image\\\\moss_image\"\n    },\n    \"_meta\": {\n      \"title\": \"저장\"\n    }\n  },\n  \"41\": {\n    \"inputs\": {\n      \"image\": \"{{##source_image##}}\"\n    },\n    \"class_type\": \"LoadImage\",\n    \"_meta\": {\n      \"title\": \"스케치\"\n    }\n  },\n  \"42\": {\n    \"inputs\": {\n      \"image\": [\n        \"41\",\n        0\n      ]\n    },\n    \"class_type\": \"GetImageSize\",\n    \"_meta\": {\n      \"title\": \"스케치 크기\"\n    }\n  },\n  \"43\": {\n    \"inputs\": {\n      \"expression\": \"32*int((a*(1000000.0/(a*b))**0.5)/32+0.5)\",\n      \"values.a\": [\n        \"42\",\n        0\n      ],\n      \"values.b\": [\n        \"42\",\n        1\n      ]\n    },\n    \"class_type\": \"ComfyMathExpression\",\n    \"_meta\": {\n      \"title\": \"생성 너비 (1MP·32버킷)\"\n    }\n  },\n  \"44\": {\n    \"inputs\": {\n      \"expression\": \"32*int((b*(1000000.0/(a*b))**0.5)/32+0.5)\",\n      \"values.a\": [\n        \"42\",\n        0\n      ],\n      \"values.b\": [\n        \"42\",\n        1\n      ]\n    },\n    \"class_type\": \"ComfyMathExpression\",\n    \"_meta\": {\n      \"title\": \"생성 높이 (1MP·32버킷)\"\n    }\n  },\n  \"45\": {\n    \"inputs\": {\n      \"image\": [\n        \"41\",\n        0\n      ],\n      \"upscale_method\": \"lanczos\",\n      \"width\": [\n        \"43\",\n        1\n      ],\n      \"height\": [\n        \"44\",\n        1\n      ],\n      \"crop\": \"disabled\"\n    },\n    \"class_type\": \"ImageScale\",\n    \"_meta\": {\n      \"title\": \"스케치 리스케일\"\n    }\n  },\n  \"46\": {\n    \"class_type\": \"VAEEncode\",\n    \"inputs\": {\n      \"pixels\": [\n        \"45\",\n        0\n      ],\n      \"vae\": [\n        \"3\",\n        0\n      ]\n    }\n  }\n}",
+    "allowedModelTypes": [],
+    "allowedModelFolders": [
+      "openmoss/"
+    ],
+    "modelExposurePolicy": "full",
+    "modelWhitelist": [],
+    "loraExposurePolicy": "full",
+    "loraWhitelist": [],
+    "allowedLoraFolders": [
+      "style/openmoss/"
+    ],
+    "promptGeneratorInstructions": "MOSS-Image (빠름) 판 — AI 프롬프트 작성 지침\n\n이 판은 MOSS-Image 를 ComfyUI 공식 템플릿 설정으로 빠르게 돌린다. \"프롬프트 늘려 쓰기\"가 기본으로 켜져 있어, 그림을 그리기 전에 모델 쪽 Qwen 이 프롬프트를 자세한 영어 장면 설명으로 한 번 더 늘려 쓴다. 그러므로 핵심을 정확히 담은 중간 길이 프롬프트를 쓴다.\n\n- 완성된 프롬프트만 출력한다. 머리말, 설명, 코드 블록, 마크다운 강조를 붙이지 않는다.\n- 프롬프트 칸에 들어갈 긍정 프롬프트만 쓴다. 부정 프롬프트는 쓰지 않는다 (부정 프롬프트 칸은 따로 있다).\n- 영어 자연어 한 문단, 대략 40~150 단어. 태그 나열, 가중치 문법, 품질 태그는 쓰지 않는다.\n- 늘려 쓰기가 사용자의 뜻을 바꾸지 않도록, 사용자가 꼭 원하는 것(인물 수, 옷 색, 화풍, 구도, 시간대)은 분명하게 적는다. 화풍을 정확히 지키고 싶다는 요청이면 화풍을 구체적으로 적는다.\n- 그림 안에 글자를 넣으려면 정확한 문구를 큰따옴표 안에 원문 그대로 쓴다. 늘려 쓰기는 따옴표 안의 글씨를 그대로 둔다. 글자는 중국어·영어를 잘 쓴다.\n- 프롬프트에 <lora:...> 태그가 이미 있으면 지우거나 고치지 말고 그대로 둔다.\n\n입력 이미지는 실제 확인한 경우에만 묘사한다. 파일명이나 ID로 내용을 추측하지 않는다. 이미지 변환에서는 변경 후의 장면을 묘사한다. 유지할 특징과 변경할 부분은 사용자 요청을 우선한다.",
+    "version": 1
+  },
+  "server": {
+    "name": "ComfyUI-Image",
+    "serverType": "ComfyUI"
+  }
+}

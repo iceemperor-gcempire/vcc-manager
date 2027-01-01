@@ -44,8 +44,8 @@ node scripts/vision-instructions.js < board-export.json
 
 | 판 | 허용 모델 폴더 |
 |---|---|
-| Text to Image - Qwen-Image 2.1 · Sketch to Image - Qwen-Image 2.1 | `qwen/` |
-| Text to Image - MOSS-Image · MOSS-Image (빠름) | `openmoss/` |
+| Image Generation - Qwen-Image 2.1 | `qwen/` |
+| Image Generation - MOSS-Image · MOSS-Image (빠름) | `openmoss/` |
 | Image Generation - Krea 2 | `Krea2/` |
 | LTX-2.5 - FL2V · FL2V (AV1) | `LTX-2/` |
 | ACE Music V1 Flash - T2M · Stable Audio 3 Small SFX - Text to SFX | `Audio/` |
@@ -82,7 +82,7 @@ LoRA 선택 칸에 다른 폴더의 LoRA 를 넣으면 실행이 거절된다 (#
 
 | 판 | 허용 LoRA 폴더 |
 |---|---|
-| Text to Image - MOSS-Image · MOSS-Image (빠름) | `style/openmoss/` |
+| Image Generation - MOSS-Image · MOSS-Image (빠름) | `style/openmoss/` |
 | MiniMax H3 FL2V (Turbo) · FL2V (Pika Flex) · FL2V (PRISM) · FL2V (pi-H3) · 키프레임 앵커 (Turbo) | `style/Minimax/fl2va/` (아래 「스타일 LoRA」) |
 | MiniMax H3 R2V (Turbo) · R2V (Pika Flex) · R2V (FastH3 Omni) · R2V (PRISM) · R2V (pi-H3) | `style/Minimax/ref2va/` |
 
@@ -109,13 +109,12 @@ LoRA 를 다른 폴더에 두었다면 작업판 편집기의 권한 / 노출에
 
 | `comfyui/image-generation-sdxl.json` | Image Generation - SDXL | 텍스트 생성 · 스케치 구도 제어 · 이미지 변환(기본 강도 0.55). 원본 1장과 선택한 확대본 저장 | SDXL 체크포인트 + 스케치용 XL ControlNet + 선택적 업스케일 모델². #1550 조건부 입력 지원 버전 필요 |
 | `comfyui/image-generation-anima.json` | Image Generation - Anima | 텍스트 생성 · 스케치 구도 제어 · 이미지 변환(기본 강도 0.55) 중 선택. 스케치와 변환은 원본 이미지 1장 필수 | Anima 기본 구성 + 스케치 모드에만 LLLite 패치³ (+ 업스케일 모델²) |
-| `comfyui/sketch-to-image-qwen-image-21.json` | Sketch to Image - Qwen-Image 2.1 | 이미지 ×1 · 스케치(스크리블) 또는 사진(Canny) 구도로 생성 · 한글 글씨 | Qwen-Image 2.1 판과 같은 모델 + 공식 컨트롤넷 `model_patches/qwen_image_2.1_fun_controlnet_union_int8_convrot` ([🤗 Comfy-Org/Qwen-Image-2.1](https://huggingface.co/Comfy-Org/Qwen-Image-2.1/tree/main/model_patches)) — ComfyUI 0.38 이상. 1024² 약 9초, Turbo 8스텝 약 4초. 제어 강도 0.8~1.0 |
 | `comfyui/image-generation-krea2.json` | Image Generation - Krea 2 | 텍스트 생성 또는 스케치·이미지 변환. 이미지 변환 시 원본과 선택한 확대본 저장 | Krea 2 Turbo + qwen3vl_4b_fp8_scaled + qwen_image_vae |
 | `comfyui/text-to-image-z-image.json` | Text to Image - Z-Image | 이미지 ×1 (업스케일본) · **프롬프트만** | Z-Image 터보 (`Z-Image/z_image_turbo_bf16`) + `qwen_3_4b` TE + `Z-Image/ae` VAE + 업스케일 모델² |
 | `comfyui/text-to-image-z-image-aio.json` | Text to Image - Z-Image (AIO) | 이미지 ×1 (업스케일본) · **프롬프트만** | Z-Image **AIO 체크포인트** (TE·VAE 일체, `checkpoints/Z-Image/…aio…`) + 업스케일 모델² |
-| `comfyui/text-to-image-qwen-image-21.json` | Text to Image - Qwen-Image 2.1 | 이미지 ×1 · 긍정·부정 프롬프트 · 한글 글씨 · 크기 1MP · 1.5MP · 2K(공식 7가지 비율) | Qwen-Image 2.1 (`qwen\qwen_image_2.1_int8_convrot` — 모델은 `diffusion_models/qwen/` 에 둔다) + `qwen3vl_8b_int8_convrot` TE + `qwen_image_2.1_vae_bf16` (+ 업스케일 모델²). 선택 모델(같은 `qwen/` 폴더): **Turbo** `qwen_image_2.1_turbo_int8_convrot` (고르면 스텝 칸과 상관없이 공식 Turbo 템플릿의 8스텝 시그마로 돈다, 1024² 약 2초 — #1278. 공식 Turbo 파일 이름일 때만 자동으로 바뀌고, 이름이 다른 Turbo 병합본은 스텝을 8 로 직접 고른다) · **Uncensored** `qwen-image-2.1-UC-int8_convrot` ([abenzerps](https://huggingface.co/abenzerps/Qwen-Image-2.1-Uncensored-GGUF), 공식 모델 + 검열 해제 LoRA 병합, 설정은 기본과 같음) |
-| `comfyui/text-to-image-moss-image.json` | Text to Image - MOSS-Image | 이미지 ×1 · 긍정·부정 프롬프트 · 중국어·영어 글씨 · 긴 프롬프트(약 4천 토큰) | ComfyUI **0.42 이상** + Comfy-Org 모델 3개 `openmoss/…` (아래 「MOSS-Image」) (+ 업스케일 모델²). 1024² 50스텝 약 25초 (int8 모델 약 14초). LoRA 는 LoRA 태그 로더 노드 + `loras/style/openmoss/` (아래 「MOSS-Image」 LoRA) |
-| `comfyui/text-to-image-moss-image-fast.json` | Text to Image - MOSS-Image (빠름) | 이미지 ×1 · ComfyUI 공식 템플릿 설정 · **프롬프트 늘려 쓰기**(기본 켬) · 긍정·부정 프롬프트 | 위 판과 같은 폴더의 int8 모델 · w4a8 인코더 · VAE (아래 「MOSS-Image」) (+ 업스케일 모델²). 1024² 25스텝 약 9초 (늘려 쓰기를 끄면 약 7.5초). LoRA 는 위 판과 같다 |
+| `comfyui/image-generation-qwen-image-21.json` | Image Generation - Qwen-Image 2.1 | 텍스트 · 스케치 · 이미지 편집 · 긍정·부정 프롬프트 · 한글 글씨 · 크기 1MP · 1.5MP · 2K(공식 7가지 비율) | Qwen-Image 2.1 (`qwen\qwen_image_2.1_int8_convrot` — 모델은 `diffusion_models/qwen/` 에 둔다) + `qwen3vl_8b_int8_convrot` TE + `qwen_image_2.1_vae_bf16` (+ 업스케일 모델²). 선택 모델(같은 `qwen/` 폴더): **Turbo** `qwen_image_2.1_turbo_int8_convrot` (고르면 스텝 칸과 상관없이 공식 Turbo 템플릿의 8스텝 시그마로 돈다, 1024² 약 2초 — #1278. 공식 Turbo 파일 이름일 때만 자동으로 바뀌고, 이름이 다른 Turbo 병합본은 스텝을 8 로 직접 고른다) · **Uncensored** `qwen-image-2.1-UC-int8_convrot` ([abenzerps](https://huggingface.co/abenzerps/Qwen-Image-2.1-Uncensored-GGUF), 공식 모델 + 검열 해제 LoRA 병합, 설정은 기본과 같음) · 스케치 전용 Qwen-Image 2.1 판과 같은 모델 + 공식 컨트롤넷 `model_patches/qwen_image_2.1_fun_controlnet_union_int8_convrot` ([🤗 Comfy-Org/Qwen-Image-2.1](https://huggingface.co/Comfy-Org/Qwen-Image-2.1/tree/main/model_patches)) — ComfyUI 0.38 이상. 1024² 약 9초, Turbo 8스텝 약 4초. 제어 강도 0.8~1.0 |
+| `comfyui/image-generation-moss-image.json` | Image Generation - MOSS-Image | 텍스트 · 이미지 변환 · 긍정·부정 프롬프트 · 중국어·영어 글씨 · 긴 프롬프트(약 4천 토큰) | ComfyUI **0.42 이상** + Comfy-Org 모델 3개 `openmoss/…` (아래 「MOSS-Image」) (+ 업스케일 모델²). 1024² 50스텝 약 25초 (int8 모델 약 14초). LoRA 는 LoRA 태그 로더 노드 + `loras/style/openmoss/` (아래 「MOSS-Image」 LoRA) |
+| `comfyui/image-generation-moss-image-fast.json` | Image Generation - MOSS-Image (빠름) | 텍스트 · 이미지 변환 · ComfyUI 공식 템플릿 설정 · **프롬프트 늘려 쓰기**(기본 켬) · 긍정·부정 프롬프트 | 위 판과 같은 폴더의 int8 모델 · w4a8 인코더 · VAE (아래 「MOSS-Image」) (+ 업스케일 모델²). 1024² 25스텝 약 9초 (늘려 쓰기를 끄면 약 7.5초). LoRA 는 위 판과 같다 |
 
 | `comfyui/minimax-h3-fl2v-turbo.json` | MiniMax H3 - FL2V (Turbo) | 영상 + 오디오 · **4~8스텝 가속** · 코덱 선택 · 업스케일 옵션⁵ | H3 non-pruned 모델 + Turbo LoRA⁴ + VHS 노드팩 · ffmpeg¹ (+ 업스케일 모델²) |
 | `comfyui/minimax-h3-keyframe-turbo.json` | MiniMax H3 - 키프레임 앵커 (Turbo) | 영상+오디오 · 키 이미지 1~3장을 시간축에 앵커 | FL2V Turbo 와 동일 (H3 int8 + 터보 LoRA) |
@@ -921,6 +920,10 @@ models/
 
 ---
 
+## 이미지 생성 방식
+
+기본값은 `generation_mode=text`다. Qwen-Image 2.1의 `sketch`는 기존 스크리블·Canny 제어를 사용하고 `img2img`는 참조 이미지를 인코더와 VAE에 전달해 편집한다. MOSS 두 판의 `img2img`는 VAE로 원본을 인코딩한 뒤 `denoise`(기본 0.75)로 변형 정도를 정한다. 이미지 모드는 `source_image` 한 장이 필요하며 원본 비율을 따라 약 1MP로 맞춘다. 기존 스케치 판의 `sketch` 입력은 새 판에서 `source_image`로 전달한다.
+
 ## MOSS-Image
 
 OpenMOSS 의 5B 텍스트→이미지 모델 ([GitHub](https://github.com/OpenMOSS/MOSS-Image) ·
@@ -960,7 +963,7 @@ v4.11.0 의 판은 커스텀 노드 `moss-image` 와 HF 조각을 직접 합친 
 
 ### 두 판
 
-| | `Text to Image - MOSS-Image` | `Text to Image - MOSS-Image (빠름)` |
+| | `Image Generation - MOSS-Image` | `Image Generation - MOSS-Image (빠름)` |
 |---|---|---|
 | 기준 | OpenMOSS 공식 권장값 | ComfyUI 공식 템플릿(`image_moss_image_t2i`) |
 | 모델 · 인코더 | bf16 · bf16 (둘 다 고를 수 있음) | int8 · w4a8 (모델은 고를 수 있음) |
