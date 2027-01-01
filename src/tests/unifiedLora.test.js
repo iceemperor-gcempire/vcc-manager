@@ -33,7 +33,7 @@ describe.each(['anima', 'sdxl'])('%s 통합판 LoRA', (family) => {
     expect(model.inputs.text).toBe(prompt);
     const slot = source(model.inputs.model);
     expect(slot.class_type).toBe('LoraLoader');
-    expect(slot.inputs).toMatchObject({ lora_name: pinned, strength_model: 1, strength_clip: 1 });
+    expect(slot.inputs).toMatchObject({ lora_name: 'other.safetensors', strength_model: 1, strength_clip: 1 });
     expect(model.inputs.clip).toEqual([model.inputs.model[0], 1]);
     const encoders = nodes.filter((n) => n.class_type === 'CLIPTextEncode');
     expect(encoders).toHaveLength(2);
@@ -45,23 +45,30 @@ describe.each(['anima', 'sdxl'])('%s 통합판 LoRA', (family) => {
   });
 
   test('태그 없이 슬롯만 적용하거나 슬롯을 생략한다', async () => {
+    const cleared = await run(configured(), { pinned_lora: '' });
+    expect(Object.values(cleared).some(n => n.class_type === 'LoraLoader')).toBe(false);
+    expect(Object.values(cleared).find(n => n.class_type === 'LoraTagLoader').inputs.text).toBe(prompt);
     const bare = await run(workboard, {}, 'forest');
     const tag = Object.values(bare).find((n) => n.class_type === 'LoraTagLoader');
     expect(Object.values(bare).some((n) => n.class_type === 'LoraLoader')).toBe(false);
     expect(tag.inputs.text).toBe('forest');
     expect(bare[tag.inputs.model[0]].class_type).toBe(family !== 'sdxl' ? 'UNETLoader' : 'CheckpointLoaderSimple');
     expect(tag.inputs.clip).toEqual(family !== 'sdxl' ? ['10', 0] : ['8', 1]);
-    for (const [board, value] of [[workboard, pinned], [configured(), ''], [configured(), null], [configured(), undefined]]) {
+    for (const [board, value] of [[workboard, pinned], [configured(), undefined]]) {
       const graph = await run(board, { pinned_lora: value }, 'forest');
       expect(Object.values(graph).find((n) => n.class_type === 'LoraLoader').inputs.lora_name).toBe(pinned);
     }
   });
 
-  test('기록과 폴더 검사에 고정값 사용', () => {
+  test('기본값은 생략할 때만 기록하고 선택값과 기존 설정을 보존한다', () => {
     const board = configured();
     const params = { pinned_lora: { value: 'other.safetensors' }, steps: 17 };
-    expect(activeParamsOf(board, params)).toEqual({ pinned_lora: pinned, steps: 17 });
-    expect(findLoraFieldViolation({ ...board, allowedLoraFolders: ['other'] }, { additionalParams: params })).toContain(pinned);
+    const before = JSON.stringify({ board, params });
+    expect(activeParamsOf(board, {})).toEqual({ pinned_lora: pinned });
+    expect(activeParamsOf(board, params)).toEqual(params);
+    expect(activeParamsOf(board, { pinned_lora: '' })).toEqual({ pinned_lora: '' });
+    expect(JSON.stringify({ board, params })).toBe(before);
+    expect(findLoraFieldViolation({ ...board, allowedLoraFolders: ['styles'] }, { additionalParams: params })).toContain('other.safetensors');
   });
 
   test('그대로 저장하거나 기본 LoRA만 편집해도 다른 설정이 남는다', () => {

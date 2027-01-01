@@ -87,3 +87,10 @@ test('조건 선택 기본값과 명시한 값에 따라 숨긴 첨부와 기본
     assert.deepEqual(edit.filled, ['amount']);
   }
 });
+
+test('LoRA 생략 시에만 기본 파일을 채우고 변경과 해제는 유지한다', () => {
+  const wb = { additionalInputFields: [{ type: 'lora', name: 'pinned_lora', defaultValue: 'base' }] };
+  for (const [input, expected] of [[{}, 'base'], [{ pinned_lora: 'other' }, 'other'], [{ pinned_lora: '' }, '']]) {
+    assert.equal(fillFieldDefaults(wb, input).additionalParams.pinned_lora, expected);
+  }
+});

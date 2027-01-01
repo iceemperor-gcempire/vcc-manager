@@ -8,7 +8,7 @@
 const ServerLoraCache = require('../models/ServerLoraCache');
 const { isInModelFolders } = require('../utils/modelFolders');
 const { extractLoraTagNames, resolveLoraTag } = require('../utils/loraTags');
-const { jobValuesOf, plain, pinnedLora } = require('./jobFieldValues');
+const { jobValuesOf, plain } = require('./jobFieldValues');
 
 /**
  * @param {Object} workboard — allowedLoraFolders · serverId 를 가진 작업판
@@ -75,7 +75,7 @@ function findLoraFieldViolation(workboard, inputData) {
 }
 
 function loraFileViolation(workboard, file, field = {}) {
-  if (workboard.loraExposurePolicy === 'whitelist' && !pinnedLora(field) && !workboard.loraWhitelist?.includes(file)) {
+  if (workboard.loraExposurePolicy === 'whitelist' && !workboard.loraWhitelist?.includes(file)) {
     return '허용 목록에 있는 LoRA만 사용할 수 있습니다.';
   }
   const folders = workboard.allowedLoraFolders;

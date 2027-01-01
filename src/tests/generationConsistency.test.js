@@ -54,11 +54,13 @@ test.each(['unet_name', 'ckpt_name', 'lora_name'])('로더의 일반 선택 칸�
   await expect(check('other/file')).rejects.toThrow(/폴더/);
   await expect(check('ok/file')).resolves.toBeUndefined();
 });
-test('글 칸과 그 기본값의 태그 및 고정 LoRA 처리', async () => {
+test('글 칸과 그 기본값의 태그 및 기본 LoRA 처리', async () => {
   const wb = { ...board({ name: 'caption', type: 'string', defaultValue: '<lora:bad:1>' },
     { name: 'pinned_lora', type: 'lora', defaultValue: 'styles/fixed' }),
   allowedLoraFolders: ['styles'], loraExposurePolicy: 'whitelist', loraWhitelist: [] };
-  expect(findLoraFieldViolation(wb, params({ pinned_lora: 'bad' }))).toBeNull();
+  expect(findLoraFieldViolation(wb, params({}))).toContain('허용 목록');
+  expect(findLoraFieldViolation(wb, params({ pinned_lora: 'bad' }))).toContain('허용 목록');
+  expect(findLoraFieldViolation(wb, params({ pinned_lora: '' }))).toBeNull();
   const check = caption => findLoraFolderViolation(wb, '', { loraFilenames: ['other/bad', 'styles/ok'], inputData: params({ caption }) });
   expect(await check(undefined)).toBeTruthy();
   expect(await check('<lora:bad:1>')).toBeTruthy();

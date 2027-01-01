@@ -24,6 +24,8 @@ export function fillFieldDefaults(wb, additionalParams = {}) {
   const filled = [];
   for (const field of (wb?.additionalInputFields || []).filter(Boolean)) {
     if (ATTACHMENT_FIELD_TYPES.includes(field.type)) continue;
+    // LoRA 칸의 빈 문자열은 기본 스타일을 사용하지 않겠다는 명시적 선택이다.
+    if (field.type === 'lora' && params[field.name] === '') continue;
     if (!isEmpty(params[field.name])) continue;
 
     if (field.type === 'select' && field.options?.length > 0) {
