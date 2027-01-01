@@ -100,6 +100,7 @@ LoRA 를 다른 폴더에 두었다면 작업판 편집기의 권한 / 노출에
 | [Stable Audio 3 Small SFX - Text to SFX](comfyui/stable-audio-3-small-sfx.json) | [사용 방법](#stable-audio-3-small-sfx) | **효과음 4개 (FLAC)** | ComfyUI 기본 노드 · 체크포인트와 T5Gemma |
 | [ACE Music V1 Flash - T2M](comfyui/ace-music-v1-flash-t2m.json) | [사용 방법](#ace-music-v1-flash) | **음악 (MP3)** | 체크포인트 1개 · ComfyUI 0.49.0+ |
 | `comfyui/minimax-music-3-t2m.json` | MiniMax Music 3 - T2M | **음악 (mp3)** | MiniMax Music 3 모델 3종 · ComfyUI 0.33+ |
+| `comfyui/magi-2-base.json` | MAGI-2 Base - T2V · I2V · R2V | 영상 및 오디오 · 25fps · MP4(H.264) | [MAGI-2-ComfyUI](https://github.com/alisson-anjos/MAGI-2-ComfyUI) 및 아래 MAGI-2 Base 파일 |
 | `comfyui/minimax-h3-fl2v-av1.json` | MiniMax H3 - FL2V (AV1) | 영상 + 오디오 · **코덱 선택** · 업스케일 옵션⁵ | H3 모델 4종 + VHS 노드팩 · ffmpeg¹ (+ 업스케일 모델²) |
 | `comfyui/minimax-h3-r2v-av1.json` | MiniMax H3 - R2V (AV1) | 〃 | H3 모델 4종 + VHS 노드팩 · ffmpeg¹ (+ 업스케일 모델²) |
 | `comfyui/ltx-2.5-fl2v-av1.json` | LTX-2.5 - FL2V (AV1) | 〃 | LTX-2.5 모델 6종 + VHS 노드팩 · ffmpeg¹ |
@@ -241,6 +242,13 @@ Anima 통합판 v3와 SDXL 통합판 v2은 세 가지 생성 방식 모두 [Lora
 - **기본 LoRA** 한 개를 모델과 CLIP에 강도 1로 적용한다. 관리자가 작업판 편집에서 `pinned_lora` 칸의 기본값을 지정하면 API·MCP 호출에서 해당 칸을 생략해도 적용된다. 사용자는 파일을 바꾸거나 빈 문자열로 해제할 수 있다.
 - **프롬프트**에 `<lora:이름:0.7>` 형식으로 여러 개를 추가할 수 있다. 기본 슬롯과 같은 파일을 태그에 넣으면 중복 적용될 수 있다.
 - 특정 그림체를 기본으로 쓰려면 통합판을 별도 이름으로 복제해 기본값을 지정하고 해당 모델에 맞는 LoRA 폴더를 설정한다.
+
+## MAGI-2 Base
+
+- Base용 W4A8 분할 모델, DMD2 v3 4–6스텝 LoRA, Qwen3.5 27B W4A8 텍스트 인코더, Turbo VAE와 EAR VAE가 필요하다. 이미지 입력에는 Wan2.2_VAE.pth를 사용한다. 모델은 전용 로더에서 지정한다.
+- `generation_mode`는 텍스트(`t2v`, 기본), 첫 프레임(`i2v`), 참조(`r2v`) 중 하나다. 이미지 모드는 `source_image` 한 장이 필요하다. 참조 모드에서는 프롬프트에서 `@Image1`로 지칭한다.
+- `image_size`는 896x512(기본) 또는 1280x720, `seconds`는 1~10초(기본 5초)다. 음향을 포함하며 장면과 소리의 타임라인을 같은 길이로 작성한다.
+- 이 판은 다른 프로세스의 GPU 사용을 차단하거나 메모리를 해제하지 않는다. 같은 GPU를 공유할 때는 다른 서버의 대기열과 사용 메모리를 확인하고 단독으로 실행한다. 실행 중 추가 작업이 들어올 수 있는 환경은 별도 동시 실행 제어가 필요하다.
 
 ## MiniMax H3
 
