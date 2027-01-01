@@ -57,3 +57,11 @@ test('저장·재저장 후 설정 보존, 이전 입력 불변과 범위 검사
   expect(params.source_image).toHaveLength(1);
   await expect(checkGenerationInput(workboard, { additionalParams: { seconds: 11 } })).rejects.toThrow();
 });
+
+test('영상 지침은 모드별 참조 방식과 영상·오디오 시간 표기를 안내한다', () => {
+  const guide = workboard.promptGeneratorInstructions;
+  expect(guide.match(/^# .+$/gm)).toEqual([
+    '# global_caption', '# reference_bank', '# shot_timeline', '# audio_event_timeline',
+  ]);
+  for (const token of ['t2v', 'i2v', 'r2v', '@Image1', 'time_range_seconds']) expect(guide).toContain(token);
+});
