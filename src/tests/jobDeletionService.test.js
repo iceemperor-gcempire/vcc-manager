@@ -7,9 +7,9 @@ jest.mock('../services/attachmentOwnership', () => ({
   ...jest.requireActual('../services/attachmentOwnership'),
   releaseReferenceImages: jest.fn(async () => 0),
 }));
-jest.mock('../models/GeneratedImage', () => ({ findByIdAndDelete: jest.fn().mockResolvedValue(null), updateMany: jest.fn().mockResolvedValue({}) }));
-jest.mock('../models/GeneratedVideo', () => ({ findByIdAndDelete: jest.fn().mockResolvedValue(null), updateMany: jest.fn().mockResolvedValue({}) }));
-jest.mock('../models/GeneratedAudio', () => ({ findByIdAndDelete: jest.fn().mockResolvedValue(null), updateMany: jest.fn().mockResolvedValue({}) }));
+jest.mock('../models/GeneratedImage', () => ({ findOneAndDelete: jest.fn().mockResolvedValue({ path: '/stored/file' }), updateMany: jest.fn().mockResolvedValue({}) }));
+jest.mock('../models/GeneratedVideo', () => ({ findOneAndDelete: jest.fn().mockResolvedValue({ path: '/stored/file' }), updateMany: jest.fn().mockResolvedValue({}) }));
+jest.mock('../models/GeneratedAudio', () => ({ findOneAndDelete: jest.fn().mockResolvedValue({ path: '/stored/file' }), updateMany: jest.fn().mockResolvedValue({}) }));
 jest.mock('../models/ImageGenerationJob', () => ({ findByIdAndDelete: jest.fn().mockResolvedValue(null), transitionStatus: jest.fn(), findById: jest.fn(), find: jest.fn(), deleteMany: jest.fn(), countDocuments: jest.fn() }));
 jest.mock('../utils/fileUpload', () => ({ deleteFile: jest.fn().mockResolvedValue(undefined) }));
 jest.mock('../services/queueService', () => ({ cancelQueueJob: jest.fn().mockResolvedValue({ removed: true, state: 'waiting' }), abortActiveJob: jest.fn().mockReturnValue(false) }));
@@ -44,12 +44,27 @@ describe('checkDeletable', () => {
 describe('deleteJobRecord', () => {
   beforeEach(() => jest.clearAllMocks());
 
+  test('작업 소유자가 빠지면 참조 기록도 변경하지 않는다', async () => {
+    await expect(deleteJobRecord({ ...job(), userId: undefined })).rejects.toThrow('owner');
+    expect(releaseReferenceImages).not.toHaveBeenCalled();
+    expect(ImageGenerationJob.findByIdAndDelete).not.toHaveBeenCalled();
+  });
+
+  test('목록이 오래됐으면 삭제된 문서의 파일만 지우고 일치하지 않은 결과는 세지 않는다', async () => {
+    GeneratedImage.findOneAndDelete.mockResolvedValueOnce(null);
+    GeneratedVideo.findOneAndDelete.mockResolvedValueOnce({ path: '/stored/current.mp4' });
+    GeneratedAudio.findOneAndDelete.mockResolvedValueOnce(null);
+    const counts = await deleteJobRecord(job(), { deleteContent: true });
+    expect(counts).toEqual({ deletedImagesCount: 0, deletedVideosCount: 1, deletedAudiosCount: 0 });
+    expect(deleteFile.mock.calls).toEqual([['/stored/current.mp4']]);
+  });
+
   test('콘텐츠 보존: 이미지·영상·오디오의 jobId 만 끊고 작업 레코드 삭제', async () => {
     const counts = await deleteJobRecord(job(), { deleteContent: false });
     expect(counts).toEqual({ deletedImagesCount: 0, deletedVideosCount: 0, deletedAudiosCount: 0 });
-    expect(GeneratedImage.updateMany).toHaveBeenCalledWith({ _id: { $in: ['img-1'] } }, { $unset: { jobId: 1 } });
-    expect(GeneratedVideo.updateMany).toHaveBeenCalledWith({ _id: { $in: ['vid-1'] } }, { $unset: { jobId: 1 } });
-    expect(GeneratedAudio.updateMany).toHaveBeenCalledWith({ _id: { $in: ['aud-1'] } }, { $unset: { jobId: 1 } });
+    expect(GeneratedImage.updateMany).toHaveBeenCalledWith({ userId: 'u1', jobId: 'job-1', _id: { $in: ['img-1'] } }, { $unset: { jobId: 1 } });
+    expect(GeneratedVideo.updateMany).toHaveBeenCalledWith({ userId: 'u1', jobId: 'job-1', _id: { $in: ['vid-1'] } }, { $unset: { jobId: 1 } });
+    expect(GeneratedAudio.updateMany).toHaveBeenCalledWith({ userId: 'u1', jobId: 'job-1', _id: { $in: ['aud-1'] } }, { $unset: { jobId: 1 } });
     expect(deleteFile).not.toHaveBeenCalled();
     expect(ImageGenerationJob.findByIdAndDelete).toHaveBeenCalledWith('job-1');
   });
@@ -62,7 +77,7 @@ describe('deleteJobRecord', () => {
     expect(releaseReferenceImages.mock.calls[0][0]).toBe(target);
     const released = releaseReferenceImages.mock.invocationCallOrder[0];
     expect(released).toBeLessThan(deleteFile.mock.invocationCallOrder[0]);
-    expect(released).toBeLessThan(GeneratedImage.findByIdAndDelete.mock.invocationCallOrder[0]);
+    expect(released).toBeLessThan(GeneratedImage.findOneAndDelete.mock.invocationCallOrder[0]);
     expect(released).toBeLessThan(ImageGenerationJob.findByIdAndDelete.mock.invocationCallOrder[0]);
   });
 
@@ -77,7 +92,7 @@ describe('deleteJobRecord', () => {
     await expect(deleteJobRecord(job(), { deleteContent })).rejects.toThrow('db down');
     expect(deleteFile).not.toHaveBeenCalled();
     for (const Model of [GeneratedImage, GeneratedVideo, GeneratedAudio]) {
-      expect(Model.findByIdAndDelete).not.toHaveBeenCalled();
+      expect(Model.findOneAndDelete).not.toHaveBeenCalled();
       expect(Model.updateMany).not.toHaveBeenCalled();
     }
     expect(ImageGenerationJob.findByIdAndDelete).not.toHaveBeenCalled();
@@ -87,8 +102,8 @@ describe('deleteJobRecord', () => {
     const counts = await deleteJobRecord(job(), { deleteContent: true });
     expect(counts).toEqual({ deletedImagesCount: 1, deletedVideosCount: 1, deletedAudiosCount: 1 });
     expect(deleteFile).toHaveBeenCalledTimes(3);
-    expect(GeneratedImage.findByIdAndDelete).toHaveBeenCalledWith('img-1');
-    expect(GeneratedAudio.findByIdAndDelete).toHaveBeenCalledWith('aud-1');
+    expect(GeneratedImage.findOneAndDelete).toHaveBeenCalledWith({ _id: 'img-1', userId: 'u1', jobId: 'job-1' });
+    expect(GeneratedAudio.findOneAndDelete).toHaveBeenCalledWith({ _id: 'aud-1', userId: 'u1', jobId: 'job-1' });
     expect(GeneratedImage.updateMany).not.toHaveBeenCalled();
   });
 
@@ -96,7 +111,7 @@ describe('deleteJobRecord', () => {
     deleteFile.mockRejectedValueOnce(new Error('ENOENT'));
     const counts = await deleteJobRecord(job(), { deleteContent: true });
     expect(counts.deletedImagesCount).toBe(1);
-    expect(GeneratedImage.findByIdAndDelete).toHaveBeenCalledWith('img-1');
+    expect(GeneratedImage.findOneAndDelete).toHaveBeenCalledWith({ _id: 'img-1', userId: 'u1', jobId: 'job-1' });
   });
 });
 

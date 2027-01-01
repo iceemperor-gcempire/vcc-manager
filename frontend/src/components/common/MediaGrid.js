@@ -1,3 +1,4 @@
+import AudioDownloadButton from './AudioDownloadButton';
 import React, { useState, useEffect, useCallback } from 'react';
 import {
   Grid,
@@ -314,7 +315,7 @@ const EMPTY_LABELS = {
 
 // 오디오 목록 (#805) — 썸네일이 없어 카드 그리드 대신 행 목록 + 인라인 플레이어로 그린다.
 // 생성물은 프롬프트가, 업로드본은 파일명이 식별자가 된다.
-function AudioList({ items, onDelete, readOnly }) {
+function AudioList({ items, onDelete, readOnly, generated }) {
   const fmt = (sec) => {
     if (sec == null) return '길이 미상';
     const t = Math.round(sec);
@@ -337,6 +338,7 @@ function AudioList({ items, onDelete, readOnly }) {
             </Typography>
             <Box component="audio" controls preload="none" src={item.url}
               sx={{ display: 'block', width: '100%', mt: 0.5, height: 32 }} />
+            {generated && !readOnly && <AudioDownloadButton audio={item} />}
           </Box>
           {!readOnly && onDelete && (
             <IconButton aria-label="삭제" size="small" onClick={() => onDelete(item)}>
@@ -489,6 +491,7 @@ function MediaGrid({
       ) : isAudio ? (
         <>
           <AudioList
+            generated={type === 'audio'}
             items={items}
             onDelete={onDelete}
             readOnly={readOnly}

@@ -1,0 +1,117 @@
+{
+  "_exportVersion": 1,
+  "appVersion": {
+    "major": 5,
+    "minor": 3
+  },
+  "exportedAt": "2026-12-28T17:17:34.614Z",
+  "workboard": {
+    "name": "Stable Audio 3 Small SFX - Text to SFX",
+    "description": "영어로 소리의 원인과 재질, 공간을 묘사하세요. 한 번에 효과음 후보 4개를 무손실 FLAC으로 저장합니다.",
+    "workboardType": "image",
+    "outputFormat": "audio",
+    "additionalInputFields": [
+      {
+        "imageConfig": {
+          "maxImages": 1
+        },
+        "videoConfig": {
+          "maxVideos": 1
+        },
+        "audioConfig": {
+          "maxAudios": 1
+        },
+        "name": "base_model",
+        "label": "베이스 모델",
+        "type": "baseModel",
+        "required": true,
+        "options": [],
+        "defaultValue": "Audio\\stable_audio_3_small_sfx.safetensors",
+        "formatString": "{{##base_model##}}"
+      },
+      {
+        "validation": {
+          "min": 1,
+          "max": 120
+        },
+        "imageConfig": {
+          "maxImages": 1
+        },
+        "videoConfig": {
+          "maxVideos": 1
+        },
+        "audioConfig": {
+          "maxAudios": 1
+        },
+        "name": "duration",
+        "label": "효과음 길이 (초)",
+        "type": "number",
+        "required": true,
+        "options": [],
+        "defaultValue": 5,
+        "description": "후보당 1~120초입니다. 짧은 효과음은 3~5초로 생성한 뒤 필요한 구간을 잘라 쓰세요.",
+        "formatString": "{{##duration##}}"
+      },
+      {
+        "imageConfig": {
+          "maxImages": 1
+        },
+        "videoConfig": {
+          "maxVideos": 1
+        },
+        "audioConfig": {
+          "maxAudios": 1
+        },
+        "name": "volume_db",
+        "label": "출력 음량 (dB)",
+        "type": "select",
+        "required": true,
+        "options": [
+          {
+            "key": "0 dB (원음)",
+            "value": "0"
+          },
+          {
+            "key": "-3 dB",
+            "value": "-3"
+          },
+          {
+            "key": "-6 dB",
+            "value": "-6"
+          },
+          {
+            "key": "-9 dB",
+            "value": "-9"
+          },
+          {
+            "key": "-12 dB",
+            "value": "-12"
+          }
+        ],
+        "defaultValue": "-6",
+        "description": "저장 직전에 음량을 낮춥니다. 충격음이 찌그러지면 -9 또는 -12 dB를 선택하세요.",
+        "formatString": "{{##volume_db##}}"
+      }
+    ],
+    "workflowData": "{\n  \"25\": {\n    \"class_type\": \"CheckpointLoaderSimple\",\n    \"inputs\": {\n      \"ckpt_name\": \"{{##base_model##}}\"\n    }\n  },\n  \"26\": {\n    \"class_type\": \"CLIPLoader\",\n    \"inputs\": {\n      \"clip_name\": \"t5gemma_b_b_ul2.safetensors\",\n      \"type\": \"stable_audio\",\n      \"device\": \"default\"\n    }\n  },\n  \"6\": {\n    \"class_type\": \"CLIPTextEncode\",\n    \"inputs\": {\n      \"clip\": [\n        \"26\",\n        0\n      ],\n      \"text\": \"{{##prompt##}}\"\n    }\n  },\n  \"7\": {\n    \"class_type\": \"CLIPTextEncode\",\n    \"inputs\": {\n      \"clip\": [\n        \"26\",\n        0\n      ],\n      \"text\": \"\"\n    }\n  },\n  \"11\": {\n    \"class_type\": \"EmptyLatentAudio\",\n    \"inputs\": {\n      \"seconds\": \"{{##duration##}}\",\n      \"batch_size\": 4\n    }\n  },\n  \"3\": {\n    \"class_type\": \"KSampler\",\n    \"inputs\": {\n      \"model\": [\n        \"25\",\n        0\n      ],\n      \"positive\": [\n        \"6\",\n        0\n      ],\n      \"negative\": [\n        \"7\",\n        0\n      ],\n      \"latent_image\": [\n        \"11\",\n        0\n      ],\n      \"seed\": \"{{##seed##}}\",\n      \"steps\": 8,\n      \"cfg\": 1,\n      \"sampler_name\": \"lcm\",\n      \"scheduler\": \"simple\",\n      \"denoise\": 1\n    }\n  },\n  \"12\": {\n    \"class_type\": \"VAEDecodeAudio\",\n    \"inputs\": {\n      \"samples\": [\n        \"3\",\n        0\n      ],\n      \"vae\": [\n        \"25\",\n        2\n      ]\n    }\n  },\n  \"27\": {\n    \"class_type\": \"SaveAudioAdvanced\",\n    \"inputs\": {\n      \"audio\": [\n        \"28\",\n        0\n      ],\n      \"filename_prefix\": \"{{##user_id##}}/audio/Stable_Audio_3_SFX\",\n      \"format\": \"flac\"\n    }\n  },\n  \"28\": {\n    \"class_type\": \"AudioAdjustVolume\",\n    \"inputs\": {\n      \"audio\": [\n        \"12\",\n        0\n      ],\n      \"volume\": \"{{##volume_db##}}\"\n    }\n  }\n}",
+    "allowedModelTypes": [],
+    "allowedModelFolders": [
+      "Audio/"
+    ],
+    "modelExposurePolicy": "whitelist",
+    "modelWhitelist": [
+      "Audio\\stable_audio_3_small_sfx.safetensors"
+    ],
+    "loraExposurePolicy": "full",
+    "loraWhitelist": [],
+    "allowedLoraFolders": [],
+    "promptGeneratorInstructions": "",
+    "defaultPrompt": "",
+    "defaultNegativePrompt": "",
+    "version": 2
+  },
+  "server": {
+    "name": "ComfyUI-Video",
+    "serverType": "ComfyUI"
+  }
+}

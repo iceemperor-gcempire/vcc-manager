@@ -325,6 +325,34 @@ describe('toModelMessages', () => {
     expect(conv.messages[1].content).toBe('이걸 영상으로'); // 저장된 글은 그대로
   });
 
+  test('기존 대화의 저장된 안내는 보존하고 새 규칙은 전송할 때 한 번만 넣는다', async () => {
+    const original = 'You are the assistant inside VCC Manager, ...\n[Workboard instructions]\n원래 지침';
+    for (const content of [original, CHAT_SYSTEM_PROMPT]) {
+      const messages = [{ role: 'system', content }];
+      const [sent] = await toModelMessages({ messages }, { vision: false });
+      expect(sent.content).toContain(content);
+      expect(sent.content.match(/image content ids in order/g)).toHaveLength(1);
+      expect(sent.content).toContain('promptInstructions');
+      expect(messages[0].content).toBe(content);
+    }
+  });
+
+  test('일부 첨부만 읽힌 경우 실제 이미지와 ID를 같은 순서로 알린다', async () => {
+    loadVisionImages.mockResolvedValueOnce([{ imageId: 'img2', base64: 'second', mimeType: 'image/jpeg' }]);
+    const out = await toModelMessages(conv, { vision: true });
+    expect(out[1].content).toContain('[attached image ids: img1, img2]');
+    expect(out[1].content).toContain('[image content ids in order: img2]');
+    expect(out[1].images).toEqual([{ base64: 'second', mimeType: 'image/jpeg' }]);
+    expect(conv.messages[1].content).toBe('이걸 영상으로');
+  });
+
+  test('읽은 첨부가 없으면 이미지가 전달됐다고 알리지 않는다', async () => {
+    loadVisionImages.mockResolvedValueOnce([]);
+    const out = await toModelMessages(conv, { vision: true });
+    expect(out[1].content).not.toContain('image content ids');
+    expect(out[1].images).toBeUndefined();
+  });
+
   test('비전 판이면 이미지도 함께 보낸다 (대화 주인의 것으로 읽는다)', async () => {
     const out = await toModelMessages(conv, { vision: true });
     expect(loadVisionImages).toHaveBeenCalledWith(['img1', 'img2'], 'user-1');
@@ -372,6 +400,7 @@ describe('toModelMessages — 지난 턴 줄이기', () => {
     expect(loadVisionImages).toHaveBeenCalledWith(['new'], 'user-1');
     expect(out[0].images).toBeUndefined();
     expect(out[0].content).toMatch(/\[attached image ids: old\]/);
+    expect(out[0].content).not.toContain('image content ids');
     expect(out[5].images).toHaveLength(1);
   });
 });

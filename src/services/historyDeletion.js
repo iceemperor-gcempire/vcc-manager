@@ -115,7 +115,7 @@ async function deleteSequenceRunById(id, user) {
   if (ACTIVE_RUN_STATUSES.includes(run.status)) return BUSY_RUN;
 
   const marker = { sequenceRunId: run._id, userId: user._id };
-  const imageJobs = await ImageGenerationJob.find(marker).select('status inputData resultImages resultVideos resultAudios');
+  const imageJobs = await ImageGenerationJob.find(marker).select('userId status inputData resultImages resultVideos resultAudios');
   // 실행은 끝났어도(예: 10분 대기 초과) 생성 큐에서 아직 도는 작업이 있을 수 있다
   if (imageJobs.some((j) => j.status === 'pending' || j.status === 'processing')) {
     return { ok: false, status: 400, reason: '아직 처리 중인 단계 작업이 있습니다 — 끝난 뒤 삭제하세요' };

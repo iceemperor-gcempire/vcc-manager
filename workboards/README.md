@@ -17,6 +17,16 @@
 가져오기 시 접근 그룹은 **기본 그룹**이 자동 할당된다. 다른 그룹에도 열려면 등록 후 작업판 편집기에서 조정한다.
 (내보내기 형식에 그룹이 포함되지 않는 이유는 인스턴스마다 그룹 ID 가 달라 매칭이 불가능하기 때문이다.)
 
+### 기존 판의 이미지 입력 지침 갱신 (#1583)
+
+앱과 작업판을 같은 릴리스에서 갱신한다. 기존 판을 먼저 내보내 백업하고 동기화 미리보기에서 관리자가 바꾼 내용이 있는지 확인한다. 복제본이나 별도 설정이 있는 판은 전체 파일을 덮어쓰지 않고 아래 명령으로 지침만 비교할 수 있다.
+
+```sh
+node scripts/vision-instructions.js < board-export.json
+```
+
+출력이 없으면 일치하는 기존 문장이 없다. 출력이 있으면 기존 지침과 차이를 검토한 뒤 해당 판의 `PUT /api/workboards/:id` 요청 본문으로 사용한다. 명령은 서버에 접속하지 않는다. 수정 전 내보낸 내용이 여전히 같은지 확인하고, 저장 후 다시 내보내 지침 외 설정이 같은지 비교한다.
+
 ### 모델 폴더
 
 베이스 모델은 **계열마다 폴더를 나눠 둔다** — `diffusion_models/qwen/`, `diffusion_models/Krea2/`,
@@ -30,7 +40,7 @@
 | Text to Image - MOSS-Image · MOSS-Image (빠름) | `openmoss/` |
 | Sketch to Image - Krea2 · Krea 2 - T2I | `Krea2/` |
 | LTX-2.5 - FL2V · FL2V (AV1) | `LTX-2/` |
-| ACE Music V1 Flash - T2M | `Audio/` |
+| ACE Music V1 Flash - T2M · Stable Audio 3 Small SFX - Text to SFX | `Audio/` |
 | MiniMax H3 판 13개(FL2V·R2V·키프레임·긴 영상) · MiniMax-H3-Image 판 2개 · MiniMax Music 3 - T2M | `minimax/` |
 
 H3 영상 판 13개는 모두 모델 선택 목록을 허용 목록으로 좁혀 두었다 (바로 아래 「H3 영상 판의 모델 허용 목록」).
@@ -79,6 +89,7 @@ LoRA 를 다른 폴더에 두었다면 작업판 편집기의 권한 / 노출에
 | 파일 | 작업판 | 출력 | 요구 사항 |
 |---|---|---|---|
 | `comfyui/ltx-2.5-fl2v.json` | LTX-2.5 - FL2V | 영상 + 동기화 오디오 | LTX-2.5 모델 6종 · ComfyUI 0.32+ |
+| [Stable Audio 3 Small SFX - Text to SFX](comfyui/stable-audio-3-small-sfx.json) | [사용 방법](#stable-audio-3-small-sfx) | **효과음 4개 (FLAC)** | ComfyUI 기본 노드 · 체크포인트와 T5Gemma |
 | [ACE Music V1 Flash - T2M](comfyui/ace-music-v1-flash-t2m.json) | [사용 방법](#ace-music-v1-flash) | **음악 (MP3)** | 체크포인트 1개 · ComfyUI 0.49.0+ |
 | `comfyui/minimax-music-3-t2m.json` | MiniMax Music 3 - T2M | **음악 (mp3)** | MiniMax Music 3 모델 3종 · ComfyUI 0.33+ |
 | `comfyui/minimax-h3-fl2v-av1.json` | MiniMax H3 - FL2V (AV1) | 영상 + 오디오 · **코덱 선택** · 업스케일 옵션⁵ | H3 모델 4종 + VHS 노드팩 · ffmpeg¹ (+ 업스케일 모델²) |
@@ -691,7 +702,7 @@ H3 판의 실행 화면에서 AI 프롬프트 생성을 열면 어느 텍스트 
 
 - FL2V: "그림 1에서 시작해서 그림 2로 끝나는 10초 영상. 그림 1은 현관 앞에 선 남자, 그림 2는 소파에 앉은 남자"
 - R2V: "그림 1의 여자가 영상 1처럼 춤춘다. 목소리는 오디오 1"
-- 길이를 말하지 않으면 5초로 본다. 생성기는 첨부한 그림을 보지 못하므로, 그림에 무엇이 있는지는 적어 준 만큼만 반영된다
+- 길이를 말하지 않으면 5초로 본다. AI가 실제로 받은 그림은 해당 그림을 기준으로 묘사한다. 그림이 전달되지 않았거나 ID만 있는 경우에는 유지할 특징을 요청에 적어 둔다
 
 지침은 MiniMax 공식 스킬의 구조(필드 이름 · 섹션 순서 · 참조 라벨 · 정렬 문장)를 따라 판마다 **새로 쓴 요약**이다.
 공식 원문은 이 저장소에 동봉하지 않는다 — 해당 문서가 MiniMax H3 Community License Agreement 아래 배포되고, 그
@@ -848,6 +859,20 @@ LTX 형식 프롬프트로 늘려준다.
 
 이 작업판에는 프롬프트 가이드(관리자 → 프롬프트 가이드)를 연결할 필요가 없다 — LTX 문법 지식이
 이미 워크플로 안에 있다.
+
+---
+
+## Stable Audio 3 Small SFX
+
+[ComfyUI 공식 Medium 예제](https://docs.comfy.org/tutorials/audio/stable-audio/stable-audio-3)를 효과음 전용 Small SFX에 맞춘 [작업판](comfyui/stable-audio-3-small-sfx.json)이다. 영어 프롬프트를 그대로 인코딩한다. Qwen 프롬프트 확장과 별도 커스텀 노드는 사용하지 않는다.
+
+1. [모델 이용 조건](https://huggingface.co/stabilityai/stable-audio-3-small-sfx)을 확인하고 [Comfy-Org 배포본](https://huggingface.co/Comfy-Org/stable-audio-3/tree/main)의 두 파일을 아래 위치에 둔다. 8스텝 설정은 파일명에 `_base`가 없는 체크포인트용이다.
+   - `ComfyUI/models/checkpoints/Audio/stable_audio_3_small_sfx.safetensors`
+   - `ComfyUI/models/text_encoders/t5gemma_b_b_ul2.safetensors`
+2. 모델 목록을 새로 고친다. 체크포인트와 텍스트 인코더가 각각 로더에 표시되고 `CLIPLoader`에 `stable_audio`가 있는 서버에 작업판을 가져온다. 서버가 다른 경로 구분자를 사용하면 기본 모델과 허용 목록을 모두 로더의 표기에 맞춘다.
+3. 소리의 원인, 재질, 장소를 묘사한다. 예를 들어 `A single heavy wooden door slams shut in a small empty room, short natural echo.`처럼 적는다. 기본 길이는 후보당 5초(1~120초)다. 짧은 효과음은 3~5초로 생성하고 필요한 부분을 잘라 쓰는 방법을 권장한다.
+4. 한 시드로 배치 4개를 생성하고 각각 FLAC으로 저장한다. 같은 후보 묶음을 다시 만들려면 무작위 시드를 끄고 같은 시드와 입력값을 사용한다. 긴 환경음은 배치 전체의 메모리 사용량이 커지므로 먼저 짧게 시험한다.
+5. **출력 음량**은 디코딩 후 FLAC으로 저장하기 전에 적용한다. 기본값은 -6 dB이며 0(원음), -3, -6, -9, -12 dB 중에서 고른다. 문이 닫히는 소리처럼 순간적으로 큰 소리는 피크가 잘릴 수 있어 기본값으로 시작한다. 조용한 환경음은 0 dB로 저장할 수 있다. 고정 감쇠이므로 모든 입력에서 잘림을 방지하지는 않는다.
 
 ---
 

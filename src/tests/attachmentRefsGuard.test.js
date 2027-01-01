@@ -629,8 +629,8 @@ describe('참조 기록("이 작업이 참조함")은 한 곳에서 거둔다', 
     expect(body).not.toMatch(/findByIdAndUpdate\(|findOneAndUpdate\(|updateMany\(/);
   });
 
-  test('작업 기록을 지우는 함수는 맨 먼저 기록 거두기를 맡긴다', () => {
-    expect(read(DELETION)).toMatch(/async function deleteJobRecord\(job, \{ deleteContent = false \} = \{\}\) \{\s*(?:\/\/[^\n]*\n\s*)*await releaseReferenceImages\(job\);/);
+  test('작업 기록을 지우는 함수는 소유자 확인 직후 첫 변경으로 기록 거두기를 맡긴다', () => {
+    expect(read(DELETION)).toMatch(/async function deleteJobRecord\(job, \{ deleteContent = false \} = \{\}\) \{\s*(?:\/\/[^\n]*\n\s*)*if \(!job\?\._id \|\| !job\.userId\) throw new Error\('[^']+'\);\s*(?:\/\/[^\n]*\n\s*)*await releaseReferenceImages\(job\);/);
     expect(countOf(read(DELETION), 'releaseReferenceImages(')).toBe(1);
   });
 });

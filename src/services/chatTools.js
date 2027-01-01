@@ -60,7 +60,7 @@ const TOOL_DEFINITIONS = Object.freeze([
   },
   {
     name: 'get_workboard',
-    description: 'Show one workboard: its input fields with types, allowed options and defaults. Call this before generate when you need to set anything other than the prompt, or to learn which field takes an attached image.',
+    description: 'Show one workboard: its input fields with types, allowed options and defaults. Call before generate and follow promptInstructions for the prompt. Check which field takes each attachment.',
     parameters: {
       type: 'object',
       properties: { workboardId: { type: 'string', description: 'id from find_workboards' } },
