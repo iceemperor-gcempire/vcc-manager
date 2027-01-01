@@ -246,9 +246,9 @@ export function WorkboardEditor({ workboard, onSave, onCancel }) {
     }
 
     const additionalInputFields = (data.additionalCustomFields || []).map((field) => {
+      // 편집기에 없는 설정도 그대로 돌려준다. 타입별 전용 설정은 타입 변경 시에만 정리한다.
       const fieldData = {
-        name: field.name,
-        label: field.label,
+        ...field,
         type: field.type || 'string',
         required: Boolean(field.required),
         formatString: field.formatString || `{{##${field.name}##}}`,
@@ -260,32 +260,29 @@ export function WorkboardEditor({ workboard, onSave, onCancel }) {
       } else if (field.defaultValue !== undefined) {
         if (field.type === 'number') {
           const n = Number(field.defaultValue);
-          if (!Number.isNaN(n)) fieldData.defaultValue = n;
+          if (Number.isNaN(n)) delete fieldData.defaultValue;
+          else fieldData.defaultValue = n;
         } else if (field.type === 'boolean') {
           fieldData.defaultValue = Boolean(field.defaultValue);
         } else {
           fieldData.defaultValue = field.defaultValue;
         }
       }
-      // 편집기에 직접 노출하지 않는 생성 규칙도 해당 필드와 함께 저장한다 (#1563).
-      if (field.activeWhen) fieldData.activeWhen = field.activeWhen;
-      if (field.validation) fieldData.validation = field.validation;
-      if (field.type === 'boolean' && field.audioOfVideoField) {
-        fieldData.audioOfVideoField = field.audioOfVideoField;
+      if (field.type !== 'boolean') delete fieldData.audioOfVideoField;
+      if (field.type !== 'image') {
+        delete fieldData.anchorSizeField;
+        delete fieldData.anchorFitField;
       }
-      if (field.description !== undefined) fieldData.description = field.description;
-      if (field.placeholder !== undefined) fieldData.placeholder = field.placeholder;
       if (field.type === 'select') fieldData.options = field.options || [];
-      if (field.type === 'image') {
-        fieldData.imageConfig = { maxImages: field.imageConfig?.maxImages || 1 };
-        if (field.anchorSizeField) fieldData.anchorSizeField = field.anchorSizeField;
-        if (field.anchorFitField) fieldData.anchorFitField = field.anchorFitField;
-      }
-      if (field.type === 'video') {
-        fieldData.videoConfig = { maxVideos: field.videoConfig?.maxVideos || 1 };
-      }
-      if (field.type === 'audio') {
-        fieldData.audioConfig = { maxAudios: field.audioConfig?.maxAudios || 1 };
+      else delete fieldData.options;
+      for (const type of ['image', 'video', 'audio']) {
+        const config = type + 'Config';
+        if (field.type !== type) {
+          delete fieldData[config];
+          continue;
+        }
+        const max = { image: 'maxImages', video: 'maxVideos', audio: 'maxAudios' }[type];
+        fieldData[config] = { ...field[config], [max]: field[config]?.[max] || 1 };
       }
       return fieldData;
     });
