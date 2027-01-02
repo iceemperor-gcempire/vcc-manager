@@ -62,7 +62,11 @@ function conditionPlaceholders(workflow) {
   for (const node of Object.values(workflow || {})) {
     const d = node && node._vcc;
     if (!d || typeof d !== 'object') continue;
-    if (d.bypassUnless) { const c = d.bypassUnless.condition; (Array.isArray(c) ? c : [c]).forEach(add); }
+    if (d.bypassUnless) {
+      const { condition, whenEquals } = d.bypassUnless;
+      if (Array.isArray(whenEquals)) add(whenEquals[0]);
+      else (Array.isArray(condition) ? condition : [condition]).forEach(add);
+    }
     for (const c of Object.values(d.omitInputsUnless || {})) (Array.isArray(c) ? c : [c]).forEach(add);
   }
   return out;
