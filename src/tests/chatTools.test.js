@@ -214,6 +214,27 @@ describe('get_workboard', () => {
 describe('generate', () => {
   beforeEach(() => targetIs(board('a')));
 
+  test.each([
+    ['sky\nNegative prompt: blur, haze', undefined, 'sky', 'blur, haze'],
+    ['sky\r\n**Negative Prompt:**\r\nblur', undefined, 'sky', 'blur'],
+    ['sky\n네거티브 프롬프트: 흐림', 'noise', 'sky', 'noise'],
+    ['sky\n부정 프롬프트: 흐림', '', 'sky', ''],
+    ['sign saying "Negative prompt: blur"', undefined, 'sign saying "Negative prompt: blur"', undefined],
+    ['sky\nno text, no watermark', undefined, 'sky\nno text, no watermark', undefined],
+  ])('이미지 생성 도구에서 본문과 부정 칸 분리 %j', async (prompt, negativePrompt, positive, negative) => {
+    const args = { workboardId: id('a'), prompt, negativePrompt };
+    await make().handlers.generate(args);
+    expect(submitGenerationRequest.mock.calls[0][0].body).toMatchObject({ prompt: positive, negativePrompt: negative });
+    expect(args).toEqual({ workboardId: id('a'), prompt, negativePrompt });
+  });
+
+  test('영상의 여러 줄 프롬프트는 그대로 보낸다', async () => {
+    targetIs(board('a', { outputFormat: 'video' }));
+    const prompt = 'scene\nNegative prompt: blur';
+    await make().handlers.generate({ workboardId: id('a'), prompt });
+    expect(submitGenerationRequest.mock.calls[0][0].body.prompt).toBe(prompt);
+  });
+
   test('기본값을 채워 등록하고, 작업을 대화에 잇고, id 만 바로 돌려준다', async () => {
     const onJob = jest.fn();
     const tools = make({ onJob });

@@ -88,8 +88,8 @@ const TOOL_DEFINITIONS = Object.freeze([
       properties: {
         workboardId: { type: 'string', description: 'id from find_workboards' },
         projectId: { type: 'string', description: 'Optional project id from find_projects. Only when requested.' },
-        prompt: { type: 'string', description: 'The generation prompt. Follow the workboard description if it says how prompts should be written.' },
-        negativePrompt: { type: 'string', description: 'Optional. Omit to use the workboard default.' },
+        prompt: { type: 'string', description: 'The generation prompt. For images, positive content only. Never append a negative prompt. Follow the workboard description if it says how prompts should be written.' },
+        negativePrompt: { type: 'string', description: 'Negative prompt only, without a label. Omit to use the workboard default.' },
         params: { type: 'object', description: 'Optional input field values by field name (see get_workboard). Attachment fields take the attachment id, or an array of ids.' },
       },
       required: ['workboardId'],
@@ -109,6 +109,22 @@ const TOOL_DEFINITIONS = Object.freeze([
 const valueOf = (v) => (v && typeof v === 'object' && v.value !== undefined ? v.value : v);
 const isObjectId = (v) => typeof v === 'string' && mongoose.isValidObjectId(v) && v.length === 24;
 const attachmentFields = (wb, type) => (wb.additionalInputFields || []).filter((f) => f && f.type === type);
+
+// #1613 모델이 두 칸을 한 인자에 쓴 경우 새 줄의 명시적 제목만 분리한다.
+// 일반 문장, 그림 속 문구, 영상 대사나 가사는 추측해서 바꾸지 않는다.
+function generationPrompts(output, prompt, negativePrompt) {
+  const positive = typeof prompt === 'string' ? prompt : '';
+  const negative = typeof negativePrompt === 'string' ? negativePrompt : undefined;
+  if (output === 'image') {
+    const header = /\n[ \t]*(?:\*\*)?(?:negative[ _-]*prompt|(?:네거티브|부정)[ \t]*프롬프트)(?:\*\*)?[ \t]*[:：](?:\*\*)?/i.exec(positive);
+    if (header) {
+      const body = positive.slice(0, header.index).trimEnd();
+      const tail = positive.slice(header.index + header[0].length).trim();
+      if (body && tail) return { prompt: body, negativePrompt: negative ?? tail };
+    }
+  }
+  return { prompt: positive, negativePrompt: negative };
+}
 
 /** 판 한 줄 요약 — find_workboards 결과 */
 function summarizeWorkboard(wb) {
@@ -367,8 +383,7 @@ function createChatTools({ user, conversation, partnerNow, onJob, deadlineAt = I
           body: {
             workboardId: String(wb._id),
             ...(projectId !== undefined && { projectId }),
-            prompt: typeof prompt === 'string' ? prompt : '',
-            negativePrompt: typeof negativePrompt === 'string' ? negativePrompt : undefined,
+            ...generationPrompts(wb.outputFormat, prompt, negativePrompt),
             additionalParams: normalized.additionalParams,
             randomSeed: true,
           },
