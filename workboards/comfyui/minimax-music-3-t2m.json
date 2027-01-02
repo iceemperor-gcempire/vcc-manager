@@ -100,7 +100,7 @@
     "version": 3
   },
   "server": {
-    "name": "ComfyUI-Video",
+    "name": "ComfyUI-Image",
     "serverType": "ComfyUI"
   }
 }
