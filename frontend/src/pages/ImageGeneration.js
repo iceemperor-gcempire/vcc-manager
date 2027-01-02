@@ -1050,7 +1050,11 @@ function ImageGeneration() {
               if (field.type === 'select' && field.options) {
                 let matchedValue = null;
 
-                if (typeof inputValue === 'object' && inputValue.value) {
+                const previous = inputValue?.value ?? inputValue;
+                if (typeof previous === 'boolean') {
+                  // 스위치에서 선택 칸으로 바뀐 판도 기존 OFF를 복원한다.
+                  matchedValue = field.options.find(option => option.value === String(previous))?.value;
+                } else if (inputValue && typeof inputValue === 'object' && inputValue.value) {
                   // 키-값 객체인 경우, 먼저 값으로 매칭
                   matchedValue = field.options.find(option => option.value === inputValue.value)?.value;
 
