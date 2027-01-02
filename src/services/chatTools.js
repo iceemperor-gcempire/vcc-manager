@@ -88,8 +88,8 @@ const TOOL_DEFINITIONS = Object.freeze([
       properties: {
         workboardId: { type: 'string', description: 'id from find_workboards' },
         projectId: { type: 'string', description: 'Optional project id from find_projects. Only when requested.' },
-        prompt: { type: 'string', description: 'The generation prompt. Follow the workboard description if it says how prompts should be written.' },
-        negativePrompt: { type: 'string', description: 'Optional. Omit to use the workboard default.' },
+        prompt: { type: 'string', description: 'The generation prompt. For images, positive content only. Never append a negative prompt. Follow the workboard description if it says how prompts should be written.' },
+        negativePrompt: { type: 'string', description: 'Negative prompt only, without a label. Omit to use the workboard default.' },
         params: { type: 'object', description: 'Optional input field values by field name (see get_workboard). Attachment fields take the attachment id, or an array of ids.' },
       },
       required: ['workboardId'],
@@ -109,6 +109,56 @@ const TOOL_DEFINITIONS = Object.freeze([
 const valueOf = (v) => (v && typeof v === 'object' && v.value !== undefined ? v.value : v);
 const isObjectId = (v) => typeof v === 'string' && mongoose.isValidObjectId(v) && v.length === 24;
 const attachmentFields = (wb, type) => (wb.additionalInputFields || []).filter((f) => f && f.type === type);
+
+// #1613 별도 줄로 복사된 부정 칸 전체만 제거한다. 본문 속 단어나 일부 태그는 유지한다.
+function withoutRepeatedNegative(prompt, negative) {
+  const suffix = typeof negative === 'string' ? negative.trim() : '';
+  if (!suffix || typeof prompt !== 'string') return prompt;
+  const text = prompt.trimEnd();
+  if (!text.endsWith(suffix)) return prompt;
+  const prefix = text.slice(0, -suffix.length);
+  const body = prefix.trimEnd();
+  return body && prefix.slice(body.length).includes('\n') ? body : prompt;
+}
+
+// 제목도 없고 별도 칸과도 다른 태그는 임의로 버리지 않는다. 모델이 다시 구분하도록 한다.
+const negativeTags = new Set([
+  'worst quality', 'low quality', 'bad quality', 'lowres', 'low res', 'jpeg artifacts',
+  'bad anatomy', 'bad hands', 'extra fingers', 'missing fingers', 'extra limbs',
+  'poorly drawn hands', 'poorly drawn face', 'malformed limbs', 'mutated hands',
+  'watermark', 'blurry', 'deformed', 'disfigured', 'signature',
+]);
+function hasNegativeTagLine(prompt) {
+  const text = prompt.trimEnd();
+  const start = text.lastIndexOf('\n');
+  if (start < 0) return false;
+  const tags = text.slice(start + 1).toLowerCase().split(',').map(tag =>
+    tag.trim().replace(/^\(+|(?::[\d.]+)?\)+$/g, '').trim());
+  return negativeTags.has(tags[0]) && new Set(tags.filter(tag => negativeTags.has(tag))).size >= 2;
+}
+
+// #1613 모델이 두 칸을 한 인자에 쓴 경우 새 줄의 명시적 제목만 분리한다.
+// 일반 문장, 그림 속 문구, 영상 대사나 가사는 추측해서 바꾸지 않는다.
+function generationPrompts(wb, prompt, negativePrompt) {
+  const positive = typeof prompt === 'string' ? prompt : '';
+  const negative = typeof negativePrompt === 'string' ? negativePrompt : undefined;
+  if (wb.outputFormat === 'image') {
+    const header = /\n[ \t]*(?:\*\*)?(?:negative[ _-]*prompt|(?:네거티브|부정)[ \t]*프롬프트)(?:\*\*)?[ \t]*[:：](?:\*\*)?/i.exec(positive);
+    if (header) {
+      const body = positive.slice(0, header.index).trimEnd();
+      const tail = positive.slice(header.index + header[0].length).trim();
+      if (body && tail) return { prompt: body, negativePrompt: negative ?? tail };
+    }
+    // 모델이 별도 인자나 작업판의 기본값을 본문 끝에 복사할 수 있다.
+    // 생략과 명시적 빈 값은 등록 단계에서 다르게 처리하므로 원래 인자를 그대로 넘긴다.
+    const clean = withoutRepeatedNegative(positive, negative);
+    return {
+      prompt: clean === positive ? withoutRepeatedNegative(positive, wb.defaultNegativePrompt) : clean,
+      negativePrompt: negative,
+    };
+  }
+  return { prompt: positive, negativePrompt: negative };
+}
 
 /** 판 한 줄 요약 — find_workboards 결과 */
 function summarizeWorkboard(wb) {
@@ -355,6 +405,11 @@ function createChatTools({ user, conversation, partnerNow, onJob, deadlineAt = I
         return { error: '입력 값이 작업판과 맞지 않습니다.', details: normalized.errors };
       }
 
+      const prompts = generationPrompts(wb, prompt, negativePrompt);
+      if (wb.outputFormat === 'image' && hasNegativeTagLine(prompts.prompt)) {
+        return { error: '본문 마지막 줄에 부정 태그가 있습니다. prompt에는 원하는 그림만 쓰고, 제외할 내용은 negativePrompt로 분리해 generate를 다시 호출하세요. 기본값을 쓰려면 negativePrompt를 생략하세요.' };
+      }
+
       // 등록 직전에 한 번 더 본다 (#1342) — 위 검사 뒤 판 조회 · 입력 검사에 걸린 시간만큼 틈이 있다
       const goneLate = await turnGone();
       if (goneLate) return goneLate;
@@ -367,8 +422,7 @@ function createChatTools({ user, conversation, partnerNow, onJob, deadlineAt = I
           body: {
             workboardId: String(wb._id),
             ...(projectId !== undefined && { projectId }),
-            prompt: typeof prompt === 'string' ? prompt : '',
-            negativePrompt: typeof negativePrompt === 'string' ? negativePrompt : undefined,
+            ...prompts,
             additionalParams: normalized.additionalParams,
             randomSeed: true,
           },

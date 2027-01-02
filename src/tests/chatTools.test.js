@@ -214,6 +214,56 @@ describe('get_workboard', () => {
 describe('generate', () => {
   beforeEach(() => targetIs(board('a')));
 
+  test.each([
+    ['sky\nNegative prompt: blur, haze', undefined, 'sky', 'blur, haze'],
+    ['sky\r\n**Negative Prompt:**\r\nblur', undefined, 'sky', 'blur'],
+    ['sky\n네거티브 프롬프트: 흐림', 'noise', 'sky', 'noise'],
+    ['sky\n부정 프롬프트: 흐림', '', 'sky', ''],
+    ['sign saying "Negative prompt: blur"', undefined, 'sign saying "Negative prompt: blur"', undefined],
+    ['sky\nno text, no watermark', undefined, 'sky\nno text, no watermark', undefined],
+  ])('이미지 생성 도구에서 본문과 부정 칸 분리 %j', async (prompt, negativePrompt, positive, negative) => {
+    const args = { workboardId: id('a'), prompt, negativePrompt };
+    await make().handlers.generate(args);
+    expect(submitGenerationRequest.mock.calls[0][0].body).toMatchObject({ prompt: positive, negativePrompt: negative });
+    expect(args).toEqual({ workboardId: id('a'), prompt, negativePrompt });
+  });
+
+  test.each([
+    ['sky\n\nworst quality, blur', undefined, 'sky'],
+    ['sky\r\n  noise  ', 'noise', 'sky'],
+    ['sky\nworst quality, blur', '', 'sky'],
+    ['sky\nworst quality, blur', 'noise', 'sky'],
+    ['sky\nnoise\nhaze', 'noise\nhaze', 'sky'],
+    ['sky, worst quality, blur', undefined, 'sky, worst quality, blur'],
+    ['sky\nblur', undefined, 'sky\nblur'],
+    ['sky\nnoise\nrain', 'noise', 'sky\nnoise\nrain'],
+    ['noise', 'noise', 'noise'],
+  ])('구분 문구 없는 마지막 문단은 부정 칸 전체와 일치할 때만 제거 %j', async (prompt, negativePrompt, expected) => {
+    targetIs(board('a', { defaultNegativePrompt: 'worst quality, blur' }));
+    await make().handlers.generate({ workboardId: id('a'), prompt, negativePrompt });
+    expect(submitGenerationRequest.mock.calls[0][0].body).toMatchObject({ prompt: expected, negativePrompt });
+  });
+
+  test.each(['worst quality, low quality, blur', '(bad anatomy:1.2), extra fingers'])(
+    '기본값과 다른 부정 태그 줄은 등록 전에 재작성 요청하고 수정된 작업만 한 번 등록 %s', async tail => {
+      targetIs(board('a', { defaultNegativePrompt: 'watermark' }));
+      const tools = make();
+      const result = await tools.handlers.generate({ workboardId: id('a'), prompt: 'sky\n' + tail });
+      expect(result.error).toContain('negativePrompt');
+      expect(submitGenerationRequest).not.toHaveBeenCalled();
+      expect(tools.state.generations).toBe(0);
+      await tools.handlers.generate({ workboardId: id('a'), prompt: 'sky', negativePrompt: tail });
+      expect(submitGenerationRequest).toHaveBeenCalledTimes(1);
+      expect(submitGenerationRequest.mock.calls[0][0].body).toMatchObject({ prompt: 'sky', negativePrompt: tail });
+    });
+
+  test('영상의 여러 줄 프롬프트는 그대로 보낸다', async () => {
+    targetIs(board('a', { outputFormat: 'video' }));
+    const prompt = 'scene\nNegative prompt: blur';
+    await make().handlers.generate({ workboardId: id('a'), prompt });
+    expect(submitGenerationRequest.mock.calls[0][0].body.prompt).toBe(prompt);
+  });
+
   test('기본값을 채워 등록하고, 작업을 대화에 잇고, id 만 바로 돌려준다', async () => {
     const onJob = jest.fn();
     const tools = make({ onJob });

@@ -352,3 +352,20 @@ test('생성 방식을 텍스트로 바꾸면 이전 필수 이미지가 사라�
   await submitted();
   expect(jobAPI.create.mock.calls[0][0].additionalParams).toEqual({ mode: 'text' });
 });
+
+test('채팅 이미지 계속하기에서 부정 칸과 다른 마지막 줄을 선택해 옮기고 두 칸을 별도로 제출한다', async () => {
+  const board = workboard([]);
+  board.supportedInputs.negativePrompt = true;
+  workboardAPI.getById.mockResolvedValue({ data: { workboard: board } });
+  const inputData = { prompt: 'p\nbad anatomy, extra fingers', negativePrompt: 'watermark' };
+  const job = { conversationId: 'c', resultImages: ['i'], inputData };
+  storeContinueJobData(buildSameWorkboardContinue({ workboardId: BOARD, workboard: board, job }));
+  renderPage();
+  const move = await screen.findByRole('button', { name: /마지막 줄을 부정 프롬프트/ });
+  expect(screen.getByDisplayValue('watermark')).toBeInTheDocument();
+  fireEvent.click(move);
+  const { payload } = await submitted();
+  expect(payload.prompt).toBe('p');
+  expect(payload.negativePrompt).toBe('watermark\nbad anatomy, extra fingers');
+  expect(inputData.prompt).toBe('p\nbad anatomy, extra fingers');
+});
