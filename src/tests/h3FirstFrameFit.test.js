@@ -14,7 +14,7 @@ const FL2V = [
   'minimax-h3-fl2v-pi-h3',
 ];
 const I2V_LONG = ['minimax-h3-i2v-long-context', 'minimax-h3-i2v-long-context-turbo'];
-const load = (name) => JSON.parse(fs.readFileSync(path.join(__dirname, `../../workboards/comfyui/${name}.json`), 'utf8')).workboard;
+const load = (name) => JSON.parse(fs.readFileSync(path.join(__dirname, I2V_LONG.includes(name) ? 'fixtures/retiredH3' : '../../workboards/comfyui', `${name}.json`), 'utf8')).workboard;
 const BOARDS = [...FL2V, ...I2V_LONG].map((name) => [name, load(name), FL2V.includes(name)]);
 
 const FIRST = 'vcc_first.png';
