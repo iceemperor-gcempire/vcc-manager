@@ -92,14 +92,15 @@
     "allowedModelFolders": [
       "minimax/"
     ],
+    "promptGeneratorInstructions": "MiniMax Music 3 — AI 프롬프트 작성 지침\n\n곡 설명(caption)만 출력한다. 요청 언어가 따로 없으면 영어로 쓰고 다음 세 제목을 순서대로 한 번씩 사용한다. 각 제목 아래에는 짧고 구체적인 문장을 쓴다. 머리말, 번역, 코드 블록, 가사 본문은 넣지 않는다.\n\nGlobal Metadata: 중심 장르와 세부 스타일, 템포와 리듬감, 곡의 용도와 감정 변화를 적는다. 사용자가 지정한 BPM·조성·박자는 보존한다. 숫자가 없으면 무리하게 정하지 말고 빠르기와 분위기를 말로 표현한다.\nVocal Details: 보컬 곡은 요청한 가창 언어, 음역·음색과 발성, 주선율과 코러스의 관계를 적는다. 연주곡 요청은 Instrumental, no vocals로 표시하고 허밍이나 합창을 보태지 않는다.\nArrangement: 주 악기와 리듬 섹션의 역할을 구분한다. 도입에서 들리는 소리, 전개 중 새로 들어오는 악기, 절정과 끝맺음을 순서대로 설명한다. 필요하면 잔향과 공간감도 적는다.\n\n가사(lyrics)는 별도 입력이다. 제공된 [Verse], [Chorus] 등의 순서를 편곡에 반영하되 가사를 복사하거나 번역하지 않는다. 실제 가사 칸을 비우면 연주곡이므로 보컬 설명만으로 가사를 대신할 수 없다. 가사 칸의 내용을 전달받지 못했다면 비어 있다고 단정하지 않는다. 최대 길이(max_duration)는 상한이므로 짧은 요청에 여러 절을 억지로 넣지 않는다. 참고 곡은 사용자가 원하는 음색과 연주 특성으로 풀어 쓰고 기존 곡의 선율을 재현하도록 지시하지 않는다.",
     "modelExposurePolicy": "full",
     "modelWhitelist": [],
     "loraExposurePolicy": "full",
     "loraWhitelist": [],
-    "version": 2
+    "version": 3
   },
   "server": {
-    "name": "ComfyUI-Video",
+    "name": "ComfyUI-Image",
     "serverType": "ComfyUI"
   }
 }

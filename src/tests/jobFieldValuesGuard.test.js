@@ -117,7 +117,9 @@ describe('② 값을 읽는 함수를 부르는 자리', () => {
     expect(table).toEqual({
       'src/services/fieldValueGuard.js': ['jobValuesOf(workboard, inputData)'],
       'src/services/modelFolderGuard.js': ['jobValuesOf(workboard, inputData)'],
-      'src/services/loraFolderGuard.js': ['jobValuesOf(workboard, inputData)'],
+      'src/services/loraFolderGuard.js': ['jobValuesOf(workboard, inputData)', 'jobValuesOf(workboard, inputData)'],
+      'src/services/generationGuard.js': ['jobValuesOf(workboard, inputData)'],
+      'src/services/pipelineRunService.js': ['jobValuesOf(workboard, inputData)'],
       'src/services/videoAudioGuard.js': ['jobValuesOf(workboard, inputLike)'],
       'src/services/imageOrientationGuard.js': ['jobValuesOf(workboard, inputLike)'],
       // 본문에서 옮겨 실은 값으로 내장 입력 셋(모델 · 크기 · 부정 프롬프트)을 읽어 작업 입력에 적는다

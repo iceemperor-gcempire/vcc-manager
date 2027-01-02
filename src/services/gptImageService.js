@@ -1,3 +1,4 @@
+const { parseSize } = require('../utils/imageDimensions');
 const axios = require('axios');
 require('../utils/outboundGuard');
 const { val } = require('../utils/logError');
@@ -50,9 +51,9 @@ const MIME_BY_FORMAT = {
  */
 const validateSize = (size, { perFrame = false } = {}) => {
   if (!size || size === 'auto') return { size: 'auto', experimental: false };
-  const m = /^(\d+)x(\d+)$/i.exec(String(size).trim());
+  const m = parseSize(size);
   if (!m) throw new Error(`이미지 크기 형식이 잘못됐습니다: "${size}" (예: 1536x1024 또는 auto)`);
-  const w = Number(m[1]); const h = Number(m[2]);
+  const { w, h } = m;
   const px = w * h;
   const ratio = w / h;
   const problems = [];

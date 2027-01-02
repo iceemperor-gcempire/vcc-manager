@@ -1,3 +1,5 @@
+const { checkLoaderInputs, checkGenerationInput, GenerationInputError } = require('./generationGuard');
+const { findFieldValueViolation } = require('./fieldValueGuard');
 const mongoose = require('mongoose');
 const Queue = require('bull');
 const Redis = require('redis');
@@ -19,7 +21,8 @@ const GeneratedVideo = require('../models/GeneratedVideo');
 const GeneratedAudio = require('../models/GeneratedAudio');
 const { DEFAULT_IMAGE_SIZE } = require('../utils/customFieldHelpers');
 const { SVT_MP4, vhsFormat, av1Mp4 } = require('../utils/av1Output');
-const { jobValuesOf, plain, isBlank } = require('./jobFieldValues');
+const { parseSize } = require('../utils/imageDimensions');
+const { jobValuesOf, plain } = require('./jobFieldValues');
 const { resolveJobConnection, specServerId } = require('./jobConnection');
 const { writeRunSpec, storedInputOf, storedSpecOf } = require('./jobRun');
 const {
@@ -227,6 +230,7 @@ async function handleGeminiImage({ workboardData, inputData, job, signal, attach
   }
 
   return {
+    model: result.model,
     images: result.images,
     videos: result.videos,
     usage: usageNormalized,
@@ -253,6 +257,7 @@ async function handleDIceAllImage({ workboardData, inputData, job, signal }) {
   job.progress(90);
 
   return {
+    model: result.model,
     images: result.images,
     videos: result.videos,
     usage: null,
@@ -268,12 +273,6 @@ async function handleOpenAIImage({ workboardData, inputData, job, signal }) {
   // 모델 서버에 넘기는 인자는 판의 칸 값이다 (#1435) — 칸마다 값 하나를 읽는 곳에서 읽는다. 판에 그 이름의 칸이 없으면
   // 인자를 넘기지 않는다 (그 이름으로 적어 보낸 값은 읽지 않는다 — 장 수 `n` 도 같다)
   const values = jobValuesOf(workboardData, inputData);
-  // null 로 보낸 칸은 판의 기본값으로 읽는다. `blankToo` — 빈 글로 부를 수 없는 인자(품질 · 출력 형식)는 빈 글도 기본값이다
-  const param = (name, { blankToo = false } = {}) => {
-    const value = values.of(name);
-    return (value === null || (blankToo && isBlank(value))) ? values.field(name)?.defaultValue : value;
-  };
-
   const result = await gptImageService.generateImage(
     workboardData.serverUrl,
     workboardData.apiKey,   // 위와 동일 (#813)
@@ -281,17 +280,17 @@ async function handleOpenAIImage({ workboardData, inputData, job, signal }) {
     {
       model: values.model,
       size: plain(values.imageSize),
-      quality: plain(param('quality', { blankToo: true })),
+      quality: plain(values.openAIParam('quality')),
       n: plain(values.of('n')) || 1,
       // 칸 이름은 snake_case(output_format)가 작업판 관례이고 camelCase 는 구 호출부 — 칸 값을 읽는 곳이 둘 다 받는다 (#943)
-      outputFormat: plain(param('output_format', { blankToo: true })) || 'png',
-      background: plain(param('background')),
-      outputCompression: plain(param('output_compression')),
+      outputFormat: plain(values.openAIParam('output_format')) || 'png',
+      background: plain(values.openAIParam('background')),
+      outputCompression: plain(values.openAIParam('output_compression')),
       // GPT Image 2.6 (#1132) — 2.6 판에만 있는 필드라 다른 판에서는 비어 있다
-      complexity: plain(param('complexity')),
-      frameCount: plain(param('frame_count')),
-      frameDurationMs: plain(param('frame_duration_ms')),
-      svgModel: plain(param('svg_model')),
+      complexity: plain(values.openAIParam('complexity')),
+      frameCount: plain(values.openAIParam('frame_count')),
+      frameDurationMs: plain(values.openAIParam('frame_duration_ms')),
+      svgModel: plain(values.openAIParam('svg_model')),
       timeout: workboardData.timeout,
       signal,
     }
@@ -319,6 +318,7 @@ async function handleOpenAIImage({ workboardData, inputData, job, signal }) {
   }
 
   return {
+    model: result.model,
     images: result.images,
     videos: result.videos,
     usage: usageNormalized,
@@ -556,19 +556,19 @@ const processImageGeneration = async (job) => {
     
     if (hasImages) {
       console.log(`💾 Starting to save ${val(generationResult.images.length)} images...`);
-      savedImages = await saveGeneratedMedia(jobId, generationResult.images, enhancedInputData, 'image', workboardData);
+      savedImages = await saveGeneratedMedia(jobId, generationResult.images, enhancedInputData, 'image', workboardData, generationResult.model);
       console.log(`✅ Saved ${val(savedImages.length)} images successfully`);
     }
 
     if (hasVideos) {
       console.log(`🎬 Starting to save ${val(generationResult.videos.length)} videos...`);
-      savedVideos = await saveGeneratedMedia(jobId, generationResult.videos, enhancedInputData, 'video', workboardData);
+      savedVideos = await saveGeneratedMedia(jobId, generationResult.videos, enhancedInputData, 'video', workboardData, generationResult.model);
       console.log(`✅ Saved ${val(savedVideos.length)} videos successfully`);
     }
 
     if (hasAudios) {
       console.log(`🔊 Starting to save ${val(generationResult.audios.length)} audios...`);
-      savedAudios = await saveGeneratedMedia(jobId, generationResult.audios, enhancedInputData, 'audio', workboardData);
+      savedAudios = await saveGeneratedMedia(jobId, generationResult.audios, enhancedInputData, 'audio', workboardData, generationResult.model);
       console.log(`✅ Saved ${val(savedAudios.length)} audios successfully`);
     }
     
@@ -609,12 +609,9 @@ const deriveAspectRatio = (imageSize) => {
 
   if (/^\d+:\d+$/.test(imageSize)) return imageSize;
 
-  const match = imageSize.match(/^(\d+)x(\d+)$/i);
-  if (!match) return undefined;
-
-  const width = parseInt(match[1], 10);
-  const height = parseInt(match[2], 10);
-  if (!width || !height) return undefined;
+  const size = parseSize(imageSize);
+  if (!size) return undefined;
+  const { w: width, h: height } = size;
 
   const gcd = (a, b) => (b === 0 ? a : gcd(b, a % b));
   const divisor = gcd(width, height);
@@ -847,14 +844,8 @@ const injectInputsIntoWorkflow = async (workflowTemplate, inputData, workboard =
   console.log(`📝 Input data received: keys=${val(Object.keys(inputData || {}).join(','))}`);
   console.log(`🖼️ Uploaded image fields: ${val(Object.keys(uploadedImageMap || {}).join(', '))}`);
   
-  // 값 추출 헬퍼 함수: 키-값 객체에서 값만 추출하거나 문자열 그대로 반환
-  const extractValue = (field) => {
-    if (typeof field === 'object' && field?.value !== undefined) {
-      return field.value;
-    }
-    return field || '';
-  };
-  
+  const extractValue = field => plain(field) ?? '';
+
   // 입력에서 읽는 값은 칸마다 값 하나를 읽는 곳(jobFieldValues, #1435)에서만 읽는다 — 사전 검사가 본 그 값이다
   const values = jobValuesOf(workboard, inputData);
 
@@ -864,10 +855,11 @@ const injectInputsIntoWorkflow = async (workflowTemplate, inputData, workboard =
   if (seedFromRole !== undefined && seedFromRole !== null && seedFromRole !== '') {
     // extractValue를 사용하여 키-값 객체에서 값 추출
     const extractedSeed = extractValue(seedFromRole);
-    const parsedSeed = parseInt(extractedSeed);
+    const parsedSeed = typeof extractedSeed === 'number' || (typeof extractedSeed === 'string' && extractedSeed.trim())
+      ? Number(extractedSeed) : NaN;
     
     // 유효한 정수인지 확인 및 UInt64 범위 보정
-    if (!isNaN(parsedSeed)) {
+    if (Number.isFinite(parsedSeed) && Number.isInteger(parsedSeed)) {
       // ComfyUI는 음수 seed를 받지 않으므로 절댓값으로 변환
       if (parsedSeed < 0) {
         seedValue = Math.abs(parsedSeed);
@@ -890,19 +882,7 @@ const injectInputsIntoWorkflow = async (workflowTemplate, inputData, workboard =
   const extractedImageSize = extractValue(values.imageSize) || DEFAULT_IMAGE_SIZE;
   console.log(`📐 Extracted image size: ${logFields({ size: extractedImageSize })}`);
 
-  const [defaultWidth, defaultHeight] = DEFAULT_IMAGE_SIZE.split('x').map(Number);
-  let width = defaultWidth, height = defaultHeight;
-  try {
-    if (typeof extractedImageSize === 'string' && extractedImageSize.includes('x')) {
-      const [w, h] = extractedImageSize.split('x').map((v) => parseInt(v, 10));
-      width = w || defaultWidth;
-      height = h || defaultHeight;
-    }
-  } catch (error) {
-    console.warn(`⚠️ Error parsing image size, using defaults: ${errorMessage(error)}`);
-    width = defaultWidth;
-    height = defaultHeight;
-  }
+  const { w: width, h: height } = parseSize(extractedImageSize) || parseSize(DEFAULT_IMAGE_SIZE);
   console.log(`📏 Parsed dimensions: ${logFields({ width, height })}`);
   
   // 유저 ID 해시 생성
@@ -939,9 +919,8 @@ const injectInputsIntoWorkflow = async (workflowTemplate, inputData, workboard =
 
       // 키-값 객체에서 값 추출
       let value = extractValue(rawValue);
-      // 선택 칸에 숫자 0 을 보내면 위에서 빈 값으로 바뀐다 — 선택지 "0" 으로 넣는다 (#1163).
       // 칸 값 검사(fieldValueGuard)가 통과시킨 값과 실제로 들어가는 값이 같아야 한다
-      const unwrappedRaw = rawValue && typeof rawValue === 'object' && rawValue.value !== undefined ? rawValue.value : rawValue;
+      const unwrappedRaw = plain(rawValue);
       if (field.type === 'select' && typeof unwrappedRaw === 'number') value = String(unwrappedRaw);
       
       // 필드 타입에 따른 값 변환
@@ -995,9 +974,7 @@ const injectInputsIntoWorkflow = async (workflowTemplate, inputData, workboard =
       // 무관하게 "사용자가 실제로 첨부했는가" 를 나타내므로, VCC Optional Image 노드나
       // 스위치 노드의 분기 입력, `_vcc.omitInputsUnless` (#771) 의 조건으로 사용할 수 있다.
       if (ATTACHMENT_FIELD_TYPES.includes(field.type)) {
-        const hasAttachment = Array.isArray(rawValue)
-          ? rawValue.length > 0
-          : Boolean(extractValue(rawValue));
+        const hasAttachment = attachmentIdsOf(inputData, field).length > 0;
         replacements[`{{##${fieldName}_attached##}}`] = {
           value: hasAttachment ? 1 : 0,
           type: 'number'
@@ -1134,7 +1111,7 @@ class ResultNotSavedError extends Error {
   }
 }
 
-const saveGeneratedMedia = async (jobId, mediaItems, inputData, mediaType, workboard = null) => {
+const saveGeneratedMedia = async (jobId, mediaItems, inputData, mediaType, workboard = null, executedModel) => {
   const typeLabel = { video: 'videos', audio: 'audios' }[mediaType] || 'images';
   console.log(`🖼️ Starting to save ${val(mediaItems?.length || 0)} generated ${val(typeLabel)} for job ${val(jobId)}`);
   console.log(`📊 Media items: ${val(Array.isArray(mediaItems) ? mediaItems.length : 0)}`);
@@ -1285,9 +1262,9 @@ const saveGeneratedMedia = async (jobId, mediaItems, inputData, mediaType, workb
         generationParams: {
           prompt: values.prompt,
           negativePrompt: values.negativePrompt,
-          model: values.model,
+          model: executedModel || values.model,
           seed: values.seed,
-          imageSize: values.imageSize,
+          imageSize: metadata.width && metadata.height ? `${metadata.width}x${metadata.height}` : values.imageSize,
           stylePreset: values.stylePreset,
           upscaleMethod: values.upscaleMethod,
           referenceImageMethod: values.referenceImageMethod,
@@ -1401,6 +1378,17 @@ const addImageGenerationJob = async (userId, workboardId, inputData, marker = {}
     const storedInputData = require('./historyService').storedFormOf(ImageGenerationJob, { userId, workboardId: workboard._id, inputData }).inputData;
     const mismatched = findStoredAttachmentMismatch({ workboard, inputData, storedInputData, label: 'enqueue-shape' });
     if (mismatched.length > 0) throw new AttachmentRefusedError(mismatched);
+
+    // 저장 과정에서 사라지는 잘못된 값도 먼저 거부한다 (#1456).
+    const invalid = findFieldValueViolation(workboard, inputData);
+    if (invalid) throw new GenerationInputError(invalid);
+    await checkGenerationInput(workboard, storedInputData, attachmentOwners);
+
+    if (workboard.workflowData && (workboard.allowedModelFolders?.length || workboard.allowedLoraFolders?.length
+        || workboard.modelExposurePolicy === 'whitelist' || workboard.loraExposurePolicy === 'whitelist')) {
+      const { workflowJson } = await injectInputsIntoWorkflow(workboard.workflowData, storedInputData, workboard);
+      await checkLoaderInputs(workboard, workflowJson);
+    }
 
     // 달 수 있는 태그만 싣는다 (#1428) — 작업 주인 기준이다 (재시도는 누가 누르든 주인). 작업 문서에 이 값을 쓰고,
     // 결과물을 저장할 때 한 번 더 푼다. 받은 입력(inputData)은 고치지 않는다 — 위의 첨부 확인이 받은 값 그대로를 본다

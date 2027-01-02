@@ -46,6 +46,7 @@ const countOf = (source, text) => source.split(text).length - 1;
 const HOME = 'src/services/attachmentOwnership.js';
 const WORKER = 'src/services/queueService.js';
 const REQUEST = 'src/services/generationRequest.js';
+const FINAL_GUARD = 'src/services/generationGuard.js';
 const RETRY = 'src/routes/jobs.js';
 const DELETION = 'src/services/jobDeletionService.js';
 const BY_ID = 'src/services/mediaById.js';
@@ -324,7 +325,13 @@ describe('첨부의 내용을 읽는 사전 검사도 허용된 소유자의 미
 
   test('사전 검사를 부르는 곳은 정해져 있다 — 새로 부르는 곳이 생기면 범위를 넘기는지 위 검사에 넣는다', () => {
     const callers = filesWith(/find(?:SilentVideo|Orientation)Violation\(/).filter((file) => !GUARDS.includes(file));
-    expect(callers).toEqual([RETRY, REQUEST]);
+    expect(callers).toEqual([RETRY, FINAL_GUARD, REQUEST]);
+    expect(read(WORKER)).toContain('checkGenerationInput(workboard, storedInputData, attachmentOwners)');
+    const checks = read(FINAL_GUARD).match(/find(?:SilentVideo|Orientation)Violation\([^)]*\)/g);
+    expect(checks).toEqual([
+      'findSilentVideoViolation(workboard, inputData, owners)',
+      'findOrientationViolation(workboard, inputData, owners)',
+    ]);
   });
 
   test('첨부 문서를 받는 함수(loadAttachmentDoc)를 부르는 곳은 정해져 있다', () => {
@@ -427,7 +434,7 @@ describe('조회는 하나다 — 미디어 문서에 닿는 파일은 정해져
   test('작업 입력의 첨부를 다루는 파일들은 올린 미디어 모델을 들이지 않고, 미디어 문서를 직접 찾지 않는다', () => {
     const users = filesWith(/require\(['"](?:\.\/|\.\.\/services\/)attachmentOwnership['"]\)/);
     expect(users).toEqual([
-      RETRY, 'src/routes/sequenceRuns.js', REQUEST, 'src/services/imageOrientationGuard.js', DELETION, BY_ID,
+      RETRY, 'src/routes/sequenceRuns.js', FINAL_GUARD, REQUEST, 'src/services/imageOrientationGuard.js', DELETION, BY_ID,
       'src/services/pipelineRunService.js', WORKER, 'src/services/videoAudioGuard.js',
     ]);
     const MEDIA_CALL = /\b((?:Uploaded|Generated)(?:Image|Video|Audio))\.(\w+)\(/g;
@@ -555,10 +562,10 @@ describe('없어진 입력(작업 입력 최상위의 참조 이미지) — 판�
     expect(gate).toBeLessThan(at(source, 'await handler({ workboardData, inputData, job, jobId, signal: aborter.signal, attachmentOwners })', worker));
   });
 
-  test('워커가 작업 입력에서 첨부 id 를 읽는 자리는 넷이고, 모두 판의 칸으로 읽는다', () => {
+  test('워커가 작업 입력에서 첨부 id 를 읽는 자리는 첨부 표시까지 다섯이고, 모두 판의 칸으로 읽는다', () => {
     const source = read(WORKER);
     expect(source.match(/\battachmentIdsOf\([^)]*\)/g)).toEqual([
-      'attachmentIdsOf(inputData, field)', 'attachmentIdsOf(inputData, field)', 'attachmentIdsOf(inputData, field)', 'attachmentIdsOf(inputData, field)',
+      ...Array(5).fill('attachmentIdsOf(inputData, field)'),
     ]);
     expect(source).not.toMatch(/\b(?:attachmentEntriesOf|attachmentIdOf|collectAttachmentRefs)\(/);
   });

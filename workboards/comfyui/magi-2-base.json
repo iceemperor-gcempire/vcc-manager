@@ -1,0 +1,139 @@
+{
+  "_exportVersion": 1,
+  "appVersion": {
+    "major": 5,
+    "minor": 6
+  },
+  "exportedAt": "2027-01-01T21:11:43.862Z",
+  "workboard": {
+    "name": "MAGI-2 Base - T2V · I2V · R2V",
+    "description": "영상과 소리를 함께 생성합니다. W4A8 · DMD2 6스텝 · 25fps · MP4(H.264). 같은 GPU에서 다른 작업이 실행 중이면 완료 후 사용하세요.",
+    "workboardType": "image",
+    "outputFormat": "video",
+    "additionalInputFields": [
+      {
+        "imageConfig": {
+          "maxImages": 1
+        },
+        "videoConfig": {
+          "maxVideos": 1
+        },
+        "audioConfig": {
+          "maxAudios": 1
+        },
+        "name": "generation_mode",
+        "label": "생성 방식",
+        "type": "select",
+        "required": true,
+        "options": [
+          {
+            "key": "텍스트로 생성",
+            "value": "t2v"
+          },
+          {
+            "key": "첫 프레임에서 시작",
+            "value": "i2v"
+          },
+          {
+            "key": "이미지 참조",
+            "value": "r2v"
+          }
+        ],
+        "defaultValue": "t2v",
+        "formatString": "{{##generation_mode##}}"
+      },
+      {
+        "imageConfig": {
+          "maxImages": 1
+        },
+        "videoConfig": {
+          "maxVideos": 1
+        },
+        "audioConfig": {
+          "maxAudios": 1
+        },
+        "name": "source_image",
+        "label": "입력 이미지",
+        "type": "image",
+        "required": true,
+        "activeWhen": {
+          "field": "generation_mode",
+          "oneOf": [
+            "i2v",
+            "r2v"
+          ]
+        },
+        "options": [],
+        "defaultValue": null,
+        "description": "첫 프레임은 영상의 시작 화면입니다. 참조 모드에서는 프롬프트에 @Image1로 표시하세요.",
+        "formatString": "{{##source_image##}}"
+      },
+      {
+        "imageConfig": {
+          "maxImages": 1
+        },
+        "videoConfig": {
+          "maxVideos": 1
+        },
+        "audioConfig": {
+          "maxAudios": 1
+        },
+        "name": "image_size",
+        "label": "영상 크기",
+        "type": "select",
+        "required": true,
+        "options": [
+          {
+            "key": "896x512 · 미리보기",
+            "value": "896x512"
+          },
+          {
+            "key": "1280x720 · 최종 출력",
+            "value": "1280x720"
+          }
+        ],
+        "defaultValue": "896x512",
+        "formatString": "{{##image_size##}}"
+      },
+      {
+        "validation": {
+          "min": 1,
+          "max": 10
+        },
+        "imageConfig": {
+          "maxImages": 1
+        },
+        "videoConfig": {
+          "maxVideos": 1
+        },
+        "audioConfig": {
+          "maxAudios": 1
+        },
+        "name": "seconds",
+        "label": "길이(초)",
+        "type": "number",
+        "required": true,
+        "options": [],
+        "defaultValue": 5,
+        "description": "미리보기는 5초, 최종 출력은 최대 10초를 권장합니다.",
+        "formatString": "{{##seconds##}}"
+      }
+    ],
+    "workflowData": "{\n  \"1\": {\n    \"class_type\": \"MAGI2LoadModel\",\n    \"inputs\": {\n      \"model\": \"w4a8_sharded\",\n      \"ram_gb\": 0.0,\n      \"vram_preset\": \"Auto (Detect GPU)\",\n      \"vram_cache_gb\": 0.0,\n      \"experts_per_batch\": 64,\n      \"token_chunk\": 1024,\n      \"prefetch\": true,\n      \"fast_grouped_mm\": true,\n      \"direct_io\": true,\n      \"model_path_override\": \"\",\n      \"progressive_experts_dir\": \"Auto\",\n      \"progressive_bpw\": \"Auto\",\n      \"keep_in_ram\": false\n    }\n  },\n  \"2\": {\n    \"class_type\": \"MAGI2W4A8TextEncode\",\n    \"inputs\": {\n      \"text_encoder\": \"qwen3.5_27b_w4a8_int.safetensors\",\n      \"prompt\": \"{{##prompt##}}\",\n      \"tokenizer_dir\": \"\"\n    },\n    \"_vcc\": {\n      \"inputsByValue\": {\n        \"value\": \"{{##generation_mode##}}\",\n        \"cases\": {\n          \"t2v\": {},\n          \"i2v\": {},\n          \"r2v\": {\n            \"references\": [\n              \"12\",\n              0\n            ]\n          }\n        }\n      }\n    }\n  },\n  \"3\": {\n    \"class_type\": \"MAGI2EmptyLatent\",\n    \"inputs\": {\n      \"width\": \"{{##width##}}\",\n      \"height\": \"{{##height##}}\",\n      \"seconds\": \"{{##seconds##}}\",\n      \"fps\": 25.0,\n      \"batch_size\": 1,\n      \"vae_name\": \"Wan2.2_VAE.pth\"\n    },\n    \"_vcc\": {\n      \"inputsByValue\": {\n        \"value\": \"{{##generation_mode##}}\",\n        \"cases\": {\n          \"t2v\": {},\n          \"i2v\": {\n            \"first_frame\": [\n              \"11\",\n              0\n            ]\n          },\n          \"r2v\": {}\n        }\n      }\n    }\n  },\n  \"10\": {\n    \"class_type\": \"MAGI2W4A8LoadLoRA\",\n    \"inputs\": {\n      \"model\": [\n        \"1\",\n        0\n      ],\n      \"lora\": \"optimizer\\\\magi-2\\\\magi2_dmd2_v3_4-6step_WIP_g0042.safetensors\",\n      \"strength\": 1.0,\n      \"lora_path_override\": \"\",\n      \"skip_layers\": \"auto\",\n      \"first_step\": 1,\n      \"last_step\": 0\n    }\n  },\n  \"4\": {\n    \"class_type\": \"MAGI2Sampler\",\n    \"inputs\": {\n      \"model\": [\n        \"10\",\n        0\n      ],\n      \"positive\": [\n        \"2\",\n        0\n      ],\n      \"latent_image\": [\n        \"3\",\n        0\n      ],\n      \"seed\": \"{{##seed##}}\",\n      \"steps\": 6,\n      \"sampler_name\": \"euler\",\n      \"scheduler\": \"magi2_shifted\",\n      \"speed_mode\": \"Exact\",\n      \"live_metrics\": true,\n      \"top_k\": 8,\n      \"video_shift\": 7.0,\n      \"audio_shift\": 3.0,\n      \"attention_backend\": \"SageAttention\",\n      \"spark_keep_percent\": 30.0,\n      \"preview_step\": 0,\n      \"save_resume_checkpoint\": false,\n      \"spark_warmup\": \"Flash H8\",\n      \"grow\": \"Off\",\n      \"show_simulations\": false\n    },\n    \"_vcc\": {\n      \"inputsByValue\": {\n        \"value\": \"{{##generation_mode##}}\",\n        \"cases\": {\n          \"t2v\": {},\n          \"i2v\": {},\n          \"r2v\": {\n            \"ref_latents\": [\n              \"13\",\n              0\n            ]\n          }\n        }\n      }\n    }\n  },\n  \"5\": {\n    \"class_type\": \"MAGI2Decode\",\n    \"inputs\": {\n      \"samples\": [\n        \"4\",\n        0\n      ],\n      \"video_decoder\": \"turbo_vae\",\n      \"audio_decoder\": \"ear_vae\",\n      \"tile_size\": -1,\n      \"audio_stats_override\": \"\",\n      \"clip_index\": 0\n    }\n  },\n  \"6\": {\n    \"class_type\": \"CreateVideo\",\n    \"inputs\": {\n      \"images\": [\n        \"5\",\n        0\n      ],\n      \"fps\": [\n        \"5\",\n        2\n      ],\n      \"audio\": [\n        \"5\",\n        1\n      ]\n    }\n  },\n  \"7\": {\n    \"class_type\": \"SaveVideo\",\n    \"inputs\": {\n      \"video\": [\n        \"6\",\n        0\n      ],\n      \"filename_prefix\": \"{{##user_id##}}/video/magi2\",\n      \"format\": \"mp4\",\n      \"codec\": \"h264\"\n    }\n  },\n  \"11\": {\n    \"class_type\": \"LoadImage\",\n    \"inputs\": {\n      \"image\": \"{{##source_image##}}\"\n    }\n  },\n  \"12\": {\n    \"class_type\": \"MAGI2W4A8ReferenceMedia\",\n    \"inputs\": {\n      \"image\": [\n        \"11\",\n        0\n      ]\n    }\n  },\n  \"13\": {\n    \"class_type\": \"MAGI2W4A8EncodeReferences\",\n    \"inputs\": {\n      \"references\": [\n        \"12\",\n        0\n      ],\n      \"vae\": \"Wan2.2_VAE.pth\",\n      \"audio_decoder\": \"ear_vae\"\n    }\n  }\n}",
+    "allowedModelTypes": [],
+    "allowedModelFolders": [],
+    "modelExposurePolicy": "full",
+    "modelWhitelist": [],
+    "loraExposurePolicy": "full",
+    "loraWhitelist": [],
+    "allowedLoraFolders": [],
+    "promptGeneratorInstructions": "MAGI-2 Base 영상 프롬프트 작성 지침\n\n완성된 프롬프트만 출력한다. 코드 블록, 해설, 모델 설정은 생략한다. 아래 네 제목을 순서대로 한 번씩 쓴다. 각 항목은 한 줄에 필드명:내용으로 쓴다. 사용자가 지정한 언어, 대사와 화면 속 문구는 그대로 유지한다.\n\n# global_caption\ncore_caption에 주체·장소·핵심 동작을 한 문장으로 쓴다. visual_design에 화풍과 색감, camera_lighting_and_composition에 구도·광원·카메라 이동, motion_and_physical_logic에 움직임의 원인과 결과를 적는다. audio_design에 들려야 할 소리를 요약한다.\n\n# reference_bank\n주체마다 ## reference_bank1부터 번호를 붙인다. reference_identifier와 appearance_or_design으로 인물·소품의 변하지 않을 특징을 정하고 같은 식별자를 끝까지 쓴다.\n- t2v는 요청에서 주체와 배경을 정의한다. 없는 첨부를 지칭하지 않는다.\n- i2v는 첫 프레임의 시점·배치·외형에서 출발한다. 첫 동작을 작은 변화로 연결하고 요청하지 않은 장면 전환이나 인물 교체를 피한다.\n- r2v는 참조 한 장을 @Image1로 지칭하고 유지할 외형과 새로 연출할 동작을 구분한다. 첫 장면을 참조 구도로 고정하지 않는다.\n이미지가 실제로 보일 때만 관찰한 특징을 적는다. 파일명이나 ID로 추측하지 않는다. 모드가 불명확하면 사용자가 지정한 관계만 쓴다.\n\n# shot_timeline\n## shot_timeline1부터 시간순으로 작성한다. time_range_seconds:0.0 | 5.0 형식으로 시작과 끝을 표시한다. 5초는 예시이며 전달된 길이에 맞춰 0초부터 마지막 초까지 채운다. 길이 정보가 없을 때만 기본 5초를 쓴다. shot_caption에는 주체의 시작 자세, 동작, 끝 상태와 카메라 움직임을 적는다. 짧은 장면은 한 쇼트를 우선하고 여러 쇼트는 앞 동작의 끝과 다음 시작을 잇는다.\n\n# audio_event_timeline\n## audio_event_timeline1부터 소리별로 time_range_seconds와 audio_caption을 적는다. 배경음과 순간 효과음을 구분하고 synchronization_note에 어떤 움직임과 맞는지 쓴다. 대사는 화자와 원문을 명시한다. 영상 길이를 넘기지 않고 요청하지 않은 대사나 음악은 추가하지 않는다. 무음 요청은 명시적으로 반영한다.",
+    "defaultPrompt": "",
+    "defaultNegativePrompt": "",
+    "version": 1
+  },
+  "server": {
+    "name": "ComfyUI-Video",
+    "serverType": "ComfyUI"
+  }
+}

@@ -148,6 +148,7 @@ describe('쓸 수 있는 소유자의 영상만 읽는다', () => {
     haveUploaded({ _id: V1, userId: SOMEONE, metadata: { hasAudio: false } });
     expect(await findSilentVideoViolation(WB, silent, ANY_OWNER)).toContain('오디오 트랙이 없습니다');
     expect(uploadedFind).toHaveBeenCalledWith({ _id: V1 });
+    await expect(require('../services/generationGuard').checkGenerationInput(WB, silent, ANY_OWNER)).rejects.toThrow(/오디오 트랙/);
   });
 
   test.each([

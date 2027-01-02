@@ -1,0 +1,368 @@
+{
+  "_exportVersion": 1,
+  "appVersion": {
+    "major": 5,
+    "minor": 0
+  },
+  "exportedAt": "2026-11-23T08:00:00.000Z",
+  "workboard": {
+    "name": "Image Generation - Qwen-Image 2.1",
+    "description": "텍스트 생성, 스케치 구도 제어, 참조 이미지 편집을 지원합니다. Qwen-Image 2.1 로 이미지를 만드는 판입니다. 긍정·부정 프롬프트를 한 인코더가 함께 처리하며 CFG 는 1 로 고정입니다 (공식 템플릿 기준 25스텝). 업스케일을 고르면 업스케일본만 저장되고, '없음' 이면 원본 크기로 저장됩니다. 모델 선택: 기본(int8) · Turbo(고르면 자동으로 전용 8스텝 일정으로 돕니다) · Uncensored(공식 모델에 검열 해제 LoRA 를 합친 변형, 설정은 기본과 같음).",
+    "workboardType": "image",
+    "outputFormat": "image",
+    "additionalInputFields": [
+      {
+        "name": "generation_mode",
+        "label": "생성 방식",
+        "type": "select",
+        "required": true,
+        "options": [
+          {
+            "key": "텍스트로 생성",
+            "value": "text"
+          },
+          {
+            "key": "스케치로 구도 제어",
+            "value": "sketch"
+          },
+          {
+            "key": "이미지 편집",
+            "value": "img2img"
+          }
+        ],
+        "defaultValue": "text",
+        "formatString": "{{##generation_mode##}}"
+      },
+      {
+        "imageConfig": {
+          "maxImages": 1
+        },
+        "videoConfig": {
+          "maxVideos": 1
+        },
+        "audioConfig": {
+          "maxAudios": 1
+        },
+        "name": "base_model",
+        "label": "베이스 모델",
+        "type": "baseModel",
+        "required": true,
+        "options": [],
+        "defaultValue": "qwen\\qwen_image_2.1_int8_convrot.safetensors",
+        "description": "Qwen-Image 2.1 계열 모델. 파인튜닝판을 골라도 같은 설정으로 동작합니다.",
+        "formatString": "{{##base_model##}}"
+      },
+      {
+        "imageConfig": {
+          "maxImages": 1
+        },
+        "videoConfig": {
+          "maxVideos": 1
+        },
+        "audioConfig": {
+          "maxAudios": 1
+        },
+        "name": "source_image",
+        "label": "입력 이미지",
+        "type": "image",
+        "required": true,
+        "options": [],
+        "defaultValue": null,
+        "description": "스케치 또는 편집할 원본 한 장을 선택하세요.",
+        "formatString": "{{##source_image##}}",
+        "activeWhen": {
+          "field": "generation_mode",
+          "oneOf": [
+            "sketch",
+            "img2img"
+          ]
+        }
+      },
+      {
+        "imageConfig": {
+          "maxImages": 1
+        },
+        "videoConfig": {
+          "maxVideos": 1
+        },
+        "audioConfig": {
+          "maxAudios": 1
+        },
+        "name": "image_size",
+        "label": "크기",
+        "type": "select",
+        "required": true,
+        "options": [
+          {
+            "key": "1024x1024 (1:1)",
+            "value": "1024x1024"
+          },
+          {
+            "key": "1152x896 (가로 9:7)",
+            "value": "1152x896"
+          },
+          {
+            "key": "1216x832 (가로 3:2)",
+            "value": "1216x832"
+          },
+          {
+            "key": "1344x768 (가로 16:9)",
+            "value": "1344x768"
+          },
+          {
+            "key": "1536x1024 (가로 3:2 · 1.5MP)",
+            "value": "1536x1024"
+          },
+          {
+            "key": "896x1152 (세로 7:9)",
+            "value": "896x1152"
+          },
+          {
+            "key": "832x1216 (세로 2:3)",
+            "value": "832x1216"
+          },
+          {
+            "key": "768x1344 (세로 9:16)",
+            "value": "768x1344"
+          },
+          {
+            "key": "1024x1536 (세로 2:3 · 1.5MP)",
+            "value": "1024x1536"
+          },
+          {
+            "key": "2048x2048 (1:1 · 2K)",
+            "value": "2048x2048"
+          },
+          {
+            "key": "2400x1792 (가로 4:3 · 2K)",
+            "value": "2400x1792"
+          },
+          {
+            "key": "2528x1696 (가로 3:2 · 2K)",
+            "value": "2528x1696"
+          },
+          {
+            "key": "2752x1536 (가로 16:9 · 2K)",
+            "value": "2752x1536"
+          },
+          {
+            "key": "1792x2400 (세로 3:4 · 2K)",
+            "value": "1792x2400"
+          },
+          {
+            "key": "1696x2528 (세로 2:3 · 2K)",
+            "value": "1696x2528"
+          },
+          {
+            "key": "1536x2752 (세로 9:16 · 2K)",
+            "value": "1536x2752"
+          }
+        ],
+        "defaultValue": "1024x1024",
+        "description": "기본은 1MP 입니다. 1.5MP 는 시간이 약 1.5배. 2K(약 4MP)는 모델이 직접 그리는 공식 지원 크기로, 시간이 더 걸립니다. 2K 에 업스케일 모델까지 고르면 결과 파일이 매우 커집니다.",
+        "formatString": "{{##image_size##}}",
+        "activeWhen": {
+          "field": "generation_mode",
+          "oneOf": [
+            "text"
+          ]
+        }
+      },
+      {
+        "imageConfig": {
+          "maxImages": 1
+        },
+        "videoConfig": {
+          "maxVideos": 1
+        },
+        "audioConfig": {
+          "maxAudios": 1
+        },
+        "name": "control_strength",
+        "label": "제어 강도",
+        "type": "number",
+        "required": false,
+        "options": [],
+        "defaultValue": 1,
+        "description": "1.0 이 공식 예시 값 — 스케치를 가장 정확히 따릅니다. 0.8~1.0 권장 (시험에서 0.7 은 오히려 엉뚱한 형태가 생겼습니다).",
+        "formatString": "{{##control_strength##}}",
+        "activeWhen": {
+          "field": "generation_mode",
+          "oneOf": [
+            "sketch"
+          ]
+        }
+      },
+      {
+        "imageConfig": {
+          "maxImages": 1
+        },
+        "videoConfig": {
+          "maxVideos": 1
+        },
+        "audioConfig": {
+          "maxAudios": 1
+        },
+        "name": "invert_lines",
+        "label": "흰 종이 스케치 (선 반전)",
+        "type": "boolean",
+        "required": false,
+        "options": [],
+        "defaultValue": true,
+        "description": "흰 바탕에 검은 선이면 켜 두세요 — 컨트롤넷은 검은 바탕에 흰 선을 받습니다. 이미 검은 바탕 흰 선이면 끄세요.",
+        "formatString": "{{##invert_lines##}}",
+        "activeWhen": {
+          "field": "generation_mode",
+          "oneOf": [
+            "sketch"
+          ]
+        }
+      },
+      {
+        "imageConfig": {
+          "maxImages": 1
+        },
+        "videoConfig": {
+          "maxVideos": 1
+        },
+        "audioConfig": {
+          "maxAudios": 1
+        },
+        "name": "use_canny",
+        "label": "Canny 윤곽 추출",
+        "type": "boolean",
+        "required": false,
+        "options": [],
+        "defaultValue": false,
+        "description": "스케치가 아니라 사진·완성 그림을 넣을 때 켜면 윤곽을 뽑아 그 구도로 다시 그립니다. 윤곽을 강하게 따르므로 그림체를 크게 바꾸는 데는 약합니다.",
+        "formatString": "{{##use_canny##}}",
+        "activeWhen": {
+          "field": "generation_mode",
+          "oneOf": [
+            "sketch"
+          ]
+        }
+      },
+      {
+        "imageConfig": {
+          "maxImages": 1
+        },
+        "videoConfig": {
+          "maxVideos": 1
+        },
+        "audioConfig": {
+          "maxAudios": 1
+        },
+        "name": "steps",
+        "label": "스텝",
+        "type": "select",
+        "required": false,
+        "options": [
+          {
+            "key": "25 (공식 기본)",
+            "value": "25"
+          },
+          {
+            "key": "20 (빠름)",
+            "value": "20"
+          },
+          {
+            "key": "30 (더 정교)",
+            "value": "30"
+          },
+          {
+            "key": "8 (Turbo 모델용)",
+            "value": "8"
+          }
+        ],
+        "defaultValue": "25",
+        "description": "일반 모델의 샘플링 스텝입니다 (공식 템플릿 기준 25). 공식 Turbo 모델을 고르면 이 값과 상관없이 Turbo 전용 8스텝 일정으로 돕니다.",
+        "formatString": "{{##steps##}}"
+      },
+      {
+        "imageConfig": {
+          "maxImages": 1
+        },
+        "videoConfig": {
+          "maxVideos": 1
+        },
+        "audioConfig": {
+          "maxAudios": 1
+        },
+        "name": "sampler",
+        "label": "샘플러",
+        "type": "select",
+        "required": false,
+        "options": [
+          {
+            "key": "euler (공식 기본)",
+            "value": "euler"
+          },
+          {
+            "key": "res_multistep",
+            "value": "res_multistep"
+          }
+        ],
+        "defaultValue": "euler",
+        "description": "공식 템플릿은 euler 입니다. 일정은 일반 모델이 simple, 공식 Turbo 모델이 Turbo 전용 8스텝입니다.",
+        "formatString": "{{##sampler##}}"
+      },
+      {
+        "imageConfig": {
+          "maxImages": 1
+        },
+        "videoConfig": {
+          "maxVideos": 1
+        },
+        "audioConfig": {
+          "maxAudios": 1
+        },
+        "name": "upscale_model",
+        "label": "업스케일 모델",
+        "type": "select",
+        "required": false,
+        "options": [
+          {
+            "key": "없음 (원본 크기 저장)",
+            "value": "0"
+          },
+          {
+            "key": "AnimeSharp V4 2x (선명, 애니 전용)",
+            "value": "2x-AnimeSharpV4_RCAN.safetensors"
+          },
+          {
+            "key": "AnimeSharp V4 Fast 2x (빠름)",
+            "value": "2x-AnimeSharpV4_Fast_RCAN_PU.safetensors"
+          },
+          {
+            "key": "Remacri 4x",
+            "value": "4x_foolhardy_Remacri.pth"
+          },
+          {
+            "key": "RealESRGAN Anime 4x",
+            "value": "RealESRGAN_x4plus_anime_6B.pth"
+          }
+        ],
+        "defaultValue": "0",
+        "description": "고르면 생성 직후 업스케일한 결과만 저장합니다.",
+        "formatString": "{{##upscale_model##}}"
+      }
+    ],
+    "workflowData": "{\n  \"1\": {\n    \"inputs\": {\n      \"unet_name\": \"{{##base_model##}}\",\n      \"weight_dtype\": \"default\"\n    },\n    \"class_type\": \"UNETLoader\",\n    \"_meta\": {\n      \"title\": \"Qwen-Image 2.1 모델\"\n    }\n  },\n  \"2\": {\n    \"inputs\": {\n      \"clip_name\": \"qwen3vl_8b_int8_convrot.safetensors\",\n      \"type\": \"qwen_image\",\n      \"device\": \"default\"\n    },\n    \"class_type\": \"CLIPLoader\",\n    \"_meta\": {\n      \"title\": \"Qwen3-VL 텍스트 인코더\"\n    }\n  },\n  \"3\": {\n    \"inputs\": {\n      \"vae_name\": \"qwen_image_2.1_vae_bf16.safetensors\"\n    },\n    \"class_type\": \"VAELoader\",\n    \"_meta\": {\n      \"title\": \"Qwen-Image 2.1 VAE\"\n    }\n  },\n  \"4\": {\n    \"inputs\": {\n      \"clip\": [\n        \"2\",\n        0\n      ],\n      \"prompt\": \"{{##prompt##}}\",\n      \"negative_prompt\": \"{{##negative_prompt##}}\",\n      \"resolution\": 1024\n    },\n    \"class_type\": \"TextEncodeQwenImage21\",\n    \"_meta\": {\n      \"title\": \"프롬프트 인코딩 (긍정·부정)\"\n    },\n    \"_vcc\": {\n      \"inputsByValue\": {\n        \"value\": \"{{##generation_mode##}}\",\n        \"cases\": {\n          \"text\": {},\n          \"sketch\": {},\n          \"img2img\": {\n            \"images.image_1\": [\n              \"45\",\n              0\n            ],\n            \"vae\": [\n              \"3\",\n              0\n            ]\n          }\n        }\n      }\n    }\n  },\n  \"5\": {\n    \"inputs\": {\n      \"width\": \"{{##width##}}\",\n      \"height\": \"{{##height##}}\",\n      \"batch_size\": 1\n    },\n    \"class_type\": \"EmptyLatentImage\",\n    \"_meta\": {\n      \"title\": \"빈 latent\"\n    },\n    \"_vcc\": {\n      \"inputsByValue\": {\n        \"value\": \"{{##generation_mode##}}\",\n        \"cases\": {\n          \"text\": {},\n          \"sketch\": {\n            \"width\": [\n              \"43\",\n              1\n            ],\n            \"height\": [\n              \"44\",\n              1\n            ]\n          },\n          \"img2img\": {\n            \"width\": [\n              \"43\",\n              1\n            ],\n            \"height\": [\n              \"44\",\n              1\n            ]\n          }\n        }\n      }\n    }\n  },\n  \"6\": {\n    \"inputs\": {\n      \"noise\": [\n        \"35\",\n        0\n      ],\n      \"guider\": [\n        \"36\",\n        0\n      ],\n      \"sampler\": [\n        \"34\",\n        0\n      ],\n      \"sigmas\": [\n        \"33\",\n        0\n      ],\n      \"latent_image\": [\n        \"5\",\n        0\n      ]\n    },\n    \"class_type\": \"SamplerCustomAdvanced\",\n    \"_meta\": {\n      \"title\": \"SamplerCustomAdvanced\"\n    }\n  },\n  \"7\": {\n    \"inputs\": {\n      \"samples\": [\n        \"6\",\n        0\n      ],\n      \"vae\": [\n        \"3\",\n        0\n      ]\n    },\n    \"class_type\": \"VAEDecode\",\n    \"_meta\": {\n      \"title\": \"디코드\"\n    }\n  },\n  \"8\": {\n    \"inputs\": {\n      \"model_name\": \"{{##upscale_model##}}\"\n    },\n    \"class_type\": \"UpscaleModelLoader\",\n    \"_meta\": {\n      \"title\": \"업스케일 모델\"\n    }\n  },\n  \"9\": {\n    \"inputs\": {\n      \"upscale_model\": [\n        \"8\",\n        0\n      ],\n      \"image\": [\n        \"7\",\n        0\n      ]\n    },\n    \"class_type\": \"ImageUpscaleWithModel\",\n    \"_meta\": {\n      \"title\": \"업스케일 (선택)\"\n    },\n    \"_vcc\": {\n      \"bypassUnless\": {\n        \"condition\": \"{{##upscale_model##}}\",\n        \"passthrough\": {\n          \"0\": \"image\"\n        }\n      }\n    }\n  },\n  \"10\": {\n    \"inputs\": {\n      \"filename_prefix\": \"{{##user_id##}}\\\\image\\\\qwen_image_21\",\n      \"images\": [\n        \"9\",\n        0\n      ]\n    },\n    \"class_type\": \"SaveImage\",\n    \"_meta\": {\n      \"title\": \"이미지 저장\"\n    }\n  },\n  \"30\": {\n    \"inputs\": {\n      \"model\": [\n        \"1\",\n        0\n      ],\n      \"scheduler\": \"simple\",\n      \"steps\": \"{{##steps##}}\",\n      \"denoise\": 1\n    },\n    \"class_type\": \"BasicScheduler\",\n    \"_meta\": {\n      \"title\": \"일반 일정 (simple)\"\n    },\n    \"_vcc\": {\n      \"inputsByValue\": {\n        \"value\": \"{{##generation_mode##}}\",\n        \"cases\": {\n          \"text\": {},\n          \"sketch\": {\n            \"model\": [\n              \"52\",\n              0\n            ]\n          },\n          \"img2img\": {}\n        }\n      }\n    }\n  },\n  \"31\": {\n    \"inputs\": {\n      \"sigmas\": \"1.0, 0.978453, 0.95418, 0.926626, 0.89508, 0.845148, 0.704534, 0.414568, 0\"\n    },\n    \"class_type\": \"ManualSigmas\",\n    \"_meta\": {\n      \"title\": \"Turbo 공식 8스텝 일정\"\n    }\n  },\n  \"32\": {\n    \"inputs\": {\n      \"string\": \"{{##base_model##}}\",\n      \"regex_pattern\": \"(^|[\\\\\\\\/])qwen_image_2\\\\.1_turbo_(int8_convrot|bf16)\\\\.safetensors$\",\n      \"case_insensitive\": true,\n      \"multiline\": false,\n      \"dotall\": false\n    },\n    \"class_type\": \"RegexMatch\",\n    \"_meta\": {\n      \"title\": \"공식 Turbo 모델인가\"\n    }\n  },\n  \"33\": {\n    \"inputs\": {\n      \"switch\": [\n        \"32\",\n        0\n      ],\n      \"on_false\": [\n        \"30\",\n        0\n      ],\n      \"on_true\": [\n        \"31\",\n        0\n      ]\n    },\n    \"class_type\": \"ComfySwitchNode\",\n    \"_meta\": {\n      \"title\": \"일정 고르기\"\n    }\n  },\n  \"34\": {\n    \"inputs\": {\n      \"sampler_name\": \"{{##sampler##}}\"\n    },\n    \"class_type\": \"KSamplerSelect\",\n    \"_meta\": {\n      \"title\": \"KSamplerSelect\"\n    }\n  },\n  \"35\": {\n    \"inputs\": {\n      \"noise_seed\": \"{{##seed##}}\"\n    },\n    \"class_type\": \"RandomNoise\",\n    \"_meta\": {\n      \"title\": \"RandomNoise\"\n    }\n  },\n  \"36\": {\n    \"inputs\": {\n      \"model\": [\n        \"1\",\n        0\n      ],\n      \"positive\": [\n        \"4\",\n        0\n      ],\n      \"negative\": [\n        \"4\",\n        1\n      ],\n      \"cfg\": 1\n    },\n    \"class_type\": \"CFGGuider\",\n    \"_meta\": {\n      \"title\": \"CFGGuider\"\n    },\n    \"_vcc\": {\n      \"inputsByValue\": {\n        \"value\": \"{{##generation_mode##}}\",\n        \"cases\": {\n          \"text\": {},\n          \"sketch\": {\n            \"model\": [\n              \"52\",\n              0\n            ]\n          },\n          \"img2img\": {}\n        }\n      }\n    }\n  },\n  \"41\": {\n    \"inputs\": {\n      \"image\": \"{{##source_image##}}\"\n    },\n    \"class_type\": \"LoadImage\"\n  },\n  \"42\": {\n    \"inputs\": {\n      \"image\": [\n        \"41\",\n        0\n      ]\n    },\n    \"class_type\": \"GetImageSize\"\n  },\n  \"43\": {\n    \"inputs\": {\n      \"expression\": \"32*int((a*(1048576.0/(a*b))**0.5)/32+0.5)\",\n      \"values.a\": [\n        \"42\",\n        0\n      ],\n      \"values.b\": [\n        \"42\",\n        1\n      ]\n    },\n    \"class_type\": \"ComfyMathExpression\",\n    \"_meta\": {\n      \"title\": \"폭 (1M 픽셀)\"\n    }\n  },\n  \"44\": {\n    \"inputs\": {\n      \"expression\": \"32*int((b*(1048576.0/(a*b))**0.5)/32+0.5)\",\n      \"values.a\": [\n        \"42\",\n        0\n      ],\n      \"values.b\": [\n        \"42\",\n        1\n      ]\n    },\n    \"class_type\": \"ComfyMathExpression\",\n    \"_meta\": {\n      \"title\": \"높이 (1M 픽셀)\"\n    }\n  },\n  \"45\": {\n    \"inputs\": {\n      \"image\": [\n        \"41\",\n        0\n      ],\n      \"upscale_method\": \"lanczos\",\n      \"width\": [\n        \"43\",\n        1\n      ],\n      \"height\": [\n        \"44\",\n        1\n      ],\n      \"crop\": \"disabled\"\n    },\n    \"class_type\": \"ImageScale\"\n  },\n  \"46\": {\n    \"inputs\": {\n      \"image\": [\n        \"45\",\n        0\n      ]\n    },\n    \"class_type\": \"ImageInvert\",\n    \"_meta\": {\n      \"title\": \"흰 종이 스케치 → 검은 바탕 흰 선\"\n    },\n    \"_vcc\": {\n      \"bypassUnless\": {\n        \"condition\": \"{{##invert_lines##}}\",\n        \"passthrough\": {\n          \"0\": \"image\"\n        }\n      }\n    }\n  },\n  \"47\": {\n    \"inputs\": {\n      \"image\": [\n        \"46\",\n        0\n      ],\n      \"low_threshold\": 0.4,\n      \"high_threshold\": 0.8\n    },\n    \"class_type\": \"Canny\",\n    \"_meta\": {\n      \"title\": \"Canny 윤곽 (사진·그림에서)\"\n    },\n    \"_vcc\": {\n      \"bypassUnless\": {\n        \"condition\": \"{{##use_canny##}}\",\n        \"passthrough\": {\n          \"0\": \"image\"\n        }\n      }\n    }\n  },\n  \"49\": {\n    \"inputs\": {\n      \"name\": \"qwen_image_2.1_fun_controlnet_union_int8_convrot.safetensors\"\n    },\n    \"class_type\": \"ModelPatchLoader\"\n  },\n  \"52\": {\n    \"inputs\": {\n      \"model\": [\n        \"1\",\n        0\n      ],\n      \"model_patch\": [\n        \"49\",\n        0\n      ],\n      \"vae\": [\n        \"3\",\n        0\n      ],\n      \"image\": [\n        \"47\",\n        0\n      ],\n      \"strength\": \"{{##control_strength##}}\",\n      \"start_percent\": 0.0,\n      \"end_percent\": 1.0\n    },\n    \"class_type\": \"QwenImageDiffsynthControlnet\",\n    \"_meta\": {\n      \"title\": \"Qwen-Image 2.1 Fun ControlNet Union\"\n    }\n  }\n}",
+    "allowedModelTypes": [],
+    "allowedModelFolders": [
+      "qwen/"
+    ],
+    "modelExposurePolicy": "full",
+    "modelWhitelist": [],
+    "loraExposurePolicy": "full",
+    "loraWhitelist": [],
+    "allowedLoraFolders": [],
+    "promptGeneratorInstructions": "Qwen-Image 2.1 판 — AI 프롬프트 작성 지침\n\n이 판은 Qwen-Image 2.1 로 이미지를 만든다. 사용자의 요청을 이 모델이 잘 따르는 프롬프트로 바꿔 쓴다.\n\n- 완성된 프롬프트만 출력한다. 머리말, 설명, 코드 블록, 마크다운 강조를 붙이지 않는다.\n- 프롬프트 칸에 들어갈 긍정 프롬프트만 쓴다. 부정 프롬프트는 쓰지 않는다.\n- 영어 자연어 문장으로 한 문단을 쓴다. 대략 60~200 단어. 태그 나열, 가중치 문법, 품질 태그는 쓰지 않는다.\n- 순서: 무엇을 그리는지 한 문장 → 인물·사물의 외모, 옷, 표정, 자세 → 배경과 소품 → 빛과 시간대 → 구도, 화각, 렌즈 → 화풍과 질감.\n- 사용자가 말하지 않은 세부는 요청의 분위기에 맞게 보태되, 사용자가 정한 것은 바꾸지 않는다.\n- 이 모델은 한글을 포함한 글자를 잘 쓴다. 그림 안에 들어갈 글자는 큰따옴표 안에 원문 그대로 쓰고(번역하지 않는다), 위치·크기·글꼴 느낌·색을 함께 적는다. 포스터나 표지처럼 글자가 여러 개면 각각 따로 적는다.\n\n입력 이미지는 실제 확인한 경우에만 묘사한다. 파일명이나 ID로 내용을 추측하지 않는다. 스케치에서는 구도를 유지하며 완성될 모습을 설명한다. 이미지 편집에서는 바꿀 부분과 유지할 부분을 구분해 지시한다.",
+    "version": 1
+  },
+  "server": {
+    "name": "ComfyUI-Image",
+    "serverType": "ComfyUI"
+  }
+}

@@ -8,7 +8,8 @@ const load = (name) => JSON.parse(fs.readFileSync(path.join(__dirname, `../../wo
 // ComfyUI 공식 템플릿 image_qwen_image_2_1_turbo_t2i 의 ManualSigmas 값
 const OFFICIAL_TURBO_SIGMAS = '1.0, 0.978453, 0.95418, 0.926626, 0.89508, 0.845148, 0.704534, 0.414568, 0';
 
-describe.each(['text-to-image-qwen-image-21', 'sketch-to-image-qwen-image-21'])('%s', (name) => {
+describe('통합판 Turbo 일정', () => {
+  const name = 'image-generation-qwen-image-21';
   const board = load(name);
   const wf = JSON.parse(board.workflowData);
   const one = (t) => {
@@ -82,8 +83,8 @@ describe.each(['text-to-image-qwen-image-21', 'sketch-to-image-qwen-image-21'])(
 const EXISTING_SIZES = ['1024x1024', '1152x896', '1216x832', '1344x768', '1536x1024', '896x1152', '832x1216', '768x1344', '1024x1536'];
 const OFFICIAL_2K_SIZES = ['2048x2048', '2400x1792', '1792x2400', '2528x1696', '1696x2528', '2752x1536', '1536x2752'];
 
-describe('text-to-image-qwen-image-21 크기 선택지', () => {
-  const board = load('text-to-image-qwen-image-21');
+describe('image-generation-qwen-image-21 크기 선택지', () => {
+  const board = load('image-generation-qwen-image-21');
   const field = board.additionalInputFields.find((f) => f.name === 'image_size');
   const values = field.options.map((o) => o.value);
 
