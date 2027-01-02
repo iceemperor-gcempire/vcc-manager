@@ -54,7 +54,12 @@ test('스케줄러 — 스텝은 선택값, max_raw_t 1.0 · 마지막 스텝 �
   const fitCompares = byType('StringCompare').filter(([, n]) => n.inputs.string_a === '{{##first_frame_fit##}}').map(([id]) => id);
   expect(fitCompares).toHaveLength(field('first_frame_fit') ? 2 : 0);
   expect(byType('ComfySwitchNode').filter(([, n]) => !fitCompares.includes(n.inputs.switch[0]))).toHaveLength(0);
-  expect(byType('PrimitiveFloat')).toHaveLength(0);
+  // 참조 영상의 초·프레임 입력만 허용한다. 스케줄러용 상수는 여전히 금지한다.
+  const videoValues = field('ref_video_1') ? [
+    '{{##ref_video_1_start##}}', '{{##ref_video_1_frame##}}',
+    '{{##ref_video_2_start##}}', '{{##ref_video_2_frame##}}',
+  ] : [];
+  expect(byType('PrimitiveFloat').map(([, n]) => n.inputs.value).sort()).toEqual(videoValues.sort());
   expect(byType('StringCompare').filter(([id]) => !fitCompares.includes(id))).toHaveLength(0);
 });
 

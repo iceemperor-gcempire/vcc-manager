@@ -147,7 +147,13 @@ function applyOmitDirectives(workflowObj) {
     if (!bypass || typeof bypass !== 'object') continue;
     // 조건이 성립하면 노드를 그대로 둔다. 배열(AND)도 받는다 (#1121) — P-H3-Image 편집 판은
     // 참조 칸 N 의 그림 표기를 "1..N 칸이 모두 찼을 때" 만 넣어, 빈 칸을 건너뛰어도 그림 번호가 어긋나지 않게 한다.
-    if (conditionHolds(bypass.condition)) continue;
+    // 선택 칸은 기존 boolean 기록과 문자열 옵션을 같은 값으로 비교한다 (#1611).
+    const pair = bypass.whenEquals;
+    const enabled = pair === undefined ? conditionHolds(bypass.condition)
+      : Array.isArray(pair) && pair.length === 2
+        && pair.every(v => ['boolean', 'string', 'number'].includes(typeof v))
+        && String(pair[0]) === String(pair[1]);
+    if (enabled) continue;
 
     const passthrough = bypass.passthrough;
     if (!passthrough || typeof passthrough !== 'object') continue;

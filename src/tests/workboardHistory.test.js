@@ -85,3 +85,21 @@ test('boardName — 작업판 export 가 아니면 null', () => {
   expect(boardName('{"a":1}')).toBeNull();
   expect(boardName('not json')).toBeNull();
 });
+
+test('H3 긴 영상 세 판만 퇴역 후보로 분류하고 기존 기록·앵커·Omni·사용자 사본은 보존한다 (#1618)', () => {
+  const { currentBoards } = require('../../scripts/lib/workboardHistory');
+  const current = currentBoards(path.resolve(__dirname, '../..'), 'workboards');
+  const dir = path.join(__dirname, 'fixtures/retiredH3');
+  const names = fs.readdirSync(dir).filter(file => file.endsWith('.json'))
+    .map(file => boardName(fs.readFileSync(path.join(dir, file), 'utf8')));
+  expect(names).toHaveLength(3);
+  for (const name of names) expect(current.has(name)).toBe(false);
+  const keep = ['MiniMax H3 - 키프레임 앵커 (Turbo)', 'MiniMax H3 - R2V (FastH3 Omni)'];
+  for (const name of keep) expect(current.has(name)).toBe(true);
+  const serverBoards = [...names, ...keep, 'Custom'].map((name, i) => ({ _id: String(i), name, isActive: true }));
+  const before = JSON.stringify(serverBoards);
+  const plan = planRetirement({ serverBoards, currentNames: [...current.keys()], retired: new Map(names.map(n => [n, {}])) });
+  expect(plan.toRetire.map(b => b.name)).toEqual(names);
+  expect(plan.unmanaged.map(b => b.name)).toEqual(['Custom']);
+  expect(JSON.stringify(serverBoards)).toBe(before);
+});
