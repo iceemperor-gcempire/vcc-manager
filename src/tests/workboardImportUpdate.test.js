@@ -144,3 +144,27 @@ describe('POST /api/workboards/import mode=update (#886)', () => {
     expect(res.body.needsServer).toBe(true);
   });
 });
+
+describe.each([
+  ['minimax-music-3-t2m', ['Global Metadata:', 'Vocal Details:', 'Arrangement:']],
+  ['ace-music-v1-flash-t2m', ['한 문단', 'instrumental', '보컬']],
+])('%s 음악판 AI 지침 (#1603)', (file, markers) => {
+  test('지침만 갱신하고 기존 가이드 연결·입력 설정을 보존하며 재적용은 건너뛴다', async () => {
+    const data = require(`../../workboards/comfyui/${file}.json`);
+    const board = data.workboard;
+    for (const marker of [...markers, 'lyrics']) expect(board.promptGeneratorInstructions || '').toContain(marker);
+    const doc = Object.assign(existingDoc(), board, { promptGuideIds: ['custom-guide'], promptGeneratorInstructions: '' });
+    const before = JSON.parse(JSON.stringify(doc));
+    Workboard.findOne.mockResolvedValue(doc);
+    const app = createApp();
+    const apply = () => request(app).post('/api/workboards/import').send({ data, mode: 'update' });
+    const res = await apply();
+    expect(res.status).toBe(200);
+    expect(res.body.diff.changes.map(c => c.kind)).toEqual(['promptGeneratorInstructions']);
+    expect(JSON.parse(JSON.stringify(doc))).toEqual({
+      ...before, promptGeneratorInstructions: board.promptGeneratorInstructions, version: before.version + 1,
+    });
+    expect((await apply()).body.updated).toBe(false);
+    expect(doc.save).toHaveBeenCalledTimes(1);
+  });
+});

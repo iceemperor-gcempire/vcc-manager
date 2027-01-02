@@ -84,10 +84,10 @@
     "loraExposurePolicy": "full",
     "loraWhitelist": [],
     "allowedLoraFolders": [],
-    "promptGeneratorInstructions": "",
+    "promptGeneratorInstructions": "ACE Music V1 Flash — AI 프롬프트 작성 지침\n\n듣는 사람이 실제로 들을 소리를 한 문단으로 묘사한다. 기본은 짧은 영어 문장 2~4개이며 사용자가 설명 언어를 지정하면 따른다. 완성된 곡 설명(caption)만 출력한다. 제목, 해설, 마크다운, 가사, 악보, ABC 기보, 생성 계획은 넣지 않는다.\n\n- 첫 문장에서 세부 장르와 분위기를 정하고 보컬 유무를 드러낸다. 연주곡이면 instrumental로 명시하고 멜로디를 이끄는 악기를 적는다. 보컬 곡이면 요청한 가창 언어와 음역, 숨소리·발성·화음 등 핵심 특징을 적는다.\n- 중심 악기 두세 가지가 어떤 리듬과 주법으로 서로 받쳐 주는지 쓴다. 템포는 사용자가 지정한 BPM을 우선하고, 없으면 말로 표현한다. 상충하는 속도나 장르를 나열하지 않는다.\n- 뒤로 갈수록 에너지가 어떻게 달라지는지, 어떤 악기가 더해지거나 빠지는지, 소리가 가깝게 들리는지 넓게 퍼지는지 구체적으로 쓴다. 길이(duration)는 상한이라 정확한 종료 시각을 약속하지 않는다.\n- 가사(lyrics)는 별도 칸이다. 가사가 주어지면 원어와 [Verse], [Chorus] 등 구간 순서를 존중하고 가사 자체는 설명에 옮기지 않는다. 빈 가사나 구간 표기만으로 보컬을 기대하지 않는다. 가사를 볼 수 없으면 입력 여부를 추측하지 않는다. 참고 아티스트는 음색과 편곡 특성으로 풀어 쓴다.",
     "defaultPrompt": "",
     "defaultNegativePrompt": "",
-    "version": 3
+    "version": 4
   },
   "server": {
     "name": "ComfyUI-Video",
