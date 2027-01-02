@@ -49,7 +49,7 @@ node scripts/vision-instructions.js < board-export.json
 | Image Generation - Krea 2 | `Krea2/` |
 | LTX-2.5 - FL2V · FL2V (AV1) | `LTX-2/` |
 | ACE Music V1 Flash - T2M · Stable Audio 3 Small SFX - Text to SFX | `Audio/` |
-| MiniMax H3 판 13개(FL2V·R2V·키프레임·긴 영상) · MiniMax-H3-Image 판 2개 · MiniMax Music 3 - T2M | `minimax/` |
+| MiniMax H3 영상판 12개(FL2V·R2V·키프레임) · MiniMax-H3-Image 판 2개 · MiniMax Music 3 - T2M | `minimax/` |
 
 H3 영상 판 13개는 모두 모델 선택 목록을 허용 목록으로 좁혀 두었다 (바로 아래 「H3 영상 판의 모델 허용 목록」).
 MiniMax-H3-Image 판은 모델 선택 목록을 H3-Image 본체 하나로 좁혀 두었다 (허용 목록 — 아래 「MiniMax-H3-Image」).
@@ -64,8 +64,8 @@ Music 3 판은 폴더 제한만 있어 같은 `minimax/` 폴더의 H3 모델도 
 
 | 판 | 허용 모델 (`diffusion_models/minimax/`) |
 |---|---|
-| FL2V (AV1)·(Pika Flex)·(Turbo), 키프레임 앵커 (Turbo), I2V 긴 영상·(Turbo) | `minimax_h3_fl2va_int8_convrot`·`_bf16`·`_pruned_w6a8` (Comfy-Org), `_pruned_nvfp4_all` (커뮤니티, ⁸) |
-| R2V (AV1)·(Pika Flex)·(Turbo), R2V 긴 영상 (Turbo) | `minimax_h3_ref2va_int8_convrot`·`_pruned_w6a8` (Comfy-Org) |
+| FL2V (AV1)·(Pika Flex)·(Turbo), 키프레임 앵커 (Turbo) | `minimax_h3_fl2va_int8_convrot`·`_bf16`·`_pruned_w6a8` (Comfy-Org), `_pruned_nvfp4_all` (커뮤니티, ⁸) |
+| R2V (AV1)·(Pika Flex)·(Turbo) | `minimax_h3_ref2va_int8_convrot`·`_pruned_w6a8` (Comfy-Org) |
 | R2V (FastH3 Omni) | `fasth3_omniref_8step_pruned_int8_convrot` |
 | R2V (PRISM), FL2V (PRISM) | 고정하지 않는다 — `minimax/` 폴더의 모델에서 직접 고른다 (아래 「8스텝 병합 모델용 판」) |
 
@@ -104,9 +104,6 @@ LoRA 를 다른 폴더에 두었다면 작업판 편집기의 권한 / 노출에
 | `comfyui/minimax-h3-fl2v-av1.json` | MiniMax H3 - FL2V (AV1) | 영상 + 오디오 · **코덱 선택** · 업스케일 옵션⁵ | H3 모델 4종 + VHS 노드팩 · ffmpeg¹ (+ 업스케일 모델²) |
 | `comfyui/minimax-h3-r2v-av1.json` | MiniMax H3 - R2V (AV1) | 〃 | H3 모델 4종 + VHS 노드팩 · ffmpeg¹ (+ 업스케일 모델²) |
 | `comfyui/ltx-2.5-fl2v-av1.json` | LTX-2.5 - FL2V (AV1) | 〃 | LTX-2.5 모델 6종 + VHS 노드팩 · ffmpeg¹ |
-| `comfyui/minimax-h3-i2v-long-context.json` | MiniMax H3 - I2V 긴 영상 (Context Windows) | 영상 + 오디오 · **20~60초** (5초 창 이어 붙이기) · 첫 프레임 필수 · 구간 프롬프트 최대 4개 · 실험 판 | FL2V (AV1) 판과 같다 + ComfyUI **0.44 이상** (아래 「긴 영상 — I2V Context Windows 판」) |
-| `comfyui/minimax-h3-i2v-long-context-turbo.json` | MiniMax H3 - I2V 긴 영상 (Context Windows · Turbo) | 〃 · **터보 LoRA 8스텝 가속** (1344x768 · 20초 약 6분) | 위 판 + Turbo LoRA⁴ (아래 「Turbo 판」) |
-| `comfyui/minimax-h3-r2v-long-context-turbo.json` | MiniMax H3 - R2V 긴 영상 (Context Windows · Turbo) | 영상 + 오디오 · **20~60초** · 참조 이미지·영상·소리 (모든 창에 들어감) · 구간 프롬프트 최대 4개 · 터보 LoRA 8스텝 · 실험 판 | R2V (Turbo) 판과 같다 + ComfyUI **0.44 이상** (아래 「R2V 긴 영상 Turbo 판」) |
 
 | `comfyui/image-generation-sdxl.json` | Image Generation - SDXL | 텍스트 생성 · 스케치 구도 제어 · 이미지 변환(기본 강도 0.55). 원본 1장과 선택한 확대본 저장 | SDXL 체크포인트 + 스케치용 XL ControlNet + 선택적 업스케일 모델². #1550 조건부 입력 지원 버전 필요 |
 | `comfyui/image-generation-anima.json` | Image Generation - Anima | 텍스트 생성 · 스케치 구도 제어 · 이미지 변환(기본 강도 0.55) 중 선택. 스케치와 변환은 원본 이미지 1장 필수 | Anima 기본 구성 + 스케치 모드에만 LLLite 패치³ (+ 업스케일 모델²) |
@@ -176,7 +173,7 @@ LoRA 파일을 https://huggingface.co/lightx2v/Minimax-h3-Turbo 에서 받아 `m
 `optimizer/minimax/` 하위). LoRA 의 base 가 full 모델이라 **베이스 기본값은 non-pruned int8**
 (`minimax_h3_*_int8_convrot.safetensors`). pruned·NVFP4 베이스와의 조합도 동작한다 — 아래 ⁸ 참고. FL2V 판의 lightx2v 선택지는 **768p 학습 LoRA** 만 노출한다 (기본 1344x768 · 오디오 시프트 3, 비디오 시프트는 아래 「시프트 자동」):
 FL2V (Turbo)·키프레임 앵커 (Turbo) 판: **8step v1.2 768p(기본)**=스텝 8, 8step v1.0 768p=스텝 8, 4step v1.1 768p=스텝 4.
-긴 영상 (Turbo) 판은 8step v1.0(기본) · 4step v1.1 둘이다. 예전 8step v1.0(544p mixed) 은 같은 시드
+예전 8step v1.0(544p mixed) 은 같은 시드
 A/B 에서 화질·구도 준수가 밀려 뺐다 — 저해상도 출력 자체가 디테일이 떨어져 쓰지 않는다.
 FL2V·키프레임 판에는 커뮤니티 합본 **Pika Flex 합본 4step**(스텝 4)도 있다 (아래 「Pika H3 Flex」).
 **8step v1.2 768p** 는 2026-11 공개본이다. 파일은 `minimax_h3_fl2v_turbo_8step_v1.2_768p_comfyui_bf16.safetensors` 다.
@@ -569,7 +566,7 @@ R2V 용 합본도 있지만, 시험에서 참조 이미지에 없는 역광·배
 
 ### 스타일 LoRA — 판 11개의 선택 칸
 
-FL2V (Turbo)·FL2V (Pika Flex)·FL2V (PRISM)·FL2V (pi-H3)·키프레임 앵커 (Turbo)·R2V (Turbo)·R2V (Pika Flex)·R2V (FastH3 Omni)·R2V (PRISM)·R2V (pi-H3)·R2V 긴 영상 (Turbo)
+FL2V (Turbo)·FL2V (Pika Flex)·FL2V (PRISM)·FL2V (pi-H3)·키프레임 앵커 (Turbo)·R2V (Turbo)·R2V (Pika Flex)·R2V (FastH3 Omni)·R2V (PRISM)·R2V (pi-H3)
 판에는 **스타일 LoRA** 와 **스타일 LoRA 강도** 칸이 있다. (AV1) 두 판에는 없다.
 
 - **비워 두면 LoRA 노드를 건너뛴다** — 칸이 생기기 전과 같은 워크플로로 돈다. 강도 기본값은 1.0
@@ -579,7 +576,7 @@ FL2V (Turbo)·FL2V (Pika Flex)·FL2V (PRISM)·FL2V (pi-H3)·키프레임 앵커 
   | 둘 곳 (`loras/`) | 쓰는 판 |
   |---|---|
   | `style/Minimax/fl2va/` | FL2V (Turbo) · FL2V (Pika Flex) · FL2V (PRISM) · FL2V (pi-H3) · 키프레임 앵커 (Turbo) |
-  | `style/Minimax/ref2va/` | R2V 판 6개 (R2V 긴 영상 Turbo 포함) |
+  | `style/Minimax/ref2va/` | R2V 판 5개 (AV1 제외) |
 
   파일을 넣은 뒤 관리자 화면의 서버 관리에서 **LoRA 동기화**를 해야 선택 목록에 나온다
 - 걸리는 자리: 가속 LoRA(터보·Pika 합본)가 있는 판은 그 뒤, 없는 판(PRISM·FastH3)은 본체 바로 뒤다. 시그마 시프트보다 앞이다.
@@ -591,107 +588,12 @@ FL2V (Turbo)·FL2V (Pika Flex)·FL2V (PRISM)·FL2V (pi-H3)·키프레임 앵커 
 - 프롬프트에 `<lora:이름:가중치>` 태그를 적어도 H3 판에서는 걸리지 않는다. 이 판들의 워크플로에는 태그를 읽는 LoRA 태그 로더가 없고,
   그래서 생성 화면에 "LoRA 추가" 칸도 뜨지 않는다 (#1155). LoRA 는 이 선택 칸으로 건다
 
-### 긴 영상 — I2V Context Windows 판 (실험)
+### 기존 Context Windows 작업판
 
-`MiniMax H3 - I2V 긴 영상 (Context Windows)` 은 첫 프레임에서 시작하는 **20 · 30 · 45 · 60초** 영상을 만든다.
-H3 가 한 번에 학습한 길이는 약 5~15초라, ComfyUI 정식 노드 `MiniMaxH3ContextWindows` (ComfyUI **0.44 이상**)로
-124프레임(약 5초) 창을 39프레임씩 겹쳐 가며 이어 붙인다. 창 설정은 노드 기본값 그대로이고 판에서 바꾸지 않는다.
-업스트림 노드 설명대로 학습 범위를 넘는 길이라 **실험 판**이다.
-
-| 길이 | 프레임 | 창 수 (노드 기본값) |
-|---|---|---|
-| 20초 | 481 | 6 |
-| 30초 | 719 | 8 |
-| 45초 | 1076 | 13 |
-| 60초 | 1450 | 17 |
-
-- **첫 프레임은 필수다.** 첫 창에만 이미지로 고정되고, 나머지 창은 텍스트 인코더가 본 그림(프롬프트에 함께 들어간
-  `<Picture 1>`)으로 인물·옷·장소를 이어 간다
-- **구간 프롬프트** — 메인 프롬프트가 구간 1이고, "구간 2~4 프롬프트" 칸을 채우면 영상을 채운 수만큼 똑같이 나눠
-  구간마다 그 프롬프트를 쓴다 (노드의 `split_conds_to_windows`, 창 중심이 속한 구간). 칸 수가 창 수와 같을 필요는 없다.
-  비운 칸은 건너뛰고 그 구간의 조건화 노드는 요청에서 빠진다 (`_vcc.bypassUnless`)
-- 창마다 프롬프트 전체를 다시 읽는다. 그래서 한 프롬프트에 사건을 시간 순서로 적으면 창마다 처음부터 다시 하려 한다.
-  **한 동작이 이어지는 장면**(춤·걷기·연주·풍경)은 프롬프트 하나로 되고, 순서가 있는 장면은 구간 프롬프트로 나눈다.
-  판의 AI 프롬프트 생성 지침도 이렇게 쓴다 (컷·시각 없이 `[Shot 1]` 하나)
-- 나머지 칸(모델 · 크기 · 스텝 · Sol-Attn · 코덱)은 FL2V (AV1) 판과 같다. **업스케일 칸은 없다** (아래 「긴 영상 판에 업스케일이 없는 이유」)
-
-실측 (RTX PRO 6000 Blackwell · ComfyUI 0.45.0 · 20스텝 · Sol-Attn 켬 · ComfyUI 실행 시간):
-
-| 크기 · 길이 | 생성 시간 | 비고 |
-|---|---|---|
-| 1344×768 · 20초 (6창) | **808.0초** (약 13분 30초) | 3회 중앙값 (793.4 · 808.0 · 808.5초) |
-| 1344×768 · 60초 (17창) | 2250.6초 (약 37분 30초) | 1회 — 끝까지 도는지 본 것이라 속도 수치로 쓰지 않는다 |
-
-- 시간은 창 수에 거의 비례한다 (20초 808.0초 ÷ 6창 ≈ 135초, 60초 2250.6초 ÷ 17창 ≈ 132초). 창 하나가
-  5초 영상 한 번(위 「가속 — Sol-Attn」 표의 136.0초)과 비슷하다 — 나눗셈으로 낸 계산값이다
-- GPU 메모리는 장치 전체 사용량 최고점이 20초 84.9~85.2 GiB, 60초 86.0 GiB 였다. 길이가 세 배가 돼도
-  약 1 GiB 만 늘었다. ComfyUI 가 잡아 둔 캐시까지 든 값이라 이 판에 꼭 필요한 양은 아니다.
-  60초(1450프레임)도 타일 없는 VAE 디코드로 끝났다 (96 GiB GPU)
-- 결과: 60초 끝까지 인물·옷·장소가 유지됐다. 머리 모양 같은 세부는 뒤쪽 창에서 조금 달라진다.
-  소리는 5초마다 −13~−15 dB 로 고르게 이어졌다. 구간 프롬프트 2개로 돌린 시험(832×448 · 20초)에서는
-  약 11초부터 구간 2 의 동작으로 넘어갔다
-
-#### Turbo 판 — `MiniMax H3 - I2V 긴 영상 (Context Windows · Turbo)`
-
-긴 영상 판에 FL2V (Turbo) 판의 가속을 얹은 **별도 판**이다. 모델은 UNET → 터보 LoRA → SigmaShift (6/3) → Sol-Attn →
-Context Windows 순서로 지나고, 샘플러는 euler, 기본 8스텝이다. 구간 프롬프트 · 창 설정 · AI 프롬프트 생성 지침은 위 판과 같다.
-터보 LoRA 선택지는 8step v1.0 (기본) · 4step v1.1 둘이다. FL2V (Turbo) 판에 있는 Pika Flex 합본은 아래 실측에서
-8step 보다 느리고 움직임도 줄어 이 판에서는 뺐다.
-
-실측 (위와 같은 장비 · ComfyUI 실행 시간):
-
-| 크기 · 길이 | 터보 LoRA · 스텝 | 생성 시간 | 비고 |
-|---|---|---|---|
-| 1344×768 · 20초 | 8step v1.0 · 8 | **353.8초** (약 6분) | 3회 중앙값 (353.1 · 353.8 · 471.7초). 원본 판 808.0초의 약 44% |
-| 832×448 · 20초 | 8step v1.0 · 8 | 98.8초 | 1회 |
-| 〃 | 4step v1.1 · 4 | 66.0초 | 1회 · 움직임이 8step 의 절반 정도 |
-| 〃 | Pika Flex 합본 4step · 4 | 129.6초 | 1회 · 움직임이 8step 의 절반 정도 (판에서 뺌) |
-
-- 1344×768 첫 회(471.7초)만 느렸다. 앞선 작업과 터보 LoRA 가 달라 다시 올린 시간이 섞인 것으로 보이지만 확인하지는 않았다. 뒤의 두 번은 같은 판으로 연달아 돌렸다
-- 결과: 모두 첫 프레임이 원본 그림과 같았고 20초 내내 인물 · 옷 · 장소가 유지됐다. 창 경계에서 프레임 간 변화량이
-  튀지 않았다 (창이 끝나는 지점 근처 최대값 ÷ 전체 중앙값 0.5~1.6)
-- GPU 메모리는 장치 전체 사용량 최고점이 1344×768 · 20초에서 59.4 GiB 였다
-
-#### R2V 긴 영상 Turbo 판 — `MiniMax H3 - R2V 긴 영상 (Context Windows · Turbo)`
-
-R2V (Turbo) 판에 Context Windows (노드 기본값 124/39)를 얹은 별도 판이다. 참조 이미지 · 영상 · 소리로 인물 · 장소 · 화풍 ·
-목소리를 이어받아 20~60초를 만든다. 모델 경로는 R2V (Turbo) 판 그대로(터보 LoRA → 스타일 LoRA → SigmaShift 12/3 →
-Sol-Attn)이고 그 뒤에 창을 붙였다.
-
-- **참조는 모든 창에 들어간다.** ComfyUI 는 참조 latent 를 조건화에 실어 창마다 그대로 넘긴다. I2V 의 첫 프레임이 첫 창에만
-  고정되는 것과 다르다. 대신 참조 토큰이 모든 창의 모든 스텝에 붙으므로, 참조 해상도 `max` 는 창 수만큼 더 느려진다
-- **구간 프롬프트** — I2V 긴 영상 판과 같다. 구간마다 같은 참조로 R2V 조건화 노드를 하나씩 두고 묶는다. 비운 칸의 노드는
-  요청에서 빠진다. 채운 구간마다 참조를 다시 인코딩하므로 참조 영상이 있으면 그만큼 시간이 는다
-- 길이 · 크기 선택지와 AI 프롬프트 생성 규칙(`[Shot 1]` 하나, 컷 · 시각 없음, 끝나는 장면 없음)은 I2V 긴 영상 판과 같고,
-  프롬프트 형식은 R2V 판의 여섯 섹션이다
-- R2V (Turbo) 판의 업스케일 칸 둘(H3 업샘플러 · 인코딩 전 업스케일)은 뺐다 (아래)
-
-실측 (위와 같은 장비 · ComfyUI 실행 시간 · 20초 · 6창, 참조 이미지 1장 · match):
-
-| 크기 | 생성 시간 | 비고 |
-|---|---|---|
-| 832×448 | 132.8초 · 133.5초 | 시드 둘. 공용 서버라 앞에 다른 작업이 있었다 |
-| 1344×768 | 395.3초 | 1회 |
-
-- 셋 다 20초 내내 인물 · 옷 · 장소가 유지됐고 창 경계에서 프레임 간 변화량이 튀지 않았다
-- 1344×768 한 번에서 약 7.5초에 카메라가 한 번 끊겨 다른 각도로 넘어갔다. 창 2 · 3 이 겹치는 구간 안이다.
-  창을 이어 붙여서 생긴 것인지 모델이 넣은 컷인지는 1회로는 알 수 없다
-- 장치 전체 GPU 메모리 최고점 56.3~59.3 GiB
-
-#### 긴 영상 판에 업스케일이 없는 이유
-
-다른 H3 판의 "업스케일 (인코딩 전)" 은 디코드한 프레임 전체를 한 번에 키우고, 2배 출력 전체를 float32 로 **시스템 RAM** 에
-잡는다 (RAM ≈ 프레임 × 가로 × 세로 × 배율² × 12 B). 2026-08-31 영상 서버가 멈춘 사고가 이 경로였다.
-
-| 길이 (1344×768) | 프레임 | 2배 업스케일 출력 |
-|---|---|---|
-| 20초 | 481 | 23.8 GB |
-| 30초 | 719 | 35.6 GB |
-| 45초 | 1076 | 53.3 GB |
-| 60초 | 1450 | 71.8 GB |
-
-판은 길이에 따라 칸을 막을 수 없어서 긴 영상 판 셋 모두에서 업스케일 칸을 뺐다. R2V 판의 H3 업샘플러도 프레임 전체를
-다시 그리는 방식이라 함께 뺐다.
+v5.8.1부터 20~60초용 I2V 일반·Turbo 및 R2V Turbo는 배포 목록에서 제외했다.
+기존 설치에서 계속 사용하려면 동기화 시 `--no-retire`를 사용한다. 기본 동기화는 퇴역한 판을 비활성화하므로
+연결된 작업 절차와 API를 먼저 확인하고, 필요하면 기존 판을 다시 활성화한다.
+[이전 버전의 사용법과 실험 기록](https://github.com/iceemperor-gcempire/vcc-manager/blob/v5.8.0/workboards/README.md#긴-영상--i2v-context-windows-판-실험)을 참고한다.
 
 ### 길이 · 해상도 제약
 
