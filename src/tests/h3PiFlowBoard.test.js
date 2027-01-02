@@ -36,9 +36,9 @@ test('프롬프트 작성 지침도 5초 고정을 따른다 — 다른 길이�
   for (const t of ['3.04', '10.13', '15.08']) expect(pgi).not.toContain(t);
 });
 
-test('어댑터 파일 이름이 고른 스텝을 따른다 (pi-H3 1.5 · DWD · loras 폴더 바로 아래)', () => {
+test('pi-H3 1.5 DWD 어댑터는 optimizer/minimax 아래에서 선택한 스텝을 따른다', () => {
   const [, n] = one('Load LakonLab Adapter');
-  expect(n.inputs.adapter_name).toBe('pi_h3_1_5_{{##steps##}}step_dwd_adapter_int8_convrot.safetensors');
+  expect(n.inputs.adapter_name).toBe('optimizer\\minimax\\pi_h3_1_5_{{##steps##}}step_dwd_adapter_int8_convrot.safetensors');
   expect(n.inputs.adapter_strength).toBe(1);
 });
 

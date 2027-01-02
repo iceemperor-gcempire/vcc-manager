@@ -422,8 +422,8 @@ R2V 판에서 아래 **업스케일 (인코딩 전)** 픽셀 업스케일과 함
 
 필요한 것 (영상 ComfyUI, 0.45 이상):
 - 커스텀 노드 [`ComfyUI-piFlow`](https://github.com/Lakonik/ComfyUI-piFlow) (검증 v1.4.3 `f259c78`, pip 의존성 없음)
-- 어댑터 `loras/pi_h3_1_5_4step_dwd_adapter_int8_convrot.safetensors` · `loras/pi_h3_1_5_2step_dwd_adapter_int8_convrot.safetensors` —
-  [🤗 Lakonik/pi-H3](https://huggingface.co/Lakonik/pi-H3). **`loras` 폴더 바로 아래에 이 이름 그대로** 둔다
+- 어댑터 `loras/optimizer/minimax/pi_h3_1_5_4step_dwd_adapter_int8_convrot.safetensors` · `loras/optimizer/minimax/pi_h3_1_5_2step_dwd_adapter_int8_convrot.safetensors` —
+  [🤗 Lakonik/pi-H3](https://huggingface.co/Lakonik/pi-H3). 기존 설치에서 파일을 옮겼다면 저장된 작업판의 `Load LakonLab Adapter` 노드에서도 `adapter_name` 앞에 `optimizer\minimax\`를 붙인다. 스텝 치환 기호는 유지한다.
 - `diffusion_models/minimax/minimax_h3_fl2va_pruned_int8_convrot.safetensors` (기본) 또는 `minimax_h3_fl2va_pruned_w6a8.safetensors`
 - (Spark-Attn 을 켤 때) Spark-H3 — 운영체제 · GPU 에 맞는 배포본을 받아 설치한다 (검증 v0.2.1 SM120).
   **ComfyUI 0.47 이상에서는 0.2.1 이상이어야 한다** — 0.2.0 은 `spark_attn` 인자가 없다는 오류로 멈춘다
