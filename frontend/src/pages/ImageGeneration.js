@@ -952,6 +952,16 @@ function ImageGeneration() {
     return stored && stored.workboardId === workboardData._id ? stored : null;
   }, [workboardData?._id]);
 
+  // #1613 이전 채팅 작업에서 부정 칸과 다른 마지막 줄은 사용자가 확인한 뒤에만 옮긴다.
+  const lastLine = continueData?.fromChatImage && watchedPrompt === continueData.inputData?.prompt
+    ? watchedPrompt.trimEnd().lastIndexOf('\n') : -1;
+  const moveLastLine = () => {
+    const current = (getValues('negativePrompt') || '').trimEnd();
+    const tail = watchedPrompt.slice(lastLine + 1).trim();
+    setValue('negativePrompt', [current, tail].filter(Boolean).join('\n'), { shouldDirty: true });
+    setValue('prompt', watchedPrompt.slice(0, lastLine).trimEnd(), { shouldDirty: true });
+  };
+
   // 저장된 입력의 첨부는 그대로 옮기지 않는다 (#1419) — 적힌 id 로 미디어를 다시 찾아, 찾은 것으로만 첨부 칸을 채운다.
   // 찾아 올 때까지 폼을 열지 않고 기다렸다가 다른 값과 함께 한 번에 채운다: 첨부 칸이 그리는 목록과 폼이 보내는 목록이 같게
   const continuedAttachments = React.useMemo(
@@ -1355,6 +1365,12 @@ function ImageGeneration() {
                   />
                 )}
               />
+              )}
+
+              {!promptHidden && supportedInputs.negativePrompt && lastLine > 0 && watchedPrompt.slice(0, lastLine).trim() && (
+                <Button size="small" sx={{ alignSelf: 'flex-start' }} onClick={moveLastLine}>
+                  마지막 줄을 부정 프롬프트에 추가하고 본문에서 빼기
+                </Button>
               )}
 
               {/* LoRA — 프롬프트의 <lora:이름:가중치> 태그를 칩으로 표시 (목업 06, #552). 추가는 기존 prompt-insert 모달 */}

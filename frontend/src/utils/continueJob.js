@@ -19,6 +19,25 @@ function outputFormatOf(job) {
   return job?.resultVideos?.length ? 'video' : 'image';
 }
 
+// #1613 별도 줄로 복사된 부정 칸 전체만 제거한다. 본문 속 단어나 일부 태그는 유지한다.
+function withoutRepeatedNegative(prompt, negative) {
+  const suffix = typeof negative === 'string' ? negative.trim() : '';
+  if (!suffix || typeof prompt !== 'string') return prompt;
+  const text = prompt.trimEnd();
+  if (!text.endsWith(suffix)) return prompt;
+  const prefix = text.slice(0, -suffix.length);
+  const body = prefix.trimEnd();
+  return body && prefix.slice(body.length).includes('\n') ? body : prompt;
+}
+
+// 저장 기록과 현재 작업판의 기본값은 건드리지 않고 채팅 이미지의 복원본만 정리한다.
+function continuationInput(job) {
+  const input = job.inputData;
+  if (!job.conversationId || !job.resultImages?.length || !input) return input;
+  const prompt = withoutRepeatedNegative(input.prompt, input.negativePrompt);
+  return prompt === input.prompt ? input : { ...input, prompt };
+}
+
 /**
  * 같은 작업판에서 계속하기.
  * 히스토리에 남은 모델은 이 작업판에서 실제로 선택됐던 유효값이므로 기본값보다 우선한다.
@@ -27,7 +46,8 @@ export function buildSameWorkboardContinue({ workboardId, workboard, job }) {
   return {
     workboardId,
     workboard,
-    inputData: job.inputData,
+    inputData: continuationInput(job),
+    ...(job.conversationId && job.resultImages?.length ? { fromChatImage: true } : {}),
     prevOutputFormat: outputFormatOf(job),
     sameWorkboard: true,
   };
@@ -41,7 +61,8 @@ export function buildCrossWorkboardContinue({ workboard, job, lastGeneratedMedia
   return {
     workboardId: workboard._id,
     workboard,
-    inputData: job.inputData,
+    inputData: continuationInput(job),
+    ...(job.conversationId && job.resultImages?.length ? { fromChatImage: true } : {}),
     lastGeneratedMedia,
     prevOutputFormat: outputFormatOf(job),
     sameWorkboard: false,
@@ -53,7 +74,7 @@ export function buildCrossWorkboardContinue({ workboard, job, lastGeneratedMedia
  * base_model 복원 판단에 쓰이는 필드가 없으므로 sameWorkboard 도 없다.
  */
 export function buildWorkboardPickerContinue(job) {
-  return { inputData: job.inputData, fromJobHistory: true };
+  return { inputData: continuationInput(job), fromJobHistory: true };
 }
 
 // 이 저장 내용은 계정의 것이고, 한 탭 안에서 화면을 옮기는 동안만 필요하다 (#1417).

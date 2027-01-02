@@ -217,3 +217,29 @@ describe('계속하기 — 첨부 칸은 값이 아니라 id 로 나온다 (#141
     expect(storedAttachments({ inputData: {}, fields })).toEqual({});
   });
 });
+
+describe('채팅 이미지 작업 계속하기 (#1613)', () => {
+  const inputData = Object.freeze({ prompt: 'sky\r\n\r\nworst quality, blur', negativePrompt: 'worst quality, blur', seed: 42 });
+  const chat = { conversationId: 'c', resultImages: ['img'], inputData };
+  test('같은 판·다른 판·판 선택에서 복원본만 정리하고 원본과 부정 칸을 보존한다', () => {
+    for (const payload of [
+      buildSameWorkboardContinue({ workboardId: 'WB1', workboard, job: chat }),
+      buildCrossWorkboardContinue({ workboard, job: chat }),
+      buildWorkboardPickerContinue(chat),
+    ]) {
+      expect(payload.inputData).toEqual({ ...inputData, prompt: 'sky' });
+    }
+    expect(chat.inputData.prompt).toBe('sky\r\n\r\nworst quality, blur');
+  });
+
+  test.each([
+    { conversationId: null },
+    { resultImages: [], resultVideos: ['v'] },
+    { inputData: { ...inputData, negativePrompt: '' } },
+    { inputData: { ...inputData, prompt: 'sky, worst quality, blur' } },
+    { inputData: { ...inputData, prompt: 'sky\nblur' } },
+  ])('부정 칸 전체의 중복이 확인되지 않은 작업은 그대로 복원 %j', change => {
+    const source = { ...chat, ...change };
+    expect(buildWorkboardPickerContinue(source).inputData).toBe(source.inputData);
+  });
+});
