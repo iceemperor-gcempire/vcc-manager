@@ -2,13 +2,13 @@ const fs = require('fs');
 const path = require('path');
 const { applyOmitDirectives } = require('../utils/workflowDirectives');
 
-// MiniMax H3 I2V 긴 영상 판 (#1108).
+// 배포에서 제외한 MiniMax H3 긴 영상 판의 기존 설치본 호환성 검사 (#1108, #1618).
 // 구간 프롬프트 칸을 비우면 그 구간의 Conditioning (Combine) 을 건너뛰고(_vcc.bypassUnless), 쓰이지 않게 된
 // 조건화 노드는 요청에서 빠져야 한다(#1102 pruneOrphans). 채운 구간은 순서대로 묶여야 한다 —
 // ComfyUI 의 split_conds_to_windows 는 묶인 순서를 영상의 앞뒤 순서로 읽는다 (get_region_index).
 
 // Turbo 판(별도 판, 사용자 결정 11-15)은 같은 짜임에 FL2V (Turbo) 판의 가속만 얹었다 — 구간·창 검사는 두 판에 똑같이 건다
-const load = (name) => JSON.parse(fs.readFileSync(path.join(__dirname, `../../workboards/comfyui/${name}.json`), 'utf8')).workboard;
+const load = (name) => JSON.parse(fs.readFileSync(path.join(__dirname, `fixtures/retiredH3/${name}.json`), 'utf8')).workboard;
 const BOARDS = [
   ['I2V 긴 영상', load('minimax-h3-i2v-long-context')],
   ['I2V 긴 영상 Turbo', load('minimax-h3-i2v-long-context-turbo')],

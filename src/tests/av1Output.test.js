@@ -7,9 +7,7 @@ const { probe, convert } = require('../utils/ffmpegRun');
 
 jest.mock('../utils/ffmpegRun', () => ({ probe: jest.fn(), convert: jest.fn() }));
 const gpuFormat = 'video/vcc-av1-nvenc-cq21-mp4';
-const dir = path.join(__dirname, '../../workboards/comfyui');
-const boards = fs.readdirSync(dir).filter((name) => name.endsWith('.json'))
-  .map((name) => JSON.parse(fs.readFileSync(path.join(dir, name), 'utf8')).workboard)
+const boards = require('./fixtures/h3BoardFiles').map(({ workboard }) => workboard)
   .filter((wb) => wb.additionalInputFields.some((f) => f.name === 'output_codec' && f.options.some((o) => o.value === 'video/av1-webm')));
 
 test('VHS 코덱 선택 판의 기존 기본값과 서버에 전달하는 프리셋', async () => {
